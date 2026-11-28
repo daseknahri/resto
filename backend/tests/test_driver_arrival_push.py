@@ -113,7 +113,13 @@ class DriverArrivalPushTests(SimpleTestCase):
         self.assertIn("ORD-001", args[3])
         self.assertEqual(args[4], "/owner/orders")
         self.assertTrue(job.pickup_arrival_notified)
-        job.save.assert_called_once_with(update_fields=["pickup_arrival_notified"])
+        # R7-30: the proximity event also stamps the arrival and moves the
+        # ASSIGNED job to AT_RESTAURANT, so the (c2) pickup-SLA wait is
+        # measured from arrival, not assignment.
+        self.assertEqual(job.status, "at_restaurant")
+        self.assertIsNotNone(job.at_restaurant_at)
+        job.save.assert_called_once_with(
+            update_fields=["pickup_arrival_notified", "at_restaurant_at", "status"])
 
     # (b) A second update (still close / flag already set) must NOT push again.
     @patch("accounts.tasks.enqueue")
@@ -140,6 +146,30 @@ class DriverArrivalPushTests(SimpleTestCase):
 
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)  # unchanged — no second push
+
+    # (b2) Already AT_RESTAURANT (driver tapped "Arrived") -> the push still
+    #      fires once, but the tap-stamped arrival is NOT re-stamped (re-stamping
+    #      would reset the (c2) wait clock on every position update).
+    @patch("accounts.tasks.enqueue")
+    @patch("tenancy.models.Tenant")
+    def test_at_restaurant_job_keeps_tap_stamped_arrival(self, mock_tenant, mock_enqueue):
+        from datetime import datetime, timezone as _tz
+        _tapped_at = datetime(2026, 8, 12, 12, 10, tzinfo=_tz.utc)
+        customer = _make_customer()
+        job = _make_job(status_val="at_restaurant", pickup_lat=33.5731, pickup_lng=-7.5898)
+        job.at_restaurant_at = _tapped_at
+        mock_tenant.objects.filter.return_value.first.return_value = _make_tenant("tenant_demo")
+
+        req = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
+        with _DJPatch(job):
+            resp = self.view(req)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_enqueue.call_count, 1)
+        self.assertTrue(job.pickup_arrival_notified)
+        self.assertEqual(job.status, "at_restaurant")
+        self.assertEqual(job.at_restaurant_at, _tapped_at)  # untouched
+        job.save.assert_called_once_with(update_fields=["pickup_arrival_notified"])
 
     # (c) Far-away position -> nothing enqueued, flag untouched.
     @patch("accounts.tasks.enqueue")

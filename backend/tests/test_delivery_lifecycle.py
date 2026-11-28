@@ -399,7 +399,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
     # ── No-show-paid job must not re-enter dispatch (double-pay guard) ────────────
 
     def _redispatch(self, *, job_resolution, ledger_exists, redispatch_count=0,
-                    order_status="ready", fresh_status=None):
+                    order_status="ready", fresh_status=None,
+                    pickup_arrival_notified=False, return_job=False):
         """Drive a `redispatch` action on a FAILED job with the DB collaborators mocked.
         fresh_status: what the R7-28 under-lock re-read returns (defaults to the
         same order — pass a different status to model the race)."""
@@ -412,6 +413,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         job.status = "failed"
         job.redispatch_count = redispatch_count
         job.resolution = job_resolution
+        job.pickup_arrival_notified = pickup_arrival_notified
         req = self.factory.post("/api/owner/orders/1/delivery-action/", {"action": "redispatch"}, format="json")
         force_authenticate(req, user=MagicMock(is_authenticated=True))
         req.tenant = SimpleNamespace(id=1, name="R")
@@ -427,7 +429,10 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             DJ.Resolution.NOSHOW_PAID = "noshow_paid"
             DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job
             WT.objects.filter.return_value.exists.return_value = ledger_exists
-            return self.view(req, order_id=1)
+            resp = self.view(req, order_id=1)
+            if return_job:
+                return resp, job
+            return resp
 
     def test_redispatch_after_noshow_paid_is_rejected(self):
         """A no-show that was already paid (resolution=NOSHOW_PAID) cannot be re-dispatched —
@@ -444,6 +449,47 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
                                 order_status=Order.Status.COMPLETED)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "order_completed")
+
+    def test_redispatch_resets_arrival_flag(self):
+        """R7-29: an owner redispatch re-enters the pool — the arrival flag from
+        the failed cycle must not silence the next driver's approach push."""
+        resp, job = self._redispatch(job_resolution="", ledger_exists=False,
+                                     pickup_arrival_notified=True, return_job=True)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(job.pickup_arrival_notified)
+        _fields = job.save.call_args.kwargs.get("update_fields")
+        self.assertIn("pickup_arrival_notified", _fields)
+
+    def test_unassign_resets_arrival_flag(self):
+        """R7-29: an owner unassign stands the driver down and re-opens the job —
+        same reset as redispatch."""
+        import contextlib
+        order = SimpleNamespace(order_number="ORD-1", status="ready", pk=1)
+        job = MagicMock()
+        job.id = 55
+        job.status = "assigned"
+        job.driver_id = 7
+        job.driver = MagicMock()
+        job.redispatch_count = 0
+        job.resolution = ""
+        job.pickup_arrival_notified = True
+        req = self.factory.post("/api/owner/orders/1/delivery-action/", {"action": "unassign"}, format="json")
+        force_authenticate(req, user=MagicMock(is_authenticated=True))
+        req.tenant = SimpleNamespace(id=1, name="R")
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views.Order.objects") as om, \
+             patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
+             patch("accounts.models.DeliveryJob") as DJ:
+            om.filter.return_value.first.return_value = order
+            om.select_for_update.return_value.filter.return_value.first.return_value = order
+            DJ.Status.ASSIGNED = "assigned"
+            DJ.Status.AT_RESTAURANT = "at_restaurant"
+            DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(job.pickup_arrival_notified)
+        _fields = job.save.call_args.kwargs.get("update_fields")
+        self.assertIn("pickup_arrival_notified", _fields)
 
     def test_redispatch_on_cancelled_order_returns_409(self):
         """R6-05: same guard for a CANCELLED order."""

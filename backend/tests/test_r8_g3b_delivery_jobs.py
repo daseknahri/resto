@@ -154,6 +154,19 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         self.assertEqual(mock_log.call_args[1]["action"], "delivery_job_actioned")
         self.assertEqual(mock_log.call_args[1]["target_repr"], "job:9001:1042")
 
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "searching"})
+    def test_redispatch_resets_arrival_flag(self, _mock_ser, mock_log):
+        """R7-29: an admin redispatch re-enters the pool — the arrival flag from
+        the failed cycle must not silence the next driver's approach push."""
+        job = _make_job(pickup_arrival_notified=True)
+        self._mock_models(job)
+        resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(job.pickup_arrival_notified)
+        saved_fields = job.save.call_args[1]["update_fields"]
+        self.assertIn("pickup_arrival_notified", saved_fields)
+
     def test_redispatch_non_failed_job_returns_409(self):
         job = _make_job(status="assigned", is_terminal=False)
         self._mock_models(job)

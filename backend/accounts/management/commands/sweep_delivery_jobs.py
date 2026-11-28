@@ -294,6 +294,9 @@ class Command(BaseCommand):
                     j.assigned_at = None
                     j.owner_alerted_at = None
                     j.redispatch_count = (j.redispatch_count or 0) + 1
+                    # R7-29: re-entering the pool resets the arrival flag — the
+                    # next driver's approach must notify the kitchen again.
+                    j.pickup_arrival_notified = False
                     # Fresh ranked-offer cascade for the re-opened job (any driver eligible again).
                     j.offered_to = None
                     j.offer_expires_at = None
@@ -303,6 +306,7 @@ class Command(BaseCommand):
                     j.save(update_fields=[
                         "driver", "status", "assigned_at", "owner_alerted_at", "redispatch_count",
                         "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                        "pickup_arrival_notified",
                     ])
             if capped:
                 if first_escalation:
@@ -443,6 +447,9 @@ class Command(BaseCommand):
                 j.assigned_at = None
                 j.owner_alerted_at = None
                 j.redispatch_count = (j.redispatch_count or 0) + 1
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                j.pickup_arrival_notified = False
                 # Fresh ranked-offer cascade for the re-opened job (any driver eligible again).
                 j.offered_to = None
                 j.offer_expires_at = None
@@ -452,6 +459,7 @@ class Command(BaseCommand):
                 j.save(update_fields=[
                     "driver", "status", "assigned_at", "owner_alerted_at", "redispatch_count",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
                 ])
             offer_to_next_driver(job.id)
             alert_owner(job.tenant_id, job.order_number, "Driver idle — re-assigning",
@@ -723,6 +731,9 @@ class Command(BaseCommand):
                             job.offer_round = 0
                             job.is_open_pool = False
                             job.resolution = ""
+                            # R7-29: a re-used row re-enters the pool — reset the
+                            # arrival flag with everything else.
+                            job.pickup_arrival_notified = False
                             job.save(update_fields=[
                                 "driver", "status", "assigned_at",
                                 "picked_up_at", "failed_at", "failure_reason",
@@ -730,7 +741,7 @@ class Command(BaseCommand):
                                 "code_attempts", "code_locked_until",
                                 "cancelled_at", "offered_to", "offer_expires_at",
                                 "declined_by", "offer_round", "is_open_pool",
-                                "resolution",
+                                "resolution", "pickup_arrival_notified",
                             ])
                         try:
                             start_dispatch(job)
@@ -837,15 +848,17 @@ class Command(BaseCommand):
                     # the order refunded out from under them. The deadline is measured
                     # from job.created_at, so a cap-exhausted job that a driver JUST
                     # accepted would otherwise be refunded minutes after assignment.
-                    # STALE_DRIVER_AFTER (10 min) is the grace: by then rule (c) has
-                    # already released a stale/offline driver, so an assigned driver
-                    # older than that is genuinely stuck. (An assigned_at of None with
-                    # a driver set predates the timestamp tracking — treat it as stale,
-                    # i.e. refundable, as before.)
+                    # R7-13: the grace is the en-route allowance (R6-06, 30 min) — the
+                    # same window rule (c2) gives a driver to REACH the restaurant —
+                    # not STALE_DRIVER_AFTER (10 min). A driver 11 min into a 25-min
+                    # drive is actively en route, not stuck; only past the allowance
+                    # (or offline/stale per rule (c)) is the job genuinely stuck.
+                    # (An assigned_at of None with a driver set predates the timestamp
+                    # tracking — treat it as stale, i.e. refundable, as before.)
                     freshly_assigned = (
                         j.driver_id is not None
                         and j.assigned_at is not None
-                        and j.assigned_at > now - STALE_DRIVER_AFTER
+                        and j.assigned_at > now - _en_route_allowance()
                     )
                     still_stuck = (
                         (j.status == DeliveryJob.Status.SEARCHING and j.driver_id is None)

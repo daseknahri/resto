@@ -268,11 +268,23 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         refund.assert_not_called()
         alert_owner.assert_not_called()
 
-    def test_stale_assigned_cap_exhausted_job_is_refunded(self):
-        """D G1 boundary: an assigned driver OLDER than the grace window (11 min ago,
-        grace is 10) is genuinely stuck — the refund proceeds."""
-        job = _job(age_min=40, status="assigned", driver_id=99, redispatch_count=3,
+    def test_assigned_within_en_route_allowance_is_not_refunded(self):
+        """R7-13: the grace is the en-route allowance (30 min), not the old
+        10-min STALE_DRIVER_AFTER. A cap-exhausted job whose driver is 11 min
+        into the drive — fresh GPS, actively en route — must NOT be refunded
+        out from under them."""
+        job = _job(age_min=31, status="assigned", driver_id=99, redispatch_count=3,
                    assigned_at=_NOW - timedelta(minutes=11))
+        count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_assigned_past_en_route_allowance_is_refunded(self):
+        """R7-13: same job, driver assigned 31 min ago (past the allowance) —
+        genuinely stuck, the refund proceeds."""
+        job = _job(age_min=31, status="assigned", driver_id=99, redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=31))
         count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
         self.assertEqual(count, 1)
         refund.assert_called_once_with(order_obj, 1)

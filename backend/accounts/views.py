@@ -7352,7 +7352,19 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
                 "/owner/orders",
             )
             job.pickup_arrival_notified = True
-            job.save(update_fields=["pickup_arrival_notified"])
+            _fields = ["pickup_arrival_notified"]
+            # R7-30: the proximity event already proves the driver is at the
+            # restaurant — auto-stamp the arrival so the (c2) pickup-SLA wait
+            # is measured from arrival (food-aware), not assignment. A driver
+            # waiting on food that isn't ready must not be SLA-released for
+            # never tapping "Arrived". An already-AT_RESTAURANT job keeps its
+            # tap-stamped arrival (re-stamping would reset the wait clock).
+            if job.status == DeliveryJob.Status.ASSIGNED:
+                from django.utils import timezone as _tz30
+                job.at_restaurant_at = _tz30.now()
+                job.status = DeliveryJob.Status.AT_RESTAURANT
+                _fields += ["at_restaurant_at", "status"]
+            job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -7638,7 +7650,10 @@ class DriverJobAcceptView(APIView):
             # without this a job that was already escalated once could idle
             # past the SLA after a re-accept and never alert the owner again.
             job.owner_alerted_at = None
-            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at"])
+            # R7-29: a fresh accept starts a new approach — the next arrival
+            # must notify the kitchen again.
+            job.pickup_arrival_notified = False
+            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified"])
 
             # R6-12: clear any OTHER live exclusive offers held by this driver
             # (SEARCHING jobs offered to them, still inside their window) so
@@ -8195,6 +8210,43 @@ class DriverJobStatusUpdateView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
+                # R7-15: a typo books phantom cash the driver never held — an
+                # entered amount above the outstanding (total − _order_collected,
+                # the same measure _complete_delivered_order uses) 400s before
+                # anything flips. Fail-open: if the tenant order can't be read,
+                # the helper no-ops below anyway.
+                if _cash_collected_input is not None:
+                    _outstanding = None
+                    try:
+                        from decimal import Decimal as _D15
+                        from django_tenants.utils import schema_context as _sc15
+                        from menu.models import Order as _O15
+                        from menu.views import _order_collected as _oc15
+                        from tenancy.models import Tenant as _T15
+                        _schema15 = _T15.objects.filter(id=job.tenant_id).values_list(
+                            "schema_name", flat=True).first()
+                        if _schema15:
+                            with _sc15(_schema15):
+                                _ord15 = _O15.objects.filter(
+                                    order_number=job.order_number).first()
+                                if _ord15 is not None:
+                                    try:
+                                        _already15 = _oc15(_ord15)
+                                    except Exception:
+                                        _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
+                                    _outstanding = max(
+                                        _D15("0"),
+                                        _D15(str(_ord15.total or "0")) - _already15)
+                    except Exception:
+                        _outstanding = None
+                    if _outstanding is not None and _cash_collected_input > _outstanding:
+                        return Response(
+                            {"detail": "cash_collected exceeds the outstanding balance.",
+                             "code": "cash_collected_exceeds_outstanding",
+                             "outstanding": str(_outstanding)},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
             if new_status == DeliveryJob.Status.FAILED:
                 _reason = str(request.data.get("failure_reason") or "").strip()
                 if _reason not in DeliveryJob.FailureReason.values:
@@ -8205,6 +8257,10 @@ class DriverJobStatusUpdateView(APIView):
                 job.failure_reason = _reason
                 job.failure_note = str(request.data.get("failure_note") or "")[:300]
                 job.failed_at = now
+                # R7-12: clear a stale REDISPATCHED from the previous dispatch
+                # cycle — the new failure is a new undecided event, and the
+                # hourly re-alert scan only sees resolution="".
+                job.resolution = ""
 
             job.status = new_status
             update_fields = ["status"]
@@ -8223,7 +8279,7 @@ class DriverJobStatusUpdateView(APIView):
                 job.code_locked_until = None
                 update_fields += ["delivered_at", "code_attempts", "code_locked_until"]
             elif new_status == DeliveryJob.Status.FAILED:
-                update_fields += ["failure_reason", "failure_note", "failed_at"]
+                update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
             job.save(update_fields=update_fields)
 
         # ── Side effects (after the lock is released) ──────────────────────────
@@ -8878,6 +8934,9 @@ def _reopen_driver_delivery_jobs(driver):
             job.code_locked_until = None
             job.redispatch_count = (job.redispatch_count or 0) + 1
             job.resolution = _DJob.Resolution.REDISPATCHED
+            # R7-29: re-entering the pool resets the arrival flag — the
+            # next driver's approach must notify the kitchen again.
+            job.pickup_arrival_notified = False
             # Fresh ranked-offer cascade (any driver eligible again).
             job.offered_to = None
             job.offer_expires_at = None
@@ -8889,7 +8948,7 @@ def _reopen_driver_delivery_jobs(driver):
                 "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                 "code_locked_until", "redispatch_count", "resolution",
                 "offered_to", "offer_expires_at", "declined_by", "offer_round",
-                "is_open_pool",
+                "is_open_pool", "pickup_arrival_notified",
             ])
             reopened_ids.append(job.id)
 
@@ -10232,6 +10291,15 @@ class AdminCreateDeliveryJobView(APIView):
             _pnj(None)
         except Exception:
             pass
+        # R7-14: enter the ranked cascade — a bare broadcast push never offers
+        # the job to a specific driver, so without this the job ages unoffered
+        # until rule (b) alerts / rule (d) refunds it. Same call the
+        # checkout/release sites make.
+        try:
+            from accounts.dispatch import start_dispatch
+            start_dispatch(job)
+        except Exception:
+            pass
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_CREATED,
             request=request,
@@ -10355,6 +10423,9 @@ class AdminDeliveryJobActionView(APIView):
                 job.code_locked_until = None
                 job.redispatch_count = (job.redispatch_count or 0) + 1
                 job.resolution = _DJob.Resolution.REDISPATCHED
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                job.pickup_arrival_notified = False
                 # Fresh ranked-offer cascade (any driver eligible again).
                 job.offered_to = None
                 job.offer_expires_at = None
@@ -10366,6 +10437,7 @@ class AdminDeliveryJobActionView(APIView):
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
                 ])
                 resolution = _DJob.Resolution.REDISPATCHED
             else:  # cancel

@@ -28,6 +28,7 @@ import logging
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
+from django.db import IntegrityError
 from django.utils import timezone
 from django_tenants.utils import schema_context
 
@@ -178,10 +179,11 @@ class Command(BaseCommand):
                                 from tenancy.delivery_pricing import split_delivery_fee as _split_fee
                                 # Split fee into driver payout + platform cut (default 0%).
                                 _dsplit = _split_fee(profile, order.delivery_fee)
-                                _job = _DJob.objects.create(
-                                    tenant_id=tenant.id,
-                                    order_number=order.order_number,
-                                    status=_DJob.Status.SEARCHING,
+                                try:
+                                    _job = _DJob.objects.create(
+                                        tenant_id=tenant.id,
+                                        order_number=order.order_number,
+                                        status=_DJob.Status.SEARCHING,
                                     pickup_address=(getattr(profile, "address", "") or "")[:200],
                                     pickup_lat=getattr(profile, "lat", None),
                                     pickup_lng=getattr(profile, "lng", None),
@@ -193,7 +195,21 @@ class Command(BaseCommand):
                                     platform_commission=_dsplit["platform_commission"],
                                     delivery_commission_rate_applied=_dsplit["commission_pct"],
                                     business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
-                                )
+                                    )
+                                except IntegrityError:
+                                    # R7-14: a job already exists for this order
+                                    # (admin-created, or a previous release crashed
+                                    # between create and start_dispatch) — the
+                                    # existing job still needs to enter the cascade,
+                                    # or it sits unoffered until rule (d) refunds
+                                    # it. Rule (g) backfill skips it for the same
+                                    # reason (a row already exists).
+                                    _job = _DJob.objects.filter(
+                                        tenant_id=tenant.id,
+                                        order_number=order.order_number,
+                                    ).first()
+                                    if _job is None:
+                                        raise
                                 from accounts.dispatch import start_dispatch
                                 start_dispatch(_job)
                                 # Wave M M-04: stamp the food-ready time at job

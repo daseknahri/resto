@@ -7686,6 +7686,9 @@ class OwnerDeliveryJobActionView(APIView):
                 job.code_locked_until = None
                 job.redispatch_count = (job.redispatch_count or 0) + 1
                 job.resolution = _DJob.Resolution.REDISPATCHED
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                job.pickup_arrival_notified = False
                 # Fresh ranked-offer cascade (any driver eligible again).
                 job.offered_to = None
                 job.offer_expires_at = None
@@ -7697,6 +7700,7 @@ class OwnerDeliveryJobActionView(APIView):
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
                 ])
 
             elif action == "confirm_noshow":
@@ -7757,6 +7761,9 @@ class OwnerDeliveryJobActionView(APIView):
                 job.code_locked_until = None
                 job.redispatch_count = (job.redispatch_count or 0) + 1
                 job.resolution = _DJob.Resolution.REDISPATCHED
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                job.pickup_arrival_notified = False
                 job.offered_to = None
                 job.offer_expires_at = None
                 job.declined_by = []
@@ -7767,6 +7774,7 @@ class OwnerDeliveryJobActionView(APIView):
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
                 ])
 
         if action in ("redispatch", "unassign"):
