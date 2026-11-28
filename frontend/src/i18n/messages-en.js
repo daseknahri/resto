@@ -2115,6 +2115,7 @@ adminDeliveryJobs: {
   redispatchConfirmBody: "Re-offer order #{order} to the driver pool.",
   redispatchConfirmTitle: "Re-dispatch this job?",
   resolutionLine: "Resolution: {resolution}",
+  orderStatusLine: "Order: {status}",
   resolutionNoshowPaid: "Driver paid (no-show)",
   resolutionRedispatched: "Re-dispatched",
   resolutionRefundedCancelled: "Refunded & cancelled",

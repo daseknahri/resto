@@ -4414,6 +4414,17 @@ class CustomerOrderCancelView(APIView):
                      "code": "not_cancellable"},
                     status=status.HTTP_409_CONFLICT,
                 )
+            # R7-06: food already picked up — the customer can't cancel +
+            # refund an order the driver is carrying. The owner must decide.
+            if _current.status != Order.Status.CANCELLED and _cancel_tenant_id is not None:
+                from accounts.delivery_service import is_job_picked_up as _picked_up
+                if _picked_up(_cancel_tenant_id, order.order_number):
+                    _tx.set_rollback(True)
+                    return Response(
+                        {"detail": "This order was already picked up — please contact the restaurant.",
+                         "code": "already_picked_up"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
             _newly_cancelled = False
             if _current.status != Order.Status.CANCELLED:
                 order.status = Order.Status.CANCELLED
@@ -7615,16 +7626,29 @@ class OwnerDeliveryJobActionView(APIView):
             if job is None:
                 return Response({"detail": "No delivery job for this order.", "code": "no_job"}, status=status.HTTP_404_NOT_FOUND)
 
+            # R7-28: re-read the order status INSIDE the atomic block (tenant-schema
+            # select_for_update) — the `order` snapshot above predates the lock, so a
+            # peer completing the order in the window would bypass the R6-05 guard
+            # below. The fresh read is the authority; fall back to the snapshot only
+            # if the row vanished mid-flight.
+            _fresh_order = (
+                Order.objects.select_for_update()
+                .filter(pk=order.pk)
+                .first()
+            )
+            _fresh_status = (
+                _fresh_order.status if _fresh_order is not None else order.status
+            )
             # R6-05: the order is already resolved (owner delivered it themselves and
             # marked it COMPLETED, or it was CANCELLED) — re-dispatching would put a
             # second driver on a phantom delivery and pay them for it, and paying a
             # no-show on a resolved order is equally wrong. Refund/cancel is the
             # only safe path left (and it is itself a no-op on a completed order).
-            if action in ("redispatch", "confirm_noshow") and order.status in (
+            if action in ("redispatch", "confirm_noshow") and _fresh_status in (
                 Order.Status.COMPLETED,
                 Order.Status.CANCELLED,
             ):
-                _code = "order_completed" if order.status == Order.Status.COMPLETED else "order_cancelled"
+                _code = "order_completed" if _fresh_status == Order.Status.COMPLETED else "order_cancelled"
                 return Response(
                     {"detail": "This order is already resolved; the delivery job can't be re-dispatched or paid out.",
                      "code": _code},
@@ -8906,7 +8930,8 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
     the cancellation, False if the order was already cancelled (a replay) — or already
     COMPLETED (R6-04: a completed order was fulfilled; cancelling + refunding it would
     give the customer the food AND the money back. A completed-order refund, if ever
-    wanted, is a separate owner flow).
+    wanted, is a separate owner flow) — or already PICKED UP (R7-06: the food is with
+    the driver; cancelling + refunding it is an owner decision, not an automatic refund).
 
     Caller contract: NEVER call this for a job whose food was already picked up — that is
     an owner decision, not an automatic refund.
@@ -8914,6 +8939,14 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
     from django.db import transaction as _tx
     from django.utils import timezone as _tz
     from accounts.models import DeliveryJob as _DJob
+
+    # R7-06: never silently cancel + refund an order whose food was already
+    # picked up — that is an owner decision (complete it, or fail the job
+    # first), not an automatic refund. The shared cancel_delivery_job_for_order
+    # below refuses PICKED_UP too; this pre-check stops the money moving.
+    from accounts.delivery_service import is_job_picked_up as _picked_up
+    if _picked_up(tenant_id, order.order_number):
+        return False
 
     newly_cancelled = False
     with _tx.atomic():
@@ -8957,7 +8990,14 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
     try:
         from accounts.delivery_service import cancel_delivery_job_for_order
         cancel_delivery_job_for_order(tenant_id, order.order_number)
-        _DJob.objects.filter(tenant_id=tenant_id, order_number=order.order_number).update(
+        # R7-33: don't overwrite a NOSHOW_PAID resolution — the driver was
+        # already paid for the wasted trip (or is owed it: reconcile_driver_
+        # earnings backfills on resolution=NOSHOW_PAID). Only stamp when the
+        # current resolution is blank or REDISPATCHED.
+        _DJob.objects.filter(
+            tenant_id=tenant_id, order_number=order.order_number,
+            resolution__in=["", _DJob.Resolution.REDISPATCHED],
+        ).update(
             resolution=_DJob.Resolution.REFUNDED_CANCELLED
         )
     except Exception:
@@ -9191,6 +9231,21 @@ class OwnerOrderStatusUpdateView(APIView):
                             },
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+
+                # R7-06: the food is already with the driver — cancelling here
+                # would refund the customer while the driver holds the food.
+                # A picked-up order needs an explicit owner decision (complete
+                # it, or fail the job first), never a silent cancel + refund.
+                if new_status == Order.Status.CANCELLED:
+                    _ct_pu = getattr(request, "tenant", None)
+                    if _ct_pu is not None:
+                        from accounts.delivery_service import is_job_picked_up as _picked_up
+                        if _picked_up(_ct_pu.id, order.order_number):
+                            return Response(
+                                {"detail": "This order was already picked up — complete it, or fail the delivery job first. It can't be cancelled with a refund while the driver holds the food.",
+                                 "code": "already_picked_up"},
+                                status=status.HTTP_409_CONFLICT,
+                            )
 
                 order.status = new_status
                 order.status_updated_at = timezone.now()

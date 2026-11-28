@@ -39,12 +39,42 @@ def is_job_driver_silent(job, now) -> bool:
     return False
 
 
+def is_job_picked_up(tenant_id, order_number) -> bool:
+    """R7-06: has the food already been picked up for this order? True when the
+    live job is PICKED_UP or carries a picked_up_at stamp. The status is the
+    authority; the stamp covers legacy rows whose status predates the stamp
+    (R7-32: PICKED_UP rows with NULL picked_up_at exist). Best-effort — False
+    when no job exists or the read fails, so a lookup hiccup never blocks a
+    cancel path that has no job to protect."""
+    from .models import DeliveryJob
+    try:
+        row = (
+            DeliveryJob.objects.filter(
+                tenant_id=tenant_id, order_number=order_number
+            )
+            .values_list("status", "picked_up_at")
+            .first()
+        )
+        if row is None:
+            return False
+        _status, _picked_up_at = row
+        return (
+            _status == DeliveryJob.Status.PICKED_UP or _picked_up_at is not None
+        )
+    except Exception:
+        return False
+
+
 def cancel_delivery_job_for_order(tenant_id, order_number):
     """Cancel the active delivery job for an order (call this whenever the order is cancelled).
 
     Race-safe via ``select_for_update``; a **no-op** when the job is already terminal
     (delivered / failed / cancelled), so it can't un-do a completed delivery. Notifies the
     assigned driver (best-effort, after commit). Returns the job (or None if there was none).
+
+    R7-06: a PICKED_UP job is NEVER cancelled here — the food is with the driver,
+    so standing them down strands the order. Returns the job unchanged; the caller
+    must get an explicit owner decision (complete the order, or fail the job first).
     """
     from django.utils import timezone
     from .models import DeliveryJob
@@ -58,6 +88,10 @@ def cancel_delivery_job_for_order(tenant_id, order_number):
             .first()
         )
         if job is None or job.is_terminal:
+            return job
+        # R7-06: never stand down a driver who already holds the food (see
+        # the docstring). The job row is locked here, so this read is fresh.
+        if job.status == DeliveryJob.Status.PICKED_UP:
             return job
         prev_driver_id = job.driver_id
         job.status = DeliveryJob.Status.CANCELLED

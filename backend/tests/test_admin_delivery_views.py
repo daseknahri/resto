@@ -968,3 +968,46 @@ class OwnerDeliveryRadiusUpdateViewTests(SimpleTestCase):
                 resp = self._patch({"delivery_radius_km": 0})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIsNone(resp.data["delivery_radius_km"])
+class AdminDeliveryJobListOrderStatusTests(SimpleTestCase):
+    """R7-07: the admin list ships each job's order status so the board can
+    gate redispatch on resolved orders."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = AdminDeliveryJobListView.as_view()
+
+    def _get(self, user=None, params=None):
+        req = self.factory.get("/api/admin/delivery-jobs/", params or {})
+        req.user = user or _admin()
+        return self.view(req)
+
+    def test_list_carries_order_status_per_job(self):
+        job = MagicMock()
+        job.tenant_id = 3
+        job.order_number = "1042"
+        job.driver_id = None
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("accounts.views._serialize_delivery_job",
+                      return_value={"id": 9001, "tenant_id": 3,
+                                    "order_number": "1042"}) as _ser, \
+                patch("accounts.views._batch_business_types",
+                      return_value={3: "restaurant"}), \
+                patch("accounts.views._batch_restaurant_phones",
+                      return_value={3: ""}), \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("menu.models.Order") as mock_order, \
+                patch("django_tenants.utils.schema_context",
+                      return_value=_sc_mock()):
+            qs = MagicMock()
+            mock_dj.objects.select_related.return_value.order_by.return_value = qs
+            qs.filter.return_value = qs
+            qs.count.return_value = 1
+            qs.__getitem__ = lambda s, k: [job]
+            # One values_list return serves both the tenant-name enrichment
+            # (id, name) and the schema lookup (id, schema_name).
+            mock_tenant.objects.filter.return_value.values_list.return_value = [(3, "resto3")]
+            mock_order.objects.filter.return_value.values_list.return_value = [("1042", "completed")]
+            resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["results"][0]["order_status"], "completed")
+        self.assertEqual(resp.data["results"][0]["tenant_name"], "resto3")

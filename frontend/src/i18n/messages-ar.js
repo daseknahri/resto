@@ -4592,6 +4592,7 @@ Object.assign(arabicMessages, {
     "redispatchConfirmBody": "إعادة عرض الطلب رقم {order} على السائقين.",
     "redispatchConfirmTitle": "إعادة إرسال هذه المهمة؟",
     "resolutionLine": "الحل: {resolution}",
+    "orderStatusLine": "الطلب: {status}",
     "resolutionNoshowPaid": "تم دفع أجر السائق (عدم الحضور)",
     "resolutionRedispatched": "أعيد إرسالها",
     "resolutionRefundedCancelled": "تم رد المبلغ والإلغاء",

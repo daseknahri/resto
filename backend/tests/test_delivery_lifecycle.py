@@ -399,10 +399,14 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
     # ── No-show-paid job must not re-enter dispatch (double-pay guard) ────────────
 
     def _redispatch(self, *, job_resolution, ledger_exists, redispatch_count=0,
-                    order_status="ready"):
-        """Drive a `redispatch` action on a FAILED job with the DB collaborators mocked."""
+                    order_status="ready", fresh_status=None):
+        """Drive a `redispatch` action on a FAILED job with the DB collaborators mocked.
+        fresh_status: what the R7-28 under-lock re-read returns (defaults to the
+        same order — pass a different status to model the race)."""
         import contextlib
         order = SimpleNamespace(order_number="ORD-1", status=order_status, pk=1)
+        fresh_order = order if fresh_status is None else SimpleNamespace(
+            order_number="ORD-1", status=fresh_status, pk=1)
         job = MagicMock()
         job.id = 55
         job.status = "failed"
@@ -417,6 +421,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
              patch("accounts.models.DeliveryJob") as DJ, \
              patch("accounts.models.WalletTransaction") as WT:
             om.filter.return_value.first.return_value = order
+            # R7-28: the under-lock re-read chain must resolve to the fresh row.
+            om.select_for_update.return_value.filter.return_value.first.return_value = fresh_order
             DJ.Status.FAILED = "failed"
             DJ.Resolution.NOSHOW_PAID = "noshow_paid"
             DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job
@@ -499,6 +505,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
              patch("accounts.models.Customer") as Cust, \
              patch("accounts.wallet_service.credit_wallet") as cw:
             om.filter.return_value.first.return_value = order
+            # R7-28: the under-lock re-read chain must resolve to the same row.
+            om.select_for_update.return_value.filter.return_value.first.return_value = order
             DJ.Status.FAILED = "failed"
             DJ.FailureReason.CUSTOMER_NO_SHOW = "customer_no_show"
             DJ.Resolution.NOSHOW_PAID = "noshow_paid"
@@ -605,3 +613,33 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "no_driver")
         offer.assert_not_called()
+
+    def test_redispatch_blocked_when_order_completed_between_fetch_and_lock(self):
+        """R7-28: the view fetched the order as READY, but a peer completed it
+        before the lock — the under-lock re-read must 409, not re-dispatch."""
+        from menu.models import Order
+        resp = self._redispatch(job_resolution="", ledger_exists=False,
+                                order_status=Order.Status.READY,
+                                fresh_status=Order.Status.COMPLETED)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "order_completed")
+
+
+class CancelDeliveryJobPickedUpTests(SimpleTestCase):
+    """R7-06: cancel_delivery_job_for_order never stands down a driver who
+    already holds the food."""
+
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_picked_up_job_is_returned_unchanged(self, mock_dj, _atomic):
+        from accounts.delivery_service import cancel_delivery_job_for_order
+        mock_dj.Status.PICKED_UP = "picked_up"
+        job = SimpleNamespace(is_terminal=False, driver_id=5, status="picked_up",
+                              cancelled_at=None, save=MagicMock())
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        with patch("accounts.tasks.enqueue") as enq:
+            out = cancel_delivery_job_for_order(1, "ORD-1")
+        self.assertIs(out, job)
+        self.assertEqual(job.status, "picked_up")  # untouched
+        job.save.assert_not_called()
+        enq.assert_not_called()  # driver NOT told to stand down

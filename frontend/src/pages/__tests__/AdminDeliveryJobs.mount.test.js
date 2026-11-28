@@ -517,3 +517,65 @@ describe("AdminDeliveryJobs — W6 gaps (A2-14/A2-16/A2-17/A2-18/A2-19/A2-20)", 
     );
   });
 });
+describe("AdminDeliveryJobs — R7-07 order status (resolved orders hide redispatch)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountWithJobs = async (jobs) => {
+    _routes = { "/admin/delivery-jobs/": { data: jobs } };
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.exists()).toBe(true);
+  };
+
+  // Expand the first job's details row (desktop table + mobile card both carry
+  // a details toggle; clicking the first is enough to set expandedJobId).
+  const expandFirstJob = async () => {
+    const detailsBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("adminDeliveryJobs.details"));
+    expect(detailsBtn.exists()).toBe(true);
+    await detailsBtn.trigger("click");
+    await flushPromises();
+  };
+
+  const redispatchButtons = () =>
+    wrapper
+      .findAll("button")
+      .filter((b) => b.text().includes("adminDeliveryJobs.redispatch"));
+
+  it("FAILED job whose order is completed shows the order line and no redispatch button", async () => {
+    await mountWithJobs([
+      job({ id: 9001, status: "failed", order_status: "completed" }),
+    ]);
+    // The order-status line renders next to the failed job (t echoes the key).
+    expect(wrapper.text()).toContain(
+      'adminDeliveryJobs.orderStatusLine({"status":"completed"})',
+    );
+    await expandFirstJob();
+    expect(redispatchButtons()).toHaveLength(0);
+  });
+
+  it("FAILED job whose order is still live keeps the redispatch button", async () => {
+    await mountWithJobs([
+      job({ id: 9001, status: "failed", order_status: "ready" }),
+    ]);
+    expect(wrapper.text()).toContain(
+      'adminDeliveryJobs.orderStatusLine({"status":"ready"})',
+    );
+    await expandFirstJob();
+    expect(redispatchButtons().length).toBeGreaterThan(0);
+  });
+});

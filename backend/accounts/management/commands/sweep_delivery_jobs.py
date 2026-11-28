@@ -658,8 +658,11 @@ class Command(BaseCommand):
             if not schema:
                 continue
             try:
+                # R7-22: a CANCELLED job is "no live job" — it must not
+                # block backfill for a stranded live order.
                 job_numbers = set(
                     DeliveryJob.objects.filter(tenant_id=tenant.id)
+                    .exclude(status=DeliveryJob.Status.CANCELLED)
                     .values_list("order_number", flat=True)
                 )
                 with schema_context(schema):
@@ -695,7 +698,40 @@ class Command(BaseCommand):
                             },
                         )
                         if not created:
-                            continue  # a racing checkout created it first
+                            # R7-22: get_or_create returned the pre-existing row.
+                            # A racing checkout's live job stands (skip); a
+                            # CANCELLED row is "no live job" — re-enter dispatch
+                            # on the SAME row (unique (tenant, order_number)
+                            # forbids a second row) by resetting it to
+                            # SEARCHING like a redispatch, then dispatch.
+                            if job.status != DeliveryJob.Status.CANCELLED:
+                                continue  # a racing checkout created it first
+                            job.driver = None
+                            job.status = DeliveryJob.Status.SEARCHING
+                            job.assigned_at = None
+                            job.picked_up_at = None
+                            job.failed_at = None
+                            job.failure_reason = ""
+                            job.failure_note = ""
+                            job.owner_alerted_at = None
+                            job.code_attempts = 0
+                            job.code_locked_until = None
+                            job.cancelled_at = None
+                            job.offered_to = None
+                            job.offer_expires_at = None
+                            job.declined_by = []
+                            job.offer_round = 0
+                            job.is_open_pool = False
+                            job.resolution = ""
+                            job.save(update_fields=[
+                                "driver", "status", "assigned_at",
+                                "picked_up_at", "failed_at", "failure_reason",
+                                "failure_note", "owner_alerted_at",
+                                "code_attempts", "code_locked_until",
+                                "cancelled_at", "offered_to", "offer_expires_at",
+                                "declined_by", "offer_round", "is_open_pool",
+                                "resolution",
+                            ])
                         try:
                             start_dispatch(job)
                         except Exception:

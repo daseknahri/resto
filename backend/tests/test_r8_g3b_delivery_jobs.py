@@ -208,3 +208,46 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         resp = self._post(9001, {"action": "cancel"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "job_changed")
+    # ── R7-07: redispatch must not resurrect a resolved order ────────────────
+
+    def _redispatch_with_order_status(self, order_status):
+        job = _make_job()
+        mock_dj, _mock_wtx = self._mock_models(job)
+        with patch("accounts.views._read_admin_order_status",
+                   return_value=order_status):
+            return self._post(9001, {"action": "redispatch"}), job
+
+    def test_redispatch_completed_order_returns_409(self):
+        """R7-07: FAILED job, order COMPLETED by the owner → 409 order_completed,
+        job still FAILED, no cascade, no earning."""
+        resp, job = self._redispatch_with_order_status("completed")
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "order_completed")
+        self.assertEqual(job.status, "failed")
+
+    def test_redispatch_cancelled_order_returns_409(self):
+        resp, job = self._redispatch_with_order_status("cancelled")
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "order_cancelled")
+        self.assertEqual(job.status, "failed")
+
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "searching"})
+    def test_redispatch_live_order_still_works(self, _mock_ser, mock_log):
+        """Control: FAILED job, order still live (READY) → 200 as before."""
+        resp, job = self._redispatch_with_order_status("ready")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["resolution"], "redispatched")
+        self.assertEqual(job.status, "searching")
+
+    # ── R7-22: admin cancel refuses a picked-up job ──────────────────────────
+
+    def test_cancel_picked_up_job_returns_409(self):
+        job = _make_job(status="picked_up", is_terminal=False)
+        mock_dj, _mock_wtx = self._mock_models(job)
+        mock_dj.Status.PICKED_UP = "picked_up"
+        resp = self._post(9001, {"action": "cancel"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        self.assertEqual(job.status, "picked_up")  # untouched
+        job.save.assert_not_called()

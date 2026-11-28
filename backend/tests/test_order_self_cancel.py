@@ -292,3 +292,44 @@ class CancelResetsPaymentStateTests(SimpleTestCase):
         order.save.assert_called_once_with(
             update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"]
         )
+class CancelOrderPickedUpTests(SimpleTestCase):
+    """R7-06: a customer can't self-cancel + refund an order the driver is
+    already carrying."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = CustomerOrderCancelView.as_view()
+        self._patchers = {
+            "orders": patch("menu.views.Order.objects"),
+            "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
+            "restock": patch("menu.views._restock_cancelled_order"),
+            "broadcast": patch("menu.views._broadcast_order_change"),
+            "enqueue": patch("accounts.tasks.enqueue"),
+            "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+        }
+        self.m = {k: p.start() for k, p in self._patchers.items()}
+
+    def tearDown(self):
+        for p in self._patchers.values():
+            p.stop()
+
+    def test_picked_up_order_returns_409(self):
+        order = _order(customer_id=42, status="confirmed", fulfillment_type="delivery")
+        self.m["orders"].filter.return_value.first.return_value = order
+        self.m["orders"].select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/order-status/ORD-1/cancel/")
+        req.session = {"customer_id": 42}
+        principal = Customer(id=42)
+        principal.save = MagicMock()
+        force_authenticate(req, user=principal)
+        req.tenant = MagicMock(id=7)
+        with patch("accounts.delivery_service.is_job_picked_up",
+                   return_value=True), \
+             patch("django.db.transaction.set_rollback") as rollback:
+            resp = self.view(req, order_number="ORD-1")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        rollback.assert_called_once_with(True)
+        self.assertEqual(order.status, "confirmed")  # untouched
+        self.m["refund"].assert_not_called()
+        self.m["restock"].assert_not_called()

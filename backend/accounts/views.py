@@ -6213,6 +6213,14 @@ class MarketplaceOrderCancelView(APIView):
                         _dbtx.set_rollback(True)
                         return Response({"detail": "This order can no longer be cancelled.", "code": "cancel_too_late"},
                                         status=status.HTTP_409_CONFLICT)
+                    # R7-06: food already picked up — the customer can't cancel +
+                    # refund an order the driver is carrying. The owner must decide.
+                    if locked.status != _Order.Status.CANCELLED:
+                        from accounts.delivery_service import is_job_picked_up as _picked_up
+                        if _picked_up(tenant.id, order.order_number):
+                            _dbtx.set_rollback(True)
+                            return Response({"detail": "This order was already picked up — please contact the restaurant.", "code": "already_picked_up"},
+                                            status=status.HTTP_409_CONFLICT)
                     newly_cancelled = locked.status != _Order.Status.CANCELLED
                     if newly_cancelled:
                         locked.status = _Order.Status.CANCELLED
@@ -10078,6 +10086,38 @@ class AdminDeliveryJobListView(APIView):
             names = dict(Tenant.objects.filter(id__in=tenant_ids).values_list("id", "name"))
             for d in data:
                 d["tenant_name"] = names.get(d["tenant_id"], "")
+        # R7-07: surface the order status next to each job so the admin board
+        # doesn't offer redispatch blind on a job whose order is already
+        # resolved. One tenant-schema query per distinct tenant on the page
+        # (same batching shape as the tenant-name enrichment above).
+        if jobs:
+            try:
+                from django_tenants.utils import schema_context as _sc
+                from menu.models import Order as _Order
+                from tenancy.models import Tenant as _Tenant
+                _schemas = dict(_Tenant.objects.filter(
+                    id__in={j.tenant_id for j in jobs}
+                ).values_list("id", "schema_name"))
+                _by_tenant = {}
+                for _j in jobs:
+                    _by_tenant.setdefault(_j.tenant_id, []).append(_j.order_number)
+                _order_status = {}
+                for _tid, _nums in _by_tenant.items():
+                    _schema = _schemas.get(_tid)
+                    if not _schema:
+                        continue
+                    with _sc(_schema):
+                        for _onum, _st in _Order.objects.filter(
+                            order_number__in=_nums
+                        ).values_list("order_number", "status"):
+                            _order_status[(_tid, _onum)] = _st
+                for d in data:
+                    d["order_status"] = _order_status.get(
+                        (d["tenant_id"], d["order_number"])
+                    )
+            except Exception:
+                for d in data:
+                    d.setdefault("order_status", None)
         return Response({
             "results": data,
             "total": total,
@@ -10208,6 +10248,27 @@ class AdminCreateDeliveryJobView(APIView):
         return Response(_serialize_delivery_job(job, business_type=_bt), status=status.HTTP_201_CREATED)
 
 
+def _read_admin_order_status(tenant_id, order_number):
+    """R7-07: read the tenant-schema order status for a platform-admin job action
+    (the admin board is platform-wide, so the tenant schema must be resolved from
+    the job's tenant_id first). Returns the status string, or None when the
+    tenant/order can't be read — fail-open, same posture as the sweep's
+    _order_is_terminal: a lookup hiccup must never block an admin decision."""
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first()
+    except Exception:
+        return None
+
+
 class AdminDeliveryJobActionView(APIView):
     """POST /api/admin/delivery-jobs/<job_id>/action/ — platform-admin job action.
 
@@ -10259,6 +10320,14 @@ class AdminDeliveryJobActionView(APIView):
                                 status=status.HTTP_404_NOT_FOUND)
 
             if action == "redispatch":
+                # R7-07: mirror the owner R6-05 guard — a FAILED job whose order
+                # is already COMPLETED/CANCELLED must not re-enter dispatch
+                # (phantom driver + phantom payout, the R6-05 chain verbatim).
+                _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+                if _order_status in ("completed", "cancelled"):
+                    _code = "order_completed" if _order_status == "completed" else "order_cancelled"
+                    return Response({"detail": "This order is already resolved; the delivery job can't be re-dispatched.",
+                                     "code": _code}, status=status.HTTP_409_CONFLICT)
                 if job.status != _DJob.Status.FAILED:
                     return Response({"detail": "This job isn't awaiting a decision.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
@@ -10303,6 +10372,13 @@ class AdminDeliveryJobActionView(APIView):
                 if job.is_terminal:
                     return Response({"detail": "This job is already finished.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                # R7-22: the food is with the driver — cancelling strands the
+                # order (no job, no refund, no alert, no recovery path). The
+                # owner decides; an admin stand-down is pre-pickup only,
+                # mirroring the owner `unassign` rule.
+                if job.status == _DJob.Status.PICKED_UP:
+                    return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
                 job.offered_to = None

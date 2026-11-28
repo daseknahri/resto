@@ -14,7 +14,7 @@ Two layers, both mock-based (SimpleTestCase, no DB):
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from django.test import SimpleTestCase
 
@@ -134,6 +134,43 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         refund_m.assert_called_once_with(order, tenant_id=1)  # keyed → safe to replay
         loyalty_m.assert_not_called()   # NOT double-clawed
         restock_m.assert_not_called()   # NOT double-restocked
+
+
+    def test_picked_up_order_is_never_cancelled_or_refunded(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R7-06: a picked-up job means the food is with the driver — the helper
+        returns False without touching the order, the wallet, loyalty or stock."""
+        with patch("accounts.delivery_service.is_job_picked_up", return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
+    def test_refund_cancel_never_overwrites_noshow_paid_resolution(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R7-33: the REFUNDED_CANCELLED stamp is a FILTERED update — it only
+        matches blank/REDISPATCHED resolutions, so a NOSHOW_PAID job keeps its
+        resolution and reconcile_driver_earnings can still backfill the payout."""
+        self._wire_lock(order_m, locked_status="pending")
+        order = self._order("pending")
+        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertTrue(result)
+        self.assertIn(
+            call(tenant_id=1, order_number="ORD-1",
+                 resolution__in=["", dj_m.Resolution.REDISPATCHED]),
+            dj_m.objects.filter.call_args_list,
+        )
+        dj_m.objects.filter.return_value.update.assert_called_once_with(
+            resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
 
 
 # ── The sweep pass decides correctly ──────────────────────────────────────────

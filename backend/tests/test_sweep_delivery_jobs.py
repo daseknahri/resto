@@ -409,12 +409,15 @@ class RealertUnclaimedSearchingTests(SimpleTestCase):
 # ── D G3: missing-job backfill ────────────────────────────────────────────────
 
 class BackfillMissingJobsTests(SimpleTestCase):
-    def _run(self, *, tenant, orders, job_numbers=None, created=True):
+    def _run(self, *, tenant, orders, job_numbers=None, created=True,
+             existing_job=None):
         """Drive Command._backfill_missing_jobs with the DB mocked.
 
         tenant: the tenant mock (profile attached). orders: tenant-schema orders the
         scan yields. job_numbers: existing DeliveryJob order_numbers for the tenant.
-        created: what get_or_create reports. Returns (count, dispatch_mock, dj_mock).
+        created: what get_or_create reports. existing_job: the pre-existing row
+        get_or_create returns when created=False (a CANCELLED row for the R7-22
+        reuse test). Returns (count, dispatch_mock, dj_mock).
         """
         with patch("tenancy.models.Tenant") as TenantM, \
                 patch("accounts.models.DeliveryJob") as DJ, \
@@ -426,6 +429,10 @@ class BackfillMissingJobsTests(SimpleTestCase):
             (TenantM.objects.filter.return_value.exclude.return_value
                 .select_related.return_value) = [tenant]
             DJ.Status.SEARCHING = "searching"
+            DJ.Status.CANCELLED = "cancelled"
+            # R7-22: job_numbers now excludes CANCELLED jobs (exclude chain).
+            (DJ.objects.filter.return_value.exclude.return_value
+                .values_list.return_value) = list(job_numbers or [])
             DJ.objects.filter.return_value.values_list.return_value = list(job_numbers or [])
             OrderM.FulfillmentType.DELIVERY = "delivery"
             for name, val in [
@@ -441,7 +448,10 @@ class BackfillMissingJobsTests(SimpleTestCase):
                 "commission_pct": Decimal("0"),
             }
             new_job = MagicMock()
-            DJ.objects.get_or_create.return_value = (new_job, created)
+            if existing_job is not None:
+                DJ.objects.get_or_create.return_value = (existing_job, False)
+            else:
+                DJ.objects.get_or_create.return_value = (new_job, created)
             count = Command()._backfill_missing_jobs(_NOW)
         return count, dispatch, DJ
 
@@ -716,3 +726,22 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         count, alert_owner = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
+    """R7-22: a CANCELLED job is "no live job" — a stranded live order re-enters
+    dispatch on the SAME row (unique (tenant, order_number) forbids a second)."""
+
+    def test_cancelled_job_row_is_reused_as_searching(self):
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.status, "searching")
+        self.assertIsNone(cancelled.driver)
+        self.assertEqual(cancelled.resolution, "")
+        cancelled.save.assert_called_once()
+        self.assertIn("status", cancelled.save.call_args[1]["update_fields"])
+        dispatch.assert_called_once_with(cancelled)

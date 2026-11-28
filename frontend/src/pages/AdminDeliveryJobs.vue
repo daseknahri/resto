@@ -135,6 +135,7 @@
                 <p v-if="j.status === 'failed' && j.failure_reason" class="mt-1 max-w-[220px] text-[11px] leading-snug text-red-300">{{ t('adminDeliveryJobs.failureReason', { reason: failureLabel(j.failure_reason) }) }}</p>
                 <p v-if="j.status === 'failed' && j.failure_note" class="mt-0.5 max-w-[220px] text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.failureNote', { note: j.failure_note }) }}</p>
                 <p v-if="j.resolution" class="mt-0.5 max-w-[220px] text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.resolutionLine', { resolution: resolutionLabel(j.resolution) }) }}</p>
+                <p v-if="j.order_status" class="mt-0.5 max-w-[220px] text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.orderStatusLine', { status: j.order_status }) }}</p>
               </td>
               <td class="px-4 py-3 text-end tabular-nums" :class="j.status === 'delivered' ? 'text-emerald-300' : 'text-slate-400'">{{ fmtMoney(j.driver_payout) }}<span v-if="j.status !== 'delivered'" class="block text-[10px] font-normal text-slate-500">{{ t('adminDeliveryJobs.payoutIfDelivered') }}</span></td>
               <td class="px-4 py-3 text-end text-xs text-slate-500 tabular-nums">{{ fmtDate(j.created_at) }}</td>
@@ -159,7 +160,7 @@
                 <p class="mt-2 text-xs text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
                 <div class="mt-2 flex flex-wrap gap-2">
                   <button
-                    v-if="j.status === 'failed'"
+                    v-if="j.status === 'failed' && !isOrderResolved(j)"
                     class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
                     :disabled="actingJobId === j.id"
                     @click="doJobAction(j, 'redispatch')"
@@ -206,6 +207,7 @@
           <p v-if="j.status === 'failed' && j.failure_reason" class="mt-1.5 text-[11px] leading-snug text-red-300">{{ t('adminDeliveryJobs.failureReason', { reason: failureLabel(j.failure_reason) }) }}</p>
           <p v-if="j.status === 'failed' && j.failure_note" class="mt-0.5 text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.failureNote', { note: j.failure_note }) }}</p>
           <p v-if="j.resolution" class="mt-0.5 text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.resolutionLine', { resolution: resolutionLabel(j.resolution) }) }}</p>
+          <p v-if="j.order_status" class="mt-0.5 text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.orderStatusLine', { status: j.order_status }) }}</p>
           <div class="mt-2 flex items-center gap-2">
             <button
               class="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 ui-press"
@@ -219,7 +221,7 @@
             <p class="text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
             <div class="flex flex-wrap gap-2 pt-1">
               <button
-                v-if="j.status === 'failed'"
+                v-if="j.status === 'failed' && !isOrderResolved(j)"
                 class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
                 :disabled="actingJobId === j.id"
                 @click="doJobAction(j, 'redispatch')"
@@ -346,6 +348,11 @@ const RESOLUTION_LABELS = {
 const resolutionLabel = (r) => t(RESOLUTION_LABELS[r] || 'adminDeliveryJobs.statusUnknown');
 
 const isTerminal = (st) => st === 'delivered' || st === 'failed' || st === 'cancelled';
+
+// R7-07: a FAILED job whose order is already completed/cancelled must not be
+// offered redispatch — the server 409s it; hiding the button keeps the board
+// from offering a dead action.
+const isOrderResolved = (j) => j.order_status === 'completed' || j.order_status === 'cancelled';
 
 // A2-18 detail: one line — created + every timestamp the job actually has.
 const timelineText = (j) => {

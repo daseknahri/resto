@@ -2113,6 +2113,7 @@ adminDeliveryJobs: {
   redispatchConfirmBody: "Proposer a nouveau la commande n°{order} aux livreurs.",
   redispatchConfirmTitle: "Re-expedier cette livraison ?",
   resolutionLine: "Resolution : {resolution}",
+  orderStatusLine: "Commande : {status}",
   resolutionNoshowPaid: "Livreur paye (absence)",
   resolutionRedispatched: "Re-expediee",
   resolutionRefundedCancelled: "Remboursee et annulee",
