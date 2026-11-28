@@ -31,10 +31,11 @@ def _order(customer_id=42, status="pending", fulfillment_type="pickup"):
     o.fulfillment_type = fulfillment_type
     o.payment_status = "paid"
     o.wallet_amount_paid = Decimal("45.00")
-    # R7-04: the reversal now reads these; a bare MagicMock's int() is 1, so
-    # leaving them unset would fake a bonus delta and hit the real DB.
+    # R7-04/R7-27: the reversal now reads these; a bare MagicMock's int() is 1,
+    # so leaving them unset would fake a bonus/referral delta and hit the real DB.
     o.first_order_bonus_points_granted = 0
     o.birthday_bonus_points_granted = 0
+    o.referral_reward_points_granted = 0
     return o
 
 

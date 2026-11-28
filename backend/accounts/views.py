@@ -7943,6 +7943,11 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                 # Ping the customer's live order channel (COMPLETED/PAID flip).
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
+                # R7-27: the bill just closed on handover (COMPLETED + PAID) —
+                # the first PAID order earns the referral reward (best-effort).
+                if "payment_status" in fields:
+                    from menu.views import _maybe_award_referral_on_paid as _award_on_paid
+                    _award_on_paid(order, profile=getattr(tenant, "profile", None))
             # R7-16: write a CASH ledger row for the driver-collected amount so
             # _order_collected (and every guard built on it: Mark Paid S1,
             # wallet-charge validation, Z-report) sees the driver's collection.
@@ -10721,7 +10726,10 @@ class CustomerTopUpWebhookView(APIView):
     ``checkout.session.async_payment_failed`` marks the local attempt row failed
     (Wave K F-05) so the status endpoint can answer "failed" honestly.
     Idempotent: Stripe may deliver each event more than once; the wallet service
-    deduplicates on ``idempotency_key="stripe:<event_id>"``.
+    deduplicates on ``idempotency_key="topup:<session_id>"`` — the SAME session-scoped
+    key the reconciler uses (R7-23), so a webhook credit and a reconciler credit for
+    one session are one idempotent credit; the wallet service re-checks the key under
+    the customer row lock, which serialises the two paths.
 
     Stripe-Signature verification is enforced when PSP_STRIPE_WEBHOOK_SECRET is set
     (required in production). Without a secret the handler accepts unsigned JSON ONLY
@@ -10827,7 +10835,8 @@ class CustomerTopUpWebhookView(APIView):
         # The completed event for such a session carries payment_status "unpaid" and is
         # dropped by the paid-check below (no credit); the async event then credits once.
         # A session never fires async_payment_succeeded after a paid completion for the
-        # same payment, so the stripe:{event_id} key cannot double-credit across the two.
+        # same payment — and even if it did, the topup:<session_id> key (R7-23) dedups
+        # the two events against each other (the old stripe:<event_id> key could not).
         if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             payments_logger.info(
                 "Stripe webhook ignored event type=%s event_id=%s",
@@ -10880,7 +10889,11 @@ class CustomerTopUpWebhookView(APIView):
             credit_wallet(
                 customer_id=customer_id,
                 amount=amount_value,
-                idempotency_key=f"stripe:{event_id}",
+                # R7-23: session-scoped key shared with the reconciler
+                # (reconcile_topups) — NOT the event id: two different Stripe
+                # events for one session (completed + async_payment_succeeded)
+                # must also dedup against each other.
+                idempotency_key=f"topup:{cs.get('id', '')}",
                 reference=f"stripe:{cs.get('id', '')}",
                 note="PSP top-up via Stripe Checkout",
                 require_verified=False,

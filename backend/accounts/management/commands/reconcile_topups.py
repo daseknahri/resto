@@ -14,7 +14,10 @@ Safety:
   * Credits ONLY when no TOPUP WalletTransaction with
     reference="stripe:<session_id>" exists yet — so a second run (or a late
     webhook) is a no-op, never a double credit. The credit itself also carries
-    idempotency_key="reconciled:<session_id>" as a second guard.
+    idempotency_key="topup:<session_id>" as a second guard — the SAME session-scoped
+    key the webhook uses (R7-23), so a webhook credit and a reconciler credit for
+    one session are one idempotent credit; the wallet service re-checks the key
+    under the customer row lock, which serialises the two paths.
   * Credits the SETTLED amount Stripe reports (amount_total, minor units) —
     never the client-echoed metadata amount (same rule as the webhook, MONEY-3).
   * Read-only by default for --list-uncredited (lists attempt rows with no
@@ -89,6 +92,10 @@ class Command(BaseCommand):
                 f"Session {session_id} payment_status={payment_status!r} — "
                 "not paid, nothing credited."
             )
+        elif status == "expired":
+            self.stdout.write(
+                f"Session {session_id} expired — attempt marked failed, nothing credited."
+            )
         else:
             self.stdout.write(self.style.SUCCESS(
                 f"Session {session_id} reconciled: credited {amount} to customer {customer_id}."
@@ -99,12 +106,13 @@ class Command(BaseCommand):
         """Credit one session if Stripe says paid and no TOPUP row exists yet.
 
         Returns (status, amount, customer_id, payment_status) with status in
-        {"credited", "already_credited", "not_paid"}. The double-credit guards
-        (TOPUP-row check + idempotency_key="reconciled:<session_id>") are
+        {"credited", "already_credited", "not_paid", "expired"}. The double-credit
+        guards (TOPUP-row check + idempotency_key="topup:<session_id>") are
         unchanged from the M-07 single-session path — this is that path,
         factored out so --reconcile-all can call it per attempt. Lookup and
         metadata problems raise CommandError (the caller decides: abort for a
-        single session, log-and-continue for the batch).
+        single session, log-and-continue for the batch). A session Stripe reports
+        as expired (R7-24) is marked FAILED locally and returns "expired".
         """
         try:
             import stripe as _stripe
@@ -120,10 +128,26 @@ class Command(BaseCommand):
             raise CommandError(f"Stripe lookup failed for {session_id}: {exc}")
 
         payment_status = session.get("payment_status")
-        if payment_status != "paid":
-            return ("not_paid", None, None, payment_status)
 
         from accounts.models import CustomerTopUpAttempt, WalletTransaction
+        # R7-24: local expiry — a session Stripe reports as expired will never
+        # pay, so mark the attempt FAILED here instead of re-scanning it every
+        # hour forever. Checked BEFORE the payment_status gate: an expired
+        # session reports payment_status "unpaid" and would otherwise be
+        # misclassified as merely "not paid" (and never cleared).
+        if session.get("status") == "expired":
+            try:
+                CustomerTopUpAttempt.objects.filter(session_id=session_id).update(
+                    status=CustomerTopUpAttempt.Status.FAILED
+                )
+            except Exception:
+                payments_logger.warning(
+                    "Top-up attempt row not marked failed session_id=%s", session_id
+                )
+            return ("expired", None, None, payment_status)
+
+        if payment_status != "paid":
+            return ("not_paid", None, None, payment_status)
         if WalletTransaction.objects.filter(
             reference=f"stripe:{session_id}",
             type=WalletTransaction.Type.TOPUP,
@@ -149,7 +173,8 @@ class Command(BaseCommand):
         credit_wallet(
             customer_id=customer_id,
             amount=amount_value,
-            idempotency_key=f"reconciled:{session_id}",
+            # R7-23: same session-scoped key as the webhook.
+            idempotency_key=f"topup:{session_id}",
             reference=f"stripe:{session_id}",
             note="PSP top-up reconciled from Stripe session",
             require_verified=False,
@@ -173,12 +198,19 @@ class Command(BaseCommand):
         channel: money moved without a webhook, so the operator should know
         the reconciler (not Stripe's webhook) credited it. The per-session
         double-credit guards live in _reconcile_session and are unchanged.
+
+        R7-24: oldest-first (order_by("created_at")) so a paid attempt is never
+        starved behind newer abandoned ones; a session Stripe reports as expired
+        is marked FAILED locally and counted as expired.
         """
         from accounts.models import CustomerTopUpAttempt, WalletTransaction
+        # R7-24: oldest-first — the old newest-first order starved the oldest
+        # paid attempts behind a wall of newer abandoned ones (the [:100] cap
+        # only ever saw the newest 100).
         attempts = CustomerTopUpAttempt.objects.filter(
             status=CustomerTopUpAttempt.Status.CREATED,
-        ).order_by("-created_at")[:100]
-        credited = already = not_paid = failed = 0
+        ).order_by("created_at")[:100]
+        credited = already = not_paid = expired = failed = 0
         for attempt in attempts:
             session_id = attempt.session_id
             if WalletTransaction.objects.filter(
@@ -204,19 +236,27 @@ class Command(BaseCommand):
                 )
             elif status == "already_credited":
                 already += 1
+            elif status == "expired":
+                expired += 1
+                payments_logger.warning(
+                    "reconcile_topups auto: session %s expired; attempt marked failed",
+                    session_id,
+                )
             else:
                 not_paid += 1
         self.stdout.write(
             f"reconcile_all: {credited} credited, {already} already credited, "
-            f"{not_paid} not paid, {failed} failed."
+            f"{not_paid} not paid, {expired} expired, {failed} failed."
         )
         return credited
 
     def _list_uncredited(self):
         from accounts.models import CustomerTopUpAttempt, WalletTransaction
+        # R7-24: oldest-first, same as --reconcile-all — the list must show the
+        # attempts the batch will actually process first.
         attempts = CustomerTopUpAttempt.objects.filter(
             status=CustomerTopUpAttempt.Status.CREATED,
-        ).order_by("-created_at")[:100]
+        ).order_by("created_at")[:100]
         found = 0
         for attempt in attempts:
             if WalletTransaction.objects.filter(

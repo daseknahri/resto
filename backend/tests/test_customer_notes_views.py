@@ -292,9 +292,17 @@ class OwnerCustomerLoyaltyGrantViewTests(SimpleTestCase):
             with patch("django.db.transaction.atomic") as mock_tx:
                 mock_tx.return_value.__enter__ = MagicMock(return_value=None)
                 mock_tx.return_value.__exit__ = MagicMock(return_value=False)
-                resp = OwnerCustomerLoyaltyGrantView.as_view()(
-                    self._post_req({"delta": 50}), customer_id=42
-                )
+                with patch("menu.models.LoyaltyTransaction") as MockLT:
+                    resp = OwnerCustomerLoyaltyGrantView.as_view()(
+                        self._post_req({"delta": 50}), customer_id=42
+                    )
+                    MockLT.objects.create.assert_called_once()
+                    _, _lt_kwargs = MockLT.objects.create.call_args
+                    self.assertEqual(_lt_kwargs["customer_id"], 42)
+                    self.assertEqual(_lt_kwargs["delta"], 50)
+                    self.assertEqual(_lt_kwargs["balance_after"], 150)
+                    self.assertEqual(_lt_kwargs["reason"], "")
+                    self.assertEqual(_lt_kwargs["actor_user_id"], 10)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["loyalty_points"], 150)
         self.assertEqual(mock_cust.loyalty_points, 150)
@@ -310,9 +318,14 @@ class OwnerCustomerLoyaltyGrantViewTests(SimpleTestCase):
             with patch("django.db.transaction.atomic") as mock_tx:
                 mock_tx.return_value.__enter__ = MagicMock(return_value=None)
                 mock_tx.return_value.__exit__ = MagicMock(return_value=False)
-                resp = OwnerCustomerLoyaltyGrantView.as_view()(
-                    self._post_req({"delta": -30}), customer_id=42
-                )
+                with patch("menu.models.LoyaltyTransaction") as MockLT:
+                    resp = OwnerCustomerLoyaltyGrantView.as_view()(
+                        self._post_req({"delta": -30}), customer_id=42
+                    )
+                    MockLT.objects.create.assert_called_once()
+                    _, _lt_kwargs = MockLT.objects.create.call_args
+                    self.assertEqual(_lt_kwargs["delta"], -30)
+                    self.assertEqual(_lt_kwargs["balance_after"], 50)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["loyalty_points"], 50)
 
@@ -328,9 +341,84 @@ class OwnerCustomerLoyaltyGrantViewTests(SimpleTestCase):
             with patch("django.db.transaction.atomic") as mock_tx:
                 mock_tx.return_value.__enter__ = MagicMock(return_value=None)
                 mock_tx.return_value.__exit__ = MagicMock(return_value=False)
-                resp = OwnerCustomerLoyaltyGrantView.as_view()(
-                    self._post_req({"delta": -9999}), customer_id=42
-                )
+                with patch("menu.models.LoyaltyTransaction") as MockLT:
+                    resp = OwnerCustomerLoyaltyGrantView.as_view()(
+                        self._post_req({"delta": -9999}), customer_id=42
+                    )
+                    MockLT.objects.create.assert_called_once()
+                    _, _lt_kwargs = MockLT.objects.create.call_args
+                    self.assertEqual(_lt_kwargs["delta"], -9999)
+                    self.assertEqual(_lt_kwargs["balance_after"], 0)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["loyalty_points"], 0)
         self.assertEqual(mock_cust.loyalty_points, 0)
+
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_grant_writes_audit_row_with_reason(self, _):
+        """R7-26: POST delta -500 reason 'fraud' → balance moves by -500 AND an
+        audit row exists carrying delta -500, the actor, and reason 'fraud'."""
+        mock_cust = MagicMock()
+        mock_cust.loyalty_points = 1000
+        mock_cust.save = MagicMock()
+        with patch("accounts.models.Customer") as MockCust:
+            MockCust.DoesNotExist = _FakeDoesNotExist
+            MockCust.objects.select_for_update.return_value.get.return_value = mock_cust
+            with patch("django.db.transaction.atomic") as mock_tx:
+                mock_tx.return_value.__enter__ = MagicMock(return_value=None)
+                mock_tx.return_value.__exit__ = MagicMock(return_value=False)
+                with patch("menu.models.LoyaltyTransaction") as MockLT:
+                    resp = OwnerCustomerLoyaltyGrantView.as_view()(
+                        self._post_req({"delta": -500, "reason": "fraud"}), customer_id=42
+                    )
+                    MockLT.objects.create.assert_called_once()
+                    _, _lt_kwargs = MockLT.objects.create.call_args
+                    self.assertEqual(_lt_kwargs["delta"], -500)
+                    self.assertEqual(_lt_kwargs["balance_after"], 500)
+                    self.assertEqual(_lt_kwargs["reason"], "fraud")
+                    self.assertEqual(_lt_kwargs["actor_user_id"], 10)
+                    self.assertEqual(_lt_kwargs["customer_id"], 42)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["loyalty_points"], 500)
+        self.assertIsNotNone(resp.data["transaction_id"])
+
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_zero_delta_writes_no_audit_row(self, _):
+        """R7-26: a delta of 0 is a no-op — no audit row, transaction_id null."""
+        mock_cust = MagicMock()
+        mock_cust.loyalty_points = 100
+        mock_cust.save = MagicMock()
+        with patch("accounts.models.Customer") as MockCust:
+            MockCust.DoesNotExist = _FakeDoesNotExist
+            MockCust.objects.select_for_update.return_value.get.return_value = mock_cust
+            with patch("django.db.transaction.atomic") as mock_tx:
+                mock_tx.return_value.__enter__ = MagicMock(return_value=None)
+                mock_tx.return_value.__exit__ = MagicMock(return_value=False)
+                with patch("menu.models.LoyaltyTransaction") as MockLT:
+                    resp = OwnerCustomerLoyaltyGrantView.as_view()(
+                        self._post_req({"delta": 0}), customer_id=42
+                    )
+                    MockLT.objects.create.assert_not_called()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["loyalty_points"], 100)
+        self.assertIsNone(resp.data["transaction_id"])
+
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_get_history_lists_audit_rows(self, _):
+        """R7-26: GET history shows the audit rows (newest first)."""
+        from datetime import datetime, timezone as _dt_tz
+        from types import SimpleNamespace as _NS
+        row = _NS(id=7, delta=-500, balance_after=500, reason="fraud",
+                  actor_user_id=10, actor_name="Owner",
+                  created_at=datetime(2026, 11, 28, 12, 0, tzinfo=_dt_tz.utc))
+        req = _factory().get("/api/owner/customers/42/loyalty-grant/")
+        req.user = _owner()
+        req.tenant = _tenant()
+        with patch("menu.models.LoyaltyTransaction") as MockLT:
+            MockLT.objects.filter.return_value.order_by.return_value.__getitem__.return_value = [row]
+            resp = OwnerCustomerLoyaltyGrantView.as_view()(req, customer_id=42)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["customer_id"], 42)
+        self.assertEqual(len(resp.data["transactions"]), 1)
+        self.assertEqual(resp.data["transactions"][0]["reason"], "fraud")
+        self.assertEqual(resp.data["transactions"][0]["delta"], -500)
+        self.assertEqual(resp.data["transactions"][0]["balance_after"], 500)

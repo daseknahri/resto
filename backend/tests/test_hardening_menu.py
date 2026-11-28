@@ -114,10 +114,12 @@ class LoyaltyGrantOrderedHereGateTests(SimpleTestCase):
         cust = MagicMock()
         cust.loyalty_points = 100
         with patch("accounts.models.Customer") as MockCust, \
-                patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+                patch("django.db.transaction.atomic", return_value=_noop_atomic()), \
+                patch("menu.models.LoyaltyTransaction") as MockLT:
             MockCust.DoesNotExist = Exception
             MockCust.objects.select_for_update.return_value.get.return_value = cust
             resp = OwnerCustomerLoyaltyGrantView.as_view()(self._req({"delta": 50}), customer_id=5)
+            MockLT.objects.create.assert_called_once()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["loyalty_points"], 150)
 

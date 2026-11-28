@@ -20,13 +20,14 @@ def _noop_atomic():
     return cm
 
 
-def _order(customer_id=7, earned=0, redeemed=0, first_bonus=0, bday_bonus=0):
+def _order(customer_id=7, earned=0, redeemed=0, first_bonus=0, bday_bonus=0, ref_bonus=0):
     return SimpleNamespace(
         customer_id=customer_id,
         points_earned=earned,
         redeemed_loyalty_points=redeemed,
         first_order_bonus_points_granted=first_bonus,
         birthday_bonus_points_granted=bday_bonus,
+        referral_reward_points_granted=ref_bonus,
         order_number="ORD-1",
     )
 
@@ -119,3 +120,59 @@ class ReverseMilestoneBonusTests(SimpleTestCase):
         _reverse_loyalty_for_cancelled_order(_order(earned=100, first_bonus=100, redeemed=30))
         # delta = 30 - 100 - 100 = -170
         self.assertEqual(self.cust.loyalty_points, 330)
+
+
+class ReverseReferralRewardTests(SimpleTestCase):
+    """R7-27: the referral grant is recorded on the order, so cancel reverses it
+    for BOTH the referee and the referrer."""
+
+    def setUp(self):
+        self._patchers = {
+            "cust": patch("accounts.models.Customer"),
+            "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+        }
+        self.m = {k: p.start() for k, p in self._patchers.items()}
+
+    def tearDown(self):
+        for p in self._patchers.values():
+            p.stop()
+
+    def _run(self, order, referee_points, referrer_points):
+        referee = MagicMock()
+        referee.loyalty_points = referee_points
+        referee.referred_by_id = 2
+        referee.save = MagicMock()
+        referrer = MagicMock()
+        referrer.loyalty_points = referrer_points
+        referrer.save = MagicMock()
+        self.m["cust"].objects.select_for_update.return_value.get.side_effect = [
+            referee, referrer
+        ]
+        _reverse_loyalty_for_cancelled_order(order)
+        return referee, referrer
+
+    def test_clawback_referral_from_both_sides(self):
+        """Pack sketch: cancel a paid first order → both balances reversed by 100."""
+        referee, referrer = self._run(_order(ref_bonus=100), 300, 500)
+        self.assertEqual(referee.loyalty_points, 200)
+        self.assertEqual(referrer.loyalty_points, 400)
+        referee.save.assert_called_once()
+        referrer.save.assert_called_once()
+
+    def test_referral_reversal_clamped_at_zero(self):
+        referee, referrer = self._run(_order(ref_bonus=100), 20, 30)
+        self.assertEqual(referee.loyalty_points, 0)
+        self.assertEqual(referrer.loyalty_points, 0)
+
+    def test_deleted_referrer_does_not_block_referee(self):
+        from accounts.models import Customer as _Customer
+        referee = MagicMock()
+        referee.loyalty_points = 300
+        referee.referred_by_id = 2
+        referee.save = MagicMock()
+        self.m["cust"].objects.select_for_update.return_value.get.side_effect = [
+            referee, _Customer.DoesNotExist("gone")
+        ]
+        _reverse_loyalty_for_cancelled_order(_order(ref_bonus=100))
+        self.assertEqual(referee.loyalty_points, 200)
+        referee.save.assert_called_once()

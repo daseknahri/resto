@@ -35,6 +35,7 @@ class ReconcileTopupsTests(SimpleTestCase):
             WT.Type.TOPUP = "topup"
             WT.objects.filter.return_value.exists.return_value = topup_exists
             Attempt.Status.CREDITED = "credited"
+            Attempt.Status.FAILED = "failed"
             with override_settings(PSP_STRIPE_SECRET_KEY="sk_test_x"):
                 call_command("reconcile_topups", session_id, stdout=stdout)
         return stdout.getvalue(), credit, WT, Attempt
@@ -45,7 +46,7 @@ class ReconcileTopupsTests(SimpleTestCase):
         _, kwargs = credit.call_args
         self.assertEqual(kwargs["customer_id"], "7")
         self.assertEqual(str(kwargs["amount"]), "50.00")
-        self.assertEqual(kwargs["idempotency_key"], "reconciled:cs_test_123")
+        self.assertEqual(kwargs["idempotency_key"], "topup:cs_test_123")
         self.assertEqual(kwargs["reference"], "stripe:cs_test_123")
         self.assertIn("reconciled", out)
         Attempt.objects.filter.assert_called()
@@ -98,6 +99,17 @@ class ReconcileTopupsTests(SimpleTestCase):
         self.assertNotIn("cs_a", out)
         self.assertIn("1 uncredited", out)
 
+    def test_expired_session_marks_attempt_failed(self):
+        """R7-24: a session Stripe reports as expired is marked FAILED locally
+        (not left CREATED to be re-scanned every hour) and nothing is credited."""
+        session = dict(_stripe_session(paid=False), status="expired")
+        out, credit, WT, Attempt = self._run(session)
+        credit.assert_not_called()
+        self.assertIn("expired", out)
+        Attempt.objects.filter.return_value.update.assert_called_once_with(
+            status="failed"
+        )
+
 
 class PspSiteUrlCheckTests(SimpleTestCase):
     def test_enabled_without_https_url_is_error(self):
@@ -131,7 +143,7 @@ from types import SimpleNamespace as _SimpleNamespace
 
 
 class ReconcileAllTests(SimpleTestCase):
-    def _run_all(self, attempts, sessions, *, exists=None):
+    def _run_all(self, attempts, sessions, *, exists=None, respect_slice=False):
         """attempts: list of SimpleNamespace(session_id=...).
         sessions: {session_id: stripe session dict OR Exception to raise}.
         exists: True/False (pre-check return) or list side_effect for the
@@ -155,7 +167,13 @@ class ReconcileAllTests(SimpleTestCase):
             WT.Type.TOPUP = "topup"
             Attempt.Status.CREATED = "created"
             Attempt.Status.CREDITED = "credited"
-            Attempt.objects.filter.return_value.order_by.return_value.__getitem__.return_value = attempts
+            Attempt.Status.FAILED = "failed"
+            if respect_slice:
+                # R7-24: honour the [:100] slice so a 150-attempt test exercises
+                # the cap (the default mock returns the whole list regardless).
+                Attempt.objects.filter.return_value.order_by.return_value.__getitem__.side_effect = lambda s: attempts[s]
+            else:
+                Attempt.objects.filter.return_value.order_by.return_value.__getitem__.return_value = attempts
             if isinstance(exists, list):
                 WT.objects.filter.return_value.exists.side_effect = exists
             else:
@@ -177,7 +195,7 @@ class ReconcileAllTests(SimpleTestCase):
         )
         credit.assert_called_once()
         _, kwargs = credit.call_args
-        self.assertEqual(kwargs["idempotency_key"], "reconciled:cs_test_123")
+        self.assertEqual(kwargs["idempotency_key"], "topup:cs_test_123")
         self.assertEqual(kwargs["reference"], "stripe:cs_test_123")
         self.assertIn("1 credited", out)
 
@@ -213,6 +231,84 @@ class ReconcileAllTests(SimpleTestCase):
         self.assertIn("1 failed", out)
 
 
+# ── R7-24: oldest-first + local expiry ────────────────────────────────────────
+
+class ReconcileAllOldestFirstTests(SimpleTestCase):
+    # NOTE: deliberately NOT a subclass of ReconcileAllTests — inheriting it
+    # would re-run the parent's 4 tests under this class name (+4 duplicates).
+    # _run_all is called unbound; _attempt is the same 3-line helper.
+    def _attempt(self, session_id="cs_test_123"):
+        from types import SimpleNamespace as _NS
+        return _NS(
+            session_id=session_id, customer_id=7, amount="50.00", status="created"
+        )
+
+    def _expired_session(self, sid):
+        return {
+            "id": sid,
+            "status": "expired",
+            "payment_status": "unpaid",
+            "amount_total": 5000,
+            "metadata": {"customer_id": "7"},
+        }
+
+    def test_oldest_paid_credited_and_abandoned_expired(self):
+        """150 CREATED attempts: the oldest 10 paid, the newest 140 abandoned.
+        Run 1 (oldest 100) credits the 10 paid and marks the 90 abandoned
+        FAILED; run 2 clears the remaining 50. Under the old newest-first
+        order the 10 paid would never have been reached."""
+        attempts = [self._attempt(f"cs_old_{i:03d}") for i in range(10)] + [
+            self._attempt(f"cs_new_{i:03d}") for i in range(140)
+        ]
+        sessions = {f"cs_old_{i:03d}": dict(_stripe_session(), id=f"cs_old_{i:03d}")
+                    for i in range(10)}
+        sessions.update({f"cs_new_{i:03d}": self._expired_session(f"cs_new_{i:03d}")
+                         for i in range(140)})
+        # Run 1: 100 pre-checks + 10 inner TOPUP checks (paid only).
+        out, credit, WT, Attempt = ReconcileAllTests._run_all(
+            self, attempts, sessions, exists=[False] * 110, respect_slice=True
+        )
+        self.assertEqual(credit.call_count, 10)
+        self.assertIn(
+            "10 credited, 0 already credited, 0 not paid, 90 expired, 0 failed.", out
+        )
+        Attempt.objects.filter.return_value.order_by.assert_called_once_with(
+            "created_at"
+        )
+        updates = Attempt.objects.filter.return_value.update.call_args_list
+        failed_updates = [c for c in updates if c.kwargs.get("status") == "failed"]
+        credited_updates = [c for c in updates if c.kwargs.get("status") == "credited"]
+        self.assertEqual(len(failed_updates), 90)
+        self.assertEqual(len(credited_updates), 10)
+        # Run 2: the remaining 50 abandoned attempts expire, nothing left.
+        out2, credit2, WT2, Attempt2 = ReconcileAllTests._run_all(
+            self, attempts[100:], sessions, exists=[False] * 50, respect_slice=True
+        )
+        credit2.assert_not_called()
+        self.assertIn(
+            "0 credited, 0 already credited, 0 not paid, 50 expired, 0 failed.", out2
+        )
+
+    def test_list_uncredited_is_oldest_first(self):
+        """--list-uncredited shows the attempts the batch will process first."""
+        from types import SimpleNamespace as _NS
+        attempts = [
+            _NS(session_id="cs_a", customer_id=1, amount="10.00", status="created"),
+        ]
+        stdout = StringIO()
+        with patch("accounts.models.WalletTransaction") as WT, \
+                patch("accounts.models.CustomerTopUpAttempt") as Attempt:
+            WT.Type.TOPUP = "topup"
+            Attempt.Status.CREATED = "created"
+            Attempt.objects.filter.return_value.order_by.return_value.__getitem__.return_value = attempts
+            WT.objects.filter.return_value.exists.return_value = False
+            call_command("reconcile_topups", "--list-uncredited", stdout=stdout)
+        Attempt.objects.filter.return_value.order_by.assert_called_once_with(
+            "created_at"
+        )
+        self.assertIn("cs_a", stdout.getvalue())
+
+
 class ReconcileTopupsBeatTests(SimpleTestCase):
     def test_command_scheduled_hourly(self):
         # R6-19: the reconciler runs on Beat, hourly.
@@ -226,3 +322,105 @@ class ReconcileTopupsBeatTests(SimpleTestCase):
         from accounts.tasks import reconcile_topups
 
         self.assertEqual(reconcile_topups.name, "cron.reconcile_topups")
+
+
+# ── R7-23: webhook + reconciler share one session-scoped key ─────────────────
+
+class TopupSharedKeyTests(SimpleTestCase):
+    """The webhook and the reconciler credit with the SAME idempotency key
+    (topup:<session_id>), so the wallet service's re-check under the customer
+    row lock serialises them: one session credits once even when both paths
+    run. The fake credit_wallet below mimics the real idempotency store — the
+    first call with a key credits, a repeat with the same key replays."""
+
+    _PSP = dict(
+        PSP_TOPUP_ENABLED=True,
+        PSP_STRIPE_SECRET_KEY="sk_test_dummy",
+        PSP_SITE_URL="https://example.com",
+        DEBUG=True,
+    )
+
+    def _stripe_mock(self, session):
+        mock = MagicMock()
+        mock.api_key = ""
+        mock.error.SignatureVerificationError = Exception
+        mock.checkout.Session.retrieve.return_value = session
+        return mock
+
+    def _fake_credit(self):
+        calls, credited = [], {}
+
+        def _credit(customer_id, amount, **kwargs):
+            calls.append(kwargs["idempotency_key"])
+            key = kwargs["idempotency_key"]
+            if key in credited:
+                return credited[key]
+            row = MagicMock()
+            credited[key] = row
+            return row
+
+        return _credit, calls, credited
+
+    def _webhook_event(self):
+        return {
+            "id": "evt_shared",
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": "cs_shared",
+                "payment_status": "paid",
+                "amount_total": 15000,
+                "metadata": {"customer_id": "42", "amount": "150.00"},
+            }},
+        }
+
+    def _session(self):
+        return {
+            "id": "cs_shared",
+            "payment_status": "paid",
+            "amount_total": 15000,
+            "metadata": {"customer_id": "42"},
+        }
+
+    def _drive_webhook(self, fake_credit):
+        import json
+        from rest_framework.test import APIRequestFactory
+        from accounts.views import CustomerTopUpWebhookView
+        payload = json.dumps(self._webhook_event()).encode()
+        req = APIRequestFactory().post(
+            "/api/customer/topup/webhook/", data=payload, content_type="application/json"
+        )
+        with patch("accounts.wallet_service.credit_wallet", side_effect=fake_credit), \
+                patch("accounts.models.CustomerTopUpAttempt"), \
+                patch.dict("sys.modules", {"stripe": self._stripe_mock(self._session())}):
+            with override_settings(**self._PSP):
+                resp = CustomerTopUpWebhookView.as_view()(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data.get("ok"))
+
+    def _drive_reconciler(self, fake_credit):
+        with patch("accounts.wallet_service.credit_wallet", side_effect=fake_credit), \
+                patch("accounts.models.WalletTransaction") as WT, \
+                patch("accounts.models.CustomerTopUpAttempt") as Attempt, \
+                patch.dict("sys.modules", {"stripe": self._stripe_mock(self._session())}):
+            WT.Type.TOPUP = "topup"
+            WT.objects.filter.return_value.exists.return_value = False
+            Attempt.Status.CREDITED = "credited"
+            Attempt.Status.FAILED = "failed"
+            with override_settings(PSP_STRIPE_SECRET_KEY="sk_test_x"):
+                call_command("reconcile_topups", "cs_shared", stdout=StringIO())
+
+    def test_webhook_then_reconciler_credits_once(self):
+        fake_credit, calls, credited = self._fake_credit()
+        self._drive_webhook(fake_credit)
+        self._drive_reconciler(fake_credit)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(calls), {"topup:cs_shared"})
+        self.assertEqual(len(credited), 1)
+
+    def test_reconciler_then_webhook_credits_once(self):
+        fake_credit, calls, credited = self._fake_credit()
+        self._drive_reconciler(fake_credit)
+        self._drive_webhook(fake_credit)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(calls), {"topup:cs_shared"})
+        self.assertEqual(len(credited), 1)

@@ -2937,9 +2937,17 @@ def _validate_option_group_selections(dish, option_ids):
     return None
 
 
-def _award_referral_reward(profile, linked_customer) -> None:
-    """Grant the referral reward on a referee's first order — to BOTH the referee and
-    the referrer — exactly once.
+def _award_referral_reward(profile, linked_customer, order=None) -> None:
+    """Grant the referral reward on a referee's first PAID order — to BOTH the
+    referee and the referrer — exactly once.
+
+    R7-27: "first order" means first PAID order. The old code granted at placement
+    with no payment check, so an unpaid COD order minted points the customer had
+    not paid for — and cancel kept them (the grant was never stored on the order,
+    so the cancel reversal could not know about it). Callers must therefore only
+    invoke this once the order has reached PAID (placement gates on it; the
+    settlement paths call _maybe_award_referral_on_paid after the flip), and the
+    grant is recorded on the order (when one is passed) for the reversal.
 
     Concurrency (MED money bug): the caller's request-time ``linked_customer`` snapshot
     carries a STALE ``referral_reward_given``. Two concurrent first orders (or a replay)
@@ -2979,8 +2987,54 @@ def _award_referral_reward(profile, linked_customer) -> None:
             _CustRef.objects.filter(pk=linked_customer.referred_by_id).update(
                 loyalty_points=F("loyalty_points") + _ref_pts,
             )
+            # R7-27: record the grant on the order (a plain set, so a replay is
+            # idempotent) so cancellation reverses it, like the R7-04 bonuses.
+            # Only when the caller passes the order — the placement and
+            # settlement call sites always do.
+            if order is not None:
+                Order.objects.filter(pk=order.pk).update(
+                    referral_reward_points_granted=_ref_pts
+                )
     except Exception:
         pass  # Never fail the order due to referral errors
+
+
+def _maybe_award_referral_on_paid(order, profile=None) -> None:
+    """R7-27: grant the referral reward when an order first reaches PAID.
+
+    The placement call is gated on the order already being PAID (prepaid
+    checkout); every other settle path (owner mark-paid, staff payment, wallet
+    settle, delivery completion) calls this after the flip. The helper itself
+    also checks payment_status, so calling it from a path that has not flipped
+    the order yet is a no-op. The CAS flag in _award_referral_reward makes
+    repeat calls safe: a path this helper does not cover only DEFERS the reward
+    to the customer's next settlement, it never double-grants it.
+    Best-effort — a referral error must never fail the settlement.
+    """
+    try:
+        if order is None or not getattr(order, "customer_id", None):
+            return
+        if getattr(order, "payment_status", None) != Order.PaymentStatus.PAID:
+            return
+        if profile is None:
+            # Resolve the current tenant's profile from the active schema
+            # (this runs inside tenant context at every call site).
+            from django.db import connection as _conn
+            from tenancy.models import Tenant as _T
+            _tenant = _T.objects.filter(schema_name=_conn.schema_name).first()
+            profile = getattr(_tenant, "profile", None)
+        # `is True` (not truthiness): a real BooleanField is a real bool; a
+        # mocked profile in a test returns a truthy Mock for the attribute,
+        # which must not proceed to a real customer lookup.
+        if profile is None or getattr(profile, "referral_enabled", False) is not True:
+            return
+        from accounts.models import Customer as _Cust
+        _linked = _Cust.objects.filter(pk=order.customer_id).first()
+        if _linked is None:
+            return
+        _award_referral_reward(profile, _linked, order=order)
+    except Exception:
+        pass
 
 
 class PlaceOrderView(APIView):
@@ -3886,9 +3940,14 @@ class PlaceOrderView(APIView):
                 except Exception:
                     pass  # Never fail the order due to loyalty errors
 
-                # Award referral reward on referee's first paid order — atomic CAS,
+                # Award referral reward on referee's first PAID order — atomic CAS,
                 # see _award_referral_reward for the concurrency contract.
-                _award_referral_reward(profile, _linked_customer)
+                # R7-27: gated on the order already being PAID at placement
+                # (prepaid checkout). An unpaid COD / dine-in order grants nothing
+                # yet — the settlement paths call _maybe_award_referral_on_paid
+                # when the bill actually closes.
+                if order.payment_status == Order.PaymentStatus.PAID:
+                    _award_referral_reward(profile, _linked_customer, order=order)
 
         except _OutOfStock as _e:
             return Response(
@@ -7248,6 +7307,10 @@ class StaffOrderPaymentView(APIView):
                         _broadcast_order_change(order)
                     except Exception:
                         pass
+                    # R7-27: the ledger already covered the bill — the flip to
+                    # PAID just happened, so the first PAID order earns the
+                    # referral reward (best-effort).
+                    _maybe_award_referral_on_paid(order)
                     _rec_order = (
                         Order.objects
                         .prefetch_related("items", "payments")
@@ -7342,6 +7405,11 @@ class StaffOrderPaymentView(APIView):
                     _wallet_save_fields + _paid_save_fields + ["updated_at"]
                 ))
                 order.save(update_fields=_all_save_fields)
+
+                # R7-27: the payment just closed the bill — the first PAID order
+                # earns the referral reward (best-effort).
+                if _paid_save_fields:
+                    _maybe_award_referral_on_paid(order)
 
         except InsufficientFunds:
             return Response(
@@ -8839,6 +8907,10 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
     Call exactly once on the →CANCELLED transition. Both cancel entry points guard
     against re-cancelling (customer view 200-noops if already cancelled; the owner
     transition map has no edge out of CANCELLED), so this never double-applies.
+
+    R7-27: the referral reward credited BOTH sides, so the reversal claws back
+    the referee's share (recorded on the order) AND the referrer's share (via the
+    referee's referred_by_id), each clamped at zero.
     """
     from django.db import transaction as _dbtx
     from accounts.models import Customer as _CustM
@@ -8851,7 +8923,9 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
     # otherwise place → cancel → place mints bonus points with zero spend.
     first_bonus = int(getattr(order, "first_order_bonus_points_granted", 0) or 0)
     bday_bonus = int(getattr(order, "birthday_bonus_points_granted", 0) or 0)
-    delta = restored - earned - first_bonus - bday_bonus
+    # R7-27: referral reward granted on this order (both sides got this amount).
+    ref_pts = int(getattr(order, "referral_reward_points_granted", 0) or 0)
+    delta = restored - earned - first_bonus - bday_bonus - ref_pts
     if delta == 0:
         return
     with _dbtx.atomic():
@@ -8861,6 +8935,18 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
             _new_balance = 0
         _cust.loyalty_points = _new_balance
         _cust.save(update_fields=["loyalty_points", "updated_at"])
+        # R7-27: reverse the referrer's share too. Best-effort — a deleted
+        # referrer must not block the referee's reversal above.
+        if ref_pts > 0:
+            _ref_id = getattr(_cust, "referred_by_id", None)
+            if _ref_id:
+                try:
+                    _referrer = _CustM.objects.select_for_update().get(pk=_ref_id)
+                    _ref_new = max(0, int(_referrer.loyalty_points or 0) - ref_pts)
+                    _referrer.loyalty_points = _ref_new
+                    _referrer.save(update_fields=["loyalty_points", "updated_at"])
+                except Exception:
+                    pass
 
 
 def _restock_cancelled_order(order) -> None:
@@ -9776,6 +9862,10 @@ class OwnerOrderMarkPaidView(APIView):
                 )
 
             order.mark_paid()  # idempotent — sets payment_status=PAID + paid_at
+
+            # R7-27: the bill just closed — the first PAID order earns the
+            # referral reward (best-effort; never fails the settle).
+            _maybe_award_referral_on_paid(order)
 
             # Credit whoever settles the bill with handling the order, if unattributed.
             if not order.handled_by_user_id:
@@ -12745,7 +12835,16 @@ class OwnerCustomerLoyaltyGrantView(APIView):
       delta < 0  → deduct points  (balance is floored at 0)
       delta == 0 → no-op (returns current balance)
 
-    Response: { "customer_id": N, "loyalty_points": <new balance> }
+    R7-26: the adjustment is AUDITED — the reason is actually read and stored
+    (it used to be documented in the docstring but never read), together with
+    the acting user, in a LoyaltyTransaction row written in the same atomic
+    block as the balance update. A delta of 0 writes no row.
+
+    Response: { "customer_id": N, "loyalty_points": <new balance>,
+                "transaction_id": <audit row id or null> }
+
+    GET /api/owner/customers/<customer_id>/loyalty-grant/ — the audit history
+    for this customer (newest first, max 100). Same ordered-here gate as POST.
     """
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Access denied.").
@@ -12767,6 +12866,21 @@ class OwnerCustomerLoyaltyGrantView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # R7-26: the reason is part of the audit row — read it (it used to be
+        # documented but never read), plus the acting user for the actor fields.
+        reason = str(request.data.get("reason") or "")[:500]
+        _actor_user_id = None
+        _actor_name = ""
+        _user = getattr(request, "user", None)
+        if _user is not None and getattr(_user, "is_authenticated", False):
+            _actor_user_id = getattr(_user, "id", None) or getattr(_user, "pk", None)
+            _actor_name = str(
+                getattr(_user, "get_full_name", lambda: "")()
+                or getattr(_user, "username", "")
+                or getattr(_user, "email", "")
+                or ""
+            )[:120]
+
         # Cross-tenant IDOR guard. loyalty_points is a SINGLE GLOBAL balance on the
         # public-schema Customer, earned and redeemed across EVERY tenant (checkout in
         # any restaurant reads + debits it). customer_id comes straight from the URL, so
@@ -12786,18 +12900,65 @@ class OwnerCustomerLoyaltyGrantView(APIView):
         from accounts.models import Customer as _PlatformCustomer
         from django.db import transaction as _tx
 
+        _audit = None
         try:
             with _tx.atomic():
                 cust = _PlatformCustomer.objects.select_for_update().get(pk=customer_id)
                 new_balance = max(0, cust.loyalty_points + delta)
                 cust.loyalty_points = new_balance
                 cust.save(update_fields=["loyalty_points", "updated_at"])
+                # R7-26: audit the adjustment in the same atomic block as the
+                # balance update, so the ledger can never diverge from the
+                # balance. A delta of 0 is a no-op and writes no row.
+                if delta != 0:
+                    from .models import LoyaltyTransaction as _LT
+                    _audit = _LT.objects.create(
+                        customer_id=customer_id,
+                        delta=delta,
+                        balance_after=new_balance,
+                        reason=reason,
+                        actor_user_id=_actor_user_id,
+                        actor_name=_actor_name,
+                    )
         except _PlatformCustomer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except Exception as exc:
             return Response({"detail": f"Could not update loyalty points: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-        return Response({"customer_id": customer_id, "loyalty_points": new_balance})
+        return Response({
+            "customer_id": customer_id,
+            "loyalty_points": new_balance,
+            "transaction_id": _audit.id if _audit is not None else None,
+        })
+
+    def get(self, request, customer_id, *args, **kwargs):
+        """GET /api/owner/customers/<customer_id>/loyalty-grant/ — the audit
+        history for this customer's manual adjustments (newest first, max 100).
+
+        R7-26: the ledger the POST writes. Same ordered-here gate as the POST.
+        """
+        if not Order.objects.filter(customer_id=customer_id).exists():
+            return Response(
+                {"detail": "Customer has no orders at this restaurant.", "code": "no_orders"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        from .models import LoyaltyTransaction as _LT
+        rows = _LT.objects.filter(customer_id=customer_id).order_by("-created_at")[:100]
+        return Response({
+            "customer_id": customer_id,
+            "transactions": [
+                {
+                    "id": r.id,
+                    "delta": r.delta,
+                    "balance_after": r.balance_after,
+                    "reason": r.reason,
+                    "actor_user_id": r.actor_user_id,
+                    "actor_name": r.actor_name,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                }
+                for r in rows
+            ],
+        })
 
 
 class OwnerLoyaltyView(APIView):
@@ -13810,6 +13971,9 @@ def _settle_order_if_wallet_covers(order_number):
         ):
             o.mark_paid()  # sets payment_status=PAID + paid_at + saves
             _broadcast_order_change(o)
+            # R7-27: the wallet just closed the bill — first PAID order earns
+            # the referral reward (best-effort; never fails the settle).
+            _maybe_award_referral_on_paid(o)
     except Exception:
         pass
 
