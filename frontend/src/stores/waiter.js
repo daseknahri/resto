@@ -388,7 +388,9 @@ export const useWaiterStore = defineStore("waiter", {
         return { data: res.data, errorCode: null };
       } catch (err) {
         const code = err?.response?.data?.code ?? null;
-        return { data: null, errorCode: code };
+        // R7-02: also return the error payload — the overpay_cash 409 carries
+        // the excess figure the toast needs to show.
+        return { data: null, errorCode: code, errorData: err?.response?.data ?? null };
       } finally {
         this.updatingOrderIds = new Set([...this.updatingOrderIds].filter((id) => id !== orderId));
       }

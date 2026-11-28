@@ -3147,12 +3147,14 @@ class OwnerDashboardView(APIView):
             _today = timezone.now().astimezone(_tenant_tz).date()
         else:
             _today = timezone.now().date()
+        # R7-01: CANCELLED orders excluded — a cancelled prepaid order keeps
+        # its PAID + paid_at and must never count as today's collected cash.
         _today_paid_qs = Order.objects.annotate(
             _paid_day=TruncDate("paid_at", tzinfo=_tenant_tz)
         ).filter(
             _paid_day=_today,
             payment_status=_OrderForSplit.PaymentStatus.PAID,
-        )
+        ).exclude(status=_OrderForSplit.Status.CANCELLED)
         _today_split = _split_revenue(_today_paid_qs)
         today_payment_split = {
             "wallet": str(_today_split["wallet"]),

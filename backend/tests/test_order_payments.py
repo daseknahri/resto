@@ -681,3 +681,53 @@ def _setup_atomic_and_lock(tx_mock, order_om, order):
         .filter.return_value
         .first.return_value
     ) = order
+class StaffOrderPaymentOverpayReconcileTests(SimpleTestCase):
+    """R7-02: the split-bill reconcile guard must 409 overpay_cash on an
+    over-collected UNPAID order instead of flipping it to PAID 'reconciled'."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffOrderPaymentView.as_view()
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order_id=10, body=None, user=None):
+        body = body or {"method": "cash", "amount": "5.00"}
+        req = self.factory.post(
+            f"/api/staff/orders/{order_id}/payments/",
+            body,
+            format="json",
+        )
+        force_authenticate(req, user=user or _user())
+        req.tenant = _tenant()
+        return self.view(req, order_id=order_id)
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_over_collected_reconcile_409_overpay_cash(
+        self, order_om, tx_mock, broadcast_mock
+    ):
+        """Ledger 30 cash on a 20 total, still UNPAID → a further payment
+        attempt 409s overpay_cash 10.00 instead of 'reconciled'."""
+        existing_p = _make_payment_row(amount=Decimal("30.00"), method="cash")
+        order = _make_order(
+            total=Decimal("20.00"),
+            payment_status=Order.PaymentStatus.UNPAID,
+            payments=[existing_p],
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order)
+        order_om.prefetch_related.return_value.get.return_value = order
+
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.filter.return_value = [existing_p]
+            mock_op.Method.WALLET = "wallet"
+            resp = self._post(body={"method": "cash", "amount": "5.00"})
+
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data.get("code"), "overpay_cash")
+        self.assertEqual(resp.data.get("overpay_cash"), "10.00")
+        order.mark_paid.assert_not_called()
+        broadcast_mock.assert_not_called()

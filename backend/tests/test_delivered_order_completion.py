@@ -68,7 +68,9 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
              patch("django_tenants.utils.schema_context"), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected", return_value=collected), \
+             patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
+            self._mock_op = mock_op
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -163,3 +165,89 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
             T.objects.filter.return_value.first.return_value = None
             _complete_delivered_order(_job())
             O.objects.filter.assert_not_called()  # bailed out before touching orders
+class DriverCashLedgerRowTests(SimpleTestCase):
+    _UNSET = object()
+
+    # Same harness as CompleteDeliveredOrderTests._run_completion (a method of
+    # that class, not a module helper): drive _complete_delivered_order with
+    # the payment ledger mocked to `collected` and driver earnings stubbed.
+    def _run_completion(self, order, collected, cash_collected=_UNSET):
+        job = _job(order_number=order.order_number)
+        with patch("tenancy.models.Tenant") as T, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected", return_value=collected), \
+             patch("menu.models.OrderPayment") as mock_op, \
+             patch("accounts.views._credit_driver_earnings") as credit:
+            self._mock_op = mock_op
+            T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
+            O.objects.filter.return_value.first.return_value = order
+            O.Status = Order.Status
+            O.PaymentStatus = Order.PaymentStatus
+            if cash_collected is self._UNSET:
+                _complete_delivered_order(job)
+            else:
+                _complete_delivered_order(job, cash_collected=cash_collected)
+        return job
+
+    """R7-16: driver-collected COD cash writes a CASH OrderPayment row so
+    _order_collected (and every guard built on it) sees the driver's collection."""
+
+    def test_short_payment_writes_ledger_row_for_amount_collected(self):
+        """COD 150, driver collected 100 → order UNPAID, ledger row 100."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("0"), cash_collected=Decimal("100.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self._mock_op.objects.create.assert_called_once()
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("100.00"))
+        self.assertTrue(kwargs["idempotency_key"].startswith("drivercash:"))
+
+    def test_full_payment_writes_ledger_row(self):
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("0"), cash_collected=Decimal("150.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("150.00"))
+
+    def test_prepaid_order_writes_no_ledger_row(self):
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.PAID,
+                      order_number="ORD-2", total=Decimal("100.00"),
+                      wallet_amount_paid=Decimal("100.00"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("100.00"))
+        self._mock_op.objects.create.assert_not_called()
+
+    def test_ledger_row_replay_is_idempotent(self):
+        """A replayed completion whose row already exists must not raise and
+        must not double-book — the IntegrityError is swallowed."""
+        from decimal import Decimal
+        from django.db import IntegrityError
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = _job(order_number=order.order_number)
+        with patch("tenancy.models.Tenant") as T, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("menu.models.OrderPayment") as mock_op, \
+             patch("accounts.views._credit_driver_earnings"):
+            T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
+            O.objects.filter.return_value.first.return_value = order
+            O.Status = Order.Status
+            O.PaymentStatus = Order.PaymentStatus
+            mock_op.objects.create.side_effect = IntegrityError("dup key")
+            _complete_delivered_order(job, cash_collected=Decimal("150.00"))
+        self.assertEqual(job.cash_collected, Decimal("150.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)

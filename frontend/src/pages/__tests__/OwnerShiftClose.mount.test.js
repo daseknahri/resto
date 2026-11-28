@@ -340,3 +340,65 @@ describe("OwnerShiftClose — S3-D B-44 invalid counted total", () => {
     expect(wrapper.text()).not.toContain("cashDrawer.countedInvalid");
   });
 });
+describe("OwnerShiftClose — R7-05 cash held by drivers", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    window.print = vi.fn();
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("renders the cash-held-by-drivers line on a closed drawer that excluded driver cash", async () => {
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: {
+            status: "closed",
+            opening_float: "200.00",
+            expected_total: "200.00",
+            counted_total: "200.00",
+            over_short: "0.00",
+            cash_with_drivers: "150.00",
+          },
+          transactions: [],
+        },
+      },
+      "/owner/z-report/": { data: {} },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.exists()).toBe(true);
+    expect(wrapper.text()).toContain("cashDrawer.cashWithDrivers");
+    expect(wrapper.text()).toContain("150.00");
+  });
+
+  it("hides the line when no driver cash is held", async () => {
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: {
+            status: "closed",
+            opening_float: "200.00",
+            expected_total: "280.00",
+            counted_total: "280.00",
+            over_short: "0.00",
+          },
+          transactions: [],
+        },
+      },
+      "/owner/z-report/": { data: {} },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("cashDrawer.cashWithDrivers");
+  });
+});

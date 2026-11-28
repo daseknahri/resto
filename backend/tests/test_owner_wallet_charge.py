@@ -3,6 +3,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from accounts.models import WalletTransaction
+
 from django.core import signing
 from django.db import IntegrityError
 from django.test import SimpleTestCase
@@ -330,11 +332,14 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
              patch("menu.views.OrderPayment") as OP, \
              patch("menu.views._settle_order_if_wallet_covers") as settle, \
              patch("menu.views._order_collected", return_value=Decimal("0.00")), \
+             patch("accounts.wallet_service.credit_wallet") as credit, \
              patch("django.db.transaction.atomic", rec):
+            self._credit = credit
             WCR.Status.CHARGED = "charged"
             # R6-20: the sync now also reads wallet_tx_id for the ledger anchor.
+            # R7-03: values_list now also carries customer_id for the orphan refund.
             WCR.objects.filter.return_value.values_list.return_value = [
-                (1, "ORD-1", Decimal("25.00"), 555)
+                (1, "ORD-1", Decimal("25.00"), 555, None)
             ]
             WCR.objects.filter.return_value.update.return_value = claim_rows
             if order is None:
@@ -387,6 +392,20 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
         O.objects.filter.return_value.update.assert_not_called()
         OP.objects.create.assert_not_called()
         settle.assert_not_called()
+        # R7-03: the orphaned charge is refunded to the wallet inside the same
+        # atomic block, and the request is marked synced + refunded in one update.
+        self._credit.assert_called_once_with(
+            None, Decimal("25.00"),
+            tx_type=WalletTransaction.Type.REFUND,
+            idempotency_key="chargeorphan:public:1",
+            reference="ORD-1",
+            note="Refund of orphaned wallet charge (order cancelled/settled before sync)",
+            tenant_id=1,
+            require_verified=False,
+        )
+        WCR.objects.filter.return_value.update.assert_called_once_with(
+            bill_synced=True, charge_refunded=True
+        )
 
     def test_sync_skips_overpay_and_marks_synced(self):
         """R6-03: a 25.00 charge against an order with only 10.00 outstanding
@@ -400,6 +419,19 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
         self.assertEqual(result, {})
         O.objects.filter.return_value.update.assert_not_called()
         OP.objects.create.assert_not_called()
+        # R7-03: overpay skip also refunds the orphaned charge.
+        self._credit.assert_called_once_with(
+            None, Decimal("25.00"),
+            tx_type=WalletTransaction.Type.REFUND,
+            idempotency_key="chargeorphan:public:1",
+            reference="ORD-1",
+            note="Refund of orphaned wallet charge (order cancelled/settled before sync)",
+            tenant_id=1,
+            require_verified=False,
+        )
+        WCR.objects.filter.return_value.update.assert_called_once_with(
+            bill_synced=True, charge_refunded=True
+        )
 
     def test_failed_bill_update_rolls_the_claim_back(self):
         """W P1-4: if the bill update fails, the atomic block exits WITH the

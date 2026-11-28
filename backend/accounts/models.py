@@ -467,6 +467,13 @@ class WalletChargeRequest(models.Model):
     # tenant-schema Order. The owner's poll (in tenant context) applies the bill update
     # once and flips this, so repeated polls don't double-count it.
     bill_synced = models.BooleanField(default=False)
+    # R7-03: True once an orphaned CHARGED request (order cancelled/completed/
+    # settled before the first sync) has been REFUNDED to the customer's wallet.
+    # The refund is the fix; this flag is the visible "refunded" state.
+    charge_refunded = models.BooleanField(
+        default=False,
+        help_text="R7-03: True once an orphaned CHARGED request (order cancelled/completed/settled before the first sync) has been REFUNDED to the customer's wallet.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(db_index=True)
     resolved_at = models.DateTimeField(null=True, blank=True)

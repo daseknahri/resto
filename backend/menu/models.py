@@ -684,6 +684,14 @@ class Order(models.Model):
         blank=True,
         help_text="Loyalty points spent on this order's checkout discount. Null = none redeemed.",
     )
+    first_order_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: first-order loyalty bonus points granted on this order. Recorded so cancellation reverses the grant (place → cancel → place must not mint points with zero spend).",
+    )
+    birthday_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: birthday loyalty bonus points granted on this order. Recorded so cancellation reverses the grant.",
+    )
     # Loose reference to accounts.User (public schema) — the staff member / owner who
     # last advanced this order's status. Powers per-staff work stats and the waiter's
     # own shift view. Loose IntegerField (not FK) to avoid a tenant→public cross-app FK,

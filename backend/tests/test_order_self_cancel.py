@@ -31,6 +31,10 @@ def _order(customer_id=42, status="pending", fulfillment_type="pickup"):
     o.fulfillment_type = fulfillment_type
     o.payment_status = "paid"
     o.wallet_amount_paid = Decimal("45.00")
+    # R7-04: the reversal now reads these; a bare MagicMock's int() is 1, so
+    # leaving them unset would fake a bonus delta and hit the real DB.
+    o.first_order_bonus_points_granted = 0
+    o.birthday_bonus_points_granted = 0
     return o
 
 
@@ -244,3 +248,47 @@ class RefundWalletForCancelledOrderTests(SimpleTestCase):
             _refund_wallet_for_cancelled_order(order, tenant_id=5)
         mock_credit.assert_called_once()
         self.assertEqual(order.wallet_amount_paid, Decimal("0"))
+class CancelResetsPaymentStateTests(SimpleTestCase):
+    """R7-01: the →CANCELLED transition resets payment_status to UNPAID and
+    clears paid_at, so a cancelled prepaid order can never leak into drawer /
+    dashboard money predicates."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = CustomerOrderCancelView.as_view()
+        self._patchers = {
+            "orders": patch("menu.views.Order.objects"),
+            "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
+            "restock": patch("menu.views._restock_cancelled_order"),
+            "broadcast": patch("menu.views._broadcast_order_change"),
+            "enqueue": patch("accounts.tasks.enqueue"),
+            "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+        }
+        self.m = {k: p.start() for k, p in self._patchers.items()}
+
+    def tearDown(self):
+        for p in self._patchers.values():
+            p.stop()
+
+    def test_cancel_resets_payment_state(self):
+        from datetime import datetime, timezone as _tz
+
+        order = _order(status="pending", fulfillment_type="pickup")
+        order.paid_at = datetime(2026, 11, 28, 10, 0, tzinfo=_tz.utc)
+        self.m["orders"].filter.return_value.first.return_value = order
+        self.m["orders"].select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/order-status/ORD-1/cancel/")
+        req.session = {"customer_id": 42}
+        principal = Customer(id=42)
+        principal.save = MagicMock()
+        force_authenticate(req, user=principal)
+        req.tenant = MagicMock(id=7)
+        with patch("menu.views._reverse_loyalty_for_cancelled_order"):
+            resp = self.view(req, order_number="ORD-1")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.assertIsNone(order.paid_at)
+        # The reset rides on the same save as the status flip.
+        order.save.assert_called_once_with(
+            update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"]
+        )

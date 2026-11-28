@@ -3844,6 +3844,11 @@ class PlaceOrderView(APIView):
                                     loyalty_points=F("loyalty_points") + _first_bonus,
                                     lifetime_loyalty_points=F("lifetime_loyalty_points") + _first_bonus,
                                 )
+                                # R7-04: record the grant on the order (a plain set,
+                                # so a replay is idempotent) for the cancel reversal.
+                                Order.objects.filter(pk=order.pk).update(
+                                    first_order_bonus_points_granted=_first_bonus
+                                )
                         # C3: birthday bonus (platform-wide, once per calendar year)
                         _bday_bonus = int(getattr(_loyalty_cfg, "birthday_bonus_points", 0) or 0)
                         if _bday_bonus > 0:
@@ -3873,6 +3878,10 @@ class PlaceOrderView(APIView):
                                     loyalty_points=F("loyalty_points") + _bday_bonus,
                                     lifetime_loyalty_points=F("lifetime_loyalty_points") + _bday_bonus,
                                     loyalty_birthday_rewarded_year=_today.year,
+                                )
+                                # R7-04: record the grant on the order for the cancel reversal.
+                                Order.objects.filter(pk=order.pk).update(
+                                    birthday_bonus_points_granted=_bday_bonus
                                 )
                 except Exception:
                     pass  # Never fail the order due to loyalty errors
@@ -4409,7 +4418,12 @@ class CustomerOrderCancelView(APIView):
             if _current.status != Order.Status.CANCELLED:
                 order.status = Order.Status.CANCELLED
                 order.status_updated_at = timezone.now()
-                order.save(update_fields=["status", "status_updated_at", "updated_at"])
+                # R7-01: a cancelled order holds no payment — reset the payment
+                # state so PAID + paid_at can never leak into drawer/dashboard
+                # money predicates (the refund above already returned the money).
+                order.payment_status = Order.PaymentStatus.UNPAID
+                order.paid_at = None
+                order.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
                 _newly_cancelled = True
             else:
                 order.status = Order.Status.CANCELLED  # already cancelled by a peer — reflect it for the caller
@@ -7174,6 +7188,23 @@ class StaffOrderPaymentView(APIView):
                 outstanding = max(Decimal("0"), order_total - existing_paid).quantize(self._CENT)
 
                 # ── Reconcile guard ───────────────────────────────────────────
+                # R7-02: an OVER-collected order (ledger exceeds the total) must
+                # NOT flip to PAID "reconciled" — surface the excess like
+                # void/comp do. Only an exact cover reconciles silently.
+                if existing_paid > order_total:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Collected amount {existing_paid} exceeds the order total "
+                                f"{order_total}. Resolve the cash overpay before settling."
+                            ),
+                            "code": "overpay_cash",
+                            "overpay_cash": str((existing_paid - order_total).quantize(self._CENT)),
+                            "collected": str(existing_paid),
+                            "total": str(order_total),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 # If the ledger already covers the total but payment_status is
                 # still UNPAID (e.g. rows were written out-of-band), flip to PAID
                 # and return 200 "reconciled" without recording a new payment row.
@@ -8762,7 +8793,11 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
         return
     earned = int(getattr(order, "points_earned", 0) or 0)
     restored = int(getattr(order, "redeemed_loyalty_points", 0) or 0)
-    delta = restored - earned
+    # R7-04: milestone bonuses recorded on the order are clawed back too —
+    # otherwise place → cancel → place mints bonus points with zero spend.
+    first_bonus = int(getattr(order, "first_order_bonus_points_granted", 0) or 0)
+    bday_bonus = int(getattr(order, "birthday_bonus_points_granted", 0) or 0)
+    delta = restored - earned - first_bonus - bday_bonus
     if delta == 0:
         return
     with _dbtx.atomic():
@@ -8898,7 +8933,10 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
         if (locked or order).status != Order.Status.CANCELLED:
             order.status = Order.Status.CANCELLED
             order.status_updated_at = _tz.now()
-            order.save(update_fields=["status", "status_updated_at", "updated_at"])
+            # R7-01: a cancelled order holds no payment (see customer-cancel site).
+            order.payment_status = Order.PaymentStatus.UNPAID
+            order.paid_at = None
+            order.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
             newly_cancelled = True
         else:
             order.status = Order.Status.CANCELLED  # already cancelled by a peer — reflect it for the caller
@@ -9182,6 +9220,10 @@ class OwnerOrderStatusUpdateView(APIView):
             # failure rolls back the status-to-CANCELLED update.
             # (The outer atomic block already holds the lock from select_for_update.)
             if new_status == Order.Status.CANCELLED:
+                # R7-01: a cancelled order holds no payment (see customer-cancel site).
+                order.payment_status = Order.PaymentStatus.UNPAID
+                order.paid_at = None
+                update_fields += ["payment_status", "paid_at"]
                 order.save(update_fields=update_fields)
                 _ct = getattr(request, "tenant", None)
                 _refund_wallet_for_cancelled_order(order, tenant_id=_ct.id if _ct else None)
@@ -9582,6 +9624,26 @@ class OwnerOrderMarkPaidView(APIView):
             _non_ledger_wallet = max(Decimal("0"), _wallet_amount_paid - _ledger_wallet_paid)
             _collected = (_ledger_paid + _non_ledger_wallet).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
+            # R7-02: the guard was one-sided — an over-collected order (e.g. a
+            # void-created cash overpay) sailed through Mark Paid and silently
+            # closed the bill, keeping the excess. Mirror the void/comp
+            # surfacing: 409 overpay_cash with the excess figure. Surfacing
+            # only — the D2 cash-refund mechanism is NOT built here.
+            if _has_tracked_payment and _collected > _order_total:
+                return Response(
+                    {
+                        "detail": (
+                            f"Collected amount {_collected} exceeds the order total "
+                            f"{_order_total} by {(_collected - _order_total).quantize(_CENT)}. "
+                            "Resolve the cash overpay before settling."
+                        ),
+                        "code": "overpay_cash",
+                        "overpay_cash": str((_collected - _order_total).quantize(_CENT)),
+                        "collected": str(_collected),
+                        "total": str(_order_total),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             if _has_tracked_payment and _collected < _order_total:
                 return Response(
                     {
@@ -14111,8 +14173,8 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
         return applied
     pending = list(_WCR.objects.filter(
         tenant_id=tenant_id, status=_WCR.Status.CHARGED, bill_synced=False, order_number__in=nums
-    ).values_list("id", "order_number", "amount", "wallet_tx_id"))
-    for cr_id, onum, amount, _wallet_tx_id in pending:
+    ).values_list("id", "order_number", "amount", "wallet_tx_id", "customer_id"))
+    for cr_id, onum, amount, _wallet_tx_id, _cr_customer_id in pending:
         # R6-03: resolve the order BEFORE applying anything. The customer
         # approved a waiter-typed amount; by sync time the order may have been
         # cancelled, completed, or settled another way — applying the charge
@@ -14146,10 +14208,48 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 "Wallet charge request %s not applied to order %s: %s (amount %s)",
                 cr_id, onum, _skip_reason, amount,
             )
-            try:
-                _WCR.objects.filter(pk=cr_id, bill_synced=False).update(bill_synced=True)
-            except Exception:
-                pass
+            if _skip_reason in ("order_cancelled", "order_completed", "already_paid", "overpay"):
+                # R7-03: the wallet debit already happened at approve time and
+                # the bill will never land — refund the orphaned charge instead
+                # of leaving the customer out of pocket. The refund runs inside
+                # the SAME atomic block as the bill_synced claim, keyed
+                # chargeorphan:{schema}:{request_id} so a retry replays instead
+                # of double-refunding; a failure rolls the claim back too, so
+                # the request stays unsynced and is retried on the next poll.
+                # No escrow redesign (bigger change, out of scope).
+                try:
+                    with transaction.atomic():
+                        if not _WCR.objects.filter(pk=cr_id, bill_synced=False).update(
+                            bill_synced=True, charge_refunded=True
+                        ):
+                            continue  # a peer claimed it; the peer refunds
+                        from django.db import connection as _sync_conn
+                        from accounts.models import WalletTransaction as _SyncWTM
+                        from accounts.wallet_service import credit_wallet as _sync_credit
+
+                        _sync_credit(
+                            _cr_customer_id,
+                            amount,
+                            tx_type=_SyncWTM.Type.REFUND,
+                            idempotency_key=f"chargeorphan:{_sync_conn.schema_name}:{cr_id}",
+                            reference=onum,
+                            note="Refund of orphaned wallet charge (order cancelled/settled before sync)",
+                            tenant_id=tenant_id,
+                            require_verified=False,
+                        )
+                        _logging.getLogger("payments").warning(
+                            "Wallet charge request %s refunded to customer %s: %s (amount %s, order %s)",
+                            cr_id, _cr_customer_id, _skip_reason, amount, onum,
+                        )
+                except Exception:
+                    _logging.getLogger(__name__).exception(
+                        "Failed to refund orphaned wallet charge request %s", cr_id
+                    )
+            else:
+                try:
+                    _WCR.objects.filter(pk=cr_id, bill_synced=False).update(bill_synced=True)
+                except Exception:
+                    pass
             continue
         try:
             # W P1-4: claim + apply in ONE atomic block (see the docstring). A failure
@@ -14231,6 +14331,9 @@ class OwnerWalletChargeRequestStatusView(APIView):
             cr.bill_synced = True  # reflect locally; helper already persisted it
 
         data = {"status": cr.status, "request_id": cr.id, "amount": str(cr.amount)}
+        # R7-03: visible "refunded" state for an orphaned charge the sync refunded.
+        if getattr(cr, "charge_refunded", False):
+            data["refunded"] = True
         if cr.status == WalletChargeRequest.Status.CHARGED:
             cust = Customer.objects.filter(pk=cr.customer_id).first()
             data["new_balance"] = str(cust.wallet_balance) if cust else None
@@ -15002,6 +15105,30 @@ def _drawer_transaction_dict(tx):
     }
 
 
+def _driver_held_cash(tenant_id, order_numbers):
+    """Un-remitted COD cash held by drivers for the given orders (R7-05).
+
+    Sums DeliveryJob.cash_collected (public schema) for the tenant's jobs whose
+    order is in `order_numbers`. There is no remit flow yet (D5, still open), so
+    every recorded amount is un-remitted by definition. Best-effort: any read
+    failure returns 0 rather than blocking a drawer close.
+    """
+    if not tenant_id or not order_numbers:
+        return Decimal("0")
+    try:
+        from django.db.models import Sum as _Sum
+        from accounts.models import DeliveryJob as _DJ
+
+        _agg = _DJ.objects.filter(
+            tenant_id=tenant_id,
+            order_number__in=list(order_numbers),
+            cash_collected__gt=0,
+        ).aggregate(_s=_Sum("cash_collected"))["_s"]
+        return Decimal(str(_agg or 0))
+    except Exception:
+        return Decimal("0")
+
+
 def _compute_expected_total(session, cash_collected):
     """Compute the expected total for a DrawerSession at close time.
 
@@ -15260,13 +15387,27 @@ class DrawerCloseView(APIView):
             # PAID. Reuses the same split_revenue_for_orders helper used by the
             # Z-report so the cash figure is always consistent between the drawer
             # close and the Z-report.
+            # R7-01: exclude CANCELLED orders — a cancelled prepaid order
+            # keeps its PAID + paid_at (legacy rows) and must never count as
+            # till cash. (The payment state is also reset on cancel; the
+            # predicate stops the leak even for legacy cancelled rows.)
             collected_qs = Order.objects.filter(
                 payment_status=Order.PaymentStatus.PAID,
                 paid_at__gte=session.opened_at,
                 paid_at__lte=now,
-            )
+            ).exclude(status=Order.Status.CANCELLED)
             split = split_revenue_for_orders(collected_qs)
-            cash_collected = split["cash"]
+            # R7-05 × R7-16: the driver-cash ledger row (R7-16) makes
+            # split["cash"] include COD cash the driver collected — but that
+            # cash is in the driver's pocket, not the till. Subtract the
+            # un-remitted driver-held cash (clamped at 0) so the drawer counts
+            # till cash only; the Z-report keeps the revenue figure unchanged.
+            _close_tenant = getattr(request, "tenant", None)
+            _driver_held = _driver_held_cash(
+                getattr(_close_tenant, "id", None),
+                list(collected_qs.values_list("order_number", flat=True)),
+            )
+            cash_collected = max(Decimal("0"), split["cash"] - _driver_held)
 
             expected_total = _compute_expected_total(session, cash_collected)
             over_short = (counted_total - expected_total).quantize(Decimal("0.01"))
@@ -15285,7 +15426,11 @@ class DrawerCloseView(APIView):
                 "counted_total", "expected_total", "over_short", "note", "updated_at",
             ])
 
-        return Response(_drawer_session_dict(session))
+        # R7-05: the drawer-close line — cash held by drivers, so the owner
+        # sees the 150 and why the till does not hold it.
+        _close_data = _drawer_session_dict(session)
+        _close_data["cash_with_drivers"] = str(_driver_held.quantize(Decimal("0.01")))
+        return Response(_close_data)
 
 
 class DrawerHistoryView(APIView):
@@ -15334,13 +15479,24 @@ class DrawerHistoryView(APIView):
                 _now = timezone.now()
                 # R6-01: same paid_at-only rule as DrawerCloseView — a PAID order
                 # still in the kitchen counts toward the live expected total.
+                # R7-01: CANCELLED orders excluded, as in DrawerCloseView.
                 _collected_qs = Order.objects.filter(
                     payment_status=Order.PaymentStatus.PAID,
                     paid_at__gte=sess.opened_at,
                     paid_at__lte=_now,
+                ).exclude(status=Order.Status.CANCELLED)
+                # R7-05: same till-only adjustment as DrawerCloseView.
+                _hist_tenant = getattr(request, "tenant", None)
+                _hist_held = _driver_held_cash(
+                    getattr(_hist_tenant, "id", None),
+                    list(_collected_qs.values_list("order_number", flat=True)),
                 )
-                _cash = split_revenue_for_orders(_collected_qs)["cash"]
+                _cash = max(
+                    Decimal("0"),
+                    split_revenue_for_orders(_collected_qs)["cash"] - _hist_held,
+                )
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
+                sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))
             result.append({
                 **sess_dict,
                 "transactions": [_drawer_transaction_dict(t) for t in txs],

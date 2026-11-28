@@ -5803,6 +5803,10 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_first_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_first_bonus,
                                         )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            first_order_bonus_points_granted=_mkt_first_bonus
+                                        )
                                 # C3: birthday bonus
                                 _mkt_bday_bonus = int(getattr(_earn_cfg, "birthday_bonus_points", 0) or 0)
                                 if _mkt_bday_bonus > 0:
@@ -5825,6 +5829,10 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_bday_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_bday_bonus,
                                             loyalty_birthday_rewarded_year=_mkt_today.year,
+                                        )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            birthday_bonus_points_granted=_mkt_bday_bonus
                                         )
                         except Exception:
                             pass  # never fail the order over loyalty accounting
@@ -6209,7 +6217,10 @@ class MarketplaceOrderCancelView(APIView):
                     if newly_cancelled:
                         locked.status = _Order.Status.CANCELLED
                         locked.status_updated_at = _tz.now()
-                        locked.save(update_fields=["status", "status_updated_at", "updated_at"])
+                        # R7-01: a cancelled order holds no payment (see menu/views.py).
+                        locked.payment_status = _Order.PaymentStatus.UNPAID
+                        locked.paid_at = None
+                        locked.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
                     order = locked
                     # tenant_id tags the refund WalletTransaction (shared/public schema)
                     # to this tenant so it shows up in the tenant's per-tenant refund
@@ -7909,6 +7920,36 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                 # Ping the customer's live order channel (COMPLETED/PAID flip).
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
+            # R7-16: write a CASH ledger row for the driver-collected amount so
+            # _order_collected (and every guard built on it: Mark Paid S1,
+            # wallet-charge validation, Z-report) sees the driver's collection.
+            # Clamped to the outstanding: any over-entry beyond the total is
+            # recorded on the job only (R7-05), never as ledger cash. Idempotent
+            # on drivercash:{job.id} — a replayed completion replays, never
+            # double-books. Must land with R7-05's drawer exclusion (same wave):
+            # the ledger row alone would make the drawer count driver cash as
+            # till cash even more firmly.
+            if _cash_collected and _cash_collected > _D("0"):
+                try:
+                    from django.db import IntegrityError as _DCIE
+                    from menu.models import OrderPayment as _DCOP
+
+                    _ledger_amount = min(_cash_collected, _outstanding)
+                    if _ledger_amount > _D("0"):
+                        _DCOP.objects.create(
+                            order=order,
+                            amount=_ledger_amount,
+                            method=_DCOP.Method.CASH,
+                            idempotency_key=f"drivercash:{job.id}",
+                            note="Driver cash collected on delivery",
+                        )
+                except _DCIE:
+                    pass  # replayed completion — the row already exists
+                except Exception:
+                    logger.warning(
+                        "Failed to record driver-cash ledger row for %s",
+                        getattr(job, "order_number", "?"),
+                    )
     except Exception:
         logger.exception("Failed to complete delivered order %s", getattr(job, "order_number", "?"))
     # Record the COD cash on the job (public schema — outside the tenant context).

@@ -68,6 +68,8 @@
       </div>
       <div v-if="openDrawerSession.expected_total != null" class="flex flex-wrap items-center gap-3 rounded-lg border border-slate-700/50 bg-slate-950/40 px-3 py-2">
         <p class="text-xs text-slate-400">{{ t("zReport.closeDrawerExpected") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.expected_total) }}</span></p>
+        <!-- R7-05: cash held by drivers is excluded from the expected total. -->
+        <p v-if="openDrawerSession.cash_with_drivers && Number(openDrawerSession.cash_with_drivers) > 0" class="text-xs text-slate-400">{{ t("cashDrawer.cashWithDrivers") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.cash_with_drivers) }}</span></p>
         <button type="button" class="ui-btn-outline ui-press px-2.5 py-1 text-xs" @click="closeDrawerCounted = openDrawerSession.expected_total; closeDrawerCountedError = ''">{{ t("zReport.closeDrawerUseExpected") }}</button>
       </div>
       <div class="flex items-end gap-3 flex-wrap">

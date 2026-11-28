@@ -346,3 +346,79 @@ class OwnerOrderMarkPaidViewTests(SimpleTestCase):
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertTrue(resp2.data["already_paid"])
         self.assertEqual(self._op_objects_mock.create.call_count, 1)
+class OwnerOrderMarkPaidOverpayTests(SimpleTestCase):
+    """R7-02: Mark Paid must refuse an over-collected order with 409
+    overpay_cash instead of silently closing the bill and keeping the excess."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderMarkPaidView.as_view()
+        from unittest.mock import patch as _patch
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = _patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+        _op_patcher = _patch("menu.views.OrderPayment.objects")
+        self._op_objects_mock = _op_patcher.start()
+        self.addCleanup(_op_patcher.stop)
+        self._op_objects_mock.filter.return_value = []
+
+    def _order(self, **kw):
+        defaults = dict(
+            id=5, order_number="ORD5",
+            status=Order.Status.READY,
+            fulfillment_type=Order.FulfillmentType.TABLE,
+        )
+        defaults.update(kw)
+        order = Order(**defaults)
+        order.save = MagicMock()
+        return order
+
+    def _payment_row(self, amount, method):
+        row = MagicMock()
+        row.amount = amount
+        row.method = method
+        return row
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_over_collected_mark_paid_409_overpay_cash(self, objects_mock, _gate):
+        """Order 100 (cash row 60 + wallet_amount_paid 30), void a 60 item →
+        new total 40, collected 90 → Mark Paid 409s with overpay_cash 50.00
+        and the order stays UNPAID with no new ledger row."""
+        order = self._order(total=Decimal("40.00"), wallet_amount_paid=Decimal("30.00"))
+        self._op_objects_mock.filter.return_value = [
+            self._payment_row(Decimal("60.00"), OrderPayment.Method.CASH)
+        ]
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay_cash")
+        self.assertEqual(resp.data["overpay_cash"], "50.00")
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self._op_objects_mock.create.assert_not_called()
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_exact_cover_mark_paid_still_succeeds(self, objects_mock, _gate):
+        """Collected == new total after a void → Mark Paid still succeeds."""
+        order = self._order(total=Decimal("40.00"), wallet_amount_paid=Decimal("0"))
+        self._op_objects_mock.filter.return_value = [
+            self._payment_row(Decimal("40.00"), OrderPayment.Method.CASH)
+        ]
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
