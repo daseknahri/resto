@@ -5280,7 +5280,17 @@ def _staff_order_payload(order):
         "order_number": order.order_number,
         "status": order.status,
         "payment_status": order.payment_status,
-        "completed": order.payment_status == Order.PaymentStatus.PAID,
+        # R7-17: "completed" means settled AND closed — PAID and (COMPLETED,
+        # or READY: food ready + tab settled = the meal is over). A merely
+        # paid PREPARING order must NOT drop off the waiter board, mark its
+        # table dirty, or prompt a customer rating while the guests are
+        # still eating. (The MarkPaid view's "completed" is narrower — True
+        # only when the flip to COMPLETED happened in that call.)
+        "completed": order.status == Order.Status.COMPLETED
+        or (
+            order.payment_status == Order.PaymentStatus.PAID
+            and order.status == Order.Status.READY
+        ),
         "fulfillment_type": order.fulfillment_type,
         "table_label": order.table_label,
         "customer_name": order.customer_name,
@@ -9678,6 +9688,60 @@ def _broadcast_order_change(order):
         pass
 
 
+def _maybe_dirty_table_for_completed_order(order):
+    """R7-21: server-side auto-dirty for a TABLE order that just flipped to COMPLETED.
+
+    When a dine-in order settles & closes and no other ACTIVE order remains
+    for its table_slug, mark the table dirty so the floor view tracks the
+    turn without a manual tap — the same rule as the waiter store's
+    autoDirtyTableIfEmpty, but on the server, so it fires for every settle
+    path (waiter, owner cashier modal, API) exactly once. Best-effort:
+    never raises — a failed dirty must not break the settle.
+    Returns True only when this call set the table dirty.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        # Active = the non-terminal set the owner Tables page counts as open
+        # (TableLinkViewSet._OPEN_STATUSES). Any other live order for the
+        # slug keeps the table occupied.
+        _OPEN = (
+            Order.Status.SCHEDULED,
+            Order.Status.PENDING,
+            Order.Status.CONFIRMED,
+            Order.Status.PREPARING,
+            Order.Status.READY,
+            Order.Status.OUT_FOR_DELIVERY,
+        )
+        if Order.objects.filter(table_slug=_slug, status__in=_OPEN).exclude(pk=order.pk).exists():
+            return False
+        return TableLink.objects.filter(slug=_slug).update(status=TableLink.Status.DIRTY) > 0
+    except Exception:
+        return False
+
+
+def _table_is_dirty(order):
+    """R7-21: best-effort read of whether the order's table is currently DIRTY.
+
+    Used by the mark-paid idempotency fast paths to report ``table_dirtied``
+    on a replay: the original call already dirtied the table, so the
+    waiter page must not PATCH it a second time. Never raises.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        _status = TableLink.objects.filter(slug=_slug).values_list("status", flat=True).first()
+        return _status == TableLink.Status.DIRTY
+    except Exception:
+        return False
+
+
 class OwnerOrderMarkPaidView(APIView):
     """
     POST /api/owner/orders/<order_id>/mark-paid/
@@ -9727,7 +9791,13 @@ class OwnerOrderMarkPaidView(APIView):
                         "paid_at": _cached_order.paid_at.isoformat() if _cached_order.paid_at else None,
                         "status": _cached_order.status,
                         "already_paid": True,
-                        "completed": False,
+                        # R7-17: derive from the re-fetched order's status,
+                        # as the slow path does — a retried settle-&-close
+                        # must replay completed == true.
+                        "completed": _cached_order.status == Order.Status.COMPLETED,
+                        # R7-21: the table was already dirtied by the
+                        # original call — the page must not PATCH twice.
+                        "table_dirtied": _table_is_dirty(_cached_order),
                         "idempotent_replay": True,
                     })
 
@@ -9759,7 +9829,11 @@ class OwnerOrderMarkPaidView(APIView):
                     "paid_at": order.paid_at.isoformat() if order.paid_at else None,
                     "status": order.status,
                     "already_paid": True,
-                    "completed": False,
+                    # R7-17: the locked order's real status — a replay of
+                    # a completed settle reports completed == true.
+                    "completed": order.status == Order.Status.COMPLETED,
+                    # R7-21: see the cache-hit fast path above.
+                    "table_dirtied": _table_is_dirty(order),
                 })
 
             # ── S1 reconciliation guard ────────────────────────────────────────
@@ -9881,6 +9955,7 @@ class OwnerOrderMarkPaidView(APIView):
             # dangling, the driver uncredited, and the customer seeing "delivered" while the
             # food never left. Settling still records payment; only the auto-complete is gated.
             completed = False
+            table_dirtied = False
             _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
             if (
                 _want_complete
@@ -9891,6 +9966,10 @@ class OwnerOrderMarkPaidView(APIView):
                 order.status_updated_at = timezone.now()
                 order.save(update_fields=["status", "status_updated_at", "updated_at"])
                 completed = True
+                # R7-21: server-side auto-dirty — the table flips here,
+                # not only in the waiter page's FE hook, so an owner
+                # settle from the cashier modal tracks the turn too.
+                table_dirtied = _maybe_dirty_table_for_completed_order(order)
 
             # OPS-3: set the idempotency cache key INSIDE the atomic block so
             # the write is committed before the cache entry becomes visible.
@@ -9914,6 +9993,7 @@ class OwnerOrderMarkPaidView(APIView):
             "status": order.status,
             "already_paid": was_paid,
             "completed": completed,
+            "table_dirtied": table_dirtied,
         })
 
 
@@ -15847,9 +15927,14 @@ class DrawerHistoryView(APIView):
 class BranchSerializer(serializers.ModelSerializer):
     class Meta:
         model = Branch
+        # R7-19: timezone + business_hours_schedule are NOT exposed here —
+        # the per-branch override was never wired (the open/close gate reads
+        # the Profile only), so advertising them promised what the system
+        # does not do. The columns stay in the DB; only the API stops
+        # advertising them (unknown PATCH fields are ignored by DRF).
         fields = (
-            "id", "name", "slug", "address", "phone", "whatsapp", "timezone",
-            "business_hours_schedule", "is_active", "is_default", "sort_order",
+            "id", "name", "slug", "address", "phone", "whatsapp",
+            "is_active", "is_default", "sort_order",
             "created_at", "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
@@ -15909,6 +15994,21 @@ class OwnerBranchDetailView(APIView):
         serializer = BranchSerializer(branch, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=400)
+        # R7-18: refuse deactivating the default branch while it is the
+        # only active branch — otherwise every order would 400 (no active
+        # branch) or land at a closed location. Promote another branch to
+        # default first (mirrors the delete guard below).
+        if serializer.validated_data.get("is_active") is False:
+            _effective_default = serializer.validated_data.get("is_default", branch.is_default)
+            if _effective_default and not Branch.objects.filter(is_active=True).exclude(pk=branch.pk).exists():
+                return Response(
+                    {
+                        "detail": "Cannot deactivate the default branch while it is the only "
+                        "active branch. Promote another branch to default first.",
+                        "code": "cannot_deactivate_last_active_branch",
+                    },
+                    status=400,
+                )
         branch = serializer.save()
         return Response(BranchSerializer(branch).data)
 

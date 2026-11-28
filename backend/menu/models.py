@@ -1783,7 +1783,8 @@ class Branch(models.Model):
     phone = models.CharField(max_length=30, blank=True)
     whatsapp = models.CharField(max_length=30, blank=True)
     # Blank → the account Profile's timezone / hours apply (Profile stays
-    # the account-level fallback; Branch fields override per location).
+    # the account-level fallback; these fields are stored but never
+    # evaluated — R7-19: the per-branch override was never wired).
     timezone = models.CharField(max_length=64, blank=True)
     business_hours_schedule = models.JSONField(null=True, blank=True)
     is_active = models.BooleanField(default=True)

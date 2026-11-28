@@ -1813,6 +1813,7 @@ const maybeAutoDirtyTable = async (order) => {
   const dirtied = await waiter.autoDirtyTableIfEmpty(order, {
     tableId,
     enabled: autoDirtyOnSettle.value,
+    tableSlug: order.table_slug || null,
   });
   if (dirtied) {
     // Reflect the new state locally so the floor badge flips to 'dirty' at once.
@@ -2579,8 +2580,10 @@ const _finishSettle = async (order) => {
   // so the settle-intent key must be cleared here too on success.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (res.completed) {
+  if (res.completed && !res.table_dirtied) {
     // Settle & close → auto-mark the table dirty when no checks remain.
+    // R7-21: the server already dirtied the table for this settle
+    // (table_dirtied) — the FE hook would PATCH the same value twice.
     await maybeAutoDirtyTable(order);
   }
   if (res.completed && eligibleToRate) {

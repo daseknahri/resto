@@ -413,18 +413,30 @@ export const useWaiterStore = defineStore("waiter", {
     // Returns true only when it actually PATCHed the table to dirty.
     // Never throws — a failed auto-transition must not break the settle flow.
     // -------------------------------------------------------
-    async autoDirtyTableIfEmpty(order, { tableId = null, enabled = true } = {}) {
+    async autoDirtyTableIfEmpty(order, { tableId = null, enabled = true, tableSlug = null } = {}) {
       if (!enabled || !tableId) return false;
-      if (!order || order.fulfillment_type !== "table" || !order.table_label) return false;
+      // R7-20: the still-busy check keys on the same identifier as the floor
+      // grouping (table_slug first, label fallback — B-33). Two sections can
+      // share a label ("T1"), so a label-keyed scan sees the other section's
+      // order as "still busy" and never dirties this table. The caller passes
+      // the settling order's slug (maybeAutoDirtyTable threads it through);
+      // the order itself carries it too (staff list payload).
+      const slug = (tableSlug || order?.table_slug || "").trim().toLowerCase();
+      if (!order || order.fulfillment_type !== "table" || (!order.table_label && !slug)) return false;
 
-      const key = order.table_label.trim().toLowerCase();
       // Any remaining active dine-in order for the SAME table keeps it occupied.
-      const stillBusy = this.orders.some(
-        (o) =>
-          o.fulfillment_type === "table" &&
-          o.table_label &&
-          o.table_label.trim().toLowerCase() === key
-      );
+      const stillBusy = slug
+        ? this.orders.some(
+            (o) =>
+              o.fulfillment_type === "table" &&
+              (o.table_slug || "").trim().toLowerCase() === slug
+          )
+        : this.orders.some(
+            (o) =>
+              o.fulfillment_type === "table" &&
+              o.table_label &&
+              o.table_label.trim().toLowerCase() === order.table_label.trim().toLowerCase()
+          );
       if (stillBusy) return false;
 
       try {

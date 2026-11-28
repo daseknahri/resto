@@ -424,10 +424,11 @@ def restock_ingredients(dish_qty_map):
 
 
 class BranchUnavailableError(ValueError):
-    """Raised by resolve_order_branch when an explicit branch_slug matches no
-    ACTIVE branch (R6-17). Callers map it to a 400 ``branch_unavailable`` —
-    the slug was an explicit choice, so silently substituting the default
-    branch would fulfil the order at a location the customer did not choose."""
+    """Raised by resolve_order_branch when the order cannot be stamped to an
+    ACTIVE branch (R6-17 explicit slug; R7-18 table chain / no active branch
+    at all). Callers map it to a 400 ``branch_unavailable`` — silently
+    substituting another branch (or stamping to a closed one) would fulfil
+    the order at a location the customer did not choose."""
 
 
 def resolve_order_branch(*, table_slug=None, branch_slug=None):
@@ -435,12 +436,16 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
 
     Precedence: the explicit branch slug (storefront picker selection,
     decision D3) → the dine-in table's section's branch → the tenant's
-    default branch → the first branch (defensive; the backfill guarantees
-    a default exists). Returns None only when the tenant has no branches
-    at all — callers treat None as "unstamped", never as an error.
-    Raises BranchUnavailableError when an explicit branch_slug is supplied
-    but matches no ACTIVE branch: only a MISSING slug falls through
-    silently to the table/default chain.
+    default branch → the first ACTIVE branch (defensive; the backfill
+    guarantees a default exists). An INACTIVE branch is unavailable on
+    every chain (R7-18): the table chain raises when the section's branch
+    is inactive, and the default/fallback chains filter is_active=True.
+    Returns None only when the tenant has no branches at all — callers
+    treat None as "unstamped", never as an error. Raises
+    BranchUnavailableError when an explicit branch_slug matches no ACTIVE
+    branch, when the table's branch is inactive, or when branches exist
+    but none is active: only a MISSING slug falls through silently to
+    the table/default chain.
     """
     from .models import Branch, TableLink
 
@@ -461,8 +466,27 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
         if link is not None and link.section_id is not None:
             branch = getattr(link.section, "branch", None)
             if branch is not None:
+                # R7-18: an inactive branch is unavailable, not a silent
+                # fallback — a QR order at a closed location's table must
+                # 400, not cook at the closed branch.
+                if not branch.is_active:
+                    raise BranchUnavailableError(branch.slug)
                 return branch
-    return (
-        Branch.objects.filter(is_default=True).first()
-        or Branch.objects.order_by("sort_order", "id").first()
-    )
+    # R7-18: the default chain and the fallback both consider ACTIVE
+    # branches only — a deactivated default must not keep receiving
+    # orders through either chain.
+    branch = Branch.objects.filter(is_default=True, is_active=True).first()
+    if branch is not None:
+        return branch
+    branch = Branch.objects.filter(is_active=True).order_by("sort_order", "id").first()
+    if branch is not None:
+        return branch
+    # No ACTIVE branch exists at all. If the tenant has branches they are
+    # all closed — the order cannot be fulfilled anywhere, so this is a
+    # 400 (branch_unavailable), not an unstamped order at a closed
+    # location. A tenant with NO branches at all keeps the legacy None
+    # (unstamped, never an error — the backfill guarantees a branch, so
+    # this is defensive only).
+    if Branch.objects.exists():
+        raise BranchUnavailableError("no-active-branch")
+    return None
