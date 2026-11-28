@@ -147,6 +147,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         tx.balance_after = "40.00"
         charged_order = MagicMock(id=77)
         with patch("accounts.wallet_service.debit_wallet", return_value=tx), \
+             patch("django.db.transaction.atomic", _RecordingAtomic()), \
              patch("menu.views.Order.objects") as mock_order_objects, \
              patch("menu.views.OrderPayment.objects") as mock_op_objects, \
              patch("menu.views._settle_order_if_wallet_covers"):
@@ -177,6 +178,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         tx.balance_after = "40.00"
         charged_order = MagicMock(id=77)
         with patch("accounts.wallet_service.debit_wallet", return_value=tx), \
+             patch("django.db.transaction.atomic", _RecordingAtomic()), \
              patch("menu.views.Order.objects") as mock_order_objects, \
              patch("menu.views.OrderPayment.objects") as mock_op_objects, \
              patch("menu.views._settle_order_if_wallet_covers") as mock_settle:

@@ -19,8 +19,21 @@ Response schema (authenticated callers — see A-49 note below)
     },
     "time": "<ISO-8601>",
     "schema": "<db schema name>",
-    "tenant": {...} | null
+    "tenant": {...} | null,
+    "tzdata": {"ok": bool, "stale_zones": [...], "unknown_zones": [...],
+              "tzdata_package": str | null, "detail": str}
   }
+
+R7-11 tzdata probe
+  A tenant timezone whose IANA rules have no UTC-offset transition in the next
+  12 months is flagged in "tzdata" (stale_zones). The bundled tzdata is stale
+  for such zones — e.g. Morocco's 2027 Ramadan dates were still unpublished
+  upstream as of 2026-11-28, so Africa/Casablanca currently reads UTC+0 in
+  Nov 2026 while real Morocco is UTC+1, shifting every money surface bucketed
+  by tenant-local day by one hour at the boundary. This is a WARNING only: it
+  never changes the overall status, never returns 503, and never blocks boot.
+  The check is cached for one hour (the data only changes on a rebuild).
+
 
 A-49 (RUN8 G3b): the endpoint stays public (uptime monitors / Coolify health
 checks call it without credentials) but no longer leaks tenant identity or the
@@ -99,6 +112,113 @@ _WORKER_HEARTBEAT_STALE_SECONDS = 120
 # above the staleness threshold so the first beat (within 60s) always lands before the
 # grace expires — a fresh deploy can never produce a false "degraded".
 _CELERY_HEARTBEAT_START_GRACE_SECONDS = 240
+
+
+# R7-11: tzdata staleness probe — cached 1h (the data only changes on a rebuild).
+_TZDATA_CACHE_TTL_SECONDS = 3600
+_tzdata_cache = {"at": None, "result": None}
+
+
+def _zone_has_transition_within(tz_name, days=365):
+    """True when the zone's UTC offset changes at least once in the next `days` days.
+
+    Daily sampling: DST/Ramadan transitions are weeks apart, so a day step cannot
+    miss one; the failure this guards is "no transition at all" (a stale tzdata
+    that ends the zone's rule table). Raises ZoneInfoNotFoundError for an unknown
+    zone name.
+    """
+    from datetime import datetime, timedelta, timezone as _dt_timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(tz_name)
+    start = datetime.now(_dt_timezone.utc)
+    prev = start.astimezone(tz).utcoffset()
+    probe = start
+    for _ in range(days):
+        probe = probe + timedelta(days=1)
+        cur = probe.astimezone(tz).utcoffset()
+        if cur != prev:
+            return True
+        prev = cur
+    return False
+
+
+def _tenant_timezones():
+    """Distinct IANA timezones configured on tenant profiles (best-effort)."""
+    zones = set()
+    try:
+        from django_tenants.utils import schema_context
+        from tenancy.models import Profile, Tenant
+
+        for schema in Tenant.objects.values_list("schema_name", flat=True):
+            try:
+                with schema_context(schema):
+                    z = Profile.objects.values_list("timezone", flat=True).first()
+                if z:
+                    zones.add(str(z).strip())
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(z for z in zones if z)
+
+
+def _check_tzdata() -> dict:
+    """R7-11: warn (never fail) when a tenant timezone has no offset transition
+    in the next 12 months. A stale tzdata shifts every money surface bucketed by
+    tenant-local day. Best-effort and cached: any failure returns ok=True with a
+    "check unavailable" detail so a broken probe can never 500 /api/health/ or
+    flip the overall status.
+    """
+    now_mono = time.monotonic()
+    cached = _tzdata_cache
+    if cached["at"] is not None and now_mono - cached["at"] < _TZDATA_CACHE_TTL_SECONDS:
+        return cached["result"]
+    result = {
+        "ok": True,
+        "stale_zones": [],
+        "unknown_zones": [],
+        "tzdata_package": None,
+        "detail": "tzdata current",
+    }
+    try:
+        from importlib import metadata as _md
+
+        try:
+            result["tzdata_package"] = _md.version("tzdata")
+        except Exception:
+            result["tzdata_package"] = None
+        stale, unknown = [], []
+        for z in _tenant_timezones():
+            try:
+                if not _zone_has_transition_within(z):
+                    stale.append(z)
+            except Exception:
+                unknown.append(z)
+        result["stale_zones"] = stale
+        result["unknown_zones"] = unknown
+        if stale:
+            result["ok"] = False
+            result["detail"] = (
+                "No UTC-offset transition in the next 12 months for: "
+                + ", ".join(stale)
+                + ". The bundled tzdata is stale for these zones — money "
+                "surfaces bucketed by tenant-local day may be shifted at the "
+                "boundary until IANA publishes the missing rules."
+            )
+        elif unknown:
+            result["detail"] = "Could not evaluate: " + ", ".join(unknown)
+    except Exception:
+        result = {
+            "ok": True,
+            "stale_zones": [],
+            "unknown_zones": [],
+            "tzdata_package": None,
+            "detail": "tzdata check unavailable",
+        }
+    cached["at"] = now_mono
+    cached["result"] = result
+    return result
 
 
 def _check_db() -> dict:
@@ -357,6 +477,9 @@ def health_view(request):
     # Unauthenticated callers (uptime monitors, anonymous probers) get the coarse
     # status/checks/time payload only — same shape otherwise, same 200/503 policy,
     # so existing health checks keep working unchanged.
+    # R7-11: tzdata staleness is a WARNING only — it never changes `overall`
+    # (a stale zone must not flip the deploy health gate or the Docker
+    # HEALTHCHECK); the flag lives in its own payload key.
     payload = {
         "status": overall,
         "checks": {
@@ -366,6 +489,7 @@ def health_view(request):
             "channel_layer": channel_check,
             "media": media_check,
         },
+        "tzdata": _check_tzdata(),
         "time": now().isoformat(),
     }
     user = getattr(request, "user", None)

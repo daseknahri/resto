@@ -6014,7 +6014,18 @@ class StaffVoidOrderItemView(APIView):
                 (Decimal(str(p.amount or "0")) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
                 Decimal("0"),
             )
-            _collected_before = _ledger_paid + max(Decimal("0"), wallet_paid - _ledger_wallet)
+            # R7-09: net off refunds already issued for this order — the ledger
+            # rows are never reversed, so the gross figure double-counts refunded
+            # money on the second void/comp and overstates overpay_cash.
+            _prior_refunds = _prior_wallet_refunds(
+                order.order_number,
+                getattr(getattr(request, "tenant", None), "id", None),
+            )
+            _collected_before = (
+                _ledger_paid
+                + max(Decimal("0"), wallet_paid - _ledger_wallet)
+                - _prior_refunds
+            )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order void
@@ -6274,7 +6285,18 @@ class StaffCompOrderItemView(APIView):
                 (Decimal(str(p.amount or "0")) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
                 Decimal("0"),
             )
-            _collected_before = _ledger_paid + max(Decimal("0"), wallet_paid - _ledger_wallet)
+            # R7-09: net off refunds already issued for this order — the ledger
+            # rows are never reversed, so the gross figure double-counts refunded
+            # money on the second void/comp and overstates overpay_cash.
+            _prior_refunds = _prior_wallet_refunds(
+                order.order_number,
+                getattr(getattr(request, "tenant", None), "id", None),
+            )
+            _collected_before = (
+                _ledger_paid
+                + max(Decimal("0"), wallet_paid - _ledger_wallet)
+                - _prior_refunds
+            )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order comp
@@ -10018,18 +10040,25 @@ class OwnerZReportView(APIView):
         # Derive the service_day label: the local date on which this window STARTS.
         service_day_date = window_start.date()
 
-        # ── Collected orders (paid in window) ─────────────────────────────────
-        # Predicate: COMPLETED + PAID status AND paid_at in [start, end).
-        # paid_at is set at the moment money is received; this is the ground truth
-        # for "money in the drawer" rather than created_at or status_updated_at.
+        # ── Collected orders (completed in window) ──────────────────────────────
+        # Predicate: COMPLETED + PAID status AND status_updated_at in [start, end).
         # payment_status=PAID is a defence-in-depth filter: a future status-flow
         # change that could mark an order COMPLETED without PAID would otherwise
         # silently inflate the drawer total.
+        # R7-08: collected is defined by the COMPLETION day, not the payment
+        # day. paid_at is the moment money is received (the drawer's cash-in-till
+        # truth), but a prepaid order paid late on Day 1 and completed after
+        # midnight used to vanish from BOTH days' Z-reports: Day 1 required
+        # paid_at in window AND status COMPLETED (not yet true at Day-1 close),
+        # and Day 2 required paid_at in window (already past). status_updated_at
+        # is the completion stamp — set on every status flip and never moved
+        # afterwards (COMPLETED is terminal; note/ETA edits re-save the same
+        # value) — so each completed order lands in exactly one service day.
         collected_qs = Order.objects.filter(
             status=Order.Status.COMPLETED,
             payment_status=Order.PaymentStatus.PAID,
-            paid_at__gte=window_start,
-            paid_at__lt=window_end,
+            status_updated_at__gte=window_start,
+            status_updated_at__lt=window_end,
         )
         split = split_revenue_for_orders(collected_qs)
         collected_cash = split["cash"]
@@ -10148,9 +10177,10 @@ class OwnerZReportView(APIView):
         # (order.handled_by_user_id), or to an explicit "(unattributed wallet)"
         # row when no handler is recorded — so the table sums to the header.
         #
-        # IMPORTANT: filter on order__paid_at (not OrderPayment.created_at) so that
-        # by_staff totals are drawn from the same service-day population as the
-        # collected header totals.  Using order__paid_at ensures
+        # IMPORTANT: filter on order__status_updated_at (not OrderPayment.created_at)
+        # so that by_staff totals are drawn from the same service-day population as
+        # the collected header totals (R7-08: the header is completion-day now).
+        # Using order__status_updated_at ensures
         # Sum(by_staff.collected_cash) + Sum(by_staff.collected_wallet) == collected.total.
         #
         # Conditional aggregation (Sum with filter=) groups by staff name once,
@@ -10160,8 +10190,8 @@ class OwnerZReportView(APIView):
             OrderPayment.objects.filter(
                 order__status=Order.Status.COMPLETED,
                 order__payment_status=Order.PaymentStatus.PAID,
-                order__paid_at__gte=window_start,
-                order__paid_at__lt=window_end,
+                order__status_updated_at__gte=window_start,
+                order__status_updated_at__lt=window_end,
             )
             .values("recorded_by_name")
             .annotate(
@@ -10321,8 +10351,8 @@ class OwnerZReportView(APIView):
                 # sales/views.py already scopes numerator+denominator to the same status set.)
                 order__status=Order.Status.COMPLETED,
                 order__payment_status=Order.PaymentStatus.PAID,
-                order__paid_at__gte=window_start,
-                order__paid_at__lt=window_end,
+                order__status_updated_at__gte=window_start,
+                order__status_updated_at__lt=window_end,
                 is_voided=False,
             )
             .annotate(dish_cost=_Subquery(_cost_subq, output_field=_DF(max_digits=8, decimal_places=2)))
@@ -13707,6 +13737,32 @@ class OwnerWalletResolveTokenView(APIView):
         })
 
 
+def _prior_wallet_refunds(order_number, tenant_id):
+    """R7-09: wallet money already refunded for this order (prior void/comp refunds).
+
+    The OrderPayment ledger rows are never reversed by a void/comp refund — the
+    refund is a separate WalletTransaction — so a gross "collected" figure
+    double-counts refunded money on the SECOND void/comp and overstates
+    overpay_cash. Net it off here. WalletTransaction lives in the shared public
+    schema; scope by reference=order_number AND tenant_id (every refund row
+    carries both — see the Z-report refund section) so one tenant's refunds
+    never net off another tenant's bill. Best-effort: any read failure returns
+    0 (the old gross figure) rather than failing the void/comp.
+    """
+    if not order_number:
+        return Decimal("0")
+    try:
+        from accounts.models import WalletTransaction as _WTx
+        from django.db.models import Sum as _Sum
+        _f = {"type": _WTx.Type.REFUND, "reference": order_number}
+        if tenant_id is not None:
+            _f["tenant_id"] = tenant_id
+        _total = _WTx.objects.filter(**_f).aggregate(_s=_Sum("amount"))["_s"]
+        return Decimal(str(_total or "0"))
+    except Exception:
+        return Decimal("0")
+
+
 def _order_collected(order):
     """Total already collected against an order, reconciling BOTH payment signals so no
     endpoint over-collects:
@@ -13874,7 +13930,7 @@ class CustomerOrderPayWalletView(APIView):
         })
 
 
-def _validate_wallet_charge_order(order_number, amount):
+def _validate_wallet_charge_order(order_number, amount, order=None):
     """R6-03: resolve the order behind a wallet charge BEFORE any debit.
 
     Returns a 4xx Response when the charge must not proceed, else None.
@@ -13889,10 +13945,14 @@ def _validate_wallet_charge_order(order_number, amount):
     so a transient read failure degrades to the old sync-time check instead
     of blocking a legitimate charge — and a missing order / terminal status
     still refuses outright.
+    order: optional pre-fetched Order row (R7-10). When given, no fresh read
+    is done, so a caller holding the row lock re-validates against the locked
+    snapshot instead of a second unlocked read.
     """
-    order = Order.objects.filter(order_number=order_number).only(
-        "id", "total", "wallet_amount_paid", "payment_status", "status"
-    ).first()
+    if order is None:
+        order = Order.objects.filter(order_number=order_number).only(
+            "id", "total", "wallet_amount_paid", "payment_status", "status"
+        ).first()
     if order is None:
         return Response(
             {"detail": "Order not found.", "code": "order_not_found"},
@@ -14155,58 +14215,101 @@ class OwnerWalletChargeView(APIView):
 
         # If this charge settles a specific order, reflect it on the order's bill.
         if order_number:
+            _recheck_err = None
             try:
                 from django.db.models import F as _F
-                # S1 fix: tie this charge to the order as a real OrderPayment ledger row (not just
-                # the wallet_amount_paid counter) so OwnerOrderMarkPaidView's reconciliation guard
-                # has an authoritative "collected" figure to check the settle against.
-                #
-                # Idempotency: debit_wallet is idempotent on the client-supplied key and returns the
-                # SAME tx on a retry (dropped response / double-tap — POST is deliberately not
-                # auto-retried, so a retry is a human re-tap). The bookkeeping below is NOT
-                # idempotent, though: running it twice would double-count wallet_amount_paid AND
-                # write a duplicate ledger row, inflating _order_collected() and silently
-                # under-collecting real revenue (and defeating the mark-paid reconciliation guard
-                # that trusts that figure). Anchor the ledger row on the stable tx.id (identical
-                # across a debit replay; the public WalletTransaction PK is globally unique and
-                # OrderPayment is tenant-local, so no cross-tenant collision) — a duplicate-key
-                # IntegrityError then means "this charge already applied" and we skip the counter
-                # increment too. Mirrors StaffOrderPaymentView's idempotency_key + IntegrityError
-                # replay handler and _sync_charged_request_bills' claim-before-apply.
-                _charge_replayed = False
-                _charged_order = Order.objects.filter(order_number=order_number).only("id").first()
-                if _charged_order is not None:
-                    _recorder_name = (
-                        getattr(request.user, "get_full_name", lambda: "")() or
-                        getattr(request.user, "username", "") or
-                        getattr(request.user, "email", "") or
-                        ""
-                    )[:80]
-                    try:
-                        # This path runs in autocommit (no request-level atomic wraps the view), so
-                        # a duplicate-key INSERT fails just this statement and leaves the connection
-                        # usable — no savepoint needed to catch it and carry on.
-                        OrderPayment.objects.create(
-                            order=_charged_order,
-                            amount=amount,
-                            method=OrderPayment.Method.WALLET,
-                            idempotency_key=f"ownercharge:{tx.id}",
-                            recorded_by_user_id=getattr(request.user, "id", None),
-                            recorded_by_name=_recorder_name,
-                            note=note or "Wallet charge (pay code)",
-                        )
-                    except IntegrityError:
-                        _charge_replayed = True  # this tx's charge already applied — do NOT double-count
-                    except Exception:
-                        pass  # other ledger-write error: best-effort, fall through and still reflect the debit
-                # Reflect the debit on the bill only on a FRESH charge — a replay already applied it.
-                if not _charge_replayed:
-                    Order.objects.filter(order_number=order_number).update(
-                        wallet_amount_paid=_F("wallet_amount_paid") + amount
-                    )
-                _settle_order_if_wallet_covers(order_number)
+                # R7-10: re-validate under the order row lock BEFORE applying the
+                # debit to the bill. The pre-debit validation above read the bill
+                # unlocked, so a cash payment landing between validation and this
+                # apply could push the charge over the outstanding — the debit
+                # would land and the bill would over-collect. The lock serialises
+                # with StaffOrderPaymentView / the customer wallet-pay path, which
+                # take the same row lock before writing their payment, so the
+                # re-check sees every committed payment. When the bill no longer
+                # has room, reverse the debit (idempotent refund keyed on the tx)
+                # and return the re-check's 409 instead of applying it. The
+                # per-token cap slot burned by the debit is not refunded — the cap
+                # is a velocity ceiling, not an exact ledger.
+                with transaction.atomic():
+                    _locked = Order.objects.select_for_update().filter(
+                        order_number=order_number
+                    ).only("id", "total", "wallet_amount_paid", "payment_status", "status").first()
+                    if _locked is not None:
+                        _recheck_err = _validate_wallet_charge_order(order_number, amount, order=_locked)
+                    if _recheck_err is not None:
+                        try:
+                            from accounts.wallet_service import credit_wallet as _credit_wallet
+                            from accounts.models import WalletTransaction as _WTx
+                            _credit_wallet(
+                                customer_id, amount,
+                                tx_type=_WTx.Type.REFUND,
+                                idempotency_key=f"ownercharge:{getattr(tenant, 'schema_name', '')}:reversal:{tx.id}",
+                                reference=order_number,
+                                note="Reversal of instant wallet charge: order no longer has room (R7-10)",
+                                tenant_id=tenant.id,
+                                require_verified=False,
+                            )
+                        except Exception:
+                            import logging as _logging
+                            _logging.getLogger(__name__).error(
+                                "R7-10: instant charge %s debited but reversal failed (order %s)",
+                                getattr(tx, "id", None), order_number, exc_info=True,
+                            )
+                    else:
+                        # S1 fix: tie this charge to the order as a real OrderPayment ledger row (not just
+                        # the wallet_amount_paid counter) so OwnerOrderMarkPaidView's reconciliation guard
+                        # has an authoritative "collected" figure to check the settle against.
+                        #
+                        # Idempotency: debit_wallet is idempotent on the client-supplied key and returns the
+                        # SAME tx on a retry (dropped response / double-tap — POST is deliberately not
+                        # auto-retried, so a retry is a human re-tap). The bookkeeping below is NOT
+                        # idempotent, though: running it twice would double-count wallet_amount_paid AND
+                        # write a duplicate ledger row, inflating _order_collected() and silently
+                        # under-collecting real revenue (and defeating the mark-paid reconciliation guard
+                        # that trusts that figure). Anchor the ledger row on the stable tx.id (identical
+                        # across a debit replay; the public WalletTransaction PK is globally unique and
+                        # OrderPayment is tenant-local, so no cross-tenant collision) — a duplicate-key
+                        # IntegrityError then means "this charge already applied" and we skip the counter
+                        # increment too. Mirrors StaffOrderPaymentView's idempotency_key + IntegrityError
+                        # replay handler and _sync_charged_request_bills' claim-before-apply.
+                        _charge_replayed = False
+                        _charged_order = Order.objects.filter(order_number=order_number).only("id").first()
+                        if _charged_order is not None:
+                            _recorder_name = (
+                                getattr(request.user, "get_full_name", lambda: "")() or
+                                getattr(request.user, "username", "") or
+                                getattr(request.user, "email", "") or
+                                ""
+                            )[:80]
+                            try:
+                                # R7-10: the apply now runs inside transaction.atomic(), so
+                                # the duplicate-key INSERT needs its own savepoint — without
+                                # it a caught IntegrityError would poison the outer
+                                # transaction and the counter bump below would fail.
+                                with transaction.atomic():
+                                    OrderPayment.objects.create(
+                                        order=_charged_order,
+                                        amount=amount,
+                                        method=OrderPayment.Method.WALLET,
+                                        idempotency_key=f"ownercharge:{tx.id}",
+                                        recorded_by_user_id=getattr(request.user, "id", None),
+                                        recorded_by_name=_recorder_name,
+                                        note=note or "Wallet charge (pay code)",
+                                    )
+                            except IntegrityError:
+                                _charge_replayed = True  # this tx's charge already applied — do NOT double-count
+                            except Exception:
+                                pass  # other ledger-write error: best-effort, fall through and still reflect the debit
+                        # Reflect the debit on the bill only on a FRESH charge — a replay already applied it.
+                        if not _charge_replayed:
+                            Order.objects.filter(order_number=order_number).update(
+                                wallet_amount_paid=_F("wallet_amount_paid") + amount
+                            )
+                        _settle_order_if_wallet_covers(order_number)
             except Exception:
                 pass  # the payment is recorded regardless; bill update is best-effort
+            if _recheck_err is not None:
+                return _recheck_err
 
         return Response({
             "status": "charged",
