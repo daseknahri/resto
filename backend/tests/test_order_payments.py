@@ -793,3 +793,98 @@ class StaffOrderPaymentOverpayReconcileTests(SimpleTestCase):
         self.assertEqual(resp.data.get("overpay_cash"), "10.00")
         order.mark_paid.assert_not_called()
         broadcast_mock.assert_not_called()
+
+
+# ── R7-37: IntegrityError replay is scoped to the URL's order ────────────────
+
+class StaffOrderPaymentIdempotencyScopeTests(SimpleTestCase):
+    """R7-37: the DB-fallback replay lookup must filter by (key, order) — a key
+    reused across orders must not return another order's payload with 201."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffOrderPaymentView.as_view()
+        # R P1-2: the staff user is clocked in by default (an open Shift exists).
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order_id=10, body=None, user=None):
+        body = body or {"method": "cash", "amount": "10.00"}
+        req = self.factory.post(
+            f"/api/staff/orders/{order_id}/payments/",
+            body,
+            format="json",
+        )
+        u = user or _user()
+        force_authenticate(req, user=u)
+        req.tenant = _tenant()
+        return self.view(req, order_id=order_id)
+
+    @patch("menu.views.cache")
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_cross_order_key_reuse_returns_503_not_other_order_payload(
+        self, order_om, tx_mock, broadcast_mock, cache_mock
+    ):
+        """A payment row exists for order A (id 10) with key K; POST to order B
+        (id 11) with key K must 503 (conflict, try again), NOT 201 with A's
+        payload."""
+        from django.db import IntegrityError
+
+        order_b = _make_order(order_id=11, total=Decimal("20.00"), payments=[])
+        _setup_atomic_and_lock(tx_mock, order_om, order_b)
+        cache_mock.get.return_value = None
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.create.side_effect = IntegrityError("duplicate key value")
+            # The replay lookup for THIS order (11) finds nothing — the winner
+            # row belongs to order 10.
+            mock_op.objects.filter.return_value.first.return_value = None
+            resp = self._post(
+                order_id=11,
+                body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-key-k"},
+            )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        # The lookup was scoped to order B, not key-only.
+        _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
+        self.assertIn({"idempotency_key": "pay-key-k", "order_id": 11}, _calls)
+        broadcast_mock.assert_not_called()
+
+    @patch("menu.views.cache")
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_same_order_key_replay_returns_201_with_this_order_payload(
+        self, order_om, tx_mock, broadcast_mock, cache_mock
+    ):
+        """POST to order A with key K (row exists for A) replays A's payload
+        with 201."""
+        from django.db import IntegrityError
+
+        order_a = _make_order(order_id=10, total=Decimal("20.00"), payments=[])
+        reload_a = _make_order(
+            order_id=10,
+            total=Decimal("20.00"),
+            status_val=Order.Status.READY,
+            payment_status=Order.PaymentStatus.PAID,
+            payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order_a)
+        order_om.prefetch_related.return_value.get.return_value = reload_a
+        cache_mock.get.return_value = None
+        winner_a = MagicMock()
+        winner_a.order_id = 10
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.create.side_effect = IntegrityError("duplicate key value")
+            mock_op.objects.filter.return_value.first.return_value = winner_a
+            resp = self._post(
+                order_id=10,
+                body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-key-k"},
+            )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["order_number"], "ORD-001")
+        self.assertTrue(resp.data["completed"])
+        _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
+        self.assertIn({"idempotency_key": "pay-key-k", "order_id": 10}, _calls)

@@ -52,6 +52,14 @@ TENANT_CRITICAL_MODELS = [
     ("menu", "Order"),
     ("menu", "Dish"),
     ("menu", "OrderItem"),
+    # R7-38: the drawer tables are money-critical (close computes
+    # expected_total from DrawerSession + DrawerTransaction) — a drifted
+    # drawer table used to pass boot while every close 500d.
+    ("menu", "DrawerSession"),
+    ("menu", "DrawerTransaction"),
+    # R7-38: OrderPayment is the ledger the Z-report sums over — same
+    # treatment as the drawer tables.
+    ("menu", "OrderPayment"),
 ]
 
 

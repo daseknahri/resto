@@ -159,6 +159,13 @@ class StaffTableStatusViewTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = StaffTableStatusView.as_view()
+        # R7-36: the clock-in gate (R P1-2) now guards this view too — the
+        # staff user is clocked in by default (an open Shift exists), as in
+        # the transfer/merge classes below.
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _patch(self, table_id, payload, user=None, tenant_id=1):
         req = self.factory.patch(f"/api/staff/tables/{table_id}/status/", payload, format="json")
@@ -225,6 +232,34 @@ class StaffTableStatusViewTests(SimpleTestCase):
         req.tenant = _tenant()
         resp = self.view(req, table_id=1)
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ── R7-36: clock-in gate ─────────────────────────────────────────────
+
+    def test_not_clocked_in_is_409_table_unchanged(self):
+        """R7-36: a staff user with no open shift cannot flip a table — the
+        gate fires before the table lookup, so nothing is read or written."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = False
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            resp = self._patch(1, {"status": "dirty"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "not_clocked_in")
+        table.save.assert_not_called()
+        tl_om.get.assert_not_called()
+
+    def test_owner_is_exempt_from_clock_in_gate(self):
+        """R7-36: owners never clock in — the gate exempts them, like every
+        other staff mutation endpoint."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = False
+        owner = _user()
+        owner.role = User.Roles.TENANT_OWNER
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            resp = self._patch(1, {"status": "dirty"}, user=owner)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "dirty")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

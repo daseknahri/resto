@@ -6714,6 +6714,16 @@ class StaffTableStatusView(APIView):
     def patch(self, request, table_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R7-36: the clock-in rule (R P1-2) applies to every staff mutation —
+        # this endpoint was the one that never got the gate, so an off-shift
+        # waiter could flip any table by direct API call. Mirrors
+        # StaffOrderPaymentView / the transfer + merge views.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_status = (request.data.get("status") or "").strip().lower()
         if new_status not in self._ALLOWED:
@@ -7431,10 +7441,15 @@ class StaffOrderPaymentView(APIView):
             # constraint.  Redis was down (cache miss) AND two concurrent requests
             # raced on the same key — the second INSERT violated the unique constraint.
             # Re-fetch the winner's order and return it as a successful replay.
+            # R7-37: the lookup is scoped to THIS order (order_id=order_id). A
+            # key reused across orders must NOT return another order's payload
+            # with 201 — no row for this order falls through to the 503 below.
             if idempotency_key:
                 try:
                     from menu.models import OrderPayment as _OPRace
-                    _existing_pay = _OPRace.objects.filter(idempotency_key=idempotency_key).first()
+                    _existing_pay = _OPRace.objects.filter(
+                        idempotency_key=idempotency_key, order_id=order_id
+                    ).first()
                     if _existing_pay is not None:
                         _replay_order = (
                             Order.objects
@@ -11041,6 +11056,10 @@ class DishBulkPriceUpdateView(APIView):
                        100   → nearest 1.00
                        500   → nearest 5.00
         dry_run:     optional bool (default false) — preview without persisting
+        offset:      optional int (default 0) — skip the first N matching dishes;
+                     repeat the call with offset=500, 1000, … to page through a
+                     menu larger than the 500-per-call cap (R7-34). The window is
+                     ordered by dish id, so pages never overlap or skip a dish.
 
     Response 200:
         { "updated": N, "dry_run": bool,
@@ -11089,13 +11108,32 @@ class DishBulkPriceUpdateView(APIView):
         except (ValueError, TypeError):
             round_to = 0
 
+        # R7-34: paging offset into the (id-ordered) matching dishes.
+        try:
+            offset = int(request.data.get("offset") or 0)
+        except (ValueError, TypeError):
+            return Response(
+                {"detail": "offset must be a non-negative integer.", "code": "invalid_offset"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if offset < 0:
+            return Response(
+                {"detail": "offset must be a non-negative integer.", "code": "invalid_offset"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         dry_run = bool(request.data.get("dry_run", False))
 
         # ── Fetch dishes ──────────────────────────────────────────────────────
         qs = Dish.objects.filter(is_published=True).select_related("category")
         if category_id is not None:
             qs = qs.filter(category_id=category_id)
-        dishes = list(qs[:500])  # safety cap — 500 dishes per call
+        # R7-34: order by id so the window is deterministic (the unordered
+        # slice repriced the same arbitrary first 500 on every call), and
+        # page through it with offset — dishes past the first 500 can now
+        # be reached, and pages never overlap or skip a dish.
+        qs = qs.order_by("id")
+        dishes = list(qs[offset:offset + 500])  # safety cap — 500 dishes per call
         # R6-27: the 500 cap was silent — the response reported updated=N with
         # no hint that dishes were left behind. Count only when the cap may
         # have bitten (a short page proves the queryset is exhausted, so the
@@ -11105,7 +11143,10 @@ class DishBulkPriceUpdateView(APIView):
             truncated = False
         else:
             total_matching = qs.count()
-            truncated = total_matching > 500
+            # R7-34: truncated means "more beyond THIS page", not "more than
+            # 500 in total" — a full page at offset 500 of a 1000-dish menu
+            # is the last page, not a truncated one.
+            truncated = (offset + len(dishes)) < total_matching
 
         if not dishes:
             return Response({"updated": 0, "dry_run": dry_run, "items": []})

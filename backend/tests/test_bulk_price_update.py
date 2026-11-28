@@ -117,7 +117,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_dry_run_does_not_save(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": True})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -128,7 +128,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_dry_run_returns_preview_items(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": True})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -142,7 +142,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_increase_percent_computes_correct_price(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": True})
         self.assertEqual(resp.data["items"][0]["new_price"], "110.00")
@@ -150,7 +150,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_decrease_percent_computes_correct_price(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "decrease_percent", "value": 20, "dry_run": True})
         self.assertEqual(resp.data["items"][0]["new_price"], "80.00")
@@ -158,7 +158,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_increase_flat_computes_correct_price(self, mock_qs):
         dish = _make_dish(price="50.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "increase_flat", "value": 5, "dry_run": True})
         self.assertEqual(resp.data["items"][0]["new_price"], "55.00")
@@ -166,7 +166,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_decrease_flat_does_not_go_below_one_cent(self, mock_qs):
         dish = _make_dish(price="0.50")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "decrease_flat", "value": 999, "dry_run": True})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -175,7 +175,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_decrease_percent_does_not_go_below_one_cent(self, mock_qs):
         dish = _make_dish(price="0.01")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "decrease_percent", "value": 99, "dry_run": True})
         self.assertEqual(Decimal(resp.data["items"][0]["new_price"]), Decimal("0.01"))
@@ -184,7 +184,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     def test_rounding_to_nearest_100(self, mock_qs):
         """round_to=100 should round to the nearest 1.00."""
         dish = _make_dish(price="10.60")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         # 10.60 + 5% = 11.13 → rounded to nearest 1.00 = 11.00
         resp = self._patch(body={"action": "increase_percent", "value": 5, "round_to": 100, "dry_run": True})
@@ -197,7 +197,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_apply_calls_bulk_update(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         resp = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": False})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -208,7 +208,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     def test_apply_sets_price_on_dish_object(self, mock_qs):
         dish = _make_dish(price="100.00")
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[dish])
         self._patch(body={"action": "increase_percent", "value": 10, "dry_run": False})
         # bulk_update is passed the modified dish; check price attribute was set
@@ -218,7 +218,7 @@ class DishBulkPriceUpdateViewTests(SimpleTestCase):
 
     @patch("menu.views.Dish.objects")
     def test_empty_dishes_returns_updated_zero(self, mock_qs):
-        mock_qs.filter.return_value.select_related.return_value.__getitem__ = \
+        mock_qs.filter.return_value.select_related.return_value.order_by.return_value.__getitem__ = \
             MagicMock(return_value=[])
         resp = self._patch(body={"action": "increase_percent", "value": 10})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -245,7 +245,7 @@ class DishBulkPriceUpdateR627Tests(SimpleTestCase):
         return self.view(req)
 
     def _qs_with(self, mock_qs, dishes, count=None):
-        qs = mock_qs.filter.return_value.select_related.return_value
+        qs = mock_qs.filter.return_value.select_related.return_value.order_by.return_value
         qs.__getitem__ = MagicMock(return_value=dishes)
         if count is not None:
             qs.count.return_value = count
@@ -287,3 +287,60 @@ class DishBulkPriceUpdateR627Tests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertNotIn("truncated", resp.data)
         self.assertNotIn("total_matching", resp.data)
+
+
+    @patch("menu.views._bust_menu_cache")
+    @patch("menu.views.Dish.objects")
+    def test_window_is_ordered_by_id(self, mock_qs, mock_bust):
+        """R7-34: the window is deterministic — the view orders by dish id."""
+        self._qs_with(mock_qs, [_make_dish(pk=1, price="10.00")])
+        resp = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": False})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_qs.filter.return_value.select_related.return_value.order_by.assert_called_once_with("id")
+
+    @patch("menu.views._bust_menu_cache")
+    @patch("menu.views.Dish.objects")
+    def test_second_page_with_offset_reprices_remaining_100(self, mock_qs, mock_bust):
+        """R7-34: 600 dishes — page 1 reprices 1-500 (truncated, total 600),
+        page 2 with offset=500 reprices 501-600, and no dish is repriced twice."""
+        first = [_make_dish(pk=i, price="10.00") for i in range(1, 501)]
+        second = [_make_dish(pk=i, price="10.00") for i in range(501, 601)]
+        qs = mock_qs.filter.return_value.select_related.return_value.order_by.return_value
+        qs.count.return_value = 600
+
+        def _page(s):
+            if s == slice(500, 1000):
+                return second
+            return first
+
+        qs.__getitem__ = MagicMock(side_effect=_page)
+
+        resp1 = self._patch(body={"action": "increase_percent", "value": 10, "dry_run": False})
+        self.assertEqual(resp1.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp1.data["updated"], 500)
+        self.assertTrue(resp1.data["truncated"])
+        self.assertEqual(resp1.data["total_matching"], 600)
+
+        resp2 = self._patch(
+            body={"action": "increase_percent", "value": 10, "offset": 500, "dry_run": False}
+        )
+        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp2.data["updated"], 100)
+        self.assertNotIn("truncated", resp2.data)
+        ids2 = [row["id"] for row in resp2.data["items"]]
+        self.assertEqual(ids2, list(range(501, 601)))
+        ids1 = [row["id"] for row in resp1.data["items"]]
+        self.assertEqual(set(ids1).intersection(ids2), set())
+        # The two calls sliced different windows.
+        slices = [c.args[0] for c in qs.__getitem__.call_args_list]
+        self.assertIn(slice(0, 500), slices)
+        self.assertIn(slice(500, 1000), slices)
+
+    def test_invalid_offset_returns_400(self):
+        """R7-34: a negative or non-numeric offset is a 400, not a silent repage."""
+        resp = self._patch(body={"action": "increase_percent", "value": 10, "offset": -1})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "invalid_offset")
+        resp = self._patch(body={"action": "increase_percent", "value": 10, "offset": "abc"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "invalid_offset")
