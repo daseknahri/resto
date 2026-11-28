@@ -568,7 +568,11 @@ class Command(BaseCommand):
         NO auto-refund, NO status change: the food is with the driver, so this
         stays an owner decision. The scan gates on picked_up_at 15+ min old so a
         driver who just picked up (and tapped, proving they are alive) is never
-        nagged about a stale pre-pickup fix. Returns the count alerted.
+        nagged about a stale pre-pickup fix. R7-32: legacy PICKED_UP rows with
+        NULL picked_up_at are included too — is_job_driver_silent decides for
+        them on the position fix alone (a NULL stamp skips the 60-min pickup
+        arm), so a silent legacy driver alerts and a fresh one does not.
+        Returns the count alerted.
         """
         from django.db.models import Q
         from accounts.delivery_service import (
@@ -579,8 +583,10 @@ class Command(BaseCommand):
 
         alerted = 0
         for job in DeliveryJob.objects.filter(
-            status=DeliveryJob.Status.PICKED_UP,
-            picked_up_at__lte=now - SILENT_POSITION_AFTER,
+            Q(status=DeliveryJob.Status.PICKED_UP,
+              picked_up_at__lte=now - SILENT_POSITION_AFTER)
+            | Q(status=DeliveryJob.Status.PICKED_UP,
+                picked_up_at__isnull=True),
         ).select_related("driver"):
             if not _is_silent(job, now):
                 continue

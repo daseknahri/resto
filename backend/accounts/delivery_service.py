@@ -65,12 +65,16 @@ def is_job_picked_up(tenant_id, order_number) -> bool:
         return False
 
 
-def cancel_delivery_job_for_order(tenant_id, order_number):
+def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
     """Cancel the active delivery job for an order (call this whenever the order is cancelled).
 
     Race-safe via ``select_for_update``; a **no-op** when the job is already terminal
     (delivered / failed / cancelled), so it can't un-do a completed delivery. Notifies the
     assigned driver (best-effort, after commit). Returns the job (or None if there was none).
+
+    ``resolution`` (R7-31): when given, the value is stamped on the cancelled row
+    in the same save — used by the owner-completion path to record that the
+    order was fulfilled by the owner. A plain order cancel passes nothing.
 
     R7-06: a PICKED_UP job is NEVER cancelled here — the food is with the driver,
     so standing them down strands the order. Returns the job unchanged; the caller
@@ -97,7 +101,11 @@ def cancel_delivery_job_for_order(tenant_id, order_number):
         job.status = DeliveryJob.Status.CANCELLED
         job.cancelled_at = timezone.now()
         job.platform_commission = Decimal("0")
-        job.save(update_fields=["status", "cancelled_at", "platform_commission"])
+        _fields = ["status", "cancelled_at", "platform_commission"]
+        if resolution is not None:
+            job.resolution = resolution
+            _fields.append("resolution")
+        job.save(update_fields=_fields)
 
     # Tell the assigned driver to stand down (never blocks / raises).
     if prev_driver_id:
@@ -152,14 +160,33 @@ def complete_delivery_job_for_order(tenant_id, order_number):
             .filter(tenant_id=tenant_id, order_number=order_number)
             .first()
         )
-        if job is None or job.is_terminal:
+        if job is None:
+            return job
+        # R7-31: the owner completed the order themselves — a FAILED job (or a
+        # driverless SEARCHING one, the R6-04 case) was fulfilled by the owner.
+        # Stamp the resolution so the job carries its own record: the FAILED
+        # re-alert scan (resolution="") stops nagging even if the cross-schema
+        # order read fails, and any reader checking resolution alone sees the
+        # outcome. This runs BEFORE the terminal no-op below (FAILED is
+        # terminal); DELIVERED/CANCELLED jobs are never re-stamped.
+        if job.status == DeliveryJob.Status.FAILED:
+            job.resolution = DeliveryJob.Resolution.FULFILLED_BY_OWNER
+            job.save(update_fields=["resolution"])
+            return job
+        if job.is_terminal:
             return job
         # R6-25: only a PICKED_UP job is credited + closed here. Any other
         # pre-pickup status is cancelled instead (stand the driver down, no
         # payout) — see the docstring. cancel_delivery_job_for_order is a
         # no-op on terminal jobs, so this is safe for every non-PICKED_UP row.
         if job.status != DeliveryJob.Status.PICKED_UP:
-            return cancel_delivery_job_for_order(tenant_id, order_number)
+            _stamp = (
+                DeliveryJob.Resolution.FULFILLED_BY_OWNER
+                if job.status == DeliveryJob.Status.SEARCHING and job.driver_id is None
+                else None
+            )
+            return cancel_delivery_job_for_order(
+                tenant_id, order_number, resolution=_stamp)
         # OPS-5f approval re-check at the money-emitting transition. Re-read the flag under
         # the lock; a revoked driver is neither credited nor marked DELIVERED (see docstring).
         if not Customer.objects.filter(pk=job.driver_id, driver_approved=True).exists():

@@ -776,6 +776,28 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         count, alert_owner = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+
+    def test_null_pickup_stamp_with_stale_position_alerts(self):
+        """R7-32: legacy PICKED_UP row with NULL picked_up_at, driver position
+        70 min stale → 1 alert. The verdict rests on the position fix alone
+        (the NULL stamp skips the 60-min pickup arm)."""
+        job = self._picked_up(picked_min=70, pos_min=70)
+        job.picked_up_at = None
+        count, alert_owner = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        self.assertEqual(job.status, "picked_up")  # watch-only, untouched
+
+    def test_null_pickup_stamp_with_fresh_position_does_not_alert(self):
+        """R7-32: same legacy row, position fresh 1 min ago → 0 alerts. The
+        NULL stamp must not nag a driver who is provably alive."""
+        job = self._picked_up(picked_min=70, pos_min=1)
+        job.picked_up_at = None
+        count, alert_owner = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+
+
 class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
     """R7-22: a CANCELLED job is "no live job" — a stranded live order re-enters
     dispatch on the SAME row (unique (tenant, order_number) forbids a second)."""

@@ -997,6 +997,11 @@ class DeliveryJob(models.Model):
         REDISPATCHED = "redispatched", "Re-dispatched"
         REFUNDED_CANCELLED = "refunded_cancelled", "Refunded & cancelled"
         NOSHOW_PAID = "noshow_paid", "Driver paid (no-show)"
+        # R7-31: the owner completed the order themselves (FAILED job, or
+        # driverless SEARCHING — the R6-04 case). The job carries its own
+        # resolution instead of every guard depending on a live cross-schema
+        # order read.
+        FULFILLED_BY_OWNER = "fulfilled_by_owner", "Fulfilled by owner"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")

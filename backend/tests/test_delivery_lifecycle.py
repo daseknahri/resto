@@ -105,14 +105,17 @@ class CompleteDeliveryJobTests(SimpleTestCase):
         mock_dj.Status.SEARCHING = "searching"
         mock_dj.Status.CANCELLED = "cancelled"
         mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
         job = SimpleNamespace(is_terminal=False, driver_id=None, status="searching",
                               cancelled_at=None, platform_commission=None, save=MagicMock())
         mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
         complete_delivery_job_for_order(1, "ORD-1")
         self.assertEqual(job.status, "cancelled")
         self.assertIsNotNone(job.cancelled_at)
+        # R7-31: the cancelled row also carries the fulfilment resolution.
+        self.assertEqual(job.resolution, "fulfilled_by_owner")
         job.save.assert_called_once_with(
-            update_fields=["status", "cancelled_at", "platform_commission"])
+            update_fields=["status", "cancelled_at", "platform_commission", "resolution"])
         mock_credit.assert_not_called()
 
     @patch("accounts.views._credit_driver_earnings")
@@ -142,6 +145,45 @@ class CompleteDeliveryJobTests(SimpleTestCase):
         mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = None
         out = complete_delivery_job_for_order(1, "ORD-NONE")
         self.assertIsNone(out)
+        mock_credit.assert_not_called()
+
+    @patch("accounts.views._credit_driver_earnings")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_failed_job_stamped_fulfilled_by_owner(self, mock_dj, _atomic, mock_credit):
+        """R7-31: the owner completed an order whose job FAILED — the job stays
+        FAILED but now carries resolution=FULFILLED_BY_OWNER, so the hourly
+        re-alert scan (resolution="") stops nagging even if the cross-schema
+        order read fails. The stamp runs BEFORE the terminal no-op (FAILED is
+        terminal); no credit, no status change."""
+        from accounts.delivery_service import complete_delivery_job_for_order
+        mock_dj.Status.FAILED = "failed"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
+        job = SimpleNamespace(is_terminal=True, driver_id=5, status="failed",
+                              resolution="", save=MagicMock())
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        out = complete_delivery_job_for_order(1, "ORD-1")
+        self.assertIs(out, job)
+        self.assertEqual(job.status, "failed")  # untouched
+        self.assertEqual(job.resolution, "fulfilled_by_owner")
+        job.save.assert_called_once_with(update_fields=["resolution"])
+        mock_credit.assert_not_called()
+
+    @patch("accounts.views._credit_driver_earnings")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_delivered_job_is_not_restamped(self, mock_dj, _atomic, mock_credit):
+        """R7-31: a DELIVERED job already has its own outcome — owner completion
+        must not re-stamp it as fulfilled-by-owner."""
+        from accounts.delivery_service import complete_delivery_job_for_order
+        mock_dj.Status.FAILED = "failed"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
+        job = SimpleNamespace(is_terminal=True, driver_id=5, status="delivered",
+                              resolution="", save=MagicMock())
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        complete_delivery_job_for_order(1, "ORD-1")
+        self.assertEqual(job.resolution, "")
+        job.save.assert_not_called()
         mock_credit.assert_not_called()
 
 
