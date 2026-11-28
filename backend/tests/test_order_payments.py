@@ -495,10 +495,12 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
     @patch("menu.views.transaction")
     @patch("menu.views.Order.objects")
     def test_completed_true_when_fully_settled(self, order_om, tx_mock, broadcast_mock):
-        """completed must be True when the payment brings the order to PAID status."""
+        """completed must be True when the payment brings a READY order to PAID
+        status (R7-17: PAID + READY = settled & closed)."""
         order = _make_order(total=Decimal("20.00"), payments=[])
         reload_order = _make_order(
             total=Decimal("20.00"),
+            status_val=Order.Status.READY,
             payment_status=Order.PaymentStatus.PAID,
             payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
         )
@@ -516,6 +518,35 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
         self.assertIn("completed", resp.data)
         self.assertTrue(resp.data["completed"])
 
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_completed_false_when_fully_paid_but_not_ready(self, order_om, tx_mock, broadcast_mock):
+        """R7-17: a full payment on a PREPARING order must NOT report completed —
+        the tab is settled but the guests are still eating, so the order stays
+        on the waiter board and its table stays occupied."""
+        order = _make_order(total=Decimal("20.00"), payments=[])
+        reload_order = _make_order(
+            total=Decimal("20.00"),
+            status_val=Order.Status.PREPARING,
+            payment_status=Order.PaymentStatus.PAID,
+            payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order)
+        order_om.prefetch_related.return_value.get.return_value = reload_order
+
+        with patch("menu.models.OrderPayment.objects") as op_om:
+            created_payment = _make_payment_row(amount=Decimal("20.00"), method="cash")
+            created_payment.id = 403
+            op_om.create.return_value = created_payment
+
+            resp = self._post(body={"method": "cash"})
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertIn("completed", resp.data)
+        self.assertFalse(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.PREPARING)
+
     # ── Idempotency key: duplicate request returns current state, no new row ──
 
     @patch("menu.views.cache")
@@ -527,6 +558,7 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
         """If idempotency_key was already committed (cache hit), no new row is created."""
         already_paid_order = _make_order(
             total=Decimal("20.00"),
+            status_val=Order.Status.READY,
             payment_status=Order.PaymentStatus.PAID,
             payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
         )
@@ -546,6 +578,36 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
         # cache was checked with the schema-namespaced key
         cache_mock.get.assert_called_once_with("staff_pay_idem:public:10:pay-abc-123")
         # No new payment row was created (OrderPayment.objects.create not called)
+        broadcast_mock.assert_not_called()
+
+    @patch("menu.views.cache")
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.Order.objects")
+    def test_idempotency_replay_of_completed_order_returns_completed_true(
+        self, order_om, broadcast_mock, cache_mock
+    ):
+        """R7-17: the replay path returns the payload for the reloaded order, so
+        a COMPLETED order replays completed == true even though the terminal
+        guard would 409 a fresh payment on it."""
+        completed_order = _make_order(
+            total=Decimal("20.00"),
+            status_val=Order.Status.COMPLETED,
+            payment_status=Order.PaymentStatus.PAID,
+            payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
+        )
+        # Cache reports key already committed
+        cache_mock.get.return_value = True
+        # The reload path uses Order.objects.prefetch_related().get()
+        order_om.prefetch_related.return_value.get.return_value = completed_order
+
+        from django.db import connection as _dbc
+        with patch.object(_dbc, "schema_name", "public"):
+            resp = self._post(body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-done-456"})
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.COMPLETED)
+        cache_mock.get.assert_called_once_with("staff_pay_idem:public:10:pay-done-456")
         broadcast_mock.assert_not_called()
 
     # ── Idempotency key: first request sets cache after commit ────────────────
@@ -681,3 +743,148 @@ def _setup_atomic_and_lock(tx_mock, order_om, order):
         .filter.return_value
         .first.return_value
     ) = order
+class StaffOrderPaymentOverpayReconcileTests(SimpleTestCase):
+    """R7-02: the split-bill reconcile guard must 409 overpay_cash on an
+    over-collected UNPAID order instead of flipping it to PAID 'reconciled'."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffOrderPaymentView.as_view()
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order_id=10, body=None, user=None):
+        body = body or {"method": "cash", "amount": "5.00"}
+        req = self.factory.post(
+            f"/api/staff/orders/{order_id}/payments/",
+            body,
+            format="json",
+        )
+        force_authenticate(req, user=user or _user())
+        req.tenant = _tenant()
+        return self.view(req, order_id=order_id)
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_over_collected_reconcile_409_overpay_cash(
+        self, order_om, tx_mock, broadcast_mock
+    ):
+        """Ledger 30 cash on a 20 total, still UNPAID → a further payment
+        attempt 409s overpay_cash 10.00 instead of 'reconciled'."""
+        existing_p = _make_payment_row(amount=Decimal("30.00"), method="cash")
+        order = _make_order(
+            total=Decimal("20.00"),
+            payment_status=Order.PaymentStatus.UNPAID,
+            payments=[existing_p],
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order)
+        order_om.prefetch_related.return_value.get.return_value = order
+
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.filter.return_value = [existing_p]
+            mock_op.Method.WALLET = "wallet"
+            resp = self._post(body={"method": "cash", "amount": "5.00"})
+
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data.get("code"), "overpay_cash")
+        self.assertEqual(resp.data.get("overpay_cash"), "10.00")
+        order.mark_paid.assert_not_called()
+        broadcast_mock.assert_not_called()
+
+
+# ── R7-37: IntegrityError replay is scoped to the URL's order ────────────────
+
+class StaffOrderPaymentIdempotencyScopeTests(SimpleTestCase):
+    """R7-37: the DB-fallback replay lookup must filter by (key, order) — a key
+    reused across orders must not return another order's payload with 201."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffOrderPaymentView.as_view()
+        # R P1-2: the staff user is clocked in by default (an open Shift exists).
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order_id=10, body=None, user=None):
+        body = body or {"method": "cash", "amount": "10.00"}
+        req = self.factory.post(
+            f"/api/staff/orders/{order_id}/payments/",
+            body,
+            format="json",
+        )
+        u = user or _user()
+        force_authenticate(req, user=u)
+        req.tenant = _tenant()
+        return self.view(req, order_id=order_id)
+
+    @patch("menu.views.cache")
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_cross_order_key_reuse_returns_503_not_other_order_payload(
+        self, order_om, tx_mock, broadcast_mock, cache_mock
+    ):
+        """A payment row exists for order A (id 10) with key K; POST to order B
+        (id 11) with key K must 503 (conflict, try again), NOT 201 with A's
+        payload."""
+        from django.db import IntegrityError
+
+        order_b = _make_order(order_id=11, total=Decimal("20.00"), payments=[])
+        _setup_atomic_and_lock(tx_mock, order_om, order_b)
+        cache_mock.get.return_value = None
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.create.side_effect = IntegrityError("duplicate key value")
+            # The replay lookup for THIS order (11) finds nothing — the winner
+            # row belongs to order 10.
+            mock_op.objects.filter.return_value.first.return_value = None
+            resp = self._post(
+                order_id=11,
+                body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-key-k"},
+            )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        # The lookup was scoped to order B, not key-only.
+        _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
+        self.assertIn({"idempotency_key": "pay-key-k", "order_id": 11}, _calls)
+        broadcast_mock.assert_not_called()
+
+    @patch("menu.views.cache")
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_same_order_key_replay_returns_201_with_this_order_payload(
+        self, order_om, tx_mock, broadcast_mock, cache_mock
+    ):
+        """POST to order A with key K (row exists for A) replays A's payload
+        with 201."""
+        from django.db import IntegrityError
+
+        order_a = _make_order(order_id=10, total=Decimal("20.00"), payments=[])
+        reload_a = _make_order(
+            order_id=10,
+            total=Decimal("20.00"),
+            status_val=Order.Status.READY,
+            payment_status=Order.PaymentStatus.PAID,
+            payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order_a)
+        order_om.prefetch_related.return_value.get.return_value = reload_a
+        cache_mock.get.return_value = None
+        winner_a = MagicMock()
+        winner_a.order_id = 10
+        with patch("menu.models.OrderPayment") as mock_op:
+            mock_op.objects.create.side_effect = IntegrityError("duplicate key value")
+            mock_op.objects.filter.return_value.first.return_value = winner_a
+            resp = self._post(
+                order_id=10,
+                body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-key-k"},
+            )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["order_number"], "ORD-001")
+        self.assertTrue(resp.data["completed"])
+        _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
+        self.assertIn({"idempotency_key": "pay-key-k", "order_id": 10}, _calls)

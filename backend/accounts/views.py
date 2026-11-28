@@ -5803,6 +5803,10 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_first_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_first_bonus,
                                         )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            first_order_bonus_points_granted=_mkt_first_bonus
+                                        )
                                 # C3: birthday bonus
                                 _mkt_bday_bonus = int(getattr(_earn_cfg, "birthday_bonus_points", 0) or 0)
                                 if _mkt_bday_bonus > 0:
@@ -5825,6 +5829,10 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_bday_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_bday_bonus,
                                             loyalty_birthday_rewarded_year=_mkt_today.year,
+                                        )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            birthday_bonus_points_granted=_mkt_bday_bonus
                                         )
                         except Exception:
                             pass  # never fail the order over loyalty accounting
@@ -6205,11 +6213,22 @@ class MarketplaceOrderCancelView(APIView):
                         _dbtx.set_rollback(True)
                         return Response({"detail": "This order can no longer be cancelled.", "code": "cancel_too_late"},
                                         status=status.HTTP_409_CONFLICT)
+                    # R7-06: food already picked up — the customer can't cancel +
+                    # refund an order the driver is carrying. The owner must decide.
+                    if locked.status != _Order.Status.CANCELLED:
+                        from accounts.delivery_service import is_job_picked_up as _picked_up
+                        if _picked_up(tenant.id, order.order_number):
+                            _dbtx.set_rollback(True)
+                            return Response({"detail": "This order was already picked up — please contact the restaurant.", "code": "already_picked_up"},
+                                            status=status.HTTP_409_CONFLICT)
                     newly_cancelled = locked.status != _Order.Status.CANCELLED
                     if newly_cancelled:
                         locked.status = _Order.Status.CANCELLED
                         locked.status_updated_at = _tz.now()
-                        locked.save(update_fields=["status", "status_updated_at", "updated_at"])
+                        # R7-01: a cancelled order holds no payment (see menu/views.py).
+                        locked.payment_status = _Order.PaymentStatus.UNPAID
+                        locked.paid_at = None
+                        locked.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
                     order = locked
                     # tenant_id tags the refund WalletTransaction (shared/public schema)
                     # to this tenant so it shows up in the tenant's per-tenant refund
@@ -7333,7 +7352,19 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
                 "/owner/orders",
             )
             job.pickup_arrival_notified = True
-            job.save(update_fields=["pickup_arrival_notified"])
+            _fields = ["pickup_arrival_notified"]
+            # R7-30: the proximity event already proves the driver is at the
+            # restaurant — auto-stamp the arrival so the (c2) pickup-SLA wait
+            # is measured from arrival (food-aware), not assignment. A driver
+            # waiting on food that isn't ready must not be SLA-released for
+            # never tapping "Arrived". An already-AT_RESTAURANT job keeps its
+            # tap-stamped arrival (re-stamping would reset the wait clock).
+            if job.status == DeliveryJob.Status.ASSIGNED:
+                from django.utils import timezone as _tz30
+                job.at_restaurant_at = _tz30.now()
+                job.status = DeliveryJob.Status.AT_RESTAURANT
+                _fields += ["at_restaurant_at", "status"]
+            job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -7619,7 +7650,10 @@ class DriverJobAcceptView(APIView):
             # without this a job that was already escalated once could idle
             # past the SLA after a re-accept and never alert the owner again.
             job.owner_alerted_at = None
-            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at"])
+            # R7-29: a fresh accept starts a new approach — the next arrival
+            # must notify the kitchen again.
+            job.pickup_arrival_notified = False
+            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified"])
 
             # R6-12: clear any OTHER live exclusive offers held by this driver
             # (SEARCHING jobs offered to them, still inside their window) so
@@ -7909,6 +7943,41 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                 # Ping the customer's live order channel (COMPLETED/PAID flip).
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
+                # R7-27: the bill just closed on handover (COMPLETED + PAID) —
+                # the first PAID order earns the referral reward (best-effort).
+                if "payment_status" in fields:
+                    from menu.views import _maybe_award_referral_on_paid as _award_on_paid
+                    _award_on_paid(order, profile=getattr(tenant, "profile", None))
+            # R7-16: write a CASH ledger row for the driver-collected amount so
+            # _order_collected (and every guard built on it: Mark Paid S1,
+            # wallet-charge validation, Z-report) sees the driver's collection.
+            # Clamped to the outstanding: any over-entry beyond the total is
+            # recorded on the job only (R7-05), never as ledger cash. Idempotent
+            # on drivercash:{job.id} — a replayed completion replays, never
+            # double-books. Must land with R7-05's drawer exclusion (same wave):
+            # the ledger row alone would make the drawer count driver cash as
+            # till cash even more firmly.
+            if _cash_collected and _cash_collected > _D("0"):
+                try:
+                    from django.db import IntegrityError as _DCIE
+                    from menu.models import OrderPayment as _DCOP
+
+                    _ledger_amount = min(_cash_collected, _outstanding)
+                    if _ledger_amount > _D("0"):
+                        _DCOP.objects.create(
+                            order=order,
+                            amount=_ledger_amount,
+                            method=_DCOP.Method.CASH,
+                            idempotency_key=f"drivercash:{job.id}",
+                            note="Driver cash collected on delivery",
+                        )
+                except _DCIE:
+                    pass  # replayed completion — the row already exists
+                except Exception:
+                    logger.warning(
+                        "Failed to record driver-cash ledger row for %s",
+                        getattr(job, "order_number", "?"),
+                    )
     except Exception:
         logger.exception("Failed to complete delivered order %s", getattr(job, "order_number", "?"))
     # Record the COD cash on the job (public schema — outside the tenant context).
@@ -8146,6 +8215,43 @@ class DriverJobStatusUpdateView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
+                # R7-15: a typo books phantom cash the driver never held — an
+                # entered amount above the outstanding (total − _order_collected,
+                # the same measure _complete_delivered_order uses) 400s before
+                # anything flips. Fail-open: if the tenant order can't be read,
+                # the helper no-ops below anyway.
+                if _cash_collected_input is not None:
+                    _outstanding = None
+                    try:
+                        from decimal import Decimal as _D15
+                        from django_tenants.utils import schema_context as _sc15
+                        from menu.models import Order as _O15
+                        from menu.views import _order_collected as _oc15
+                        from tenancy.models import Tenant as _T15
+                        _schema15 = _T15.objects.filter(id=job.tenant_id).values_list(
+                            "schema_name", flat=True).first()
+                        if _schema15:
+                            with _sc15(_schema15):
+                                _ord15 = _O15.objects.filter(
+                                    order_number=job.order_number).first()
+                                if _ord15 is not None:
+                                    try:
+                                        _already15 = _oc15(_ord15)
+                                    except Exception:
+                                        _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
+                                    _outstanding = max(
+                                        _D15("0"),
+                                        _D15(str(_ord15.total or "0")) - _already15)
+                    except Exception:
+                        _outstanding = None
+                    if _outstanding is not None and _cash_collected_input > _outstanding:
+                        return Response(
+                            {"detail": "cash_collected exceeds the outstanding balance.",
+                             "code": "cash_collected_exceeds_outstanding",
+                             "outstanding": str(_outstanding)},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
             if new_status == DeliveryJob.Status.FAILED:
                 _reason = str(request.data.get("failure_reason") or "").strip()
                 if _reason not in DeliveryJob.FailureReason.values:
@@ -8156,6 +8262,10 @@ class DriverJobStatusUpdateView(APIView):
                 job.failure_reason = _reason
                 job.failure_note = str(request.data.get("failure_note") or "")[:300]
                 job.failed_at = now
+                # R7-12: clear a stale REDISPATCHED from the previous dispatch
+                # cycle — the new failure is a new undecided event, and the
+                # hourly re-alert scan only sees resolution="".
+                job.resolution = ""
 
             job.status = new_status
             update_fields = ["status"]
@@ -8174,7 +8284,7 @@ class DriverJobStatusUpdateView(APIView):
                 job.code_locked_until = None
                 update_fields += ["delivered_at", "code_attempts", "code_locked_until"]
             elif new_status == DeliveryJob.Status.FAILED:
-                update_fields += ["failure_reason", "failure_note", "failed_at"]
+                update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
             job.save(update_fields=update_fields)
 
         # ── Side effects (after the lock is released) ──────────────────────────
@@ -8829,6 +8939,9 @@ def _reopen_driver_delivery_jobs(driver):
             job.code_locked_until = None
             job.redispatch_count = (job.redispatch_count or 0) + 1
             job.resolution = _DJob.Resolution.REDISPATCHED
+            # R7-29: re-entering the pool resets the arrival flag — the
+            # next driver's approach must notify the kitchen again.
+            job.pickup_arrival_notified = False
             # Fresh ranked-offer cascade (any driver eligible again).
             job.offered_to = None
             job.offer_expires_at = None
@@ -8840,7 +8953,7 @@ def _reopen_driver_delivery_jobs(driver):
                 "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                 "code_locked_until", "redispatch_count", "resolution",
                 "offered_to", "offer_expires_at", "declined_by", "offer_round",
-                "is_open_pool",
+                "is_open_pool", "pickup_arrival_notified",
             ])
             reopened_ids.append(job.id)
 
@@ -10037,6 +10150,38 @@ class AdminDeliveryJobListView(APIView):
             names = dict(Tenant.objects.filter(id__in=tenant_ids).values_list("id", "name"))
             for d in data:
                 d["tenant_name"] = names.get(d["tenant_id"], "")
+        # R7-07: surface the order status next to each job so the admin board
+        # doesn't offer redispatch blind on a job whose order is already
+        # resolved. One tenant-schema query per distinct tenant on the page
+        # (same batching shape as the tenant-name enrichment above).
+        if jobs:
+            try:
+                from django_tenants.utils import schema_context as _sc
+                from menu.models import Order as _Order
+                from tenancy.models import Tenant as _Tenant
+                _schemas = dict(_Tenant.objects.filter(
+                    id__in={j.tenant_id for j in jobs}
+                ).values_list("id", "schema_name"))
+                _by_tenant = {}
+                for _j in jobs:
+                    _by_tenant.setdefault(_j.tenant_id, []).append(_j.order_number)
+                _order_status = {}
+                for _tid, _nums in _by_tenant.items():
+                    _schema = _schemas.get(_tid)
+                    if not _schema:
+                        continue
+                    with _sc(_schema):
+                        for _onum, _st in _Order.objects.filter(
+                            order_number__in=_nums
+                        ).values_list("order_number", "status"):
+                            _order_status[(_tid, _onum)] = _st
+                for d in data:
+                    d["order_status"] = _order_status.get(
+                        (d["tenant_id"], d["order_number"])
+                    )
+            except Exception:
+                for d in data:
+                    d.setdefault("order_status", None)
         return Response({
             "results": data,
             "total": total,
@@ -10151,6 +10296,15 @@ class AdminCreateDeliveryJobView(APIView):
             _pnj(None)
         except Exception:
             pass
+        # R7-14: enter the ranked cascade — a bare broadcast push never offers
+        # the job to a specific driver, so without this the job ages unoffered
+        # until rule (b) alerts / rule (d) refunds it. Same call the
+        # checkout/release sites make.
+        try:
+            from accounts.dispatch import start_dispatch
+            start_dispatch(job)
+        except Exception:
+            pass
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_CREATED,
             request=request,
@@ -10165,6 +10319,27 @@ class AdminCreateDeliveryJobView(APIView):
         )
         _bt = job.business_type or "restaurant"
         return Response(_serialize_delivery_job(job, business_type=_bt), status=status.HTTP_201_CREATED)
+
+
+def _read_admin_order_status(tenant_id, order_number):
+    """R7-07: read the tenant-schema order status for a platform-admin job action
+    (the admin board is platform-wide, so the tenant schema must be resolved from
+    the job's tenant_id first). Returns the status string, or None when the
+    tenant/order can't be read — fail-open, same posture as the sweep's
+    _order_is_terminal: a lookup hiccup must never block an admin decision."""
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first()
+    except Exception:
+        return None
 
 
 class AdminDeliveryJobActionView(APIView):
@@ -10218,6 +10393,14 @@ class AdminDeliveryJobActionView(APIView):
                                 status=status.HTTP_404_NOT_FOUND)
 
             if action == "redispatch":
+                # R7-07: mirror the owner R6-05 guard — a FAILED job whose order
+                # is already COMPLETED/CANCELLED must not re-enter dispatch
+                # (phantom driver + phantom payout, the R6-05 chain verbatim).
+                _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+                if _order_status in ("completed", "cancelled"):
+                    _code = "order_completed" if _order_status == "completed" else "order_cancelled"
+                    return Response({"detail": "This order is already resolved; the delivery job can't be re-dispatched.",
+                                     "code": _code}, status=status.HTTP_409_CONFLICT)
                 if job.status != _DJob.Status.FAILED:
                     return Response({"detail": "This job isn't awaiting a decision.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
@@ -10245,6 +10428,9 @@ class AdminDeliveryJobActionView(APIView):
                 job.code_locked_until = None
                 job.redispatch_count = (job.redispatch_count or 0) + 1
                 job.resolution = _DJob.Resolution.REDISPATCHED
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                job.pickup_arrival_notified = False
                 # Fresh ranked-offer cascade (any driver eligible again).
                 job.offered_to = None
                 job.offer_expires_at = None
@@ -10256,12 +10442,20 @@ class AdminDeliveryJobActionView(APIView):
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
                 ])
                 resolution = _DJob.Resolution.REDISPATCHED
             else:  # cancel
                 if job.is_terminal:
                     return Response({"detail": "This job is already finished.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                # R7-22: the food is with the driver — cancelling strands the
+                # order (no job, no refund, no alert, no recovery path). The
+                # owner decides; an admin stand-down is pre-pickup only,
+                # mirroring the owner `unassign` rule.
+                if job.status == _DJob.Status.PICKED_UP:
+                    return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
                 job.offered_to = None
@@ -10532,7 +10726,10 @@ class CustomerTopUpWebhookView(APIView):
     ``checkout.session.async_payment_failed`` marks the local attempt row failed
     (Wave K F-05) so the status endpoint can answer "failed" honestly.
     Idempotent: Stripe may deliver each event more than once; the wallet service
-    deduplicates on ``idempotency_key="stripe:<event_id>"``.
+    deduplicates on ``idempotency_key="topup:<session_id>"`` — the SAME session-scoped
+    key the reconciler uses (R7-23), so a webhook credit and a reconciler credit for
+    one session are one idempotent credit; the wallet service re-checks the key under
+    the customer row lock, which serialises the two paths.
 
     Stripe-Signature verification is enforced when PSP_STRIPE_WEBHOOK_SECRET is set
     (required in production). Without a secret the handler accepts unsigned JSON ONLY
@@ -10638,7 +10835,8 @@ class CustomerTopUpWebhookView(APIView):
         # The completed event for such a session carries payment_status "unpaid" and is
         # dropped by the paid-check below (no credit); the async event then credits once.
         # A session never fires async_payment_succeeded after a paid completion for the
-        # same payment, so the stripe:{event_id} key cannot double-credit across the two.
+        # same payment — and even if it did, the topup:<session_id> key (R7-23) dedups
+        # the two events against each other (the old stripe:<event_id> key could not).
         if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             payments_logger.info(
                 "Stripe webhook ignored event type=%s event_id=%s",
@@ -10691,7 +10889,11 @@ class CustomerTopUpWebhookView(APIView):
             credit_wallet(
                 customer_id=customer_id,
                 amount=amount_value,
-                idempotency_key=f"stripe:{event_id}",
+                # R7-23: session-scoped key shared with the reconciler
+                # (reconcile_topups) — NOT the event id: two different Stripe
+                # events for one session (completed + async_payment_succeeded)
+                # must also dedup against each other.
+                idempotency_key=f"topup:{cs.get('id', '')}",
                 reference=f"stripe:{cs.get('id', '')}",
                 note="PSP top-up via Stripe Checkout",
                 require_verified=False,

@@ -52,7 +52,7 @@ from channels.auth import AuthMiddlewareStack
 from channels.layers import get_channel_layer
 from channels.routing import URLRouter
 from channels.testing import WebsocketCommunicator
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from accounts.models import Customer, RideRequest, User
@@ -309,3 +309,77 @@ class ForceResolvePublishesTests(TransactionTestCase):
         self.assertEqual(
             get_channel_layer().__class__.__name__, "InMemoryChannelLayer"
         )
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# R7-11 — tzdata staleness: warn-only health check.
+# Africa/Casablanca's bundled rules end 2026-09-20 (no 2027 transitions yet —
+# IANA has not published Morocco's 2027 Ramadan dates), so the scan must flag
+# it TODAY. When IANA publishes the dates this test must be updated (the zone
+# will then scan clean and the health warning will clear) — that flip is the
+# tripwire proving the pin + PYTHONTZPATH wiring picked up fresh data.
+# ═════════════════════════════════════════════════════════════════════════════
+
+class TzdataStalenessTests(SimpleTestCase):
+    """The transition scan + the /api/health/ tzdata warning.
+
+    SimpleTestCase (no live DB): _check_db is patched in the payload tests so
+    these run in the no-PG gate; the scan tests are pure functions.
+    """
+
+    def test_zone_scan_finds_transitions_for_paris(self):
+        from config.api import _zone_has_transition_within
+
+        self.assertTrue(_zone_has_transition_within("Europe/Paris"))
+
+    def test_zone_scan_flags_casablanca_with_current_tzdata(self):
+        from config.api import _zone_has_transition_within
+
+        self.assertFalse(_zone_has_transition_within("Africa/Casablanca"))
+
+    def test_zone_scan_raises_for_unknown_zone(self):
+        from zoneinfo import ZoneInfoNotFoundError
+
+        from config.api import _zone_has_transition_within
+
+        with self.assertRaises(ZoneInfoNotFoundError):
+            _zone_has_transition_within("Not/AZone")
+
+    def _get_health(self):
+        req = APIRequestFactory().get("/api/health/")
+        return health_view(req)
+
+    def test_health_flags_stale_zone_but_stays_200(self):
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_tenant_timezones", return_value=["Africa/Casablanca"]),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            resp = self._get_health()
+        self.assertEqual(resp.status_code, 200)
+        tzdata = resp.data["tzdata"]
+        self.assertFalse(tzdata["ok"])
+        self.assertEqual(tzdata["stale_zones"], ["Africa/Casablanca"])
+        # Warn-only: the overall status is untouched by a stale zone.
+        self.assertIn(resp.data["status"], ("ok", "degraded"))
+        self.assertNotEqual(resp.data["status"], "down")
+
+    def test_health_ok_when_zones_have_transitions(self):
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_tenant_timezones", return_value=["Europe/Paris"]),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            resp = self._get_health()
+        self.assertEqual(resp.status_code, 200)
+        tzdata = resp.data["tzdata"]
+        self.assertTrue(tzdata["ok"])
+        self.assertEqual(tzdata["stale_zones"], [])

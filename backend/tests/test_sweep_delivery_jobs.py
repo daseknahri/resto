@@ -235,6 +235,40 @@ class ReleaseIdleAssignedJobsTests(SimpleTestCase):
         self.assertEqual(count, 0)
         offer.assert_not_called()
 
+    def test_release_resets_arrival_flag(self):
+        """R7-29 (c2): a release back to the pool resets pickup_arrival_notified
+        — the next driver's approach must notify the kitchen again."""
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=40))
+        job.pickup_arrival_notified = True
+        count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 1)
+        self.assertFalse(locked.pickup_arrival_notified)
+        _fields = locked.save.call_args.kwargs.get("update_fields")
+        self.assertIn("pickup_arrival_notified", _fields)
+
+    def test_auto_stamped_arrival_holds_driver_until_food_ready_plus_sla(self):
+        """R7-30: the driver arrived (proximity auto-stamp) 20 min ago, food is
+        ready in 15 min — the (c2) wait counts from the LATER of arrival and
+        food-ready, so at sweep time the driver is NOT released."""
+        job = _job(status="at_restaurant", assigned_at=_NOW - timedelta(minutes=50),
+                   at_restaurant_at=_NOW - timedelta(minutes=20),
+                   food_ready_at=_NOW + timedelta(minutes=15))
+        count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 0)
+        offer.assert_not_called()
+        self.assertEqual(locked.status, "at_restaurant")
+
+    def test_auto_stamped_arrival_releases_past_food_ready_plus_sla(self):
+        """R7-30: arrived 50 min ago, food ready 15 min ago — the 15-min wait
+        from max(arrival, food-ready) has passed, so the driver IS released."""
+        job = _job(status="at_restaurant", assigned_at=_NOW - timedelta(minutes=60),
+                   at_restaurant_at=_NOW - timedelta(minutes=50),
+                   food_ready_at=_NOW - timedelta(minutes=15))
+        count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 1)
+        self.assertEqual(locked.status, "searching")
+        offer.assert_called_once_with(job.id)
+
 
 class PrePickupReleaseDueTests(SimpleTestCase):
     """_pre_pickup_release_due: the split gate for rule (c)."""
@@ -363,6 +397,16 @@ class RealertFailedJobsTests(SimpleTestCase):
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
 
+    def test_second_failure_realerts_after_an_hour(self):
+        """R7-12: a job that failed a second time (resolution cleared to "" by
+        the FAILED transition) re-alerts once the hour passes — the scan sees
+        it again because the stale REDISPATCHED is gone."""
+        job = _job(status="failed", failed_at=_NOW - timedelta(minutes=61),
+                   owner_alerted_at=None)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+
 
 # ── Wave M M-12: long-unclaimed SEARCHING re-alert ──────────────────────────
 
@@ -409,12 +453,15 @@ class RealertUnclaimedSearchingTests(SimpleTestCase):
 # ── D G3: missing-job backfill ────────────────────────────────────────────────
 
 class BackfillMissingJobsTests(SimpleTestCase):
-    def _run(self, *, tenant, orders, job_numbers=None, created=True):
+    def _run(self, *, tenant, orders, job_numbers=None, created=True,
+             existing_job=None):
         """Drive Command._backfill_missing_jobs with the DB mocked.
 
         tenant: the tenant mock (profile attached). orders: tenant-schema orders the
         scan yields. job_numbers: existing DeliveryJob order_numbers for the tenant.
-        created: what get_or_create reports. Returns (count, dispatch_mock, dj_mock).
+        created: what get_or_create reports. existing_job: the pre-existing row
+        get_or_create returns when created=False (a CANCELLED row for the R7-22
+        reuse test). Returns (count, dispatch_mock, dj_mock).
         """
         with patch("tenancy.models.Tenant") as TenantM, \
                 patch("accounts.models.DeliveryJob") as DJ, \
@@ -426,6 +473,10 @@ class BackfillMissingJobsTests(SimpleTestCase):
             (TenantM.objects.filter.return_value.exclude.return_value
                 .select_related.return_value) = [tenant]
             DJ.Status.SEARCHING = "searching"
+            DJ.Status.CANCELLED = "cancelled"
+            # R7-22: job_numbers now excludes CANCELLED jobs (exclude chain).
+            (DJ.objects.filter.return_value.exclude.return_value
+                .values_list.return_value) = list(job_numbers or [])
             DJ.objects.filter.return_value.values_list.return_value = list(job_numbers or [])
             OrderM.FulfillmentType.DELIVERY = "delivery"
             for name, val in [
@@ -441,7 +492,10 @@ class BackfillMissingJobsTests(SimpleTestCase):
                 "commission_pct": Decimal("0"),
             }
             new_job = MagicMock()
-            DJ.objects.get_or_create.return_value = (new_job, created)
+            if existing_job is not None:
+                DJ.objects.get_or_create.return_value = (existing_job, False)
+            else:
+                DJ.objects.get_or_create.return_value = (new_job, created)
             count = Command()._backfill_missing_jobs(_NOW)
         return count, dispatch, DJ
 
@@ -579,6 +633,8 @@ class RuleCFreshDriverTests(SimpleTestCase):
         alert_owner = MagicMock()
         job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=3),
                    created_at=_NOW - timedelta(minutes=40))
+        # R7-29: the first driver already approached (flag set) before going offline.
+        job.pickup_arrival_notified = True
         # Scanned driver row: offline + stale GPS (so the pre-lock gate says due).
         job.driver = SimpleNamespace(
             is_driver_online=False,
@@ -632,6 +688,10 @@ class RuleCFreshDriverTests(SimpleTestCase):
             fresh_online=False, fresh_pos_at=_NOW - timedelta(minutes=20))
         fresh.assert_called_once_with(job.driver_id)
         self.assertEqual(job.status, "searching")
+        # R7-29 (c): the release back to the pool resets the arrival flag.
+        self.assertFalse(job.pickup_arrival_notified)
+        _fields = job.save.call_args.kwargs.get("update_fields")
+        self.assertIn("pickup_arrival_notified", _fields)
         offer.assert_called_with(job.id)
 
 
@@ -716,3 +776,49 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         count, alert_owner = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+
+    def test_null_pickup_stamp_with_stale_position_alerts(self):
+        """R7-32: legacy PICKED_UP row with NULL picked_up_at, driver position
+        70 min stale → 1 alert. The verdict rests on the position fix alone
+        (the NULL stamp skips the 60-min pickup arm)."""
+        job = self._picked_up(picked_min=70, pos_min=70)
+        job.picked_up_at = None
+        count, alert_owner = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        self.assertEqual(job.status, "picked_up")  # watch-only, untouched
+
+    def test_null_pickup_stamp_with_fresh_position_does_not_alert(self):
+        """R7-32: same legacy row, position fresh 1 min ago → 0 alerts. The
+        NULL stamp must not nag a driver who is provably alive."""
+        job = self._picked_up(picked_min=70, pos_min=1)
+        job.picked_up_at = None
+        count, alert_owner = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+
+
+class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
+    """R7-22: a CANCELLED job is "no live job" — a stranded live order re-enters
+    dispatch on the SAME row (unique (tenant, order_number) forbids a second)."""
+
+    def test_cancelled_job_row_is_reused_as_searching(self):
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.status, "searching")
+        self.assertIsNone(cancelled.driver)
+        self.assertEqual(cancelled.resolution, "")
+        # R7-29: a re-used row re-enters the pool — the arrival flag resets.
+        self.assertFalse(cancelled.pickup_arrival_notified)
+        self.assertIn("pickup_arrival_notified",
+                      cancelled.save.call_args[1]["update_fields"])
+        cancelled.save.assert_called_once()
+        self.assertIn("status", cancelled.save.call_args[1]["update_fields"])
+        dispatch.assert_called_once_with(cancelled)

@@ -124,6 +124,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
         .only(
             "order_number", "created_at", "customer_name", "total",
             "delivery_fee", "commission_amount", "commission_rate_applied",
+            "tip_amount",
             "currency", "status", "payment_status",
         )
     )
@@ -137,9 +138,10 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # minus promo + loyalty discounts; see accounts/views.py marketplace checkout
     # and menu.commission.commissionable_food_base). total_revenue below is the sum
     # of Order.total, which is also post-discount but is additionally tip-INCLUSIVE.
-    # So net_payout = total_revenue - delivery_fee - total_commission is coherent on
-    # the discount dimension; the only remaining spread is the customer tip, which is
-    # revenue that belongs to staff, not a commission base.
+    # So net_payout = total_revenue - delivery_fee - total_commission - total_tips:
+    # the customer tip is revenue that belongs to staff, not the restaurant, so it
+    # must not inflate the payout (R7-25). Tips are shown as their own line
+    # (total_tips) in the per-currency breakdown and the summary.
     orders_data = [
         {
             "order_number": o.order_number,
@@ -153,7 +155,12 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "commission_amount": float(o.commission_amount),
             # A5: surface the snapshotted rate so each row's commission is auditable.
             "commission_rate_applied": float(o.commission_rate_applied),
-            "net_payout": float((o.total - o.delivery_fee - o.commission_amount).quantize(Decimal("0.01"))),
+            # R7-25: the customer tip belongs to staff, not the restaurant —
+            # it passes through the order total but must NOT inflate the payout.
+            # getattr: the mock-based suites feed SimpleNamespace rows that
+            # carry no tip_amount (they read 0).
+            "tip_amount": float(getattr(o, "tip_amount", 0) or 0),
+            "net_payout": float((o.total - o.delivery_fee - o.commission_amount - (getattr(o, "tip_amount", 0) or 0)).quantize(Decimal("0.01"))),
             "currency": o.currency,
             "status": o.status,
             # D-01 (Run 8): payment state. Under G1 placement billing an
@@ -195,26 +202,32 @@ def compute_statement(profile, year, month, *, branch_id=None):
                 "_revenue": Decimal("0"),
                 "_delivery_fees": Decimal("0"),
                 "_commission": Decimal("0"),
+                "_tips": Decimal("0"),
             }
         bucket["order_count"] += 1
         bucket["_revenue"] += Decimal(str(o["total"]))
         bucket["_delivery_fees"] += Decimal(str(o["delivery_fee"]))
         bucket["_commission"] += Decimal(str(o["commission_amount"]))
+        bucket["_tips"] += Decimal(str(o["tip_amount"]))
 
     per_currency = []
     for bucket in _by_cur.values():
         rev = bucket["_revenue"]
         del_fees = bucket["_delivery_fees"]
         com = bucket["_commission"]
+        tips = bucket["_tips"]
         per_currency.append({
             "currency": bucket["currency"],
             "order_count": bucket["order_count"],
             "total_revenue": float(rev),
             "total_delivery_fees": float(del_fees),
             "total_commission": float(com),
+            # R7-25: tips as their own line — staff money, not restaurant revenue.
+            "total_tips": float(tips),
             # net_payout is what the restaurant actually earns: gross revenue minus
-            # delivery pass-through (driver's) and the platform food commission.
-            "net_payout": float((rev - del_fees - com).quantize(Decimal("0.01"))),
+            # delivery pass-through (driver's), the platform food commission, and
+            # the customer tips (staff money).
+            "net_payout": float((rev - del_fees - com - tips).quantize(Decimal("0.01"))),
         })
 
     order_count = len(orders_data)
@@ -230,6 +243,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "order_count": order_count,
             "total_revenue": _single["total_revenue"],
             "total_commission": _single["total_commission"],
+            "total_tips": _single["total_tips"],
             "net_payout": _single["net_payout"],
             "currency": _single["currency"],
         }
@@ -238,6 +252,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "order_count": order_count,
             "total_revenue": 0.0,
             "total_commission": 0.0,
+            "total_tips": 0.0,
             "net_payout": 0.0,
             "currency": "",
             # D-07: only a month with MORE THAN ONE currency is mixed. An
@@ -597,3 +612,44 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
             )
         CommissionStatementLine.objects.bulk_create(lines)
         return stmt
+
+
+def find_statement_drift():
+    """R7-25: list issued-statement lines whose live order is now CANCELLED.
+
+    A statement freezes its rows at issue time; a marketplace order billed on it
+    can still be cancelled afterwards (and refunded), so the frozen payout no
+    longer matches reality. This is a FLAGS-ONLY check — reissue stays a manual,
+    reasoned act (issue_statement with reissue=True). Returns one dict per drifted
+    line, ordered by statement then row order; [] when nothing drifted.
+    """
+    lines = list(
+        CommissionStatementLine.objects
+        .filter(statement__status=CommissionStatement.Status.ISSUED)
+        .select_related("statement")
+        .order_by("statement__year", "statement__month", "statement__revision", "sort_order")
+    )
+    if not lines:
+        return []
+    order_ids = [line.order_id for line in lines]
+    # Resolve Order through the module seam (never import it here — circular).
+    _Order = _order_model()
+    cancelled_ids = set(
+        _Order.objects.filter(
+            id__in=order_ids, status=_Order.Status.CANCELLED
+        ).values_list("id", flat=True)
+    )
+    drifted = []
+    for line in lines:
+        if line.order_id in cancelled_ids:
+            drifted.append({
+                "statement_id": line.statement_id,
+                "year": line.statement.year,
+                "month": line.statement.month,
+                "revision": line.statement.revision,
+                "order_number": line.order_number,
+                "order_id": line.order_id,
+                "frozen_status": line.status,
+                "current_status": "cancelled",
+            })
+    return drifted

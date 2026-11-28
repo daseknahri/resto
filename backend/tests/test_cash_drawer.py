@@ -700,3 +700,117 @@ class DrawerHistoryViewLiveExpectedTests(SimpleTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["sessions"][0]["expected_total"], "340.00")
         mock_split.assert_not_called()
+class DrawerCloseR7Tests(SimpleTestCase):
+    """R7-01 (cancelled prepaid orders) + R7-05 (driver-held COD cash)."""
+
+    def _session(self):
+        session = MagicMock()
+        session.id = 1
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 1, 8, 0, tzinfo=_tz.utc)
+        session.closed_by_name = ""
+        session.note = ""
+        return session
+
+    def _run_close(self, mock_owner, mock_ds, mock_order, mock_split, counted="200.00",
+                   split_cash="100.00", driver_held=None):
+        session = self._session()
+        mock_ds.Status.OPEN = "open"
+        mock_ds.Status.CLOSED = "closed"
+        mock_ds.objects.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = session
+        mock_order.Status.COMPLETED = "completed"
+        mock_order.Status.CANCELLED = "cancelled"
+        mock_order.PaymentStatus.PAID = "paid"
+        mock_order.objects.filter.return_value = MagicMock()
+        mock_split.return_value = {"cash": Decimal(split_cash), "wallet": Decimal("0.00")}
+        req = _make_owner_request("POST", {"counted_total": counted})
+        patches = [patch("menu.views._compute_expected_total", return_value=Decimal("200.00")),
+                   patch("menu.views.transaction")]
+        if driver_held is not None:
+            patches.append(patch("menu.views._driver_held_cash", return_value=Decimal(driver_held)))
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            mocked = [stack.enter_context(p) for p in patches]
+            mock_expected = mocked[0]
+            mock_txn = mocked[1]
+            mock_txn.atomic.return_value.__enter__ = lambda s: None
+            mock_txn.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            with patch("menu.views.timezone") as mock_tz:
+                mock_tz.now.return_value = datetime(2024, 1, 1, 18, 0, tzinfo=_tz.utc)
+                resp = DrawerCloseView().post(req)
+        return resp, session, mock_order, mock_split, mock_expected
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_excludes_cancelled_orders(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-01: the collected filter must exclude CANCELLED orders — a
+        cancelled prepaid order keeps PAID + paid_at and must never count as
+        till cash. The R6-01 'no status predicate' rule still holds for live
+        orders (no status= filter kwarg), the exclusion is a separate call."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split
+        )
+        self.assertEqual(resp.status_code, 200)
+        filter_kwargs = mock_order.objects.filter.call_args.kwargs
+        self.assertNotIn("status", filter_kwargs)
+        mock_order.objects.filter.return_value.exclude.assert_called_once_with(status="cancelled")
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_subtracts_driver_held_cash(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-05: COD 150 collected by the driver (split cash 150, driver-held
+        150) → the drawer counts 0 till cash, and the response carries the
+        driver-held figure as its own line."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split, split_cash="150.00", driver_held="150.00"
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mock_expected.call_args.args[1], Decimal("0"))
+        self.assertEqual(resp.data["cash_with_drivers"], "150.00")
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_partial_driver_held_cash(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-05: counter cash 80 + COD 150 held by the driver → till cash 80."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split, split_cash="230.00", driver_held="150.00"
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mock_expected.call_args.args[1], Decimal("80.00"))
+
+
+class DriverHeldCashHelperTests(SimpleTestCase):
+    """_driver_held_cash sums un-remitted DeliveryJob.cash_collected."""
+
+    def test_sums_jobs_for_tenant_and_orders(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.return_value.aggregate.return_value = {"_s": Decimal("150.00")}
+            self.assertEqual(_driver_held_cash(3, ["ORD1", "ORD2"]), Decimal("150.00"))
+            mock_dj.objects.filter.assert_called_once_with(
+                tenant_id=3, order_number__in=["ORD1", "ORD2"], cash_collected__gt=0
+            )
+
+    def test_empty_inputs_return_zero_without_query(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            self.assertEqual(_driver_held_cash(None, ["ORD1"]), Decimal("0"))
+            self.assertEqual(_driver_held_cash(3, []), Decimal("0"))
+            mock_dj.objects.filter.assert_not_called()
+
+    def test_read_failure_returns_zero(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.side_effect = Exception("db down")
+            self.assertEqual(_driver_held_cash(3, ["ORD1"]), Decimal("0"))

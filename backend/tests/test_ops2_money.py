@@ -311,7 +311,7 @@ def _z_report_patches(cash=Decimal("100.00"), wallet=Decimal("50.00"),
     mock_oi_objs.filter.return_value = food_cost_chain
 
     # OrderPayment.objects: by_staff (empty).
-    # The by_staff filter now uses order__paid_at instead of created_at; the mock
+    # The by_staff filter now uses order__status_updated_at (R7-08) instead of created_at; the mock
     # still returns an empty iterable via _make_empty_op_qs() which chains .values()
     # and .annotate() — shape unchanged.
     mock_op_objs = MagicMock()
@@ -921,12 +921,13 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
             "without PAID status could inflate the drawer total."
         )
 
-    def test_by_staff_uses_order_paid_at_not_created_at(self):
-        """OrderPayment.objects.filter in by_staff must use order__paid_at, not created_at.
+    def test_by_staff_uses_order_status_updated_at_not_created_at(self):
+        """OrderPayment.objects.filter in by_staff must use order__status_updated_at, not created_at.
 
-        Filtering by OrderPayment.created_at (instead of the parent order's paid_at)
-        causes split-bill instalments to land in a different service day from the
-        collected header, breaking Sum(by_staff) == collected.total reconciliation.
+        Filtering by OrderPayment.created_at (instead of the parent order's
+        completion stamp) causes split-bill instalments to land in a different
+        service day from the collected header, breaking Sum(by_staff) ==
+        collected.total reconciliation (R7-08: the header is completion-day now).
         """
         op_filter_kwargs_list = []
 
@@ -978,18 +979,22 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
 
         all_op_keys = {k for call_kwargs in op_filter_kwargs_list for k in call_kwargs}
         self.assertIn(
-            "order__paid_at__gte", all_op_keys,
-            "by_staff OrderPayment filter must use order__paid_at__gte (not created_at__gte) "
+            "order__status_updated_at__gte", all_op_keys,
+            "by_staff OrderPayment filter must use order__status_updated_at__gte (not created_at__gte) "
             "so that staff totals reconcile with the collected header."
         )
         self.assertIn(
-            "order__paid_at__lt", all_op_keys,
-            "by_staff OrderPayment filter must use order__paid_at__lt (not created_at__lt)"
+            "order__status_updated_at__lt", all_op_keys,
+            "by_staff OrderPayment filter must use order__status_updated_at__lt (not created_at__lt)"
+        )
+        self.assertNotIn(
+            "order__paid_at__gte", all_op_keys,
+            "by_staff must NOT filter on order__paid_at__gte — R7-08 moved the population to the completion stamp."
         )
         self.assertNotIn(
             "created_at__gte", all_op_keys,
             "by_staff must NOT filter on OrderPayment.created_at__gte — "
-            "use order__paid_at__gte instead."
+            "use order__status_updated_at__gte instead."
         )
 
 
@@ -1329,14 +1334,16 @@ class ServiceDayCutoverHourValidatorTests(SimpleTestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CONTRACT B — Z-report collected predicate uses paid_at, not created_at
+# CONTRACT B — Z-report collected predicate uses status_updated_at (completion day), not paid_at or created_at
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class ZReportCollectedPredicateTests(SimpleTestCase):
-    """The collected queryset must filter on paid_at (not created_at or status_updated_at)."""
+    """R7-08: the collected queryset must filter on status_updated_at (the
+    completion day), not paid_at or created_at — a prepaid order paid late on
+    Day 1 and completed after midnight must land in exactly one day's report."""
 
-    def test_filter_uses_paid_at_field(self):
-        """Order.objects.filter(...) must be called with paid_at__gte and paid_at__lt."""
+    def test_filter_uses_status_updated_at_field(self):
+        """Order.objects.filter(...) must be called with status_updated_at__gte/lt."""
         factory = APIRequestFactory()
         view = OwnerZReportView.as_view()
 
@@ -1385,10 +1392,12 @@ class ZReportCollectedPredicateTests(SimpleTestCase):
             req.path = "/api/owner/z-report/"
             view(req)
 
-        self.assertIn("paid_at__gte", called_with,
-                      "collected_qs filter must use paid_at__gte (not created_at)")
-        self.assertIn("paid_at__lt", called_with,
-                      "collected_qs filter must use paid_at__lt (not created_at)")
+        self.assertIn("status_updated_at__gte", called_with,
+                      "collected_qs filter must use status_updated_at__gte (completion day, R7-08)")
+        self.assertIn("status_updated_at__lt", called_with,
+                      "collected_qs filter must use status_updated_at__lt (completion day, R7-08)")
+        self.assertNotIn("paid_at__gte", called_with,
+                         "collected_qs must NOT filter on paid_at__gte — the payment day drops prepaid orders completed after midnight")
         self.assertNotIn("created_at__gte", called_with,
                          "collected_qs must NOT filter on created_at__gte")
 
@@ -1473,7 +1482,7 @@ class ZReportR6Tests(SimpleTestCase):
         (cash 70 + wallet 110 = 180) and the wallet column carries the 110."""
         def op_filter(**kwargs):
             m = MagicMock()
-            if "order__paid_at__gte" in kwargs:
+            if "order__status_updated_at__gte" in kwargs:
                 # Ledger by-staff rows: Sam's cash 70 on the mixed order.
                 rows = MagicMock()
                 rows.__iter__ = lambda s: iter([{

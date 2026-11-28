@@ -195,3 +195,32 @@ class ReconcileNoshowTests(SimpleTestCase):
         self.assertIn("still_failing=1", out)
         self.assertEqual(cache.get("noshow_reconcile_fail:5"), 3)
         self.assertIsNone(cache.get("earning_reconcile_fail:5"))
+class ReconcileDriverEarningsNoshowTests(SimpleTestCase):
+    """R7-33: a FAILED + NOSHOW_PAID job whose noshow credit failed transiently
+    is still backfilled — refund_cancel must not have overwritten the resolution
+    the scan keys on."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def test_noshow_paid_job_missing_credit_is_backfilled_once(self):
+        job = _job(5, status="failed", resolution="noshow_paid")
+        with patch("accounts.models.DeliveryJob") as DJ, \
+                patch("accounts.models.WalletTransaction") as WT, \
+                patch("accounts.views._credit_driver_earnings") as credit, \
+                patch("accounts.views._credit_driver_noshow") as noshow_credit:
+            DJ.Status.DELIVERED = "delivered"
+            DJ.Status.FAILED = "failed"
+            DJ.Resolution.NOSHOW_PAID = "noshow_paid"
+            DJ.objects.filter.return_value.order_by.return_value.__getitem__.return_value = [job]
+            # First values_list: no noshow:5 key yet. Second (after credit):
+            # the credit landed.
+            WT.objects.filter.return_value.values_list.side_effect = [
+                [], ["noshow:5"],
+            ]
+            out = StringIO()
+            call_command("reconcile_driver_earnings", stdout=out)
+        noshow_credit.assert_called_once_with(job)
+        credit.assert_not_called()
+        self.assertIn("credited=1", out.getvalue())

@@ -657,3 +657,24 @@ class AdminCreateDeliveryJobNegativeMoneyTests(SimpleTestCase):
                 })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertTrue(mock_dj.objects.create.called)
+
+    def test_create_enters_ranked_cascade(self):
+        """R7-14: an admin-created job must enter the ranked cascade (start_dispatch),
+        not just get one broadcast push — otherwise nobody is ever *offered* the job
+        and it ages unoffered until rule (b)/(d)."""
+        job = MagicMock()
+        job.id = 1
+        job.business_type = "restaurant"
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.return_value = job
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}), \
+                 patch("accounts.dispatch.start_dispatch") as mock_sd:
+                resp = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-CASCADE",
+                    "delivery_fee": "5.00",
+                    "driver_payout": "3.00",
+                })
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mock_sd.assert_called_once_with(job)

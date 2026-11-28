@@ -14,7 +14,7 @@ Two layers, both mock-based (SimpleTestCase, no DB):
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from django.test import SimpleTestCase
 
@@ -136,6 +136,43 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         restock_m.assert_not_called()   # NOT double-restocked
 
 
+    def test_picked_up_order_is_never_cancelled_or_refunded(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R7-06: a picked-up job means the food is with the driver — the helper
+        returns False without touching the order, the wallet, loyalty or stock."""
+        with patch("accounts.delivery_service.is_job_picked_up", return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
+    def test_refund_cancel_never_overwrites_noshow_paid_resolution(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R7-33: the REFUNDED_CANCELLED stamp is a FILTERED update — it only
+        matches blank/REDISPATCHED resolutions, so a NOSHOW_PAID job keeps its
+        resolution and reconcile_driver_earnings can still backfill the payout."""
+        self._wire_lock(order_m, locked_status="pending")
+        order = self._order("pending")
+        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertTrue(result)
+        self.assertIn(
+            call(tenant_id=1, order_number="ORD-1",
+                 resolution__in=["", dj_m.Resolution.REDISPATCHED]),
+            dj_m.objects.filter.call_args_list,
+        )
+        dj_m.objects.filter.return_value.update.assert_called_once_with(
+            resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
+
+
 # ── The sweep pass decides correctly ──────────────────────────────────────────
 
 _NOW = datetime(2026, 8, 12, 12, 0, tzinfo=timezone.utc)
@@ -231,11 +268,23 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         refund.assert_not_called()
         alert_owner.assert_not_called()
 
-    def test_stale_assigned_cap_exhausted_job_is_refunded(self):
-        """D G1 boundary: an assigned driver OLDER than the grace window (11 min ago,
-        grace is 10) is genuinely stuck — the refund proceeds."""
-        job = _job(age_min=40, status="assigned", driver_id=99, redispatch_count=3,
+    def test_assigned_within_en_route_allowance_is_not_refunded(self):
+        """R7-13: the grace is the en-route allowance (30 min), not the old
+        10-min STALE_DRIVER_AFTER. A cap-exhausted job whose driver is 11 min
+        into the drive — fresh GPS, actively en route — must NOT be refunded
+        out from under them."""
+        job = _job(age_min=31, status="assigned", driver_id=99, redispatch_count=3,
                    assigned_at=_NOW - timedelta(minutes=11))
+        count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_assigned_past_en_route_allowance_is_refunded(self):
+        """R7-13: same job, driver assigned 31 min ago (past the allowance) —
+        genuinely stuck, the refund proceeds."""
+        job = _job(age_min=31, status="assigned", driver_id=99, redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=31))
         count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
         self.assertEqual(count, 1)
         refund.assert_called_once_with(order_obj, 1)

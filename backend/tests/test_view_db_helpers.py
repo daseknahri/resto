@@ -16,7 +16,7 @@ All tests are unit-level (SimpleTestCase + mocks — no real DB).
 """
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase
 
@@ -149,7 +149,8 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
              patch("menu.views.Order.objects") as mock_order, \
              patch("menu.views.OrderPayment"):
             # R6-20: values_list now carries wallet_tx_id for the ledger anchor.
-            mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777)]
+            # R7-03: customer_id rides along so the skip path can refund the orphan.
+            mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777, 42)]
             mock_wcr.filter.return_value.update.return_value = 1  # claim succeeds
             applied = _sync_charged_request_bills(3, ["ORD1"])
         self.assertEqual(applied, {"ORD1": Decimal("100.00")})
@@ -162,7 +163,7 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
              patch("accounts.models.WalletChargeRequest.objects") as mock_wcr, \
              patch("menu.views.Order.objects") as mock_order, \
              patch("menu.views.OrderPayment"):
-            mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777)]
+            mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777, 42)]
             mock_wcr.filter.return_value.update.return_value = 0  # another caller already claimed it
             applied = _sync_charged_request_bills(3, ["ORD1"])
         self.assertEqual(applied, {})
@@ -303,3 +304,101 @@ class LogReservationTimelineEventTests(SimpleTestCase):
             )
         kw = mock_rte.objects.create.call_args[1]
         self.assertEqual(kw["note"], "Arrived 10 min late.")
+class SyncOrphanRefundTests(SimpleTestCase):
+    """R7-03: a CHARGED request whose bill can never land is REFUNDED on the
+    skip path instead of just being logged — the customer must not lose the
+    debit when the order died between approve and sync."""
+
+    def _sync_order(self, status):
+        from menu.models import Order
+
+        order = MagicMock()
+        order.status = status
+        order.payment_status = Order.PaymentStatus.UNPAID
+        order.total = Decimal("100.00")
+        order.wallet_amount_paid = Decimal("0")
+        return order
+
+    def _run_skip(self, order_status, claim_rows=1):
+        import contextlib
+
+        with patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
+             patch("accounts.models.WalletChargeRequest.objects") as mock_wcr, \
+             patch("menu.views.Order.objects") as mock_order, \
+             patch("menu.views.OrderPayment"), \
+             patch("accounts.wallet_service.credit_wallet") as mock_credit:
+            mock_wcr.filter.return_value.values_list.return_value = [
+                (1, "ORD1", Decimal("60.00"), 777, 42)
+            ]
+            mock_wcr.filter.return_value.update.return_value = claim_rows
+            if order_status is None:
+                mock_order.filter.return_value.only.return_value.first.return_value = None
+            else:
+                mock_order.filter.return_value.only.return_value.first.return_value = self._sync_order(order_status)
+            applied = _sync_charged_request_bills(3, ["ORD1"])
+        return applied, mock_wcr, mock_credit
+
+    def test_skip_cancelled_order_refunds_orphan(self):
+        from menu.models import Order
+
+        applied, mock_wcr, mock_credit = self._run_skip(Order.Status.CANCELLED)
+        self.assertEqual(applied, {})
+        mock_credit.assert_called_once()
+        _args, kwargs = mock_credit.call_args
+        self.assertEqual(kwargs["tx_type"], "refund")
+        self.assertTrue(kwargs["idempotency_key"].startswith("chargeorphan:"))
+        self.assertTrue(kwargs["idempotency_key"].endswith(":1"))
+        self.assertEqual(kwargs["reference"], "ORD1")
+        # The claim marks the request synced AND refunded in one update.
+        mock_wcr.filter.return_value.update.assert_called_once_with(
+            bill_synced=True, charge_refunded=True
+        )
+
+    def test_skip_already_paid_order_refunds_orphan(self):
+        from menu.models import Order
+
+        # An already-PAID order skips for a different reason but the money is
+        # equally orphaned — same refund.
+        import contextlib
+
+        with patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
+             patch("accounts.models.WalletChargeRequest.objects") as mock_wcr, \
+             patch("menu.views.Order.objects") as mock_order, \
+             patch("menu.views.OrderPayment"), \
+             patch("accounts.wallet_service.credit_wallet") as mock_credit:
+            mock_wcr.filter.return_value.values_list.return_value = [
+                (1, "ORD1", Decimal("60.00"), 777, 42)
+            ]
+            mock_wcr.filter.return_value.update.return_value = 1
+            order = self._sync_order(Order.Status.READY)
+            order.payment_status = Order.PaymentStatus.PAID
+            mock_order.filter.return_value.only.return_value.first.return_value = order
+            applied = _sync_charged_request_bills(3, ["ORD1"])
+        self.assertEqual(applied, {})
+        mock_credit.assert_called_once()
+
+    def test_skip_refund_runs_sync_twice_without_double_refund(self):
+        """A second sync sees bill_synced=True, so the request is not even
+        pending — the refund fires exactly once."""
+        from menu.models import Order
+
+        applied, mock_wcr, mock_credit = self._run_skip(Order.Status.CANCELLED)
+        mock_credit.assert_called_once()
+        # Second run: the pending query returns nothing (already synced).
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_wcr2:
+            mock_wcr2.filter.return_value.values_list.return_value = []
+            applied2 = _sync_charged_request_bills(3, ["ORD1"])
+        self.assertEqual(applied2, {})
+
+    def test_skip_claim_lost_to_peer_does_not_refund(self):
+        from menu.models import Order
+
+        applied, mock_wcr, mock_credit = self._run_skip(Order.Status.CANCELLED, claim_rows=0)
+        self.assertEqual(applied, {})
+        mock_credit.assert_not_called()
+
+    def test_skip_order_not_found_does_not_refund(self):
+        applied, mock_wcr, mock_credit = self._run_skip(None)
+        self.assertEqual(applied, {})
+        mock_credit.assert_not_called()
+        mock_wcr.filter.return_value.update.assert_called_once_with(bill_synced=True)

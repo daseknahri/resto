@@ -952,3 +952,44 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._patch(data={"status": "completed"})
 
         enqueue_mock.assert_not_called()
+class OwnerOrderStatusCancelPickedUpTests(SimpleTestCase):
+    """R7-06: PATCH status CANCELLED on an OUT_FOR_DELIVERY order whose job is
+    PICKED_UP → 409 already_picked_up, no refund, order untouched."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderStatusUpdateView.as_view()
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+
+        _refund_patcher = patch("menu.views._refund_wallet_for_cancelled_order")
+        self._refund_mock = _refund_patcher.start()
+        self.addCleanup(_refund_patcher.stop)
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_cancel_picked_up_order_returns_409(self, objects_mock, tz_mock):
+        order = _make_order(order_status="out_for_delivery",
+                            fulfillment_type="delivery")
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        req = self.factory.patch("/api/owner/orders/1/status/",
+                                 {"status": "cancelled"}, format="json")
+        req.user = _user()
+        req.tenant = _tenant()
+        with patch("accounts.delivery_service.is_job_picked_up",
+                   return_value=True):
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        self.assertEqual(order.status, "out_for_delivery")  # untouched
+        order.save.assert_not_called()
+        self._refund_mock.assert_not_called()

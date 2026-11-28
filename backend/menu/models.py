@@ -684,6 +684,18 @@ class Order(models.Model):
         blank=True,
         help_text="Loyalty points spent on this order's checkout discount. Null = none redeemed.",
     )
+    first_order_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: first-order loyalty bonus points granted on this order. Recorded so cancellation reverses the grant (place → cancel → place must not mint points with zero spend).",
+    )
+    birthday_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: birthday loyalty bonus points granted on this order. Recorded so cancellation reverses the grant.",
+    )
+    referral_reward_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-27: referral reward points granted on this order (to the referee; the referrer got the same amount). Recorded so cancellation reverses the grant for both sides.",
+    )
     # Loose reference to accounts.User (public schema) — the staff member / owner who
     # last advanced this order's status. Powers per-staff work stats and the waiter's
     # own shift view. Loose IntegerField (not FK) to avoid a tenant→public cross-app FK,
@@ -1290,6 +1302,54 @@ class LoyaltyConfig(models.Model):
         return f"LoyaltyConfig (enabled={self.enabled}, {self.points_per_unit}pts/unit)"
 
 
+class LoyaltyTransaction(models.Model):
+    """R7-26: audit trail for manual loyalty-point adjustments.
+
+    The owner grant endpoint used to bump Customer.loyalty_points with no record
+    of who, how much, or why — a silent balance edit with no audit trail. Every
+    manual adjustment now writes one row here, in the same atomic block as the
+    balance update, so the ledger can never diverge from the balance.
+    """
+
+    customer = models.ForeignKey(
+        "accounts.Customer",
+        on_delete=models.CASCADE,
+        related_name="loyalty_transactions",
+        help_text="Customer whose global loyalty balance was adjusted.",
+    )
+    delta = models.IntegerField(
+        help_text="Points granted (+) or deducted (-).",
+    )
+    balance_after = models.IntegerField(
+        help_text="Customer.loyalty_points immediately after this adjustment.",
+    )
+    reason = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Why the adjustment was made (owner-supplied).",
+    )
+    actor_user_id = models.IntegerField(
+        null=True,
+        blank=True,
+        help_text="Id of the owner/staff user who made the adjustment.",
+    )
+    actor_name = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Display name of the user who made the adjustment.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        verbose_name = "Loyalty Transaction"
+
+    def __str__(self) -> str:
+        return f"LoyaltyTransaction customer={self.customer_id} delta={self.delta}"
+
+
 class CurrencyRate(models.Model):
     """
     Platform-wide exchange rates anchored to MAD (Moroccan Dirham).
@@ -1723,7 +1783,8 @@ class Branch(models.Model):
     phone = models.CharField(max_length=30, blank=True)
     whatsapp = models.CharField(max_length=30, blank=True)
     # Blank → the account Profile's timezone / hours apply (Profile stays
-    # the account-level fallback; Branch fields override per location).
+    # the account-level fallback; these fields are stored but never
+    # evaluated — R7-19: the per-branch override was never wired).
     timezone = models.CharField(max_length=64, blank=True)
     business_hours_schedule = models.JSONField(null=True, blank=True)
     is_active = models.BooleanField(default=True)

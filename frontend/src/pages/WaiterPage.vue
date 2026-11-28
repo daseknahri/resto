@@ -1338,8 +1338,14 @@ const submitVoid = async () => {
   voidSheet.value = null;
   voidingItemId.value = item.id;
   try {
-    await api.post(`/staff/orders/${order.id}/items/${item.id}/void/`, { reason });
-    toast.show(t('waiterPage.itemVoided'), 'success');
+    const voidRes = await api.post(`/staff/orders/${order.id}/items/${item.id}/void/`, { reason });
+    // R7-02: the void response surfaces overpay_cash — show it so staff see the
+    // cash excess instead of discovering it at settle time.
+    if (voidRes?.data?.overpay_cash) {
+      toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(voidRes.data.overpay_cash, order.currency) }), 'warning');
+    } else {
+      toast.show(t('waiterPage.itemVoided'), 'success');
+    }
     await waiter.fetchOrders({ silent: true });
   } catch (err) {
     // Backstop for the already-paid-in-cash case: the void button is normally
@@ -1380,8 +1386,13 @@ const submitComp = async () => {
   compSheet.value = null;
   compingItemId.value = item.id;
   try {
-    await api.post(`/staff/orders/${order.id}/items/${item.id}/comp/`, { reason });
-    toast.show(t('waiterPage.itemComped'), 'success');
+    const compRes = await api.post(`/staff/orders/${order.id}/items/${item.id}/comp/`, { reason });
+    // R7-02: same overpay_cash surfacing as the void path.
+    if (compRes?.data?.overpay_cash) {
+      toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(compRes.data.overpay_cash, order.currency) }), 'warning');
+    } else {
+      toast.show(t('waiterPage.itemComped'), 'success');
+    }
     await waiter.fetchOrders({ silent: true });
   } catch (err) {
     // Backstop for the already-paid-in-cash case: the comp button is normally
@@ -1802,6 +1813,7 @@ const maybeAutoDirtyTable = async (order) => {
   const dirtied = await waiter.autoDirtyTableIfEmpty(order, {
     tableId,
     enabled: autoDirtyOnSettle.value,
+    tableSlug: order.table_slug || null,
   });
   if (dirtied) {
     // Reflect the new state locally so the floor badge flips to 'dirty' at once.
@@ -1996,8 +2008,9 @@ const payCashForSeat = async (order, seat) => {
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
   splitBySeatMode.value = false;
-  const { data, errorCode } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
@@ -2033,8 +2046,9 @@ const payWalletForSeat = async (order, seat) => {
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
   splitBySeatMode.value = false;
-  const { data, errorCode } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     if (errorCode === 'insufficient_wallet') { toast.show(t('waiterPage.insufficientWallet'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
@@ -2566,8 +2580,10 @@ const _finishSettle = async (order) => {
   // so the settle-intent key must be cleared here too on success.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (res.completed) {
+  if (res.completed && !res.table_dirtied) {
     // Settle & close → auto-mark the table dirty when no checks remain.
+    // R7-21: the server already dirtied the table for this settle
+    // (table_dirtied) — the FE hook would PATCH the same value twice.
     await maybeAutoDirtyTable(order);
   }
   if (res.completed && eligibleToRate) {
@@ -2601,8 +2617,9 @@ const payCash = async (order, mode) => {
   // split attempt. No mode (split-section Cash) keeps the typed partial.
   // _resolvedSplitAmount (incl. its rounding) is untouched.
   const amount = mode === 'full' ? null : _resolvedSplitAmount(order);
-  const { data, errorCode } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
@@ -2631,8 +2648,9 @@ const payWallet = async (order) => {
   const amount = _resolvedSplitAmount(order);
   // If a specific partial amount is requested, try to post directly.
   if (amount !== null) {
-    const { data, errorCode } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+    const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
     if (!data) {
+      if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
       if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
       if (errorCode === 'insufficient_wallet') { toast.show(t('waiterPage.insufficientWallet'), 'error'); return; }
       toast.show(t('waiterPage.markPaidFailed'), 'error');

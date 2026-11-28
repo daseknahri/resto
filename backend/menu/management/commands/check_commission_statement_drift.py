@@ -1,0 +1,53 @@
+"""R7-25: drift check — list issued commission-statement lines whose live order
+is now CANCELLED. Flags only; reissue stays a manual, reasoned act
+(issue_statement with reissue=True).
+"""
+from django.core.management.base import BaseCommand
+from django_tenants.utils import schema_context
+
+from menu.commission_statement import find_statement_drift
+from tenancy.models import Tenant
+
+
+class Command(BaseCommand):
+    help = (
+        "List issued commission-statement lines whose order was cancelled "
+        "after issue (R7-25). Flags only — reissue stays manual."
+    )
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--tenant",
+            dest="tenant",
+            default=None,
+            help="Tenant schema to check (default: all active tenants).",
+        )
+
+    def handle(self, *args, **options):
+        tenants = Tenant.objects.filter(
+            is_active=True,
+            lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
+        ).exclude(schema_name="public").select_related("profile")
+        if options["tenant"]:
+            tenants = tenants.filter(schema_name=options["tenant"])
+        total = 0
+        for tenant in tenants:
+            with schema_context(tenant.schema_name):
+                drifted = find_statement_drift()
+            if not drifted:
+                continue
+            total += len(drifted)
+            self.stdout.write(f"{tenant.slug}: {len(drifted)} drifted line(s)")
+            for row in drifted:
+                self.stdout.write(
+                    f"  {row['year']}-{row['month']:02d} rev {row['revision']}: "
+                    f"order {row['order_number']} "
+                    f"(was {row['frozen_status']}, now cancelled)"
+                )
+        if total == 0:
+            self.stdout.write("No commission-statement drift found.")
+        else:
+            self.stdout.write(
+                f"DRIFT: {total} issued-statement line(s) billed on "
+                "now-cancelled orders."
+            )

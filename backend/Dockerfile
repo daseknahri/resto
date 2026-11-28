@@ -12,7 +12,7 @@ COPY requirements.txt ./
 # is kept (explicit, small) so psycopg2 retains its runtime libpq.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends build-essential libpq-dev \
+    && apt-get install -y --no-install-recommends build-essential libpq-dev tzdata \
     && pip install --upgrade pip \
     && pip install -r requirements.txt \
     && apt-get purge -y --auto-remove build-essential \

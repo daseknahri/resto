@@ -153,8 +153,10 @@ class WebhookEventHandlingTests(SimpleTestCase):
         self.assertTrue(resp.data.get("ok"))
         mock_credit.assert_called_once()
         call_kwargs = mock_credit.call_args.kwargs
-        # Idempotency key must be namespaced with stripe: prefix (security invariant).
-        self.assertEqual(call_kwargs["idempotency_key"], "stripe:evt_test123")
+        # R7-23: the key is the session-scoped shared key — the webhook and the
+        # reconciler must credit with the same key so the wallet service dedups
+        # them (the old stripe:<event_id> key could not).
+        self.assertEqual(call_kwargs["idempotency_key"], "topup:cs_test_abc")
         self.assertEqual(call_kwargs["customer_id"], "42")
         # Amount is the SETTLED amount_total (15000 cents → 150.00), not metadata.
         self.assertEqual(str(call_kwargs["amount"]), "150.00")
@@ -353,7 +355,7 @@ class WebhookGapHuntTests(SimpleTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.data.get("ok"))
         mock_credit.assert_called_once()
-        self.assertEqual(mock_credit.call_args.kwargs["idempotency_key"], "stripe:evt_async1")
+        self.assertEqual(mock_credit.call_args.kwargs["idempotency_key"], "topup:cs_test_gap")
         self.assertEqual(str(mock_credit.call_args.kwargs["amount"]), "150.00")
 
     @override_settings(**_PSP_ON)

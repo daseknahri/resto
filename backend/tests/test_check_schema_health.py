@@ -120,6 +120,31 @@ class CheckSchemaHealthTests(SimpleTestCase):
             with self.assertRaises(SystemExit):
                 call_command("check_schema_health")
 
+    def test_drawer_tables_are_checked(self):
+        """R7-38: DrawerSession / DrawerTransaction / OrderPayment are in
+        TENANT_CRITICAL_MODELS, so a drifted drawer table fails the deploy
+        instead of passing boot while every close 500s."""
+        self.assertIn(("menu", "DrawerSession"), cmd.TENANT_CRITICAL_MODELS)
+        self.assertIn(("menu", "DrawerTransaction"), cmd.TENANT_CRITICAL_MODELS)
+        self.assertIn(("menu", "OrderPayment"), cmd.TENANT_CRITICAL_MODELS)
+        cols = _healthy_columns()
+        ds = django_apps.get_model("menu", "DrawerSession")._meta.db_table
+        cols[("resto1", ds)] = cols[("resto1", ds)] - {"opened_at"}
+        with patch.object(cmd, "connection", _fake_connection(cols)):
+            with self.assertRaises(SystemExit) as ctx:
+                call_command("check_schema_health")
+            self.assertEqual(ctx.exception.code, 1)
+
+    def test_order_payment_table_is_checked(self):
+        """R7-38: the Z-report ledger table is covered too."""
+        cols = _healthy_columns()
+        op = django_apps.get_model("menu", "OrderPayment")._meta.db_table
+        cols[("resto1", op)] = cols[("resto1", op)] - {"amount"}
+        with patch.object(cmd, "connection", _fake_connection(cols)):
+            with self.assertRaises(SystemExit) as ctx:
+                call_command("check_schema_health")
+            self.assertEqual(ctx.exception.code, 1)
+
     def test_warn_only_does_not_exit(self):
         cols = _healthy_columns()
         wt = django_apps.get_model("accounts", "WalletTransaction")._meta.db_table

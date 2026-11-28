@@ -36,6 +36,7 @@ from menu.views import (
     StaffVoidOrderItemView,
     StaffCompOrderItemView,
     _award_referral_reward,
+    _maybe_award_referral_on_paid,
     _staff_order_payload,
     refund_and_cancel_delivery_order,
 )
@@ -335,6 +336,102 @@ class AwardReferralRewardTests(SimpleTestCase):
             _award_referral_reward(self._profile(),
                                    self._customer(reward_given=True))
             CustM.objects.filter.assert_not_called()
+
+    def test_order_records_granted_points_when_claim_wins(self):
+        """R7-27: when the CAS claim wins and an order is passed, the granted
+        amount is recorded on the order for the cancel reversal."""
+        from types import SimpleNamespace as _NS
+        with patch("accounts.models.Customer") as CustM, \
+                patch("menu.views.Order") as MockOrder:
+            filt = CustM.objects.filter
+            filt.return_value.update.side_effect = [1, 1]
+            _award_referral_reward(self._profile(), self._customer(pk=1, referred_by_id=2),
+                                   order=_NS(pk=5))
+            MockOrder.objects.filter.assert_called_once_with(pk=5)
+            MockOrder.objects.filter.return_value.update.assert_called_once_with(
+                referral_reward_points_granted=100
+            )
+
+    def test_no_order_record_when_cas_loses(self):
+        from types import SimpleNamespace as _NS
+        with patch("accounts.models.Customer") as CustM, \
+                patch("menu.views.Order") as MockOrder:
+            CustM.objects.filter.return_value.update.side_effect = [0]
+            _award_referral_reward(self._profile(), self._customer(pk=1, referred_by_id=2),
+                                   order=_NS(pk=5))
+            MockOrder.objects.filter.assert_not_called()
+
+    def test_no_order_record_when_order_is_none(self):
+        """Back-compat: callers without an order never touch Order."""
+        with patch("accounts.models.Customer") as CustM, \
+                patch("menu.views.Order") as MockOrder:
+            CustM.objects.filter.return_value.update.side_effect = [1, 1]
+            _award_referral_reward(self._profile(), self._customer(pk=1, referred_by_id=2))
+            MockOrder.objects.filter.assert_not_called()
+
+
+# ── R7-27: _maybe_award_referral_on_paid ──────────────────────────────────────
+
+class MaybeAwardReferralOnPaidTests(SimpleTestCase):
+    def _profile(self, enabled=True, pts=100):
+        return SimpleNamespace(referral_enabled=enabled, referral_reward_points=pts)
+
+    def _order(self, payment_status="paid", customer_id=7):
+        return SimpleNamespace(pk=9, customer_id=customer_id,
+                               payment_status=payment_status)
+
+    def _linked(self, pk=7, referred_by_id=2):
+        return SimpleNamespace(pk=pk, referred_by_id=referred_by_id,
+                               referral_reward_given=False)
+
+    def test_unpaid_order_grants_nothing(self):
+        """Pack sketch: a referred customer places an unpaid COD order →
+        no referral points yet."""
+        with patch("menu.views._award_referral_reward") as mock_award, \
+                patch("accounts.models.Customer") as CustM:
+            _maybe_award_referral_on_paid(
+                self._order(payment_status="unpaid"), profile=self._profile()
+            )
+            mock_award.assert_not_called()
+            CustM.objects.filter.assert_not_called()
+
+    def test_paid_order_awards(self):
+        """Pack sketch: the order completes + pays → +100 to both (via the award)."""
+        order = self._order()
+        with patch("menu.views._award_referral_reward") as mock_award, \
+                patch("accounts.models.Customer") as CustM:
+            CustM.objects.filter.return_value.first.return_value = self._linked()
+            _maybe_award_referral_on_paid(order, profile=self._profile())
+            mock_award.assert_called_once()
+            _args, _kwargs = mock_award.call_args
+            self.assertEqual(_kwargs["order"], order)
+
+    def test_disabled_profile_grants_nothing(self):
+        with patch("menu.views._award_referral_reward") as mock_award, \
+                patch("accounts.models.Customer") as CustM:
+            _maybe_award_referral_on_paid(
+                self._order(), profile=self._profile(enabled=False)
+            )
+            mock_award.assert_not_called()
+            CustM.objects.filter.assert_not_called()
+
+    def test_profile_resolved_from_schema_when_not_passed(self):
+        order = self._order()
+        profile = self._profile()
+        with patch("menu.views._award_referral_reward") as mock_award, \
+                patch("accounts.models.Customer") as CustM, \
+                patch("tenancy.models.Tenant") as MockTenant:
+            MockTenant.objects.filter.return_value.first.return_value = SimpleNamespace(profile=profile)
+            CustM.objects.filter.return_value.first.return_value = self._linked()
+            _maybe_award_referral_on_paid(order)
+            mock_award.assert_called_once()
+
+    def test_missing_customer_grants_nothing(self):
+        with patch("menu.views._award_referral_reward") as mock_award, \
+                patch("accounts.models.Customer") as CustM:
+            CustM.objects.filter.return_value.first.return_value = None
+            _maybe_award_referral_on_paid(self._order(), profile=self._profile())
+            mock_award.assert_not_called()
 
 
 # ── BUG 3: cancel-refund reads wallet_amount_paid from the LOCKED row ──────────

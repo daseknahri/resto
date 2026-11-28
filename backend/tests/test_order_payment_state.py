@@ -346,3 +346,284 @@ class OwnerOrderMarkPaidViewTests(SimpleTestCase):
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertTrue(resp2.data["already_paid"])
         self.assertEqual(self._op_objects_mock.create.call_count, 1)
+class OwnerOrderMarkPaidOverpayTests(SimpleTestCase):
+    """R7-02: Mark Paid must refuse an over-collected order with 409
+    overpay_cash instead of silently closing the bill and keeping the excess."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderMarkPaidView.as_view()
+        from unittest.mock import patch as _patch
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = _patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+        _op_patcher = _patch("menu.views.OrderPayment.objects")
+        self._op_objects_mock = _op_patcher.start()
+        self.addCleanup(_op_patcher.stop)
+        self._op_objects_mock.filter.return_value = []
+
+    def _order(self, **kw):
+        defaults = dict(
+            id=5, order_number="ORD5",
+            status=Order.Status.READY,
+            fulfillment_type=Order.FulfillmentType.TABLE,
+        )
+        defaults.update(kw)
+        order = Order(**defaults)
+        order.save = MagicMock()
+        return order
+
+    def _payment_row(self, amount, method):
+        row = MagicMock()
+        row.amount = amount
+        row.method = method
+        return row
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_over_collected_mark_paid_409_overpay_cash(self, objects_mock, _gate):
+        """Order 100 (cash row 60 + wallet_amount_paid 30), void a 60 item →
+        new total 40, collected 90 → Mark Paid 409s with overpay_cash 50.00
+        and the order stays UNPAID with no new ledger row."""
+        order = self._order(total=Decimal("40.00"), wallet_amount_paid=Decimal("30.00"))
+        self._op_objects_mock.filter.return_value = [
+            self._payment_row(Decimal("60.00"), OrderPayment.Method.CASH)
+        ]
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay_cash")
+        self.assertEqual(resp.data["overpay_cash"], "50.00")
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self._op_objects_mock.create.assert_not_called()
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_exact_cover_mark_paid_still_succeeds(self, objects_mock, _gate):
+        """Collected == new total after a void → Mark Paid still succeeds."""
+        order = self._order(total=Decimal("40.00"), wallet_amount_paid=Decimal("0"))
+        self._op_objects_mock.filter.return_value = [
+            self._payment_row(Decimal("40.00"), OrderPayment.Method.CASH)
+        ]
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+class _MarkPaidR7Harness(SimpleTestCase):
+    """Shared harness for the R7 MarkPaid tests (mirrors
+    OwnerOrderMarkPaidViewTests.setUp)."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderMarkPaidView.as_view()
+
+        from unittest.mock import patch as _patch
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = _patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+
+        _op_patcher = _patch("menu.views.OrderPayment.objects")
+        self._op_objects_mock = _op_patcher.start()
+        self.addCleanup(_op_patcher.stop)
+        self._op_objects_mock.filter.return_value = []
+
+    def _order(self, **kw):
+        defaults = dict(
+            id=5, order_number="ORD5",
+            status=Order.Status.READY,
+            fulfillment_type=Order.FulfillmentType.TABLE,
+        )
+        defaults.update(kw)
+        order = Order(**defaults)
+        order.save = MagicMock()  # stub DB write (SimpleTestCase has no DB)
+        return order
+
+    def _locked(self, objects_mock, order):
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+
+
+class MarkPaidFastPathCompletedTests(_MarkPaidR7Harness):
+    """R7-17: the mark-paid idempotency fast paths must return the order's
+    REAL completed (derived from its status), not a hardcoded False."""
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_already_paid_ready_order_replays_completed_false(self, objects_mock, _gate):
+        order = self._order(status=Order.Status.READY, payment_status=Order.PaymentStatus.PAID)
+        self._locked(objects_mock, order)
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["already_paid"])
+        self.assertFalse(resp.data["completed"])  # READY is not COMPLETED
+        self.assertFalse(resp.data["table_dirtied"])
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_already_paid_completed_order_replays_completed_true(self, objects_mock, _gate):
+        order = self._order(status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID)
+        self._locked(objects_mock, order)
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["already_paid"])
+        self.assertTrue(resp.data["completed"])
+        self.assertFalse(resp.data["table_dirtied"])  # no table_slug on this order
+
+    @patch("menu.views.cache")
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_cache_hit_replay_of_completed_order_returns_completed_true(
+        self, objects_mock, _gate, cache_mock
+    ):
+        """A settle-&-close retried with the same idempotency key must replay
+        completed == true (the old fast path hardcoded False)."""
+        order = self._order(status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID)
+        cache_mock.get.return_value = True
+        objects_mock.filter.return_value.first.return_value = order
+        req = self.factory.post(
+            "/api/owner/orders/5/mark-paid/", {"idempotency_key": "k1"}, format="json"
+        )
+        req.user = MagicMock(id=9)
+        resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["already_paid"])
+        self.assertTrue(resp.data["completed"])
+        self.assertTrue(resp.data["idempotent_replay"])
+        self._op_objects_mock.create.assert_not_called()
+
+    @patch("menu.views.cache")
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_cache_hit_replay_reports_table_dirtied_when_table_is_dirty(
+        self, objects_mock, _gate, cache_mock
+    ):
+        """R7-21: a replay of a completed settle whose table is already dirty
+        reports table_dirtied == true, so the page skips its own PATCH."""
+        from menu.models import TableLink
+
+        order = self._order(
+            status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID,
+            table_slug="t1-a",
+        )
+        cache_mock.get.return_value = True
+        objects_mock.filter.return_value.first.return_value = order
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.values_list.return_value.first.return_value = "dirty"
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"idempotency_key": "k1"}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["completed"])
+        self.assertTrue(resp.data["table_dirtied"])
+        tl_mock.filter.assert_called_once_with(slug="t1-a")
+        # The status read must compare against the REAL enum value.
+        self.assertEqual(TableLink.Status.DIRTY, "dirty")
+
+
+class OwnerOrderMarkPaidAutoDirtyTests(_MarkPaidR7Harness):
+    """R7-21: the server marks the table dirty when a TABLE order flips to
+    COMPLETED and no other active order remains for that table slug."""
+
+    def _no_other_active(self, objects_mock):
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_complete_table_order_dirties_table_when_last_active(self, objects_mock, _gate):
+        from menu.models import TableLink
+
+        order = self._order(table_slug="t1-a")
+        self._locked(objects_mock, order)
+        self._no_other_active(objects_mock)
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.update.return_value = 1
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": True}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.COMPLETED)
+        self.assertTrue(resp.data["table_dirtied"])
+        tl_mock.filter.assert_called_once_with(slug="t1-a")
+        tl_mock.filter.return_value.update.assert_called_once_with(status=TableLink.Status.DIRTY)
+        # The still-busy check is slug-keyed.
+        _kwargs = objects_mock.filter.call_args[1]
+        self.assertEqual(_kwargs["table_slug"], "t1-a")
+        self.assertIn("status__in", _kwargs)
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_second_active_order_on_same_table_keeps_table_open(self, objects_mock, _gate):
+        order = self._order(table_slug="t1-a")
+        self._locked(objects_mock, order)
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = True
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": True}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["completed"])
+        self.assertFalse(resp.data["table_dirtied"])
+        tl_mock.filter.assert_not_called()
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_pickup_order_never_dirties_table(self, objects_mock, _gate):
+        order = self._order(fulfillment_type=Order.FulfillmentType.PICKUP, table_slug="t1-a")
+        self._locked(objects_mock, order)
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": True}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["completed"])
+        self.assertFalse(resp.data["table_dirtied"])
+        tl_mock.filter.assert_not_called()
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_no_complete_flag_means_no_dirty(self, objects_mock, _gate):
+        order = self._order(table_slug="t1-a")
+        self._locked(objects_mock, order)
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            req = self.factory.post("/api/owner/orders/5/mark-paid/")
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.READY)
+        self.assertFalse(resp.data["table_dirtied"])
+        tl_mock.filter.assert_not_called()

@@ -448,6 +448,59 @@ class CommissionStatementBucketTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["orders"][0]["commission_rate_applied"], 0.15)
 
+    def test_tip_excluded_from_net_payout(self):
+        """R7-25: marketplace order total 120 (food 100 + tip 20), fee 10,
+        commission 10 → net_payout 80 (120 - 10 - 10 - 20); tips shown as their
+        own line. (The pack sketch said 90 / not-110 — off by 10 both ways:
+        the old formula gives 100, not 110.)"""
+        tenant = MagicMock()
+        tenant.id = 1
+        profile = MagicMock()
+        profile.timezone = "UTC"
+        profile.service_day_cutover_hour = 0
+        tenant.profile = profile
+
+        order = SimpleNamespace(
+            order_number="ORD-1",
+            created_at=datetime(2026, 6, 15, 12, 0, tzinfo=_tz.utc),
+            customer_name="Diner",
+            total=Decimal("120.00"),
+            delivery_fee=Decimal("10.00"),
+            commission_amount=Decimal("10.00"),
+            commission_rate_applied=Decimal("0.10"),
+            tip_amount=Decimal("20.00"),
+            currency="MAD",
+            status="completed",
+        )
+        qs = MagicMock()
+        qs.filter.return_value = qs
+        qs.order_by.return_value = qs
+        qs.only.return_value = qs
+        qs.aggregate.return_value = {
+            "order_count": 1,
+            "total_revenue": Decimal("120.00"),
+            "total_commission": Decimal("10.00"),
+        }
+        qs.__iter__ = lambda s: iter([order])
+
+        with patch("menu.views._is_tenant_owner", return_value=True), \
+                patch("menu.views.Order") as mock_order:
+            mock_order.Source.MARKETPLACE = "marketplace"
+            mock_order.Status.CANCELLED = "cancelled"
+            mock_order.objects.filter.return_value = qs
+            req = self.factory.get("/api/owner/commission-statement/?year=2026&month=6")
+            req.user = MagicMock(is_authenticated=True)
+            req.tenant = tenant
+            resp = self.view(req)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["orders"][0]["tip_amount"], 20.0)
+        self.assertEqual(resp.data["orders"][0]["net_payout"], 80.0)
+        self.assertEqual(resp.data["summary"]["net_payout"], 80.0)
+        self.assertEqual(resp.data["summary"]["total_tips"], 20.0)
+        self.assertEqual(resp.data["per_currency"][0]["net_payout"], 80.0)
+        self.assertEqual(resp.data["per_currency"][0]["total_tips"], 20.0)
+
 
 # ── PDF statement commission LABEL reflects the actual rate (not a literal 10%) ─
 
@@ -637,3 +690,68 @@ class AdminCanSetMarketplaceCommissionTests(SimpleTestCase):
         force_authenticate(req, user=_admin())
         resp = self.view(req, tenant_id=1)
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+# ── R7-25: statement drift check ─────────────────────────────────────────────
+
+class CommissionStatementDriftTests(SimpleTestCase):
+    def _lines(self):
+        stmt = SimpleNamespace(id=1, year=2026, month=6, revision=1)
+        line1 = SimpleNamespace(statement=stmt, statement_id=1, order_id=1,
+                            order_number="ORD-1", status="completed")
+        line2 = SimpleNamespace(statement=stmt, statement_id=1, order_id=2,
+                            order_number="ORD-2", status="completed")
+        return [line1, line2]
+
+    def _run(self, cancelled_ids):
+        from menu.commission_statement import find_statement_drift
+        lines = self._lines()
+        with patch("menu.commission_statement.CommissionStatementLine") as MockLine, \
+                patch("menu.views.Order") as MockOrder:
+            MockLine.objects.filter.return_value.select_related.return_value.order_by.return_value.__iter__.return_value = iter(lines)
+            MockOrder.objects.filter.return_value.values_list.return_value = cancelled_ids
+            return find_statement_drift()
+
+    def test_cancelled_billed_order_is_listed(self):
+        """Issue a statement, cancel one billed order → the drift check lists it."""
+        drifted = self._run([1])
+        self.assertEqual(len(drifted), 1)
+        self.assertEqual(drifted[0]["order_number"], "ORD-1")
+        self.assertEqual(drifted[0]["statement_id"], 1)
+        self.assertEqual(drifted[0]["year"], 2026)
+        self.assertEqual(drifted[0]["month"], 6)
+        self.assertEqual(drifted[0]["revision"], 1)
+        self.assertEqual(drifted[0]["frozen_status"], "completed")
+        self.assertEqual(drifted[0]["current_status"], "cancelled")
+
+    def test_no_drift_when_nothing_cancelled(self):
+        self.assertEqual(self._run([]), [])
+
+
+class CheckCommissionStatementDriftCommandTests(SimpleTestCase):
+    def _run_command(self, drifted):
+        from io import StringIO
+        from django.core.management import call_command
+        stdout = StringIO()
+        tenant = SimpleNamespace(schema_name="acme", slug="bistro")
+        with patch("menu.management.commands.check_commission_statement_drift.Tenant") as MockTenant, \
+                patch("menu.management.commands.check_commission_statement_drift.schema_context") as mock_schema, \
+                patch("menu.management.commands.check_commission_statement_drift.find_statement_drift") as mock_drift:
+            MockTenant.objects.filter.return_value.exclude.return_value.select_related.return_value = [tenant]
+            mock_schema.return_value.__enter__ = MagicMock(return_value=None)
+            mock_schema.return_value.__exit__ = MagicMock(return_value=False)
+            mock_drift.return_value = drifted
+            call_command("check_commission_statement_drift", stdout=stdout)
+        return stdout.getvalue()
+
+    def test_drift_listed(self):
+        out = self._run_command([{
+            "year": 2026, "month": 6, "revision": 1, "order_number": "ORD-9",
+            "frozen_status": "completed",
+        }])
+        self.assertIn("ORD-9", out)
+        self.assertIn("DRIFT", out)
+
+    def test_no_drift_is_clean(self):
+        out = self._run_command([])
+        self.assertIn("No commission-statement drift found.", out)

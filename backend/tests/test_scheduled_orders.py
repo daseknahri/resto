@@ -168,7 +168,7 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
     creates for a released delivery order. R6-13: release honours the
     restaurant's auto-accept flag."""
 
-    def _run(self, auto_accept):
+    def _run(self, auto_accept, create_side_effect=None, existing_job=None):
         """Run the release command over one due delivery order; return the
         claim update kwargs, the ETA call kwargs, the food-ready mirror mock
         and the order mock."""
@@ -211,7 +211,7 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
                 patch("tenancy.delivery_pricing.split_delivery_fee", return_value={
                     "driver_payout": Decimal("10"), "platform_commission": Decimal("0"),
                     "commission_pct": Decimal("0")}), \
-                patch("accounts.dispatch.start_dispatch"), \
+                patch("accounts.dispatch.start_dispatch") as sd_mock, \
                 patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
             TenantM.LifecycleStatus.ACTIVE = "active"
             (TenantM.objects.filter.return_value.exclude.return_value
@@ -223,6 +223,10 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
             OrderM.objects.filter.return_value.order_by.return_value.__getitem__.return_value = [order]
             OrderM.objects.filter.return_value.update.return_value = 1
             DJ.Status.SEARCHING = "searching"
+            if create_side_effect is not None:
+                DJ.objects.create.side_effect = create_side_effect
+            if existing_job is not None:
+                DJ.objects.filter.return_value.first.return_value = existing_job
             cmd = Command()
             cmd.stdout = MagicMock()
             cmd.style = MagicMock()
@@ -232,6 +236,7 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
                 "eta_kwargs": eta_mock.call_args[1],
                 "mirror": mirror,
                 "order": order,
+                "start_dispatch": sd_mock,
             }
 
     def test_release_delivery_stamps_food_ready(self):
@@ -253,6 +258,21 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
         out = self._run(auto_accept=False)
         self.assertEqual(out["update_kwargs"]["status"], "pending")
         self.assertEqual(out["eta_kwargs"], {"auto_accept": False})
+        self.assertEqual(out["order"].status, "pending")
+
+    def test_release_existing_job_enters_cascade(self):
+        """R7-14: the create hits the unique (tenant, order_number) because a job
+        already exists for the order (admin-created, or a previous release crashed
+        between create and start_dispatch) — the EXISTING job must enter the
+        cascade instead of the order releasing with a never-dispatched job."""
+        from django.db import IntegrityError
+        existing = MagicMock()
+        existing.id = 77
+        out = self._run(auto_accept=False,
+                        create_side_effect=IntegrityError("duplicate key"),
+                        existing_job=existing)
+        out["start_dispatch"].assert_called_once_with(existing)
+        out["mirror"].assert_called_once_with(7, "ORD-S1", 25)
         self.assertEqual(out["order"].status, "pending")
 
 

@@ -2237,7 +2237,12 @@ const settleOrder = async (o) => {
     // surface the actual numbers instead of a generic error so the owner knows how much
     // is still owed.
     const d = err?.response?.data;
-    if (d?.code === "payment_short") {
+    // R7-02: Mark Paid refuses an over-collected order with the excess figure.
+    if (d?.code === "overpay_cash") {
+      toast.show(t("ownerOrders.overpayCash", {
+        amount: formatCurrency(d.overpay_cash, o.currency),
+      }), "error");
+    } else if (d?.code === "payment_short") {
       toast.show(t("ownerOrders.paymentShort", {
         collected: formatCurrency(d.collected, o.currency),
         total: formatCurrency(d.total, o.currency),

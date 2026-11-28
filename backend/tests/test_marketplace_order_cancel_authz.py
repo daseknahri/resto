@@ -233,3 +233,20 @@ class MarketplaceOrderCancelRefundTenantScopingTests(SimpleTestCase):
         # The fix: tenant.id (7) is forwarded so the refund row is tenant-scoped, rather than
         # attributed to tenant_id=None and dropped from this tenant's refund reporting.
         mock_refund.assert_called_once_with(order, tenant_id=7)
+class MarketplaceOrderCancelPickedUpTests(MarketplaceOrderCancelLockedRecheckTests):
+    """R7-06: marketplace self-cancel on a picked-up order → 409 already_picked_up."""
+
+    def test_picked_up_order_returns_409(self):
+        # _cancel wires pre/locked rows; the picked-up check runs under the lock.
+        with patch("accounts.delivery_service.is_job_picked_up",
+                   return_value=True):
+            r = self._cancel(pre_status=Order.Status.CONFIRMED,
+                             locked_status=Order.Status.CONFIRMED)
+        self.assertEqual(r.resp.status_code, 409)
+        self.assertEqual(r.resp.data["code"], "already_picked_up")
+        r.rollback.assert_called_once_with(True)
+        self.assertEqual(r.locked.status, Order.Status.CONFIRMED)  # untouched
+        r.refund.assert_not_called()
+        r.revloy.assert_not_called()
+        r.restock.assert_not_called()
+        r.cancel_job.assert_not_called()

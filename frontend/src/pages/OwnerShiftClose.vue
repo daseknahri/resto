@@ -61,6 +61,11 @@
               <p class="text-lg font-bold tabular-nums text-slate-200 print:text-black">{{ fmtMoney(closedDrawer.counted_total) }}</p>
             </div>
           </div>
+          <!-- R7-05: cash held by drivers is excluded from the expected total —
+               show it so the owner sees why the till does not hold it. -->
+          <p v-if="closedDrawer.cash_with_drivers && Number(closedDrawer.cash_with_drivers) > 0" class="text-xs text-slate-400">
+            {{ t("cashDrawer.cashWithDrivers") }}: <span class="font-semibold tabular-nums text-slate-200">{{ fmtMoney(closedDrawer.cash_with_drivers) }}</span>
+          </p>
           <!-- Over / short badge -->
           <div
             class="flex items-center gap-3 rounded-xl border px-4 py-3"
