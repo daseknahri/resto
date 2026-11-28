@@ -308,7 +308,7 @@ class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
         with (
             patch.object(self.view_cls, "throttle_classes", []),
             patch("accounts.models.PlatformConfig.get_solo", side_effect=Exception("no DB")),
-            patch("django.conf.settings.WALLET_CHARGE_APPROVAL_THRESHOLD", "10000", create=True),
+            patch("django.conf.settings.WALLET_CHARGE_APPROVAL_THRESHOLD", "10000", create=True),  # create-true-ok: WALLET_CHARGE_APPROVAL_THRESHOLD is an OPTIONAL Django setting (env-fallback default in the view); not defined on settings by default, so create=True is required to patch it.
             patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit,
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             patch("menu.views._validate_wallet_charge_order", side_effect=[None, recheck_value]) as mock_validate,
