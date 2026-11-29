@@ -6775,7 +6775,10 @@ class StaffTransferItemsView(APIView):
                            onto it would raise its total above what was collected)
 
     On success both orders are recalculated, saved, and broadcast. Responds with
-    the updated src payload. If all items are moved the src order is cancelled.
+    the updated src payload. If all items are moved the src order is cancelled
+    and its loyalty figures (earned + redeemed, R8-29/R9-05) move onto the
+    destination; a partial move carries earned points pro-rata (R9-18) while
+    the redeemed discount stays on the source.
     """
 
     permission_classes = [IsAuthenticated]
@@ -6877,12 +6880,23 @@ class StaffTransferItemsView(APIView):
             ):
                 return Response({"detail": "Source and destination orders belong to different branches.", "code": "cross_branch"}, status=status.HTTP_409_CONFLICT)
 
-            # Validate items belong to src and are non-voided
-            src_item_ids = {i.id for i in src.items.all() if not i.is_voided}
+            # Validate items belong to src and are non-voided. Keep the
+            # pre-move snapshot: R9-18 needs the moved items' subtotal share
+            # against the pre-transfer subtotal, and the post-move refresh
+            # can no longer see the moved lines.
+            _src_non_voided = [i for i in src.items.all() if not i.is_voided]
+            src_item_ids = {i.id for i in _src_non_voided}
             requested = requested_item_ids
             missing = requested - src_item_ids
             if missing:
                 return Response({"detail": "Some items not found in source order.", "code": "items_not_found"}, status=status.HTTP_409_CONFLICT)
+            _pre_transfer_subtotal = sum(
+                (Decimal(str(i.subtotal)) for i in _src_non_voided), Decimal("0")
+            )
+            _moved_subtotal = sum(
+                (Decimal(str(i.subtotal)) for i in _src_non_voided if i.pk in requested),
+                Decimal("0"),
+            )
 
             # Move items
             _OI.objects.filter(pk__in=requested).update(order_id=dest.pk)
@@ -6895,15 +6909,33 @@ class StaffTransferItemsView(APIView):
 
             remaining_active = [i for i in src.items.all() if not i.is_voided]
             if not remaining_active:
-                # R8-29: the source is cancelled with a bare save — move
-                # its loyalty figures onto the destination so a later
-                # destination cancel claws them back in one place.
+                # R8-29 / R9-05: the source is cancelled with a bare save - move
+                # its loyalty figures (earned AND redeemed, incl. the discount)
+                # onto the destination so a later destination cancel claws
+                # them back in one place.
                 _move_loyalty_points_to_destination(src, dest)
+                # R9-05: the recompute above ran before the move, so dest.total
+                # still carries no moved discount - recompute again now that
+                # dest.loyalty_discount holds it.
+                _recompute_order_totals(dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_MOVE_FIELDS])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
             else:
-                src.save(update_fields=["total", "updated_at"])
-            dest.save(update_fields=["total", "updated_at"] + (list(_LOYALTY_MOVE_FIELDS) if not remaining_active else []))
+                # R9-18: partial transfer moves earned points pro-rata with the
+                # moved items' subtotal share (same ratio as the void clawback).
+                # The redeemed side stays on the source - it keeps its discount.
+                _moved_pts = _loyalty_points_for_moved_subtotal(
+                    src.points_earned, _moved_subtotal, _pre_transfer_subtotal
+                )
+                if _moved_pts:
+                    src.points_earned = _loyalty_points_int(src.points_earned) - _moved_pts
+                    dest.points_earned = _loyalty_points_int(dest.points_earned) + _moved_pts
+                    src.save(update_fields=["total", "updated_at", "points_earned"])
+                    dest.save(update_fields=["total", "updated_at", "points_earned"])
+                else:
+                    src.save(update_fields=["total", "updated_at"])
+                    dest.save(update_fields=["total", "updated_at"])
 
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
@@ -6935,9 +6967,10 @@ class StaffMergeOrdersView(APIView):
     Merge a source table order into a destination table order.
 
     All non-voided items from the source are moved to the destination; the source
-    order is then cancelled (its total is zeroed). Discounts / tips on the source
-    order are NOT transferred — the destination's existing totals are unaffected
-    other than the additional food items.
+    order is then cancelled (its total is zeroed). The source's loyalty discount
+    follows the food (R9-05: redeemed points + loyalty_discount move onto the
+    destination, so its total drops by the discount); promo discounts / tips on
+    the source order are NOT transferred.
 
     Body: { "src_order_id": int }
 
@@ -7024,18 +7057,25 @@ class StaffMergeOrdersView(APIView):
             if active_src_item_ids:
                 _OI.objects.filter(pk__in=active_src_item_ids).update(order_id=dest.pk)
 
-            # Cancel src (zero its total). R8-29: move its loyalty
-            # figures onto the destination first, so a later
-            # destination cancel claws them back in one place.
+            # Reload dest FIRST: the refresh must run BEFORE the loyalty move -
+            # a real refresh_from_db() reloads every field from the DB, so
+            # moving first and refreshing after (the R8-29 order) silently
+            # discards the moved figures on dest in production (the mocked
+            # refresh in the R8-29 test hid it). R9-05.
+            dest.refresh_from_db()
+            # Cancel src (zero its total). R8-29 / R9-05: move its loyalty
+            # figures (earned AND redeemed, incl. the discount) onto the
+            # destination, so a later destination cancel claws them back
+            # in one place.
             _move_loyalty_points_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_MOVE_FIELDS])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
 
-            # Recalculate dest
-            dest.refresh_from_db()
+            # Recalculate dest - runs after the move, so the moved
+            # loyalty_discount reaches dest.total.
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at", *_LOYALTY_MOVE_FIELDS])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
 
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
@@ -8994,6 +9034,18 @@ _LOYALTY_MOVE_FIELDS = (
     "referral_reward_points_granted",
 )
 
+# R9-05: the SPENT side of the loyalty move - points the customer already
+# redeemed for this order's checkout discount, and the discount itself. The
+# earned-side fields above are ints; loyalty_discount is money (Decimal), so
+# the mover handles this pair separately instead of through
+# _loyalty_points_int.
+_LOYALTY_REDEEMED_MOVE_FIELDS = (
+    "redeemed_loyalty_points",
+    "loyalty_discount",
+)
+
+_LOYALTY_ALL_MOVE_FIELDS = _LOYALTY_MOVE_FIELDS + _LOYALTY_REDEEMED_MOVE_FIELDS
+
 
 def _loyalty_points_int(value) -> int:
     """Strict int coercion for loyalty point figures (R8-29).
@@ -9016,8 +9068,32 @@ def _loyalty_points_int(value) -> int:
     return 0
 
 
+def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transfer_subtotal) -> int:
+    """R9-18: pro-rata share of an order's earned points for a partial transfer.
+
+    Mirrors the void clawback ratio (moved_subtotal / pre_transfer_subtotal x
+    points_earned, rounded to the nearest point), clamped to the remaining
+    points_earned - the same shape as StaffVoidOrderItemView's clawback, so a
+    sequence of partial transfers can never move more than the order earned.
+    Returns 0 when there is nothing to move (no points, no pre-transfer
+    subtotal, or nothing moved).
+    """
+    _earned = _loyalty_points_int(points_earned)
+    if _earned <= 0:
+        return 0
+    try:
+        _pre = Decimal(str(pre_transfer_subtotal or "0"))
+        _moved = Decimal(str(moved_subtotal or "0"))
+    except Exception:
+        return 0
+    if _pre <= Decimal("0") or _moved <= Decimal("0"):
+        return 0
+    _raw = int(round(float(_earned) * float(_moved) / float(_pre)))
+    return max(0, min(_raw, _earned))
+
+
 def _move_loyalty_points_to_destination(src, dest) -> bool:
-    """R8-29: move a cancelled source order's loyalty figures onto the
+    """R8-29 / R9-05: move a cancelled source order's loyalty figures onto the
     destination order, so a later cancel of the destination claws them back
     in one place (via _reverse_loyalty_for_cancelled_order).
 
@@ -9027,6 +9103,9 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
     only the destination's own points. The figures move, not the balance:
     the customer already holds the points from placement; moving the
     figure keeps the audit trail on the order that still serves the food.
+    R9-05: the redeemed side moves too - redeemed_loyalty_points and
+    loyalty_discount - so the discount follows the food and a later
+    destination cancel restores the points via the existing reverse.
     Returns True when any figure moved.
     """
     _moved_any = False
@@ -9036,6 +9115,24 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
             setattr(dest, _field, _loyalty_points_int(getattr(dest, _field, 0)) + _moved)
             setattr(src, _field, 0)
             _moved_any = True
+    # R9-05: the spent side. Redeemed points are ints (same coercion as the
+    # earned side); loyalty_discount is money - move it as Decimal so the
+    # destination's recompute (which subtracts it) sees the real figure.
+    _redeemed = _loyalty_points_int(getattr(src, "redeemed_loyalty_points", 0))
+    if _redeemed:
+        setattr(dest, "redeemed_loyalty_points", _loyalty_points_int(getattr(dest, "redeemed_loyalty_points", 0)) + _redeemed)
+        setattr(src, "redeemed_loyalty_points", 0)
+        _moved_any = True
+    try:
+        _discount = Decimal(str(getattr(src, "loyalty_discount", 0) or "0"))
+        _dest_discount = Decimal(str(getattr(dest, "loyalty_discount", 0) or "0"))
+    except Exception:
+        _discount = Decimal("0")
+        _dest_discount = Decimal("0")
+    if _discount > Decimal("0"):
+        setattr(dest, "loyalty_discount", _dest_discount + _discount)
+        setattr(src, "loyalty_discount", Decimal("0"))
+        _moved_any = True
     return _moved_any
 
 
