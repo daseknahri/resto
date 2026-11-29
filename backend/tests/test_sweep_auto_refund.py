@@ -236,7 +236,7 @@ def _job(*, job_id=1, tenant_id=1, order="ORD-1", age_min=40,
 
 class AutoRefundSweepPassTests(SimpleTestCase):
     def _run(self, *, candidate, locked_job, deadline=30, order="present", refund_result=True,
-             order_status=None):
+             order_status=None, wallet_amount=None):
         """Drive Command._auto_refund_stuck_jobs with the DB collaborators mocked.
 
         candidate     : the job the (mocked) candidate scan yields (or None for none).
@@ -251,6 +251,8 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         order_obj = MagicMock() if order == "present" else None
         if order_obj is not None and order_status is not None:
             order_obj.status = order_status
+        if order_obj is not None and wallet_amount is not None:
+            order_obj.wallet_amount_paid = wallet_amount
         alert_owner = MagicMock()
         tenant_info = lambda tid: ("Resto", "schema1")  # noqa: E731
 
@@ -433,3 +435,41 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         self.assertEqual(count, 0)
         refund.assert_called_once_with(order_obj, 1)  # the helper WAS invoked...
         alert_owner.assert_not_called()               # ...but reported a replay → no alert
+
+    # ── R8-09: rule (d) auto-refund alert names the order AND the amount ────
+
+    def test_auto_refund_alert_names_order_and_amount(self):
+        """R8-09: SEARCHING job past deadline, prepaid 150 → sweep refunds AND
+        the single owner alert is titled 'Order auto-refunded — no driver
+        found' and names the order and the 150.00 refunded amount."""
+        from decimal import Decimal
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30,
+            wallet_amount=Decimal("150.00"),
+        )
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[0], 1)  # tenant_id
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertEqual(_args[2], "Order auto-refunded — no driver found")
+        self.assertIn("ORD-1", _args[3])
+        self.assertIn("150.00", _args[3])
+
+    def test_auto_refund_alert_without_prepayment_still_alerts(self):
+        """R8-09: same refund with no wallet prepayment (0.00) → the alert
+        still fires exactly once, with the no-prepayment wording and no
+        bogus amount."""
+        from decimal import Decimal
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30,
+            wallet_amount=Decimal("0.00"),
+        )
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[2], "Order auto-refunded — no driver found")
+        self.assertIn("any wallet prepayment", _args[3])
+        self.assertNotIn("MAD refunded", _args[3])

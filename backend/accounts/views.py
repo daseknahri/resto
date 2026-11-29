@@ -7324,15 +7324,34 @@ class DriverStatusView(APIView):
 # without being so tight the one-time push might be missed between position polls.
 ARRIVAL_PROXIMITY_KM = 0.5
 
+# R8-23: the radius within which a GPS fix counts as the driver actually being
+# at the restaurant. 0.5 km in a dense medina is a different street — a driver
+# parked 400 m away used to auto-flip the job to AT_RESTAURANT and re-anchor
+# the (c2) pickup-SLA clock. Only fixes inside 100 m count toward an arrival,
+# and only two of them (see _maybe_notify_restaurant_arrival).
+ARRIVAL_CONFIRM_KM = 0.1
+
 
 def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
     """Best-effort one-time "driver arriving" web-push to the restaurant.
 
-    Fires once per delivery job when the assigned driver comes within
-    ARRIVAL_PROXIMITY_KM of the pickup while still en route (pre-pickup), so the
-    kitchen can have the order ready for handoff. Fully guarded: any failure is
-    logged and swallowed so it can never affect the high-frequency
-    /driver/position/ endpoint that calls it.
+    Fires once per delivery job when the assigned driver is CONFIRMED at the
+    pickup while still en route (pre-pickup), so the kitchen can have the order
+    ready for handoff. Fully guarded: any failure is logged and swallowed so it
+    can never affect the high-frequency /driver/position/ endpoint that calls it.
+
+    R8-23 (sustained proximity): a single heartbeat inside the 0.5 km radius
+    no longer counts as an arrival — 400 m away in a dense medina is a
+    different street, and the old single-fix auto-transition re-anchored the
+    (c2) pickup-SLA clock. An arrival needs TWO fixes inside ARRIVAL_CONFIRM_KM
+    (100 m): the first only stamps at_restaurant_at (the sighting); the second
+    fires the push and moves the job to AT_RESTAURANT. Fixes in the 100-500 m
+    band do nothing at all. A driver's tap on "Arrived" stamps the same field,
+    so a tap-confirmed job notifies on its first in-radius fix.
+    R8-22 (atomic claim): the one-time flag is claimed with a single
+    UPDATE ... WHERE pickup_arrival_notified=False, and the push fires only
+    when the update claims exactly one row — concurrent position updates can
+    no longer double-fire the push.
     """
     try:
         from .models import DeliveryJob
@@ -7343,33 +7362,77 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
         ).first()
         if job is None:
             return
-        dist = _pickup_distance_km(driver_lat, driver_lng, job)
-        if dist is None or dist > ARRIVAL_PROXIMITY_KM:
+        # Raw (unrounded) distance: _pickup_distance_km rounds to 0.1 km,
+        # which would blur the 100 m confirm radius (a 140 m fix rounds to 0.1).
+        if (
+            driver_lat is None or driver_lng is None
+            or job.pickup_lat is None or job.pickup_lng is None
+        ):
+            return
+        try:
+            dist = _haversine_km(driver_lat, driver_lng, job.pickup_lat, job.pickup_lng)
+        except Exception:
+            return
+        if dist > ARRIVAL_PROXIMITY_KM:
+            return
+        if dist > ARRIVAL_CONFIRM_KM:
+            # Near but not arrived — a 400 m heartbeat leaves no trace, so a
+            # stationary driver can never accumulate toward a transition and
+            # the (c2) release clock is untouched.
+            return
+        from django.utils import timezone as _tz30
+        _now = _tz30.now()
+        # R8-23: is there already a sighting from THIS assignment cycle? A
+        # stamp older than assigned_at is a stale cycle's leftover (release
+        # paths do not clear at_restaurant_at) and counts as no sighting.
+        _sighting = getattr(job, "at_restaurant_at", None)
+        _assigned_at = getattr(job, "assigned_at", None)
+        _sighting_current = (
+            _sighting is not None
+            and (_assigned_at is None or _sighting >= _assigned_at)
+        )
+        if not _sighting_current:
+            job.at_restaurant_at = _now
+            job.save(update_fields=["at_restaurant_at"])
+            logger.info(
+                "R8-23: proximity sighting for job %s (%.2f km) — awaiting a "
+                "confirming fix before notifying the restaurant",
+                job.id, dist,
+            )
             return
         from tenancy.models import Tenant as _T
         tnt = _T.objects.filter(pk=job.tenant_id).first()
-        if tnt:
-            from accounts.tasks import enqueue, web_push_tenant
-            enqueue(
-                web_push_tenant, tnt.schema_name,
-                "Driver arriving",
-                f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
-                "/owner/orders",
-            )
-            job.pickup_arrival_notified = True
-            _fields = ["pickup_arrival_notified"]
-            # R7-30: the proximity event already proves the driver is at the
-            # restaurant — auto-stamp the arrival so the (c2) pickup-SLA wait
-            # is measured from arrival (food-aware), not assignment. A driver
-            # waiting on food that isn't ready must not be SLA-released for
-            # never tapping "Arrived". An already-AT_RESTAURANT job keeps its
-            # tap-stamped arrival (re-stamping would reset the wait clock).
-            if job.status == DeliveryJob.Status.ASSIGNED:
-                from django.utils import timezone as _tz30
-                job.at_restaurant_at = _tz30.now()
-                job.status = DeliveryJob.Status.AT_RESTAURANT
-                _fields += ["at_restaurant_at", "status"]
-            job.save(update_fields=_fields)
+        if not tnt:
+            return  # tenant unreadable — do not claim the flag; retry next fix
+        # R8-22: claim the flag atomically (same pattern the sweep's re-alerts
+        # use for owner_alerted_at). Only the caller that flips it pushes.
+        claimed = DeliveryJob.objects.filter(
+            pk=job.id,
+            pickup_arrival_notified=False,
+            status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
+        ).update(pickup_arrival_notified=True)
+        if not claimed:
+            return  # a concurrent update already notified for this approach
+        from accounts.tasks import enqueue, web_push_tenant
+        enqueue(
+            web_push_tenant, tnt.schema_name,
+            "Driver arriving",
+            f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
+            "/owner/orders",
+        )
+        job.pickup_arrival_notified = True
+        _fields = ["pickup_arrival_notified"]
+        # R7-30: the proximity event already proves the driver is at the
+        # restaurant — auto-transition so the (c2) pickup-SLA wait is measured
+        # from arrival (food-aware), not assignment. A driver waiting on food
+        # that isn't ready must not be SLA-released for never tapping "Arrived".
+        # An already-AT_RESTAURANT job keeps its tap-stamped arrival
+        # (re-stamping would reset the wait clock), and a two-fix proximity
+        # arrival keeps its FIRST-sighting stamp.
+        if job.status == DeliveryJob.Status.ASSIGNED:
+            job.status = DeliveryJob.Status.AT_RESTAURANT
+            _fields += ["status"]
+        job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 

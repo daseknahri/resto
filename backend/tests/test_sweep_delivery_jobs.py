@@ -46,6 +46,20 @@ def _job(*, job_id=1, tenant_id=1, order="ORD-1", status="assigned",
     return j
 
 
+def _q_has(q, key, value):
+    """True when a (possibly nested) Q object contains the (key, value) lookup.
+
+    R8-19/R8-21: the mocked scans feed candidates directly, so the scan/claim
+    predicates themselves are the assertions — inspect the real Q the code built.
+    """
+    for child in getattr(q, "children", []):
+        if isinstance(child, tuple) and child == (key, value):
+            return True
+        if hasattr(child, "children") and _q_has(child, key, value):
+            return True
+    return False
+
+
 # ── D G5: pickup SLA ──────────────────────────────────────────────────────────
 
 class ReleaseIdleAssignedJobsTests(SimpleTestCase):
@@ -269,6 +283,19 @@ class ReleaseIdleAssignedJobsTests(SimpleTestCase):
         self.assertEqual(locked.status, "searching")
         offer.assert_called_once_with(job.id)
 
+    def test_assigned_release_with_food_ready_in_future(self):
+        """R8-23: ASSIGNED 35 min ago, food ready in 45 min — the en-route
+        allowance is measured FROM ASSIGNMENT, so the future food-ready time
+        must NOT hold the job: it releases at +35 min. (Before the R8-23 fix
+        a 400 m heartbeat would have flipped this job to AT_RESTAURANT and
+        held it until food_ready_at + SLA.)"""
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=35),
+                   food_ready_at=_NOW + timedelta(minutes=45))
+        count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 1)
+        self.assertEqual(locked.status, "searching")
+        offer.assert_called_once_with(job.id)
+
 
 class PrePickupReleaseDueTests(SimpleTestCase):
     """_pre_pickup_release_due: the split gate for rule (c)."""
@@ -406,6 +433,33 @@ class RealertFailedJobsTests(SimpleTestCase):
         count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
+
+    def test_claim_rechecks_blank_resolution(self):
+        """R8-21: FAILED job, resolution=""; confirm_noshow lands between the
+        scan read and the claim (the claim finds no matching row, modelled by
+        claimed=0) → 0 alerts, owner_alerted_at untouched. The claim filter
+        itself must re-check resolution='' — asserted on the claim call."""
+        job = _job(status="failed", failed_at=_NOW - timedelta(minutes=120),
+                   owner_alerted_at=None)
+        job.resolution = ""
+        count, alert_owner, DJ = self._run(candidate=job, claimed=0)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        self.assertIsNone(job.owner_alerted_at)
+        _claim = DJ.objects.filter.call_args_list[1]
+        self.assertEqual(_claim.kwargs.get("resolution"), "")
+
+    def test_undecided_failed_job_still_realerts(self):
+        """R8-21 control: undecided FAILED job past 60 min, claim wins → 1
+        alert as today, with resolution='' in the claim filter."""
+        job = _job(status="failed", failed_at=_NOW - timedelta(minutes=120),
+                   owner_alerted_at=None)
+        job.resolution = ""
+        count, alert_owner, DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _claim = DJ.objects.filter.call_args_list[1]
+        self.assertEqual(_claim.kwargs.get("resolution"), "")
 
 
 # ── Wave M M-12: long-unclaimed SEARCHING re-alert ──────────────────────────
@@ -619,6 +673,43 @@ class RealertCappedAssignedJobsTests(SimpleTestCase):
         count, alert_owner, _DJ = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+
+    def test_null_owner_alerted_at_capped_job_realerts(self):
+        """R8-19: ASSIGNED, redispatch_count=3, owner_alerted_at=None (cap
+        reached via manual redispatches, which never stamp it) → 1 alert,
+        and the scan now includes the NULL arm (mirroring the claim)."""
+        job = _job(status="assigned", redispatch_count=3, owner_alerted_at=None)
+        count, alert_owner, DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertIn("still needs attention", _args[2])
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertTrue(_q_has(_scan.args[0], "owner_alerted_at__isnull", True))
+        _claim_update = DJ.objects.filter.return_value.filter.return_value.update
+        _claim_update.assert_called_once_with(owner_alerted_at=_NOW)
+
+    def test_capped_job_realerts_again_after_an_hour(self):
+        """R8-19: same job one hour later (first alert 61 min ago) → 1 more
+        alert — the hourly throttle is preserved, not removed, by the NULL fix."""
+        job = _job(status="assigned", redispatch_count=3,
+                   owner_alerted_at=_NOW - timedelta(minutes=61))
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+
+    def test_uncapped_job_is_excluded_by_the_scan(self):
+        """R8-19: an uncapped job never reaches the claim — the scan pins
+        redispatch_count__gte=3, so count 0/1/2 jobs are excluded by
+        construction (the mocked scan feeds candidates directly, so the
+        predicate itself is the assertion)."""
+        count, alert_owner, DJ = self._run(candidate=None, claimed=1)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertEqual(_scan.kwargs.get("redispatch_count__gte"), 3)
+        self.assertTrue(_q_has(_scan.args[0], "owner_alerted_at__isnull", True))
 
 
 # ── R6-24: rule (c) under-lock re-check uses the FRESH driver row ─────────────
