@@ -7406,11 +7406,32 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
             return  # tenant unreadable — do not claim the flag; retry next fix
         # R8-22: claim the flag atomically (same pattern the sweep's re-alerts
         # use for owner_alerted_at). Only the caller that flips it pushes.
+        # R9-15: the status transition is folded INTO the claim — one
+        # conditional UPDATE sets the flag AND moves ASSIGNED -> AT_RESTAURANT
+        # (or only the flag where already AT_RESTAURANT). The old trailing
+        # in-memory job.save() could overwrite a PICKED_UP / FAILED commit
+        # landing between the claim and the save, resurrecting the job as
+        # AT_RESTAURANT with a pickup stamp. There is no save after the claim.
+        # (R7-30, kept: the proximity event already proves the driver is at
+        # the restaurant, so the (c2) pickup-SLA wait is measured from
+        # arrival, not assignment. The first-sighting stamp above is untouched.)
+        from django.db.models import Case, CharField, F, Value, When
+
         claimed = DeliveryJob.objects.filter(
             pk=job.id,
             pickup_arrival_notified=False,
             status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
-        ).update(pickup_arrival_notified=True)
+        ).update(
+            pickup_arrival_notified=True,
+            status=Case(
+                When(
+                    status=DeliveryJob.Status.ASSIGNED,
+                    then=Value(DeliveryJob.Status.AT_RESTAURANT),
+                ),
+                default=F("status"),
+                output_field=CharField(),
+            ),
+        )
         if not claimed:
             return  # a concurrent update already notified for this approach
         from accounts.tasks import enqueue, web_push_tenant
@@ -7420,19 +7441,6 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
             f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
             "/owner/orders",
         )
-        job.pickup_arrival_notified = True
-        _fields = ["pickup_arrival_notified"]
-        # R7-30: the proximity event already proves the driver is at the
-        # restaurant — auto-transition so the (c2) pickup-SLA wait is measured
-        # from arrival (food-aware), not assignment. A driver waiting on food
-        # that isn't ready must not be SLA-released for never tapping "Arrived".
-        # An already-AT_RESTAURANT job keeps its tap-stamped arrival
-        # (re-stamping would reset the wait clock), and a two-fix proximity
-        # arrival keeps its FIRST-sighting stamp.
-        if job.status == DeliveryJob.Status.ASSIGNED:
-            job.status = DeliveryJob.Status.AT_RESTAURANT
-            _fields += ["status"]
-        job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -7813,8 +7821,12 @@ def _mark_order_out_for_delivery(job) -> None:
             return
         with schema_context(tenant.schema_name):
             order = _O.objects.filter(order_number=job.order_number).first()
+            # R9-16: PENDING is a live status here — checkout dispatches a
+            # delivery order before the owner confirms it (manual-confirm
+            # flow), so a pickup is proof the order is live regardless of
+            # the confirm tap.
             if order and order.status in (
-                _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
+                _O.Status.PENDING, _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
             ):
                 order.status = _O.Status.OUT_FOR_DELIVERY
                 order.status_updated_at = _tz.now()

@@ -7750,7 +7750,21 @@ class OwnerDeliveryJobActionView(APIView):
             # sweep): cancel + wallet-refund + reverse loyalty + restock + stand the
             # driver down (Resolution.REFUNDED_CANCELLED) + realtime broadcast. Runs in
             # this request's tenant schema, as the helper requires.
-            refund_and_cancel_delivery_order(order, tenant.id)
+            # R9-03(b): return the helper's result honestly — a live picked-up
+            # job refuses (409 already_picked_up) instead of a lying ok:true.
+            # An already-CANCELLED order is the idempotent replay: the helper
+            # already ran its keyed wallet credit + broadcast, so ok:true stands.
+            _refunded = refund_and_cancel_delivery_order(
+                order, tenant.id, allow_failed_picked_up=True
+            )
+            if not _refunded and order.status != Order.Status.CANCELLED:
+                return Response(
+                    {"detail": "This order was already picked up — the food left "
+                               "with the driver, so it can't be refunded and cancelled "
+                               "while the delivery is live.",
+                     "code": "already_picked_up"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             return Response({"ok": True, "order_status": order.status,
                              "payment_status": order.payment_status, "resolution": "refunded_cancelled"})
 
@@ -7894,6 +7908,14 @@ class OwnerDeliveryJobActionView(APIView):
                 if job.status not in (_DJob.Status.ASSIGNED, _DJob.Status.AT_RESTAURANT):
                     return Response({"detail": "Only an assigned (pre-pickup) job can be unassigned.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                # R9-15 (defence in depth): a pre-pickup-only action must never
+                # fire on a row carrying a pickup stamp, whatever the status
+                # says — a stale AT_RESTAURANT row with picked_up_at set is a
+                # picked-up job, not a waiting one.
+                if job.picked_up_at is not None:
+                    return Response({"detail": "This order was already picked up — the food left "
+                                               "with the driver, so the driver can't be unassigned.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
                 if job.driver_id is None:
                     return Response({"detail": "This job has no driver to unassign.",
                                      "code": "no_driver"}, status=status.HTTP_409_CONFLICT)
@@ -9142,7 +9164,34 @@ def _restock_cancelled_order(order) -> None:
         )
 
 
-def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
+def _delivery_job_is_failed(tenant_id, order_number, *, locked=False) -> bool:
+    """R9-03: is the delivery job for this order in terminal FAILED status?
+
+    `locked=True` re-reads the row under select_for_update (call inside the
+    helper's atomic block); otherwise a plain best-effort read. False when
+    there is no job or the read fails — fail closed, the caller refuses.
+    """
+    from accounts.models import DeliveryJob as _DJob
+
+    try:
+        if locked:
+            _job = (
+                _DJob.objects.select_for_update()
+                .filter(tenant_id=tenant_id, order_number=order_number)
+                .first()
+            )
+            return _job is not None and _job.status == _DJob.Status.FAILED
+        return (
+            _DJob.objects.filter(tenant_id=tenant_id, order_number=order_number)
+            .values_list("status", flat=True)
+            .first()
+            == _DJob.Status.FAILED
+        )
+    except Exception:
+        return False
+
+
+def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=False) -> bool:
     """Refund + cancel a delivery order — the ONE idempotent implementation shared by
     the owner's manual "refund & cancel" action (OwnerDeliveryJobActionView) and the
     stuck-job auto-refund sweep (accounts.sweep_delivery_jobs).
@@ -9169,6 +9218,12 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
 
     Caller contract: NEVER call this for a job whose food was already picked up — that is
     an owner decision, not an automatic refund.
+
+    R9-03 owner-decision path: when allow_failed_picked_up is True (the owner's
+    manual refund_cancel only — never the auto-refund sweep), a job whose status
+    is FAILED may proceed past the picked-up guard: the delivery already failed,
+    so the food disposition is the owner's call. A live PICKED_UP job still
+    refuses. This adds NO auto-refund (D4 stays open).
     """
     from django.db import transaction as _tx
     from django.utils import timezone as _tz
@@ -9180,7 +9235,15 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
     # below refuses PICKED_UP too; this pre-check stops the money moving.
     from accounts.delivery_service import is_job_picked_up as _picked_up
     if _picked_up(tenant_id, order.order_number):
-        return False
+        # R9-03: the owner-decision path — a terminal FAILED job may proceed
+        # past the picked-up guard when the owner explicitly asked (the food
+        # disposition is theirs to decide). A live PICKED_UP job still refuses,
+        # and an unreadable job row refuses too (fail closed).
+        if not (
+            allow_failed_picked_up
+            and _delivery_job_is_failed(tenant_id, order.order_number)
+        ):
+            return False
 
     newly_cancelled = False
     with _tx.atomic():
@@ -9199,7 +9262,14 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
         # restock). Fail-closed: an unreadable job row also refuses.
         from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
         if _picked_up_locked(tenant_id, order.order_number):
-            return False
+            # R9-03: same owner-decision path, re-checked under the job lock —
+            # a PICKED_UP commit landing between the pre-check and this lock is
+            # caught here unless the job has since FAILED (terminal).
+            if not (
+                allow_failed_picked_up
+                and _delivery_job_is_failed(tenant_id, order.order_number, locked=True)
+            ):
+                return False
         # R6-04: a COMPLETED order was fulfilled — return False without mutating
         # anything (no cancel, no wallet refund, no loyalty reversal, no restock).
         # The stuck-job sweep re-verifies this too, but the shared helper is the

@@ -211,6 +211,81 @@ class RefundAndCancelHelperTests(SimpleTestCase):
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
         )
 
+    def test_failed_picked_up_job_proceeds_on_owner_decision(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R9-03(a): a terminal FAILED job carrying a picked_up_at stamp may
+        proceed past the picked-up guard when the OWNER explicitly asks
+        (allow_failed_picked_up=True) — the food disposition is the owner's
+        call. Full reversal runs and the job is stamped REFUNDED_CANCELLED."""
+        from datetime import datetime, timezone as _tz
+
+        dj_m.Status.FAILED = "failed"
+        _picked = datetime(2026, 8, 12, 12, 20, tzinfo=_tz.utc)
+        _locked_job = MagicMock()
+        _locked_job.status = "failed"
+        _locked_job.picked_up_at = _picked
+        with patch("accounts.delivery_service.is_job_picked_up", return_value=True), \
+             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            dj_m.objects.filter.return_value.values_list.return_value.first.return_value = "failed"
+            (dj_m.objects.select_for_update.return_value
+                .filter.return_value.first.return_value) = _locked_job
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(
+                order, tenant_id=1, allow_failed_picked_up=True
+            )
+        self.assertTrue(result)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+        loyalty_m.assert_called_once_with(order)
+        restock_m.assert_called_once_with(order)
+        broadcast_m.assert_called_once_with(order)
+        cancel_job_m.assert_called_once_with(1, "ORD-1")
+        dj_m.objects.filter.return_value.update.assert_called_once_with(
+            resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
+
+    def test_live_picked_up_job_still_refuses_on_owner_decision(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R9-03(a) control: the owner-decision path opens ONLY the terminal
+        FAILED case — a live PICKED_UP job still refuses even with
+        allow_failed_picked_up=True. Nothing moves."""
+        dj_m.Status.FAILED = "failed"
+        with patch("accounts.delivery_service.is_job_picked_up", return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            dj_m.objects.filter.return_value.values_list.return_value.first.return_value = "picked_up"
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(
+                order, tenant_id=1, allow_failed_picked_up=True
+            )
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
+    def test_failed_picked_up_job_refuses_without_owner_decision(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R9-03(a) sweep side: without the flag (the auto-refund sweep's call)
+        a FAILED job carrying a picked_up_at stamp still refuses — the sweep
+        (d) path is unaffected by the owner-decision path."""
+        with patch("accounts.delivery_service.is_job_picked_up", return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
 
 # ── The sweep pass decides correctly ──────────────────────────────────────────
 

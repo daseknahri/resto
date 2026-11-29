@@ -1140,6 +1140,66 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         _fields = job.save.call_args.kwargs.get("update_fields")
         self.assertIn("at_restaurant_at", _fields)
 
+    # ── R9-16: pickup of a PENDING order advances it out for delivery ──
+
+    def _picked_up(self, *, order_status):
+        """Drive a driver PICKED_UP tap on an AT_RESTAURANT job whose tenant
+        order sits at `order_status` (real Order.Status value). Returns
+        (resp, order, broadcast)."""
+        from menu.models import Order as _RealOrder
+
+        customer = _make_customer()
+        job = _make_job(status_val="at_restaurant", driver=customer)
+        order = MagicMock()
+        order.order_number = "ORD-001"
+        order.status = order_status
+        order.save = MagicMock()
+        tenant = MagicMock()
+        tenant.schema_name = "schema1"
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+             patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}), \
+             patch("accounts.views._batch_business_types", return_value={}), \
+             patch("accounts.views._notify_customer_milestone") as milestone, \
+             patch("django.utils.timezone.now", return_value=MagicMock()), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.views._broadcast_order_change") as broadcast:
+            mock_dj.objects.select_for_update.return_value.get.return_value = job
+            self._wire_status(mock_dj)
+            mock_tenant.objects.filter.return_value.first.return_value = tenant
+            # The helper reads the status tuple off the patched Order class —
+            # pin the real enum values (mocked-enum trap: a bare mock's
+            # Status.PENDING would never equal the order's real status).
+            mock_order_m.Status.PENDING = _RealOrder.Status.PENDING
+            mock_order_m.Status.CONFIRMED = _RealOrder.Status.CONFIRMED
+            mock_order_m.Status.PREPARING = _RealOrder.Status.PREPARING
+            mock_order_m.Status.READY = _RealOrder.Status.READY
+            mock_order_m.Status.OUT_FOR_DELIVERY = _RealOrder.Status.OUT_FOR_DELIVERY
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            resp = self._patch(1, {"status": "picked_up"}, customer=customer)
+        return resp, order, broadcast
+
+    def test_picked_up_advances_pending_order_out_for_delivery(self):
+        """R9-16: a delivery order in PENDING (manual-confirm flow — checkout
+        dispatches before the owner confirms) advances to OUT_FOR_DELIVERY
+        when the driver picks it up, and the customer timeline is pinged."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.PENDING)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
+
+    def test_picked_up_advances_confirmed_order_as_before(self):
+        """R9-16 control: a CONFIRMED order advances exactly as today."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.CONFIRMED)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
+
     @patch("accounts.views._on_job_failed")
     @patch("accounts.models.DeliveryJob")
     def test_failed_requires_reason(self, mock_dj, mock_failed):
