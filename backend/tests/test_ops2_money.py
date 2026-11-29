@@ -1660,13 +1660,16 @@ class ZReportR6Tests(SimpleTestCase):
         self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
 
     def test_net_still_subtracts_refunds_on_collected_orders(self):
-        """R6-14: a 30 refund on the collected order DOES reduce net (200 − 30 = 170)."""
+        """R6-14: a 30 refund on the collected order DOES reduce net (200 − 30 = 170).
+        R9-04: the refund is a void refund (voiditem: key) — a refund of
+        collected money, so it still reduces net."""
         resp = self._run_report(
             cash="200.00", wallet="0.00",
             order_values=[],
             order_numbers=["ORD-DONE"],
             refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
-            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00")}],
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": "voiditem:public:1"}],
             op_filter_fn=self._empty_op_filter,
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
@@ -1675,3 +1678,74 @@ class ZReportR6Tests(SimpleTestCase):
             Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
         )
         self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+
+    def test_net_excludes_wallet_to_cash_correction_reversal(self):
+        """R9-04: WALLET row 50 corrected to cash, order completes the same
+        day -> collected.cash 50, refund_total still shows 50, but net is 50
+        (not 0): the correction reversal refunds money that never entered
+        collected (the row was flipped to cash)."""
+        resp = self._run_report(
+            cash="50.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-1"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("50.00")},
+            refund_rows=[{"reference": "ORD-1", "amount": Decimal("50.00"),
+                          "idempotency_key": "correct:public:7:wallet-reversal"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["collected"]["cash"]), Decimal("50.00"))
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("50.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("50.00"))
+
+    def test_net_excludes_orphan_charge_refund(self):
+        """R9-04: charge 60 approved, order completes via cash, the sweep
+        orphan-refunds the 60 the same day -> net excludes the 60 (it was
+        never applied to the bill)."""
+        resp = self._run_report(
+            cash="60.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-1"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("60.00")},
+            refund_rows=[{"reference": "ORD-1", "amount": Decimal("60.00"),
+                          "idempotency_key": "chargeorphan:public:1"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("60.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("60.00"))
+
+    def test_net_still_subtracts_comp_refund_on_collected_order(self):
+        """R9-04 (regression): a comp refund (compitem: key) on a collected
+        order still reduces net, like the void refund in the R6-14 test."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": "compitem:public:3"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(
+            Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
+        )
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+
+    def test_net_excludes_refund_row_without_idempotency_key(self):
+        """R9-04: a REFUND row on a collected order with no idempotency key
+        cannot be shown to be a refund of collected money, so it must not
+        reduce net (fail closed toward the true revenue)."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": None}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("30.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))

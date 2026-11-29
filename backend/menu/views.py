@@ -10522,11 +10522,15 @@ class OwnerZReportView(APIView):
         # the same day, which used to understate net by the full refund. REFUND
         # rows carry reference=order_number on every creation path (cancel refund,
         # void/comp refund, correction), so join on it: refunds whose order is in
-        # the collected set reduce net; refunds for orders never collected are
-        # shown on their own line instead of being folded into net.
+        # the collected set reduce net (R9-04: only void/comp refunds, keyed
+        # voiditem:/compitem: — correction/orphan/reversal refunds never entered
+        # collected); refunds for orders never collected are shown on their own
+        # line instead of being folded into net.
         _collected_numbers = set(collected_qs.values_list("order_number", flat=True))
         _refund_rows = list(
-            _WTx.objects.filter(**refund_filter).values("reference", "amount")
+            _WTx.objects.filter(**refund_filter).values(
+                "reference", "amount", "idempotency_key"
+            )
         )
         uncollected_refund_total = sum(
             (
@@ -10536,9 +10540,28 @@ class OwnerZReportView(APIView):
             ),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        collected_refund_total = (refund_total - uncollected_refund_total).quantize(
-            Decimal("0.01")
-        )
+        # R9-04: `net` only subtracts refunds OF COLLECTED MONEY — void/comp
+        # refunds, keyed voiditem:/compitem: (the same scoping
+        # _prior_wallet_refunds applies, R8-04). Correction reversals
+        # (correct:...:wallet-reversal), orphan refunds (chargeorphan:) and
+        # instant-charge reversals (ownercharge:...:reversal:) refund money that
+        # never entered `collected` — the ledger row was flipped to cash, the
+        # charge was never applied — so folding them into net understated the
+        # day by the full amount. The headline refund_total / refund_count
+        # lines stay unscoped (all refunds in window, as today); only the
+        # amount folded into net changes.
+        _COLLECTED_REFUND_PREFIXES = ("voiditem:", "compitem:")
+        collected_refund_total = sum(
+            (
+                Decimal(str(_r["amount"] or 0))
+                for _r in _refund_rows
+                if (_r["reference"] or "") in _collected_numbers
+                and (_r.get("idempotency_key") or "").startswith(
+                    _COLLECTED_REFUND_PREFIXES
+                )
+            ),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"))
 
         # ── Voids in window ───────────────────────────────────────────────────
         # OrderItem.is_voided=True AND voided_at in [start, end).
@@ -10813,8 +10836,8 @@ class OwnerZReportView(APIView):
                 "basis": (
                     "WalletTransaction REFUND rows created in window. "
                     "Cash refunds not tracked (no cash-refund ledger exists). "
-                    "Only refunds on collected orders reduce net; refunds for "
-                    "orders never collected are on uncollected_total."
+                    "Only void/comp refunds on collected orders reduce net; "
+                    "refunds for orders never collected are on uncollected_total."
                 ),
             },
             "voids": {
@@ -10847,7 +10870,9 @@ class OwnerZReportView(APIView):
                 "food_cost_pct": food_cost_pct,
             },
             "net_cash_position": str(net_cash_position),
-            # R6-14: net = collected − refunds on collected orders only.
+            # R6-14 + R9-04: net = collected − void/comp refunds on collected
+            # orders only (correction/orphan/reversal refunds never entered
+            # collected, so they must not reduce net).
             "net": str((collected_total - collected_refund_total).quantize(Decimal("0.01"))),
         }
 
