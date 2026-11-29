@@ -415,8 +415,11 @@ CELERY_BEAT_SCHEDULE = {
     },
     "send-daily-summary": {
         "task": "cron.send_daily_summary",
-        # 23:30 UTC ≈ 00:30 Morocco (UTC+1) — after the last orders of the day have settled.
-        "schedule": crontab(hour=23, minute=30),
+        # 00:30 UTC = 00:30 Morocco (permanent UTC+0 since 2026-09-20) —
+        # after the last orders of the day have settled. Was 23:30 UTC on the
+        # pre-Sept-2026 premise that Morocco is UTC+1; that fired at 23:30
+        # local, before midnight, so every summary went out one day late.
+        "schedule": crontab(hour=0, minute=30),
     },
     "auto-reset-availability": {
         "task": "cron.auto_reset_availability",
