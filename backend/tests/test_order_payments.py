@@ -888,3 +888,76 @@ class StaffOrderPaymentIdempotencyScopeTests(SimpleTestCase):
         self.assertTrue(resp.data["completed"])
         _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
         self.assertIn({"idempotency_key": "pay-key-k", "order_id": 10}, _calls)
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-03 — staff reconcile guard must read the NET collected figure: tab 100
+# (30W row + 20C row), void 50 -> total 50, wallet refunded 30 (counter 30->0),
+# net collected 20, true outstanding 30. A staff cash payment of exactly the
+# net outstanding must succeed (201) and close the bill. On the gross figure
+# the guard would read collected 50 = total and flip to PAID "reconciled"
+# without taking the 30 still owed.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class StaffOrderPaymentNettedCollectedTests(SimpleTestCase):
+    """R8-03: staff payment of the true (net) outstanding succeeds."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffOrderPaymentView.as_view()
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order_id=10, body=None, user=None):
+        body = body or {"method": "cash", "amount": "30.00"}
+        req = self.factory.post(
+            f"/api/staff/orders/{order_id}/payments/",
+            body,
+            format="json",
+        )
+        force_authenticate(req, user=user or _user())
+        req.tenant = _tenant()
+        return self.view(req, order_id=order_id)
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_staff_payment_of_net_outstanding_succeeds(
+        self, order_om, tx_mock, broadcast_mock
+    ):
+        existing = [
+            _make_payment_row(amount=Decimal("30.00"), method="wallet"),
+            _make_payment_row(amount=Decimal("20.00"), method="cash"),
+        ]
+        order = _make_order(
+            total=Decimal("50.00"),
+            wallet_amount_paid=Decimal("0"),
+            payments=existing,
+            customer_id=7,
+        )
+        reload_order = _make_order(
+            total=Decimal("50.00"),
+            payment_status=Order.PaymentStatus.PAID,
+            payments=existing
+            + [_make_payment_row(amount=Decimal("30.00"), method="cash")],
+            customer_id=7,
+        )
+        _setup_atomic_and_lock(tx_mock, order_om, order)
+        order_om.prefetch_related.return_value.get.return_value = reload_order
+
+        with (
+            patch("menu.models.OrderPayment") as mock_op,
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal("30.00")),
+        ):
+            mock_op.objects.filter.return_value = existing
+            mock_op.Method.WALLET = "wallet"
+            created_payment = _make_payment_row(amount=Decimal("30.00"), method="cash")
+            created_payment.id = 77
+            mock_op.objects.create.return_value = created_payment
+            resp = self._post(body={"method": "cash", "amount": "30.00"})
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        # Net collected 20 + 30 cash = 50 = total -> the bill closes.
+        order.mark_paid.assert_called_once()
+        broadcast_mock.assert_called_once()

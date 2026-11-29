@@ -14,7 +14,11 @@ from rest_framework.test import APIRequestFactory
 from accounts.models import User
 from accounts.views import _WALLET_PAY_SALT
 from menu.models import Order, OrderPayment
-from menu.views import OwnerWalletChargeView, _sync_charged_request_bills
+from menu.views import (
+    OwnerWalletChargeView,
+    _sync_charged_request_bills,
+    _validate_wallet_charge_order,
+)
 
 
 class _RecordingAtomic:
@@ -454,3 +458,64 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
         self.assertEqual(result, {})
         O.objects.filter.return_value.update.assert_not_called()
         settle.assert_not_called()
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-03 — wallet-charge validation must allow exactly the NET outstanding:
+# tab 100 (30W row + 20C row), void 50 -> total 50, wallet refunded 30,
+# net collected 20, outstanding 30. A charge of 30.00 is allowed; 30.01
+# 409s overpay with outstanding "30.00" (gross would 409 everything).
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ValidateWalletChargeOrderNettedTests(SimpleTestCase):
+    """R8-03: _validate_wallet_charge_order reads the net outstanding."""
+
+    def _order(self):
+        order = Order(
+            id=5,
+            order_number="ORD-V",
+            status=Order.Status.READY,
+            total=Decimal("50.00"),
+            wallet_amount_paid=Decimal("0"),
+            payment_status=Order.PaymentStatus.UNPAID,
+        )
+        order.save = MagicMock()
+        return order
+
+    def _rows(self):
+        w = MagicMock()
+        w.amount = Decimal("30.00")
+        w.method = OrderPayment.Method.WALLET
+        c = MagicMock()
+        c.amount = Decimal("20.00")
+        c.method = OrderPayment.Method.CASH
+        return [w, c]
+
+    def test_charge_of_exactly_net_outstanding_allowed(self):
+        order = self._order()
+        with (
+            patch("menu.models.OrderPayment") as mock_op,
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal("30.00")),
+        ):
+            mock_op.objects.filter.return_value = self._rows()
+            mock_op.Method.WALLET = "wallet"
+            self.assertIsNone(
+                _validate_wallet_charge_order(
+                    "ORD-V", Decimal("30.00"), order=order, tenant_id=1
+                )
+            )
+
+    def test_charge_above_net_outstanding_409s_with_net_figure(self):
+        order = self._order()
+        with (
+            patch("menu.models.OrderPayment") as mock_op,
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal("30.00")),
+        ):
+            mock_op.objects.filter.return_value = self._rows()
+            mock_op.Method.WALLET = "wallet"
+            resp = _validate_wallet_charge_order(
+                "ORD-V", Decimal("30.01"), order=order, tenant_id=1
+            )
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay")
+        self.assertEqual(resp.data["outstanding"], "30.00")

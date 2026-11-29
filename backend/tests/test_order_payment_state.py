@@ -627,3 +627,71 @@ class OwnerOrderMarkPaidAutoDirtyTests(_MarkPaidR7Harness):
         self.assertEqual(resp.data["status"], Order.Status.READY)
         self.assertFalse(resp.data["table_dirtied"])
         tl_mock.filter.assert_not_called()
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-03 — Mark Paid S1 guard must read the NET collected figure: tab 100
+# (30W row + 70C row), void 50 -> total 50, wallet refunded 30 -> net collected
+# 70, so Mark Paid 409s overpay_cash "20.00" (not the gross 50.00).
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class MarkPaidNettedOverpayTests(SimpleTestCase):
+    """R8-03: Mark Paid 409s the NET overpay after a ledger-wallet void refund."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderMarkPaidView.as_view()
+        from unittest.mock import patch as _patch
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = _patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+        _op_patcher = _patch("menu.views.OrderPayment.objects")
+        self._op_objects_mock = _op_patcher.start()
+        self.addCleanup(_op_patcher.stop)
+        self._op_objects_mock.filter.return_value = []
+
+    def _order(self, **kw):
+        defaults = dict(
+            id=5, order_number="ORD5",
+            status=Order.Status.READY,
+            fulfillment_type=Order.FulfillmentType.TABLE,
+        )
+        defaults.update(kw)
+        order = Order(**defaults)
+        order.save = MagicMock()
+        return order
+
+    def _payment_row(self, amount, method):
+        row = MagicMock()
+        row.amount = amount
+        row.method = method
+        return row
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_void_refunded_mark_paid_409s_net_overpay_cash(self, objects_mock, _gate):
+        """Tab 100 (30W + 70C), void 50 -> total 50, net collected 70 ->
+        Mark Paid 409s overpay_cash 20.00 (gross would say 50.00)."""
+        order = self._order(total=Decimal("50.00"), wallet_amount_paid=Decimal("0"))
+        self._op_objects_mock.filter.return_value = [
+            self._payment_row(Decimal("30.00"), OrderPayment.Method.WALLET),
+            self._payment_row(Decimal("70.00"), OrderPayment.Method.CASH),
+        ]
+        objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+        req = self.factory.post("/api/owner/orders/5/mark-paid/")
+        req.user = MagicMock(id=9)
+        with patch("menu.views._prior_wallet_refunds", return_value=Decimal("30.00")):
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay_cash")
+        self.assertEqual(resp.data["overpay_cash"], "20.00")
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self._op_objects_mock.create.assert_not_called()

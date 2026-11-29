@@ -7296,7 +7296,11 @@ class StaffOrderPaymentView(APIView):
                 # twice). _order_collected is the helper the payload, Mark
                 # Paid, pay-wallet and void paths already use.
                 order_total = Decimal(str(order.total or "0")).quantize(self._CENT)
-                existing_paid = _order_collected(order).quantize(self._CENT)
+                # R8-03: net figure -- a void/comp wallet refund must not count
+                # as still collected, or the guard 409s an overstated overpay_cash.
+                existing_paid = _order_collected_net(
+                    order, getattr(getattr(request, "tenant", None), "id", None)
+                ).quantize(self._CENT)
                 outstanding = max(Decimal("0"), order_total - existing_paid).quantize(self._CENT)
 
                 # ── Reconcile guard ───────────────────────────────────────────
@@ -9882,7 +9886,17 @@ class OwnerOrderMarkPaidView(APIView):
             ).quantize(_CENT)
             _wallet_amount_paid = Decimal(str(order.wallet_amount_paid or "0")).quantize(_CENT)
             _non_ledger_wallet = max(Decimal("0"), _wallet_amount_paid - _ledger_wallet_paid)
-            _collected = (_ledger_paid + _non_ledger_wallet).quantize(_CENT)
+            # R8-03: net off corrected prior void/comp refunds -- the ledger
+            # rows are never reversed, so the gross figure double-counts refunded
+            # wallet money and the guard 409s an overstated overpay_cash.
+            _collected = (
+                _ledger_paid
+                + _non_ledger_wallet
+                - _prior_wallet_refunds(
+                    order.order_number,
+                    getattr(getattr(request, "tenant", None), "id", None),
+                )
+            ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
             # void-created cash overpay) sailed through Mark Paid and silently
@@ -14020,7 +14034,7 @@ class OwnerWalletResolveTokenView(APIView):
 
 
 def _prior_wallet_refunds(order_number, tenant_id):
-    """R7-09: wallet money already refunded for this order (prior void/comp refunds).
+    """R7-09 + R8-04: wallet money already refunded for this order (prior void/comp refunds).
 
     The OrderPayment ledger rows are never reversed by a void/comp refund — the
     refund is a separate WalletTransaction — so a gross "collected" figure
@@ -14035,11 +14049,24 @@ def _prior_wallet_refunds(order_number, tenant_id):
         return Decimal("0")
     try:
         from accounts.models import WalletTransaction as _WTx
+        from django.db.models import Q as _Q
         from django.db.models import Sum as _Sum
         _f = {"type": _WTx.Type.REFUND, "reference": order_number}
         if tenant_id is not None:
             _f["tenant_id"] = tenant_id
-        _total = _WTx.objects.filter(**_f).aggregate(_s=_Sum("amount"))["_s"]
+        # R8-04: only refunds of money that entered "collected" net off here --
+        # void/comp refunds, keyed voiditem:/compitem: (verified against the
+        # void/comp credit_wallet calls). Other REFUND rows for the order refund
+        # money that never entered collected -- R7-10 instant-charge reversals
+        # (ownercharge:...:reversal:), R7-03 orphan refunds (chargeorphan:),
+        # payment-correction reversals (correct:...:wallet-reversal) -- so
+        # netting them understated void/comp overpay_cash and shorted Case B
+        # wallet refunds by exactly their amount.
+        _total = _WTx.objects.filter(
+            _Q(idempotency_key__startswith="voiditem:")
+            | _Q(idempotency_key__startswith="compitem:"),
+            **_f,
+        ).aggregate(_s=_Sum("amount"))["_s"]
         return Decimal(str(_total or "0"))
     except Exception:
         return Decimal("0")
@@ -14066,6 +14093,24 @@ def _order_collected(order):
     )
     non_ledger_wallet = max(Decimal("0"), (order.wallet_amount_paid or Decimal("0")) - ledger_wallet)
     return ledger_paid + non_ledger_wallet
+
+
+def _order_collected_net(order, tenant_id=None):
+    """R8-03: net collected -- gross _order_collected() minus the CORRECTED
+    _prior_wallet_refunds() (R8-04: void/comp refunds only).
+
+    The OrderPayment ledger rows are never reversed by a void/comp refund, so
+    the gross figure double-counts refunded wallet money: after a ledger-wallet
+    void refund the settle guards read the refunded amount as still collected
+    and 409 overpay_cash overstated by exactly that amount, blocking every
+    further payment. Every settle door (Mark Paid S1 guard, staff reconcile
+    guard, pay-wallet, wallet-charge validation, charge sync) must read this
+    net figure. Net with the corrected function only -- netting with the old
+    over-subtracting function inverted the error.
+    """
+    return _order_collected(order) - _prior_wallet_refunds(
+        getattr(order, "order_number", None), tenant_id
+    )
 
 
 def _settle_order_if_wallet_covers(order_number):
@@ -14166,8 +14211,30 @@ class CustomerOrderPayWalletView(APIView):
             # just wallet_amount_paid. Before this, a tab with a 60 cash split-bill row
             # (wallet_amount_paid still 0) charged the customer the FULL total from their wallet,
             # over-collecting by the 60 already taken in cash.
-            collected = _order_collected(locked)
-            outstanding = max(Decimal("0"), (locked.total or Decimal("0")) - collected)
+            # R8-03: read the NET collected figure -- a void/comp wallet refund
+            # must not count as still collected, or the excess is overstated.
+            collected = _order_collected_net(locked, tenant.id if tenant else None)
+            _pay_total = locked.total or Decimal("0")
+            outstanding = max(Decimal("0"), _pay_total - collected)
+            # R8-01: mirror the staff reconcile guard (R7-02): an over-collected
+            # order must 409 overpay_cash with the excess figure instead of
+            # flipping PAID with no money moving. Flip silently only on exact
+            # cover. Under the order row lock already, so the check is race-free.
+            if collected > _pay_total:
+                return Response(
+                    {
+                        "detail": (
+                            f"Collected amount {collected} exceeds the order total "
+                            f"{_pay_total} by {(collected - _pay_total).quantize(Decimal('0.01'))}. "
+                            "Resolve the cash overpay before settling."
+                        ),
+                        "code": "overpay_cash",
+                        "overpay_cash": str((collected - _pay_total).quantize(Decimal("0.01"))),
+                        "collected": str(collected),
+                        "total": str(_pay_total),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             if outstanding <= Decimal("0"):
                 locked.mark_paid()
                 return Response({"status": "paid", "payment_status": locked.payment_status})
@@ -14215,7 +14282,7 @@ class CustomerOrderPayWalletView(APIView):
         })
 
 
-def _validate_wallet_charge_order(order_number, amount, order=None):
+def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None):
     """R6-03: resolve the order behind a wallet charge BEFORE any debit.
 
     Returns a 4xx Response when the charge must not proceed, else None.
@@ -14259,7 +14326,9 @@ def _validate_wallet_charge_order(order_number, amount, order=None):
             status=status.HTTP_409_CONFLICT,
         )
     try:
-        _outstanding = Decimal(str(order.total or "0")) - _order_collected(order)
+        # R8-03: net outstanding -- a void/comp wallet refund must not shrink
+        # the room for a legitimate charge.
+        _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id)
     except Exception:
         return None
     if amount > _outstanding:
@@ -14343,7 +14412,9 @@ class OwnerWalletChargeView(APIView):
         # order up — the debit landed, the bill never did. No order_number keeps
         # today's behaviour (general charge, no bill to settle).
         if order_number:
-            _charge_order_err = _validate_wallet_charge_order(order_number, amount)
+            _charge_order_err = _validate_wallet_charge_order(
+                order_number, amount, tenant_id=(tenant.id if tenant else None)
+            )
             if _charge_order_err is not None:
                 return _charge_order_err
         _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
@@ -14520,7 +14591,10 @@ class OwnerWalletChargeView(APIView):
                         order_number=order_number
                     ).only("id", "total", "wallet_amount_paid", "payment_status", "status").first()
                     if _locked is not None:
-                        _recheck_err = _validate_wallet_charge_order(order_number, amount, order=_locked)
+                        _recheck_err = _validate_wallet_charge_order(
+                            order_number, amount, order=_locked,
+                            tenant_id=(tenant.id if tenant else None),
+                        )
                     if _recheck_err is not None:
                         try:
                             from accounts.wallet_service import credit_wallet as _credit_wallet
@@ -14648,7 +14722,8 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
             _skip_reason = "already_paid"
         else:
             try:
-                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected(_sync_order)
+                # R8-03: net figure, same as _validate_wallet_charge_order.
+                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id)
             except Exception:
                 _sync_outstanding = None
             if _sync_outstanding is not None and amount > _sync_outstanding:
