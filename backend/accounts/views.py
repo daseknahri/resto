@@ -7956,8 +7956,11 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
     send one). The order flips to PAID only when collected >= total; a short
     payment leaves it UNPAID with the recorded partial (visible outstanding for
     the owner to chase) — the Z-report/drawer only count PAID orders, so the
-    shortfall is never booked as cash. The job records exactly the entered
-    amount. The code/photo gate is unchanged.
+    shortfall is never booked as cash. R9-02: the outstanding below is the NET
+    figure (void/comp wallet refunds netted off, R8-03) — a gross read let the
+    order flip PAID short after a void refund. The job records the CLAMPED
+    amount (R8-08), never a stale entered amount above the fresh outstanding.
+    The code/photo gate is unchanged.
     """
     # D G2: the cash the driver collected on handover (0 for prepaid orders).
     # Computed inside the tenant-schema block below (it needs the order + its
@@ -7983,13 +7986,15 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
             # D G2: capture the outstanding BEFORE flipping to PAID — the cash the
             # driver collected is the order total minus everything already collected
             # (wallet + any staff-collected cash/card partials, via the shared
-            # _order_collected measure). 0 for a prepaid order. The ledger read is
+            # NET _order_collected_net measure, R9-02: a gross read double-counts
+            # wallet money refunded by a void/comp and flips the order PAID
+            # short). 0 for a prepaid order. The ledger read is
             # best-effort: if it fails, fall back to the wallet counter, which is
             # exact for the standard COD / prepaid cases.
             from decimal import Decimal as _D
             try:
-                from menu.views import _order_collected as _collected
-                _already = _collected(order)
+                from menu.views import _order_collected_net as _collected
+                _already = _collected(order, job.tenant_id)
             except Exception:
                 _already = _D(str(order.wallet_amount_paid or "0"))
             _total = _D(str(order.total or "0"))
@@ -8310,8 +8315,8 @@ class DriverJobStatusUpdateView(APIView):
                     )
 
                 # R7-15: a typo books phantom cash the driver never held — an
-                # entered amount above the outstanding (total − _order_collected,
-                # the same measure _complete_delivered_order uses) 400s before
+                # entered amount above the outstanding (total − _order_collected_net
+                # (R9-02), the same measure _complete_delivered_order uses) 400s before
                 # anything flips. R8-08: fail-CLOSED — if the tenant order can't
                 # be read the outstanding is None and the amount is accepted
                 # UNCHECKED below (a 1500 typo sails through exactly when the
@@ -8322,7 +8327,7 @@ class DriverJobStatusUpdateView(APIView):
                         from decimal import Decimal as _D15
                         from django_tenants.utils import schema_context as _sc15
                         from menu.models import Order as _O15
-                        from menu.views import _order_collected as _oc15
+                        from menu.views import _order_collected_net as _oc15
                         from tenancy.models import Tenant as _T15
                         _schema15 = _T15.objects.filter(id=job.tenant_id).values_list(
                             "schema_name", flat=True).first()
@@ -8332,7 +8337,7 @@ class DriverJobStatusUpdateView(APIView):
                                     order_number=job.order_number).first()
                                 if _ord15 is not None:
                                     try:
-                                        _already15 = _oc15(_ord15)
+                                        _already15 = _oc15(_ord15, job.tenant_id)
                                     except Exception:
                                         _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
                                     _outstanding = max(

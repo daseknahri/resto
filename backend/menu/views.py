@@ -14284,10 +14284,16 @@ def _order_collected_net(order, tenant_id=None):
     )
 
 
-def _settle_order_if_wallet_covers(order_number):
+def _settle_order_if_wallet_covers(order_number, tenant_id=None):
     """Flip an order to PAID once its accumulated payments cover the total. This is what
     lets paying a (dine-in) tab from the wallet actually close the bill. Best-effort — the
     wallet ledger is the source of truth regardless.
+
+    R9-01: read the NET collected figure (_order_collected_net) — the gross
+    figure double-counts wallet money refunded by a void/comp, so after a
+    void-refund + append the gross figure can clear the total while net money
+    is still owed, flipping the bill PAID short. tenant_id scopes the refund
+    netting to this tenant (see _prior_wallet_refunds).
     """
     if not order_number:
         return
@@ -14304,7 +14310,8 @@ def _settle_order_if_wallet_covers(order_number):
             and o.total > Decimal("0")
             # Ledger-aware: a cash/card partial (OrderPayment rows) + wallet together can
             # cover the tab even when wallet_amount_paid alone does not.
-            and _order_collected(o) >= o.total
+            # R9-01: net, not gross — see the docstring.
+            and _order_collected_net(o, tenant_id) >= o.total
         ):
             o.mark_paid()  # sets payment_status=PAID + paid_at + saves
             _broadcast_order_change(o)
@@ -14453,7 +14460,7 @@ class CustomerOrderPayWalletView(APIView):
         })
 
 
-def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None):
+def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None, strict=False):
     """R6-03: resolve the order behind a wallet charge BEFORE any debit.
 
     Returns a 4xx Response when the charge must not proceed, else None.
@@ -14461,13 +14468,20 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
       * unknown order_number → 404 (a typo must not debit a wallet)
       * CANCELLED / COMPLETED order → 409 (no money moves on a dead order)
       * already-PAID order → 409 (no top-up on a settled bill)
-      * amount above the outstanding (total − _order_collected) → 409 overpay
+      * amount above the outstanding (total − _order_collected_net) → 409 overpay
     A charge with no order_number is not validated (no bill to settle).
     The outstanding read is fail-open on an unexpected read error: the
     bill-sync guard (_sync_charged_request_bills) re-checks before applying,
     so a transient read failure degrades to the old sync-time check instead
     of blocking a legitimate charge — and a missing order / terminal status
     still refuses outright.
+    R9-13: that fail-open justification covers the charge-REQUEST path only.
+    The INSTANT path applies the debit directly in its own block and has no
+    later re-check — the recheck IS the last line of defence — so a recheck
+    that cannot compute the outstanding must fail CLOSED. Pass strict=True
+    at the recheck call site: on a read error it returns 503
+    `order_unreadable` instead of None, and the caller reverses the debit
+    (R7-10 path) and returns the 503.
     order: optional pre-fetched Order row (R7-10). When given, no fresh read
     is done, so a caller holding the row lock re-validates against the locked
     snapshot instead of a second unlocked read.
@@ -14501,6 +14515,17 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
         # the room for a legitimate charge.
         _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id)
     except Exception:
+        if strict:
+            # R9-13: fail closed in the instant-charge recheck only — the
+            # outstanding could not be computed, so the charge must not be
+            # applied. The caller reverses the debit and returns this 503.
+            return Response(
+                {
+                    "detail": "Could not read the outstanding balance — try again.",
+                    "code": "order_unreadable",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return None
     if amount > _outstanding:
         return Response(
@@ -14765,6 +14790,9 @@ class OwnerWalletChargeView(APIView):
                         _recheck_err = _validate_wallet_charge_order(
                             order_number, amount, order=_locked,
                             tenant_id=(tenant.id if tenant else None),
+                            # R9-13: fail closed in the recheck — the instant
+                            # path has no later re-check.
+                            strict=True,
                         )
                     if _recheck_err is not None:
                         try:
@@ -14835,7 +14863,7 @@ class OwnerWalletChargeView(APIView):
                             Order.objects.filter(order_number=order_number).update(
                                 wallet_amount_paid=_F("wallet_amount_paid") + amount
                             )
-                        _settle_order_if_wallet_covers(order_number)
+                        _settle_order_if_wallet_covers(order_number, tenant_id=(tenant.id if tenant else None))
             except Exception:
                 pass  # the payment is recorded regardless; bill update is best-effort
             if _recheck_err is not None:
@@ -14978,7 +15006,7 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 )
         except Exception:
             continue  # claim, bill update, or ledger row failed — stays unsynced, retried next poll
-        _settle_order_if_wallet_covers(onum)
+        _settle_order_if_wallet_covers(onum, tenant_id=tenant_id)
         applied[onum] = applied.get(onum, Decimal("0")) + amount
     return applied
 

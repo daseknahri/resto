@@ -304,7 +304,18 @@ class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
             },
             status=status.HTTP_409_CONFLICT,
         )
-        recheck_value = overpay_resp if recheck == "overpay" else None
+        if recheck == "overpay":
+            recheck_value = overpay_resp
+        elif recheck == "unreadable":
+            recheck_value = Response(
+                {
+                    "detail": "Could not read the outstanding balance — try again.",
+                    "code": "order_unreadable",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        else:
+            recheck_value = None
         with (
             patch.object(self.view_cls, "throttle_classes", []),
             patch("accounts.models.PlatformConfig.get_solo", side_effect=Exception("no DB")),
@@ -369,7 +380,7 @@ class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
         mock_debit.assert_called_once()
         mock_credit.assert_not_called()
         mock_op.objects.create.assert_called_once()
-        mock_settle.assert_called_once_with("ORD-1")
+        mock_settle.assert_called_once_with("ORD-1", tenant_id=1)
 
     def test_reversal_failure_still_returns_409(self):
         """If the reversal itself fails, the 409 is still returned (the debit
@@ -384,3 +395,27 @@ class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
         mock_credit.assert_called_once()
         mock_op.objects.create.assert_not_called()
         mock_settle.assert_not_called()
+
+    def test_recheck_unreadable_reverses_debit_and_returns_503(self):
+        """R9-13: the locked re-check cannot compute the outstanding (read
+        error) -> the debit is reversed (exactly one ownercharge reversal),
+        503 order_unreadable, nothing applied to the bill. The pre-debit
+        validation stays fail-open (strict is only set on the recheck)."""
+        resp, mock_debit, mock_credit, mock_validate, mock_op, mock_settle = self._charge(
+            self._token(), "60.00", "ORD-1", recheck="unreadable"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data["code"], "order_unreadable")
+        mock_debit.assert_called_once()
+        mock_credit.assert_called_once()
+        self.assertEqual(mock_credit.call_args.args, (5, Decimal("60.00")))
+        self.assertEqual(
+            mock_credit.call_args.kwargs["idempotency_key"],
+            "ownercharge:acme:reversal:77",
+        )
+        mock_op.objects.create.assert_not_called()
+        mock_settle.assert_not_called()
+        self.assertEqual(mock_validate.call_count, 2)
+        # Fail-open pre-debit, fail-closed recheck: strict only on the 2nd call.
+        self.assertFalse(mock_validate.call_args_list[0].kwargs.get("strict", False))
+        self.assertTrue(mock_validate.call_args_list[1].kwargs.get("strict", False))

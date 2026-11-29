@@ -271,3 +271,69 @@ class DriverCashLedgerRowTests(SimpleTestCase):
             _complete_delivered_order(job, cash_collected=Decimal("150.00"))
         self.assertEqual(job.cash_collected, Decimal("150.00"))
         self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+
+class CompleteDeliveredOrderNetTests(SimpleTestCase):
+    """R9-02: delivery completion settles on the NET figure — after a
+    void/comp wallet refund the driver must be able to collect the true
+    outstanding, and the order must not flip PAID short."""
+
+    _UNSET = object()
+
+    def _run_completion_net(self, order, gross, refunds, cash_collected=_UNSET):
+        """Drive _complete_delivered_order with the ledger mocked to gross
+        `gross` and prior void/comp refunds mocked to `refunds`, so the REAL
+        _order_collected_net computes net = gross - refunds."""
+        job = _job(order_number=order.order_number)
+        with patch("tenancy.models.Tenant") as T, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected", return_value=gross), \
+             patch("menu.views._prior_wallet_refunds", return_value=refunds), \
+             patch("menu.models.OrderPayment") as mock_op, \
+             patch("accounts.views._credit_driver_earnings") as credit:
+            self._mock_op = mock_op
+            T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
+            O.objects.filter.return_value.first.return_value = order
+            O.Status = Order.Status
+            O.PaymentStatus = Order.PaymentStatus
+            if cash_collected is self._UNSET:
+                _complete_delivered_order(job)
+            else:
+                _complete_delivered_order(job, cash_collected=cash_collected)
+        return job
+
+    def _voided_order(self):
+        """Delivery order, total 100, prepaid 30 by wallet (ledger row);
+        owner voids a 50 dish -> total 50, wallet refunded 30, counter 0.
+        Gross collected is still 30; net collected is 0; true outstanding 50."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("50.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        return order
+
+    def test_driver_collects_true_outstanding_after_void_refund(self):
+        """R9-02: driver enters 50 (the true outstanding) -> job.cash_collected
+        == 50, ledger row 50, order PAID. (Gross would cap the collection at
+        20 and flip PAID 30 short.)"""
+        from decimal import Decimal
+        order = self._voided_order()
+        job = self._run_completion_net(order, Decimal("30.00"), Decimal("30.00"),
+                                       cash_collected=Decimal("50.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("50.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("50.00"))
+
+    def test_no_amount_defaults_to_net_outstanding_not_gross(self):
+        """R9-02: driver sends no amount -> the helper defaults to the NET
+        outstanding 50 (not the gross 20), ledger 50, PAID."""
+        from decimal import Decimal
+        order = self._voided_order()
+        job = self._run_completion_net(order, Decimal("30.00"), Decimal("30.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("50.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("50.00"))
