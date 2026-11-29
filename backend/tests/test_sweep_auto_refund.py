@@ -153,6 +153,45 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         broadcast_m.assert_not_called()
         cancel_job_m.assert_not_called()
 
+    def test_picked_up_between_guard_and_lock_is_refused(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R8-07: the driver pickup commits BETWEEN the helper's unlocked
+        guard read and its order lock — the guard saw ASSIGNED (False), the
+        locked re-check sees PICKED_UP (True). The cancel must roll back:
+        False, order untouched, no refund, no loyalty claw-back, no restock,
+        no broadcast, no job cancel. (Mocked two-read race: the real
+        two-thread version is the same two reads under the same locks.)"""
+        with patch("accounts.delivery_service.is_job_picked_up",
+                   return_value=False), \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
+    def test_pre_pickup_order_cancels_when_locked_check_passes(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R8-07 control: pre-pickup order, locked re-check False → the cancel
+        still works exactly as today (the new lock must not block legitimate
+        cancels)."""
+        with patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=False):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertTrue(result)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+
     def test_refund_cancel_never_overwrites_noshow_paid_resolution(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
     ):

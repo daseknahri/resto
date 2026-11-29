@@ -6213,11 +6213,15 @@ class MarketplaceOrderCancelView(APIView):
                         _dbtx.set_rollback(True)
                         return Response({"detail": "This order can no longer be cancelled.", "code": "cancel_too_late"},
                                         status=status.HTTP_409_CONFLICT)
-                    # R7-06: food already picked up — the customer can't cancel +
-                    # refund an order the driver is carrying. The owner must decide.
+                    # R7-06 / R8-07: food already picked up — the customer
+                    # can't cancel + refund an order the driver is carrying.
+                    # Locked re-check: the order row is already locked in this
+                    # atomic block, so lock the job row here too (an unlocked
+                    # read would miss a pickup landing between the guard and
+                    # the save, and an unreadable job row fails CLOSED).
                     if locked.status != _Order.Status.CANCELLED:
-                        from accounts.delivery_service import is_job_picked_up as _picked_up
-                        if _picked_up(tenant.id, order.order_number):
+                        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                        if _picked_up_locked(tenant.id, order.order_number):
                             _dbtx.set_rollback(True)
                             return Response({"detail": "This order was already picked up — please contact the restaurant.", "code": "already_picked_up"},
                                             status=status.HTTP_409_CONFLICT)
@@ -7921,6 +7925,17 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                 _cash_collected = max(_D("0"), _D(str(cash_collected)))
                 if _already >= _total:
                     _cash_collected = _D("0")
+            # R8-08: re-validate against THIS fresh read of the outstanding.
+            # The view's R7-15 guard ran before the job lock released, and a
+            # void / counter settle may have shrunk the outstanding since
+            # (COD 150 entered, 50 voided before this helper runs → the
+            # outstanding is now 100). Clamp here, at the point the
+            # outstanding is computed, and record the CLAMPED value on the
+            # job below — never the stale entered amount — so no phantom
+            # overpay is booked on the job (the ledger row was already
+            # clamped; the job row was not). The PAID flip below also uses
+            # the clamped figure.
+            _cash_collected = min(_cash_collected, _outstanding)
             fields = []
             if order.status != _O.Status.COMPLETED:
                 order.status = _O.Status.COMPLETED
@@ -8218,8 +8233,10 @@ class DriverJobStatusUpdateView(APIView):
                 # R7-15: a typo books phantom cash the driver never held — an
                 # entered amount above the outstanding (total − _order_collected,
                 # the same measure _complete_delivered_order uses) 400s before
-                # anything flips. Fail-open: if the tenant order can't be read,
-                # the helper no-ops below anyway.
+                # anything flips. R8-08: fail-CLOSED — if the tenant order can't
+                # be read the outstanding is None and the amount is accepted
+                # UNCHECKED below (a 1500 typo sails through exactly when the
+                # system is under stress). Refuse with 503 instead.
                 if _cash_collected_input is not None:
                     _outstanding = None
                     try:
@@ -8244,7 +8261,17 @@ class DriverJobStatusUpdateView(APIView):
                                         _D15(str(_ord15.total or "0")) - _already15)
                     except Exception:
                         _outstanding = None
-                    if _outstanding is not None and _cash_collected_input > _outstanding:
+                    if _outstanding is None:
+                        # R8-08: the outstanding could not be computed (tenant
+                        # read failed) — refuse rather than accept the entered
+                        # amount unchecked. The job stays PICKED_UP; nothing
+                        # is recorded; the driver retries.
+                        return Response(
+                            {"detail": "Could not read the outstanding balance — try again.",
+                             "code": "order_unreadable"},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        )
+                    if _cash_collected_input > _outstanding:
                         return Response(
                             {"detail": "cash_collected exceeds the outstanding balance.",
                              "code": "cash_collected_exceeds_outstanding",
@@ -10325,8 +10352,10 @@ def _read_admin_order_status(tenant_id, order_number):
     """R7-07: read the tenant-schema order status for a platform-admin job action
     (the admin board is platform-wide, so the tenant schema must be resolved from
     the job's tenant_id first). Returns the status string, or None when the
-    tenant/order can't be read — fail-open, same posture as the sweep's
-    _order_is_terminal: a lookup hiccup must never block an admin decision."""
+    tenant/order can't be read. R8-20: None is UNREADABLE, not "live" — the
+    redispatch caller fails CLOSED on it (503 order_unreadable) because a
+    redispatch moves money (driver payout). Do NOT treat None as a pass
+    (the old fail-open posture re-opened the R7-07 phantom-payout chain)."""
     try:
         from django_tenants.utils import schema_context
         from menu.models import Order as _Order
@@ -10393,10 +10422,25 @@ class AdminDeliveryJobActionView(APIView):
                                 status=status.HTTP_404_NOT_FOUND)
 
             if action == "redispatch":
+                # R8-20: the R7-31 stamp is the last-known outcome — a FAILED
+                # job the owner already fulfilled must never re-enter
+                # dispatch, and this check needs no cross-schema read at all.
+                if job.resolution == _DJob.Resolution.FULFILLED_BY_OWNER:
+                    return Response({"detail": "This order was already fulfilled by the owner; the delivery job can't be re-dispatched.",
+                                     "code": "order_fulfilled_by_owner"}, status=status.HTTP_409_CONFLICT)
                 # R7-07: mirror the owner R6-05 guard — a FAILED job whose order
                 # is already COMPLETED/CANCELLED must not re-enter dispatch
                 # (phantom driver + phantom payout, the R6-05 chain verbatim).
                 _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+                if _order_status is None:
+                    # R8-20: fail CLOSED, both ways — an unreadable order is
+                    # refused whether it is live (READY) or resolved
+                    # (COMPLETED): a redispatch moves money (driver payout),
+                    # so a lookup hiccup must never let one through. The
+                    # admin retries; nothing is re-dispatched, no cascade,
+                    # no earning row.
+                    return Response({"detail": "Could not read the order — try again.",
+                                     "code": "order_unreadable"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
                 if _order_status in ("completed", "cancelled"):
                     _code = "order_completed" if _order_status == "completed" else "order_cancelled"
                     return Response({"detail": "This order is already resolved; the delivery job can't be re-dispatched.",

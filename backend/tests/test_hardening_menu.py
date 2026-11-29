@@ -311,6 +311,11 @@ class CustomerSelfCancelRaceTests(SimpleTestCase):
             # PERF: the cancel email now goes through the async queue, not an inline send.
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+            # R8-07: the cancel now re-checks under the job lock via
+            # is_job_picked_up_locked — pin it False so the first-cancel test
+            # never hits the real DeliveryJob table.
+            "picked_up_locked": patch(
+                "accounts.delivery_service.is_job_picked_up_locked", return_value=False),
         }
         self.m = {k: p.start() for k, p in self._patchers.items()}
         for p in self._patchers.values():

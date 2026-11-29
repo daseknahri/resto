@@ -4473,11 +4473,15 @@ class CustomerOrderCancelView(APIView):
                      "code": "not_cancellable"},
                     status=status.HTTP_409_CONFLICT,
                 )
-            # R7-06: food already picked up — the customer can't cancel +
-            # refund an order the driver is carrying. The owner must decide.
+            # R7-06 / R8-07: food already picked up — the customer can't
+            # cancel + refund an order the driver is carrying. Locked
+            # re-check: the order row is already locked in this atomic
+            # block, so lock the job row here too (an unlocked read would
+            # miss a pickup landing between the guard and the save, and
+            # an unreadable job row fails CLOSED instead of refunding).
             if _current.status != Order.Status.CANCELLED and _cancel_tenant_id is not None:
-                from accounts.delivery_service import is_job_picked_up as _picked_up
-                if _picked_up(_cancel_tenant_id, order.order_number):
+                from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                if _picked_up_locked(_cancel_tenant_id, order.order_number):
                     _tx.set_rollback(True)
                     return Response(
                         {"detail": "This order was already picked up — please contact the restaurant.",
@@ -9102,6 +9106,15 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
         # and skips them. (The wallet credit is separately idempotent via its namespaced key,
         # so it safely replays either way.) Falls back to the passed copy if the row vanished.
         locked = Order.objects.select_for_update().filter(pk=order.pk).first()
+        # R8-07: the pre-check above ran UNLOCKED, so a driver pickup commit
+        # landing between it and this lock would still refund an order whose
+        # food is already with the driver. Re-check under the job lock in
+        # this same atomic block; on a hit return False before ANY mutation,
+        # so the cancel rolls back (no refund, no loyalty reversal, no
+        # restock). Fail-closed: an unreadable job row also refuses.
+        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+        if _picked_up_locked(tenant_id, order.order_number):
+            return False
         # R6-04: a COMPLETED order was fulfilled — return False without mutating
         # anything (no cancel, no wallet refund, no loyalty reversal, no restock).
         # The stuck-job sweep re-verifies this too, but the shared helper is the
@@ -9384,8 +9397,13 @@ class OwnerOrderStatusUpdateView(APIView):
                 if new_status == Order.Status.CANCELLED:
                     _ct_pu = getattr(request, "tenant", None)
                     if _ct_pu is not None:
-                        from accounts.delivery_service import is_job_picked_up as _picked_up
-                        if _picked_up(_ct_pu.id, order.order_number):
+                        # R8-07: locked re-check — the order row is already
+                        # locked in this atomic block, so lock the job row
+                        # here too; a pickup landing between the guard read
+                        # and the save is caught, and an unreadable job row
+                        # fails CLOSED (409) instead of silently refunding.
+                        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                        if _picked_up_locked(_ct_pu.id, order.order_number):
                             return Response(
                                 {"detail": "This order was already picked up — complete it, or fail the delivery job first. It can't be cancelled with a refund while the driver holds the food.",
                                  "code": "already_picked_up"},

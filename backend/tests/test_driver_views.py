@@ -1019,7 +1019,20 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         self._wire_status(mock_dj)
 
-        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)):
+        # R8-08: the guard now fails CLOSED when the outstanding cannot be
+        # computed, so this test must wire the tenant read (COD 150, nothing
+        # collected yet → outstanding 150, entered 100 passes) instead of
+        # relying on the old fail-open skip.
+        order = MagicMock()
+        order.total = Decimal("150")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
             with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}):
                 with patch("accounts.views._batch_business_types", return_value={}):
                     with patch("django.utils.timezone.now", return_value=MagicMock()):
@@ -1175,6 +1188,60 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data.get("code"), "cash_collected_exceeds_outstanding")
         self.assertEqual(resp.data.get("outstanding"), "150")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_unreadable_outstanding_returns_503(self, mock_objs, mock_dj, mock_complete):
+        """R8-08: the tenant order read throws, so the outstanding cannot be
+        computed — the guard now fails CLOSED (503 order_unreadable) instead
+        of accepting the entered amount unchecked. Job still PICKED_UP, no
+        earning, nothing recorded; the driver retries."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.side_effect = Exception("db down")
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 150},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data.get("code"), "order_unreadable")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_missing_order_returns_503(self, mock_objs, mock_dj, mock_complete):
+        """R8-08: the tenant resolves but the order row is gone — the
+        outstanding is equally uncomputable, so the guard 503s the same way
+        instead of letting an unchecked amount through."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = None
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 150},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data.get("code"), "order_unreadable")
         mock_complete.assert_not_called()
         self.assertEqual(job.status, "picked_up")  # untouched
 

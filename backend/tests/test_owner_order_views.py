@@ -506,6 +506,14 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._restock_mock = _restock_patcher.start()
         self.addCleanup(_restock_patcher.stop)
 
+        # R8-07: the CANCELLED branch now re-checks under the job lock via
+        # is_job_picked_up_locked — pin it False here so cancel-success
+        # tests never hit the real DeliveryJob table.
+        _locked_patcher = _patch("accounts.delivery_service.is_job_picked_up_locked",
+                                 return_value=False)
+        self._locked_mock = _locked_patcher.start()
+        self.addCleanup(_locked_patcher.stop)
+
     def _patch(self, order_id=1, data=None, user=None, tenant=None):
         req = self.factory.patch(
             f"/api/owner/orders/{order_id}/status/",
@@ -985,7 +993,8 @@ class OwnerOrderStatusCancelPickedUpTests(SimpleTestCase):
                                  {"status": "cancelled"}, format="json")
         req.user = _user()
         req.tenant = _tenant()
-        with patch("accounts.delivery_service.is_job_picked_up",
+        # R8-07: the view now reads the LOCKED seam (under the order lock).
+        with patch("accounts.delivery_service.is_job_picked_up_locked",
                    return_value=True):
             resp = self.view(req, order_id=1)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
