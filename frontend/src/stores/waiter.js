@@ -380,6 +380,10 @@ export const useWaiterStore = defineStore("waiter", {
           order.payment_status = res.data.payment_status ?? order.payment_status;
           order.amount_paid = res.data.amount_paid;
           order.outstanding = res.data.outstanding;
+          // R8-27: the payload carries table_slug — keep the in-memory
+          // order's slug in sync so slug-keyed auto-dirty (R7-20) survives
+          // a wholesale order swap from a payment response.
+          if (res.data.table_slug !== undefined) order.table_slug = res.data.table_slug;
           if (res.data.payments) order.payments = res.data.payments;
           if (res.data.completed) {
             this.orders = this.orders.filter((o) => o.id !== orderId);

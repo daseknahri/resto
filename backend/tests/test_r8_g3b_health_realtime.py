@@ -312,12 +312,13 @@ class ForceResolvePublishesTests(TransactionTestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# R7-11 — tzdata staleness: warn-only health check.
-# Africa/Casablanca's bundled rules end 2026-09-20 (no 2027 transitions yet —
-# IANA has not published Morocco's 2027 Ramadan dates), so the scan must flag
-# it TODAY. When IANA publishes the dates this test must be updated (the zone
-# will then scan clean and the health warning will clear) — that flip is the
-# tripwire proving the pin + PYTHONTZPATH wiring picked up fresh data.
+# R7-11 — tzdata staleness: warn-only health check (corrected R8-15).
+# Morocco is permanent UTC+0 since 2026-09-20 (Decree 2.26.530, IANA tzdata
+# 2026c) — Africa/Casablanca has no transitions to wait for, so the scan must
+# report it CLEAN, not stale. The tripwire is now a genuinely-stale fixture:
+# a zone whose rules just ran out (transition in the past 12 months, none in
+# the next 12) still flags, and an empty zone list fails LOUD (ok False) —
+# the old code reported "tzdata current" while evaluating zero zones.
 # ═════════════════════════════════════════════════════════════════════════════
 
 class TzdataStalenessTests(SimpleTestCase):
@@ -332,10 +333,46 @@ class TzdataStalenessTests(SimpleTestCase):
 
         self.assertTrue(_zone_has_transition_within("Europe/Paris"))
 
-    def test_zone_scan_flags_casablanca_with_current_tzdata(self):
-        from config.api import _zone_has_transition_within
+    def test_zone_scan_casablanca_is_permanent_not_stale(self):
+        # R8-15 (overturns the old tripwire): Morocco is permanent UTC+0
+        # since 2026-09-20 (Decree 2.26.530, IANA 2026c), so Casablanca has
+        # no transitions to expect — the raw forward scan still returns False,
+        # but the criterion must NOT call that stale.
+        from config.api import (
+            _zone_has_transition_in_past,
+            _zone_has_transition_within,
+            _zone_is_stale,
+        )
 
         self.assertFalse(_zone_has_transition_within("Africa/Casablanca"))
+        # The allow-list is load-bearing here, not the sampling: Casablanca
+        # DID transition within the past 12 months (2026-09-20, +01 -> +00),
+        # so without the allow-list the new criterion would still flag it.
+        self.assertTrue(_zone_has_transition_in_past("Africa/Casablanca"))
+        self.assertFalse(_zone_is_stale("Africa/Casablanca"))
+
+    def test_zone_is_stale_flags_rule_exhaustion(self):
+        # The real tripwire, as a fixture: a rule-driven zone whose rules
+        # just ran out (transition in the past 12 months, none in the next
+        # 12) flags stale.
+        import config.api as api_module
+
+        with (
+            patch.object(api_module, "_zone_has_transition_within", return_value=False),
+            patch.object(api_module, "_zone_has_transition_in_past", return_value=True),
+        ):
+            self.assertTrue(api_module._zone_is_stale("Fake/Zone"))
+
+    def test_zone_is_stale_clean_when_no_transition_either_way(self):
+        # A zone with no transition in either direction for 24 months is
+        # permanent by decree, not stale.
+        import config.api as api_module
+
+        with (
+            patch.object(api_module, "_zone_has_transition_within", return_value=False),
+            patch.object(api_module, "_zone_has_transition_in_past", return_value=False),
+        ):
+            self.assertFalse(api_module._zone_is_stale("Fake/Zone"))
 
     def test_zone_scan_raises_for_unknown_zone(self):
         from zoneinfo import ZoneInfoNotFoundError
@@ -349,7 +386,10 @@ class TzdataStalenessTests(SimpleTestCase):
         req = APIRequestFactory().get("/api/health/")
         return health_view(req)
 
-    def test_health_flags_stale_zone_but_stays_200(self):
+    def test_health_casablanca_scans_clean_but_stays_200(self):
+        # R8-15: Casablanca is a permanent zone, so the health view reports
+        # it clean (ok True, no stale zones) — the old test asserted the
+        # opposite, baking in the overturned R7-11 premise.
         import config.api as api_module
 
         api_module._tzdata_cache["at"] = None
@@ -362,11 +402,110 @@ class TzdataStalenessTests(SimpleTestCase):
             resp = self._get_health()
         self.assertEqual(resp.status_code, 200)
         tzdata = resp.data["tzdata"]
+        self.assertTrue(tzdata["ok"])
+        self.assertEqual(tzdata["stale_zones"], [])
+        # Warn-only: the overall status is untouched by the tzdata sub-check
+        # (it reads "degraded" here because the test env has no celery
+        # heartbeat — same allowance as the old test).
+        self.assertIn(resp.data["status"], ("ok", "degraded"))
+        self.assertNotEqual(resp.data["status"], "down")
+
+    def test_health_flags_genuinely_stale_zone_but_stays_200(self):
+        # Same shape as the old test, with a genuinely-stale fixture: the
+        # samplers say the zone's rules just ran out.
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_tenant_timezones", return_value=["Fake/Zone"]),
+            patch.object(api_module, "_zone_has_transition_within", return_value=False),
+            patch.object(api_module, "_zone_has_transition_in_past", return_value=True),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            resp = self._get_health()
+        self.assertEqual(resp.status_code, 200)
+        tzdata = resp.data["tzdata"]
         self.assertFalse(tzdata["ok"])
-        self.assertEqual(tzdata["stale_zones"], ["Africa/Casablanca"])
+        self.assertEqual(tzdata["stale_zones"], ["Fake/Zone"])
         # Warn-only: the overall status is untouched by a stale zone.
         self.assertIn(resp.data["status"], ("ok", "degraded"))
         self.assertNotEqual(resp.data["status"], "down")
+
+    def test_health_empty_zone_list_fails_loud(self):
+        # R8-15: zero zones evaluated is not "current" — the tzdata
+        # sub-check fails loud while the overall status stays 200 / not down.
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_tenant_timezones", return_value=[]),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            resp = self._get_health()
+        self.assertEqual(resp.status_code, 200)
+        tzdata = resp.data["tzdata"]
+        self.assertFalse(tzdata["ok"])
+        self.assertIn("no tenant timezones", tzdata["detail"])
+        self.assertEqual(tzdata["stale_zones"], [])
+        self.assertNotEqual(resp.data["status"], "down")
+
+    def test_send_daily_summary_beat_is_0030_utc(self):
+        # R8-15: 00:30 UTC = 00:30 Morocco (permanent UTC+0 since
+        # 2026-09-20). The old 23:30 UTC fired at 23:30 local, before
+        # midnight, so every summary went out one day late.
+        from django.conf import settings
+
+        entry = settings.CELERY_BEAT_SCHEDULE.get("send-daily-summary")
+        self.assertIsNotNone(entry, "send-daily-summary is not scheduled on Beat")
+        self.assertEqual(entry["task"], "cron.send_daily_summary")
+        self.assertEqual(set(entry["schedule"].hour), {0})
+        self.assertEqual(set(entry["schedule"].minute), {30})
+
+    def test_tenant_yesterday_at_new_beat_time_summarises_nov_28(self):
+        # R8-15: at the new beat time (2026-11-29 00:30 UTC) the summary
+        # covers Nov 28 — the day that just ended.
+        from datetime import datetime as _real_dt
+        from datetime import timezone as _tz
+
+        from menu.management.commands import send_daily_summary as sds
+
+        frozen = _real_dt(2026, 11, 29, 0, 30, tzinfo=_tz.utc)
+
+        class _FrozenDatetime:
+            @staticmethod
+            def now(tz=None):
+                return frozen.astimezone(tz) if tz is not None else frozen
+
+        tenant = SimpleNamespace(profile=SimpleNamespace(timezone="Africa/Casablanca"))
+        with patch.object(sds, "datetime", _FrozenDatetime):
+            _, _, local_date = sds._tenant_yesterday(tenant)
+        self.assertEqual(local_date.isoformat(), "2026-11-28")
+
+    def test_tenant_yesterday_at_old_beat_time_was_a_day_late(self):
+        # Control for the beat move: at the OLD beat time (2026-11-28 23:30
+        # UTC) the same tenant's "yesterday" was Nov 27 — the summary went
+        # out one day late. (The pack sketch's "23:30 UTC summarises Nov 28"
+        # wording only holds under the overturned UTC+1 premise.)
+        from datetime import datetime as _real_dt
+        from datetime import timezone as _tz
+
+        from menu.management.commands import send_daily_summary as sds
+
+        frozen = _real_dt(2026, 11, 28, 23, 30, tzinfo=_tz.utc)
+
+        class _FrozenDatetime:
+            @staticmethod
+            def now(tz=None):
+                return frozen.astimezone(tz) if tz is not None else frozen
+
+        tenant = SimpleNamespace(profile=SimpleNamespace(timezone="Africa/Casablanca"))
+        with patch.object(sds, "datetime", _FrozenDatetime):
+            _, _, local_date = sds._tenant_yesterday(tenant)
+        self.assertEqual(local_date.isoformat(), "2026-11-27")
 
     def test_health_ok_when_zones_have_transitions(self):
         import config.api as api_module

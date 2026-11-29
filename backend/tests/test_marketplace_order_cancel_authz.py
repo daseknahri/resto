@@ -98,7 +98,7 @@ class MarketplaceOrderCancelLockedRecheckTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = MarketplaceOrderCancelView.as_view()
 
-    def _cancel(self, *, pre_status, locked_status):
+    def _cancel(self, *, pre_status, locked_status, picked_up_locked=False):
         customer = Customer(id=42)
         order = MagicMock()
         order.customer_id = 42  # == customer.id → IsOrderOwner passes
@@ -127,6 +127,8 @@ class MarketplaceOrderCancelLockedRecheckTests(SimpleTestCase):
              patch("django_tenants.utils.schema_context", return_value=_noop_cm()), \
              patch("django.db.transaction.atomic", return_value=_noop_cm()), \
              patch("django.db.transaction.set_rollback") as rollback, \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=picked_up_locked), \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund, \
              patch("menu.views._reverse_loyalty_for_cancelled_order") as revloy, \
              patch("menu.views._restock_cancelled_order") as restock, \
@@ -222,6 +224,8 @@ class MarketplaceOrderCancelRefundTenantScopingTests(SimpleTestCase):
              patch("django_tenants.utils.schema_context", return_value=_noop_cm()), \
              patch("django.db.transaction.atomic", return_value=_noop_cm()), \
              patch("menu.views._customer_can_cancel", return_value=True), \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=False), \
              patch("menu.views._refund_wallet_for_cancelled_order") as mock_refund, \
              patch("menu.views._reverse_loyalty_for_cancelled_order"), \
              patch("menu.views._restock_cancelled_order"), \
@@ -238,10 +242,11 @@ class MarketplaceOrderCancelPickedUpTests(MarketplaceOrderCancelLockedRecheckTes
 
     def test_picked_up_order_returns_409(self):
         # _cancel wires pre/locked rows; the picked-up check runs under the lock.
-        with patch("accounts.delivery_service.is_job_picked_up",
-                   return_value=True):
-            r = self._cancel(pre_status=Order.Status.CONFIRMED,
-                             locked_status=Order.Status.CONFIRMED)
+        # R8-07: the view now reads the LOCKED seam — pass True through
+        # _cancel (an outer patch would be shadowed by _cancel's own pin).
+        r = self._cancel(pre_status=Order.Status.CONFIRMED,
+                         locked_status=Order.Status.CONFIRMED,
+                         picked_up_locked=True)
         self.assertEqual(r.resp.status_code, 409)
         self.assertEqual(r.resp.data["code"], "already_picked_up")
         r.rollback.assert_called_once_with(True)

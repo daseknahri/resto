@@ -1,5 +1,5 @@
 from io import BytesIO
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 import zipfile
 
@@ -99,6 +99,63 @@ class TableQrExportTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "image/png")
         self.assertTrue(response.content.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_qr_export_include_disabled_skips_inactive_pngs(self):
+        """R8-30: export with include_disabled=true → zip contains 1 QR PNG
+        (the active table) and the manifest lists both with correct flags."""
+        DummyTableLinkViewSet.test_rows = [
+            SimpleNamespace(id=1, label="Table 1", slug="table-1", is_active=True),
+            SimpleNamespace(id=2, label="Table 2", slug="table-2", is_active=False),
+        ]
+        req = self.factory.get("/api/tables/qr-export/?include_disabled=true&menu_base_url=https://demo.example.com")
+        req.tenant = SimpleNamespace(slug="demo")
+        response = DummyTableLinkViewSet.as_view({"get": "qr_export"})(req)
+        self.assertEqual(response.status_code, 200)
+        archive = zipfile.ZipFile(BytesIO(response.content))
+        names = set(archive.namelist())
+        self.assertIn("qr/table-1.png", names)
+        self.assertNotIn("qr/table-2.png", names)
+        manifest = archive.read("manifest.csv").decode("utf-8")
+        self.assertIn("table-1", manifest)
+        self.assertIn("table-2", manifest)
+        self.assertIn("false", manifest)
+
+    def test_qr_export_pdf_include_disabled_has_one_card(self):
+        """R8-30: PDF export with include_disabled=true builds cards for the
+        active table only (the inactive row is manifest-only in the zip;
+        the PDF has no manifest, so it must not carry the dead card)."""
+        DummyTableLinkViewSet.test_rows = [
+            SimpleNamespace(id=1, label="Table 1", slug="table-1", is_active=True),
+            SimpleNamespace(id=2, label="Table 2", slug="table-2", is_active=False),
+        ]
+        req = self.factory.get("/api/tables/qr-export/?include_disabled=true&export_format=pdf&menu_base_url=https://demo.example.com")
+        req.tenant = SimpleNamespace(slug="demo", name="Demo Restaurant")
+        with patch("menu.views.TableLinkViewSet._qr_pdf_bytes", return_value=b"%PDF-fake") as mock_pdf:
+            response = DummyTableLinkViewSet.as_view({"get": "qr_export"})(req)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        rows = mock_pdf.call_args.kwargs["rows"]
+        self.assertEqual([t.slug for t in rows], ["table-1"])
+
+    def test_qr_export_default_excludes_inactive(self):
+        """R8-30: default export (no include_disabled) → unchanged: only
+        the active table's PNG and manifest row."""
+        DummyTableLinkViewSet.test_rows = [
+            SimpleNamespace(id=1, label="Table 1", slug="table-1", is_active=True),
+            SimpleNamespace(id=2, label="Table 2", slug="table-2", is_active=False),
+        ]
+        req = self.factory.get("/api/tables/qr-export/?menu_base_url=https://demo.example.com")
+        req.tenant = SimpleNamespace(slug="demo")
+        response = DummyTableLinkViewSet.as_view({"get": "qr_export"})(req)
+        self.assertEqual(response.status_code, 200)
+        archive = zipfile.ZipFile(BytesIO(response.content))
+        names = set(archive.namelist())
+        self.assertIn("qr/table-1.png", names)
+        self.assertNotIn("qr/table-2.png", names)
+        manifest = archive.read("manifest.csv").decode("utf-8")
+        self.assertIn("table-1", manifest)
+        self.assertNotIn("table-2", manifest)
+
 class TableQrBaseUrlValidationTests(SimpleTestCase):
     """Wave D QR-1: the QR base URL must match the tenant's public menu host."""
 

@@ -98,6 +98,8 @@ class OwnerCompletionApprovalGateTests(SimpleTestCase):
         from accounts.delivery_service import complete_delivery_job_for_order
         mock_dj.Status.PICKED_UP = "picked_up"  # R6-25: see the revoked test.
         mock_dj.Status.CANCELLED = "cancelled"
+        mock_dj.Status.SEARCHING = "searching"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
         job = SimpleNamespace(is_terminal=False, driver_id=None, status="searching",
                               cancelled_at=None, save=MagicMock())
         mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
@@ -106,8 +108,11 @@ class OwnerCompletionApprovalGateTests(SimpleTestCase):
 
         self.assertEqual(job.status, "cancelled")
         self.assertIsNotNone(job.cancelled_at)
+        # R8-25: the owner-completion stamp now covers every pre-pickup status,
+        # so the driverless SEARCHING cancel saves the resolution too.
+        self.assertEqual(job.resolution, "fulfilled_by_owner")
         job.save.assert_called_once_with(
-            update_fields=["status", "cancelled_at", "platform_commission"]
+            update_fields=["status", "cancelled_at", "platform_commission", "resolution"]
         )
         mock_credit.assert_not_called()
         mock_customer.objects.filter.assert_not_called()

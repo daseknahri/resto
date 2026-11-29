@@ -62,6 +62,10 @@ def _make_job(**overrides):
     job.is_terminal = False
     job.cancelled_at = None
     job.driver_payout = 18.50
+    # R8-02: the picked-up stamp must be an explicit value — a bare MagicMock's
+    # auto-stamp is truthy, so an unpinned job would read as picked up and
+    # every existing redispatch 200 test would 409.
+    job.picked_up_at = None
     for k, v in overrides.items():
         setattr(job, k, v)
     return job
@@ -105,6 +109,12 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         mock_wtx = p_wtx.start()
         self.addCleanup(p_wtx.stop)
         mock_wtx.objects.filter.return_value.exists.return_value = noshow_ledger
+        # R8-20: the redispatch now fails CLOSED (503) when the order cannot
+        # be read, so the default order read is a LIVE order ("ready") — the
+        # R7-07 tests below override it per case with their own patch.
+        p_read = patch("accounts.views._read_admin_order_status", return_value="ready")
+        p_read.start()
+        self.addCleanup(p_read.stop)
         return mock_dj, mock_wtx
 
     # ── Auth / validation ───────────────────────────────────────────────────
@@ -252,6 +262,110 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["resolution"], "redispatched")
         self.assertEqual(job.status, "searching")
+
+    # ── R8-20: admin redispatch fails CLOSED on an unreadable order ─────────
+
+    def test_redispatch_unreadable_order_returns_503(self):
+        """R8-20: FAILED job, the tenant order read fails (stubbed to None —
+        the real _read_admin_order_status returns None on any read error) →
+        POST admin redispatch → 503 order_unreadable (not 200), job still
+        FAILED, no cascade push, no earning row, no audit entry. A redispatch
+        moves money (driver payout), so an unreadable order refuses."""
+        job = _make_job()
+        self._mock_models(job)
+        with patch("accounts.views._read_admin_order_status",
+                   return_value=None), \
+             patch("sales.audit.log_admin_action") as mock_log, \
+             patch("accounts.dispatch.offer_to_next_driver") as mock_offer:
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data["code"], "order_unreadable")
+        self.assertEqual(job.status, "failed")  # untouched
+        job.save.assert_not_called()
+        mock_offer.assert_not_called()
+        mock_log.assert_not_called()
+
+    def test_redispatch_unreadable_order_returns_503_for_live_order(self):
+        """R8-20, fail-closed BOTH ways: this job is redispatchable on every
+        other guard (FAILED, count 0, blank resolution — the live-order
+        control above returns 200 when the read says "ready"), but with the
+        order unreadable it still 503s. The choice is explicit: an unreadable
+        order never re-enters dispatch, live or resolved, because the payout
+        cannot be verified against the order. (The opposite direction —
+        R8-24's accept — fails open deliberately; a redispatch is not an
+        accept, so it must not share that posture.)"""
+        job = _make_job()
+        self._mock_models(job)
+        with patch("accounts.views._read_admin_order_status",
+                   return_value=None):
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data["code"], "order_unreadable")
+        self.assertEqual(job.status, "failed")
+
+    def test_redispatch_fulfilled_by_owner_needs_no_order_read(self):
+        """R8-20 (stamp alternative): a FAILED job whose resolution already
+        records FULFILLED_BY_OWNER (R7-31) is refused 409 without ANY
+        cross-schema read — the order read is never even called, so a
+        tenant-read hiccup cannot matter here."""
+        job = _make_job(resolution="fulfilled_by_owner")
+        mock_dj, _mock_wtx = self._mock_models(job)
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
+        with patch("accounts.views._read_admin_order_status",
+                   return_value="ready") as mock_read:
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "order_fulfilled_by_owner")
+        self.assertEqual(job.status, "failed")
+        mock_read.assert_not_called()
+        job.save.assert_not_called()
+
+    # ── R8-02: post-pickup redispatch ─────────────────────────────────────
+
+    def test_redispatch_picked_up_job_returns_409(self):
+        """R8-02: PICKED_UP job → driver fails (no-show) → admin POST redispatch
+        → 409 already_picked_up, job still FAILED, picked_up_at intact, no
+        cascade push, no new offer, no audit entry."""
+        from datetime import timedelta
+        from django.utils import timezone as _tz
+        picked = _tz.now() - timedelta(minutes=25)
+        job = _make_job(picked_up_at=picked)
+        self._mock_models(job)
+        with patch("accounts.dispatch.offer_to_next_driver") as mock_offer, \
+             patch("sales.audit.log_admin_action") as mock_log:
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.picked_up_at, picked)  # evidence NOT cleared
+        job.save.assert_not_called()
+        mock_offer.assert_not_called()
+        mock_log.assert_not_called()
+
+    # ── R8-25: admin cancel leaves the resolution blank ─────────────────────
+
+    def test_cancel_pre_pickup_job_leaves_resolution_blank(self):
+        """R8-25: an admin-cancelled pre-pickup job keeps resolution blank —
+        the FULFILLED_BY_OWNER stamp is owner-completion only, never an admin
+        stand-down."""
+        job = _make_job(status="assigned", is_terminal=False, resolution="")
+        self._mock_models(job)
+        with patch("sales.audit.log_admin_action"), \
+             patch("accounts.views._serialize_delivery_job",
+                   return_value={"id": 9001, "status": "cancelled"}):
+            resp = self._post(9001, {"action": "cancel"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(job.resolution, "")
+
+    def test_read_admin_order_status_returns_none_on_failure(self):
+        """R8-20 contract, direct: the tenant lookup raising (transient DB /
+        schema failure) makes _read_admin_order_status return None — the
+        value the redispatch caller treats as 'unreadable, refuse'."""
+        from accounts.views import _read_admin_order_status
+        with patch("tenancy.models.Tenant") as mock_tenant:
+            mock_tenant.objects.filter.side_effect = Exception("db down")
+            self.assertIsNone(_read_admin_order_status(3, "1042"))
 
     # ── R7-22: admin cancel refuses a picked-up job ──────────────────────────
 

@@ -6213,11 +6213,15 @@ class MarketplaceOrderCancelView(APIView):
                         _dbtx.set_rollback(True)
                         return Response({"detail": "This order can no longer be cancelled.", "code": "cancel_too_late"},
                                         status=status.HTTP_409_CONFLICT)
-                    # R7-06: food already picked up — the customer can't cancel +
-                    # refund an order the driver is carrying. The owner must decide.
+                    # R7-06 / R8-07: food already picked up — the customer
+                    # can't cancel + refund an order the driver is carrying.
+                    # Locked re-check: the order row is already locked in this
+                    # atomic block, so lock the job row here too (an unlocked
+                    # read would miss a pickup landing between the guard and
+                    # the save, and an unreadable job row fails CLOSED).
                     if locked.status != _Order.Status.CANCELLED:
-                        from accounts.delivery_service import is_job_picked_up as _picked_up
-                        if _picked_up(tenant.id, order.order_number):
+                        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                        if _picked_up_locked(tenant.id, order.order_number):
                             _dbtx.set_rollback(True)
                             return Response({"detail": "This order was already picked up — please contact the restaurant.", "code": "already_picked_up"},
                                             status=status.HTTP_409_CONFLICT)
@@ -6896,6 +6900,7 @@ def _serialize_delivery_job(
         "delivery_commission_rate_applied": str(job.delivery_commission_rate_applied),
         "assigned_at": job.assigned_at.isoformat() if job.assigned_at else None,
         "picked_up_at": job.picked_up_at.isoformat() if job.picked_up_at else None,
+        "food_picked_up": job.picked_up_at is not None,
         "delivered_at": job.delivered_at.isoformat() if job.delivered_at else None,
         "failed_at": job.failed_at.isoformat() if job.failed_at else None,
         # Owner-entered prep ETA (when the food is ready for pickup), so the driver
@@ -7319,15 +7324,34 @@ class DriverStatusView(APIView):
 # without being so tight the one-time push might be missed between position polls.
 ARRIVAL_PROXIMITY_KM = 0.5
 
+# R8-23: the radius within which a GPS fix counts as the driver actually being
+# at the restaurant. 0.5 km in a dense medina is a different street — a driver
+# parked 400 m away used to auto-flip the job to AT_RESTAURANT and re-anchor
+# the (c2) pickup-SLA clock. Only fixes inside 100 m count toward an arrival,
+# and only two of them (see _maybe_notify_restaurant_arrival).
+ARRIVAL_CONFIRM_KM = 0.1
+
 
 def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
     """Best-effort one-time "driver arriving" web-push to the restaurant.
 
-    Fires once per delivery job when the assigned driver comes within
-    ARRIVAL_PROXIMITY_KM of the pickup while still en route (pre-pickup), so the
-    kitchen can have the order ready for handoff. Fully guarded: any failure is
-    logged and swallowed so it can never affect the high-frequency
-    /driver/position/ endpoint that calls it.
+    Fires once per delivery job when the assigned driver is CONFIRMED at the
+    pickup while still en route (pre-pickup), so the kitchen can have the order
+    ready for handoff. Fully guarded: any failure is logged and swallowed so it
+    can never affect the high-frequency /driver/position/ endpoint that calls it.
+
+    R8-23 (sustained proximity): a single heartbeat inside the 0.5 km radius
+    no longer counts as an arrival — 400 m away in a dense medina is a
+    different street, and the old single-fix auto-transition re-anchored the
+    (c2) pickup-SLA clock. An arrival needs TWO fixes inside ARRIVAL_CONFIRM_KM
+    (100 m): the first only stamps at_restaurant_at (the sighting); the second
+    fires the push and moves the job to AT_RESTAURANT. Fixes in the 100-500 m
+    band do nothing at all. A driver's tap on "Arrived" stamps the same field,
+    so a tap-confirmed job notifies on its first in-radius fix.
+    R8-22 (atomic claim): the one-time flag is claimed with a single
+    UPDATE ... WHERE pickup_arrival_notified=False, and the push fires only
+    when the update claims exactly one row — concurrent position updates can
+    no longer double-fire the push.
     """
     try:
         from .models import DeliveryJob
@@ -7338,33 +7362,77 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
         ).first()
         if job is None:
             return
-        dist = _pickup_distance_km(driver_lat, driver_lng, job)
-        if dist is None or dist > ARRIVAL_PROXIMITY_KM:
+        # Raw (unrounded) distance: _pickup_distance_km rounds to 0.1 km,
+        # which would blur the 100 m confirm radius (a 140 m fix rounds to 0.1).
+        if (
+            driver_lat is None or driver_lng is None
+            or job.pickup_lat is None or job.pickup_lng is None
+        ):
+            return
+        try:
+            dist = _haversine_km(driver_lat, driver_lng, job.pickup_lat, job.pickup_lng)
+        except Exception:
+            return
+        if dist > ARRIVAL_PROXIMITY_KM:
+            return
+        if dist > ARRIVAL_CONFIRM_KM:
+            # Near but not arrived — a 400 m heartbeat leaves no trace, so a
+            # stationary driver can never accumulate toward a transition and
+            # the (c2) release clock is untouched.
+            return
+        from django.utils import timezone as _tz30
+        _now = _tz30.now()
+        # R8-23: is there already a sighting from THIS assignment cycle? A
+        # stamp older than assigned_at is a stale cycle's leftover (release
+        # paths do not clear at_restaurant_at) and counts as no sighting.
+        _sighting = getattr(job, "at_restaurant_at", None)
+        _assigned_at = getattr(job, "assigned_at", None)
+        _sighting_current = (
+            _sighting is not None
+            and (_assigned_at is None or _sighting >= _assigned_at)
+        )
+        if not _sighting_current:
+            job.at_restaurant_at = _now
+            job.save(update_fields=["at_restaurant_at"])
+            logger.info(
+                "R8-23: proximity sighting for job %s (%.2f km) — awaiting a "
+                "confirming fix before notifying the restaurant",
+                job.id, dist,
+            )
             return
         from tenancy.models import Tenant as _T
         tnt = _T.objects.filter(pk=job.tenant_id).first()
-        if tnt:
-            from accounts.tasks import enqueue, web_push_tenant
-            enqueue(
-                web_push_tenant, tnt.schema_name,
-                "Driver arriving",
-                f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
-                "/owner/orders",
-            )
-            job.pickup_arrival_notified = True
-            _fields = ["pickup_arrival_notified"]
-            # R7-30: the proximity event already proves the driver is at the
-            # restaurant — auto-stamp the arrival so the (c2) pickup-SLA wait
-            # is measured from arrival (food-aware), not assignment. A driver
-            # waiting on food that isn't ready must not be SLA-released for
-            # never tapping "Arrived". An already-AT_RESTAURANT job keeps its
-            # tap-stamped arrival (re-stamping would reset the wait clock).
-            if job.status == DeliveryJob.Status.ASSIGNED:
-                from django.utils import timezone as _tz30
-                job.at_restaurant_at = _tz30.now()
-                job.status = DeliveryJob.Status.AT_RESTAURANT
-                _fields += ["at_restaurant_at", "status"]
-            job.save(update_fields=_fields)
+        if not tnt:
+            return  # tenant unreadable — do not claim the flag; retry next fix
+        # R8-22: claim the flag atomically (same pattern the sweep's re-alerts
+        # use for owner_alerted_at). Only the caller that flips it pushes.
+        claimed = DeliveryJob.objects.filter(
+            pk=job.id,
+            pickup_arrival_notified=False,
+            status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
+        ).update(pickup_arrival_notified=True)
+        if not claimed:
+            return  # a concurrent update already notified for this approach
+        from accounts.tasks import enqueue, web_push_tenant
+        enqueue(
+            web_push_tenant, tnt.schema_name,
+            "Driver arriving",
+            f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
+            "/owner/orders",
+        )
+        job.pickup_arrival_notified = True
+        _fields = ["pickup_arrival_notified"]
+        # R7-30: the proximity event already proves the driver is at the
+        # restaurant — auto-transition so the (c2) pickup-SLA wait is measured
+        # from arrival (food-aware), not assignment. A driver waiting on food
+        # that isn't ready must not be SLA-released for never tapping "Arrived".
+        # An already-AT_RESTAURANT job keeps its tap-stamped arrival
+        # (re-stamping would reset the wait clock), and a two-fix proximity
+        # arrival keeps its FIRST-sighting stamp.
+        if job.status == DeliveryJob.Status.ASSIGNED:
+            job.status = DeliveryJob.Status.AT_RESTAURANT
+            _fields += ["status"]
+        job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -7597,6 +7665,21 @@ class DriverJobAcceptView(APIView):
                 )
             except DeliveryJob.DoesNotExist:
                 return Response({"detail": "Job not available."}, status=status.HTTP_404_NOT_FOUND)
+
+            # R8-24: the order behind this job is still SCHEDULED (an advance
+            # order not yet released to the kitchen) — a driver must not sit
+            # ASSIGNED on it, and rule (d) must never auto-refund it. Refuse
+            # 409. Fail-OPEN toward allowing: _read_admin_order_status returns
+            # None when the order cannot be read, and None never refuses — a
+            # read hiccup must never strand a live job. (Opposite direction
+            # to R8-20's fail-closed redispatch, deliberately: an accept only
+            # takes a job, a redispatch moves money.)
+            if _read_admin_order_status(job.tenant_id, job.order_number) == "scheduled":
+                return Response(
+                    {"detail": "This order is still scheduled and has not been released yet.",
+                     "code": "order_scheduled"},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             # Ranked-offer gate: while a job is exclusively offered to another driver
             # (offer still live), only that driver may claim it. Once it lapses or the
@@ -7921,6 +8004,17 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                 _cash_collected = max(_D("0"), _D(str(cash_collected)))
                 if _already >= _total:
                     _cash_collected = _D("0")
+            # R8-08: re-validate against THIS fresh read of the outstanding.
+            # The view's R7-15 guard ran before the job lock released, and a
+            # void / counter settle may have shrunk the outstanding since
+            # (COD 150 entered, 50 voided before this helper runs → the
+            # outstanding is now 100). Clamp here, at the point the
+            # outstanding is computed, and record the CLAMPED value on the
+            # job below — never the stale entered amount — so no phantom
+            # overpay is booked on the job (the ledger row was already
+            # clamped; the job row was not). The PAID flip below also uses
+            # the clamped figure.
+            _cash_collected = min(_cash_collected, _outstanding)
             fields = []
             if order.status != _O.Status.COMPLETED:
                 order.status = _O.Status.COMPLETED
@@ -8218,8 +8312,10 @@ class DriverJobStatusUpdateView(APIView):
                 # R7-15: a typo books phantom cash the driver never held — an
                 # entered amount above the outstanding (total − _order_collected,
                 # the same measure _complete_delivered_order uses) 400s before
-                # anything flips. Fail-open: if the tenant order can't be read,
-                # the helper no-ops below anyway.
+                # anything flips. R8-08: fail-CLOSED — if the tenant order can't
+                # be read the outstanding is None and the amount is accepted
+                # UNCHECKED below (a 1500 typo sails through exactly when the
+                # system is under stress). Refuse with 503 instead.
                 if _cash_collected_input is not None:
                     _outstanding = None
                     try:
@@ -8244,7 +8340,17 @@ class DriverJobStatusUpdateView(APIView):
                                         _D15(str(_ord15.total or "0")) - _already15)
                     except Exception:
                         _outstanding = None
-                    if _outstanding is not None and _cash_collected_input > _outstanding:
+                    if _outstanding is None:
+                        # R8-08: the outstanding could not be computed (tenant
+                        # read failed) — refuse rather than accept the entered
+                        # amount unchecked. The job stays PICKED_UP; nothing
+                        # is recorded; the driver retries.
+                        return Response(
+                            {"detail": "Could not read the outstanding balance — try again.",
+                             "code": "order_unreadable"},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        )
+                    if _cash_collected_input > _outstanding:
                         return Response(
                             {"detail": "cash_collected exceeds the outstanding balance.",
                              "code": "cash_collected_exceeds_outstanding",
@@ -10276,20 +10382,30 @@ class AdminCreateDeliveryJobView(APIView):
         except Exception:
             _admin_bt = "restaurant"
 
-        job = DeliveryJob.objects.create(
-            tenant_id=tenant_id,
-            order_number=order_number,
-            pickup_address=str(data.get("pickup_address") or "")[:200],
-            pickup_lat=pickup_lat,
-            pickup_lng=pickup_lng,
-            delivery_address=str(data.get("delivery_address") or "")[:200],
-            delivery_lat=del_lat,
-            delivery_lng=del_lng,
-            delivery_fee=delivery_fee,
-            driver_payout=driver_payout,
-            zone=zone,
-            business_type=_admin_bt,
-        )
+        from django.db import IntegrityError
+
+        try:
+            job = DeliveryJob.objects.create(
+                tenant_id=tenant_id,
+                order_number=order_number,
+                pickup_address=str(data.get("pickup_address") or "")[:200],
+                pickup_lat=pickup_lat,
+                pickup_lng=pickup_lng,
+                delivery_address=str(data.get("delivery_address") or "")[:200],
+                delivery_lat=del_lat,
+                delivery_lng=del_lng,
+                delivery_fee=delivery_fee,
+                driver_payout=driver_payout,
+                zone=zone,
+                business_type=_admin_bt,
+            )
+        except IntegrityError:
+            # R8-26: the .exists() guard above is an unlocked
+            # check-then-act — a double-submit can pass it twice and
+            # the second create hits the unique (tenant_id,
+            # order_number) constraint. That is the same "already
+            # exists" outcome the guard promises, not a 500.
+            return Response({"detail": "A delivery job already exists for this order."}, status=409)
         # Real-time dispatch: nudge online/free drivers to claim the new job.
         try:
             from accounts.push import push_new_job_to_drivers as _pnj
@@ -10325,8 +10441,10 @@ def _read_admin_order_status(tenant_id, order_number):
     """R7-07: read the tenant-schema order status for a platform-admin job action
     (the admin board is platform-wide, so the tenant schema must be resolved from
     the job's tenant_id first). Returns the status string, or None when the
-    tenant/order can't be read — fail-open, same posture as the sweep's
-    _order_is_terminal: a lookup hiccup must never block an admin decision."""
+    tenant/order can't be read. R8-20: None is UNREADABLE, not "live" — the
+    redispatch caller fails CLOSED on it (503 order_unreadable) because a
+    redispatch moves money (driver payout). Do NOT treat None as a pass
+    (the old fail-open posture re-opened the R7-07 phantom-payout chain)."""
     try:
         from django_tenants.utils import schema_context
         from menu.models import Order as _Order
@@ -10393,10 +10511,25 @@ class AdminDeliveryJobActionView(APIView):
                                 status=status.HTTP_404_NOT_FOUND)
 
             if action == "redispatch":
+                # R8-20: the R7-31 stamp is the last-known outcome — a FAILED
+                # job the owner already fulfilled must never re-enter
+                # dispatch, and this check needs no cross-schema read at all.
+                if job.resolution == _DJob.Resolution.FULFILLED_BY_OWNER:
+                    return Response({"detail": "This order was already fulfilled by the owner; the delivery job can't be re-dispatched.",
+                                     "code": "order_fulfilled_by_owner"}, status=status.HTTP_409_CONFLICT)
                 # R7-07: mirror the owner R6-05 guard — a FAILED job whose order
                 # is already COMPLETED/CANCELLED must not re-enter dispatch
                 # (phantom driver + phantom payout, the R6-05 chain verbatim).
                 _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+                if _order_status is None:
+                    # R8-20: fail CLOSED, both ways — an unreadable order is
+                    # refused whether it is live (READY) or resolved
+                    # (COMPLETED): a redispatch moves money (driver payout),
+                    # so a lookup hiccup must never let one through. The
+                    # admin retries; nothing is re-dispatched, no cascade,
+                    # no earning row.
+                    return Response({"detail": "Could not read the order — try again.",
+                                     "code": "order_unreadable"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
                 if _order_status in ("completed", "cancelled"):
                     _code = "order_completed" if _order_status == "completed" else "order_cancelled"
                     return Response({"detail": "This order is already resolved; the delivery job can't be re-dispatched.",
@@ -10414,6 +10547,16 @@ class AdminDeliveryJobActionView(APIView):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                # R8-02: same guard as the owner redispatch — the food already
+                # left with the first driver, so a fresh dispatch would send a
+                # second driver for food that is gone. Refuse 409; do NOT clear
+                # picked_up_at on this refusal (the stamp is the evidence).
+                if job.picked_up_at is not None:
+                    return Response(
+                        {"detail": "This order was already picked up — the food left with the first driver, so it can't be re-dispatched.",
+                         "code": "already_picked_up"},
                         status=status.HTTP_409_CONFLICT,
                     )
                 job.driver = None

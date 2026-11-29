@@ -167,6 +167,23 @@ def _en_route_allowance() -> timedelta:
     return timedelta(minutes=max(1, minutes))
 
 
+def _refund_amount_text(value):
+    """R8-09: format a refunded wallet amount for the owner alert ("150.00"),
+    or None when there was no (readable) prepayment — a None, a non-numeric
+    value, or zero all mean "no amount to name", never a crash. The sweep's
+    order row is a pre-refund snapshot, so this is the amount the shared
+    helper is about to refund (the locked row's value, barring a concurrent
+    void/comp in the same seconds)."""
+    try:
+        from decimal import Decimal
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    if amount <= 0:
+        return None
+    return f"{amount:.2f}"
+
+
 class Command(BaseCommand):
     help = "Re-dispatch, escalate, and recover stuck delivery jobs."
 
@@ -474,7 +491,9 @@ class Command(BaseCommand):
         _on_job_failed already alerted once at failure time; this is the hourly
         escalation so a prepaid order's failure can't strand silently forever. Throttled
         to once per FAILED_REALERT_AFTER per job via an atomic owner_alerted_at claim
-        (only the caller that flips the timestamp alerts). Jobs whose owner already
+        (only the caller that flips the timestamp alerts). R8-21: the claim
+        re-checks resolution="" (mirroring the scan) so a no-show confirmed
+        between the scan and the claim does not re-alert. Jobs whose owner already
         decided are done and never re-alerted: R6-22 — any stamped resolution means
         decided, so only blank-resolution jobs are scanned (this covers both
         REFUNDED_CANCELLED and NOSHOW_PAID); R6-05 — a FAILED job whose order is
@@ -496,8 +515,12 @@ class Command(BaseCommand):
         ):
             if _order_done(job.tenant_id, job.order_number):
                 continue  # R6-05: owner already resolved it via the order
+            # R8-21: re-check resolution="" in the claim, mirroring the scan —
+            # a no-show confirmed between the scan read and this claim must not
+            # fire a "still failed" alert for a decided job.
             claimed = DeliveryJob.objects.filter(
                 pk=job.id, status=DeliveryJob.Status.FAILED,
+                resolution="",
             ).filter(
                 Q(owner_alerted_at__isnull=True)
                 | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER)
@@ -522,19 +545,27 @@ class Command(BaseCommand):
         nothing. The only backstop was rule (d) auto-refund — and only when the
         tenant hasn't disabled it. This pass is the (f)/(f2) pattern applied to
         capped ASSIGNED/AT_RESTAURANT jobs: past FAILED_REALERT_AFTER (60 min) since
-        the first escalation, re-alert hourly via the same atomic owner_alerted_at
-        claim (only the caller that flips the timestamp alerts). Never touches a
-        picked-up job; no money moves. Returns the count re-alerted.
+        the first escalation — or since the cap was first reached when the job
+        never got one (R8-19: owner_alerted_at NULL, e.g. the cap was reached
+        via a manual redispatch, which never stamps it) — re-alert hourly via
+        the same atomic owner_alerted_at claim (only the caller that flips the
+        timestamp alerts). Never touches a picked-up job; no money moves.
+        Returns the count re-alerted.
         """
         from django.db.models import Q
         from accounts.models import DeliveryJob
 
         realerted = 0
+        # R8-19: the scan must include NULL owner_alerted_at — a cap-exhausted
+        # job that never got its first escalation (cap reached via a manual
+        # redispatch, which never stamps it) would otherwise be excluded
+        # forever. The claim below already handled NULL; only the scan dropped it.
         for job in DeliveryJob.objects.filter(
+            Q(owner_alerted_at__isnull=True)
+            | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER),
             status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
             redispatch_count__gte=MAX_AUTO_REDISPATCH,
             picked_up_at__isnull=True,
-            owner_alerted_at__lte=now - FAILED_REALERT_AFTER,
         ):
             claimed = DeliveryJob.objects.filter(
                 pk=job.id,
@@ -785,7 +816,10 @@ class Command(BaseCommand):
         (the food is with the driver — an owner decision). Best-effort per job: a
         failure logs + is retried next sweep, and the shared credit is idempotent so a
         partial-then-full pass never double-refunds. Returns the count refunded.
-        """
+        R8-09: after a successful refund the owner is alerted once (title
+        "Order auto-refunded — no driver found"), naming the refunded wallet
+        amount when there was one.
+    """
         from django.db.models import Q
         from django_tenants.utils import schema_context
         from accounts.models import DeliveryJob
@@ -832,6 +866,7 @@ class Command(BaseCommand):
             if not schema:
                 continue
             did_refund = False
+            _prepaid = None
             try:
                 with transaction.atomic():
                     # Re-lock and re-verify UNDER the lock — a driver may have accepted or
@@ -885,6 +920,16 @@ class Command(BaseCommand):
                         # COMPLETED too; this skip avoids even calling it.)
                         if order.status in (Order.Status.COMPLETED, Order.Status.CANCELLED):
                             continue
+                        # R8-24: the order is still SCHEDULED — an advance order
+                        # not yet released to the kitchen. Its job must never be
+                        # auto-refunded (a driver should never have been on it
+                        # in the first place; the refund would cancel a delivery
+                        # that was days away). Skip it, job untouched. Fail-OPEN
+                        # toward refunding: only a positive SCHEDULED read
+                        # skips — an unreadable order never strands a prepaid
+                        # live order. (Opposite direction to R8-20, deliberately.)
+                        if order.status == Order.Status.SCHEDULED:
+                            continue
                         # Shared idempotent path: cancel + wallet-refund + reverse loyalty
                         # + restock + stand the driver down + realtime-broadcast to the
                         # customer's tracking page AND the owner's orders screen.
@@ -892,17 +937,39 @@ class Command(BaseCommand):
                         # cancellation. If the order was already cancelled (e.g. the owner
                         # manually refunded first), it returns False — so we don't re-count
                         # or re-alert "auto-refunded" for a job a later sweep re-examines.
+                        # R8-09: capture the prepaid wallet balance BEFORE the
+                        # helper refunds it — the owner alert must name the
+                        # amount that moved.
+                        _prepaid = getattr(order, "wallet_amount_paid", None)
                         did_refund = refund_and_cancel_delivery_order(order, j.tenant_id)
             except Exception:
                 logger.exception("auto-refund failed for delivery job %s", job.id)
                 continue
             if did_refund:
                 refunded += 1
-                # Actively notify the owner via the sweep's existing push mechanism (the
-                # customer's realtime tracking page was refreshed by the broadcast above).
+                # R8-09: actively notify the owner via the sweep's existing push
+                # mechanism (the customer's realtime tracking page was refreshed
+                # by the broadcast above) — naming the order AND the refunded
+                # amount, same callback and throttle posture as rules
+                # (b)/(c)/(f). The alert fires only when THIS call performed
+                # the cancellation (did_refund), so a second sweep never
+                # re-alerts. The handle-level alert_owner also writes the
+                # record_notification row, so the refund is auditable.
+                _amount = _refund_amount_text(_prepaid)
+                if _amount is not None:
+                    _body = (
+                        f"Order #{job.order_number} had no driver after {minutes} min "
+                        f"and was auto-cancelled; {_amount} MAD refunded to the "
+                        "customer's wallet."
+                    )
+                else:
+                    _body = (
+                        f"Order #{job.order_number} had no driver after {minutes} min "
+                        "and was auto-cancelled; any wallet prepayment was refunded "
+                        "to the customer."
+                    )
                 alert_owner(
-                    job.tenant_id, job.order_number, "Delivery auto-refunded",
-                    f"Order #{job.order_number} had no driver after {minutes} min and was "
-                    f"auto-cancelled; any wallet prepayment was refunded to the customer.",
+                    job.tenant_id, job.order_number,
+                    "Order auto-refunded — no driver found", _body,
                 )
         return refunded

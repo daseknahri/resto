@@ -102,6 +102,8 @@ class MarketplaceCancelConcurrencyTests(SimpleTestCase):
              patch("django_tenants.utils.schema_context", return_value=_noop_cm()), \
              patch("django.db.transaction.atomic", return_value=_noop_cm()), \
              patch("menu.views._customer_can_cancel", return_value=True), \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=False), \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund_m, \
              patch("menu.views._reverse_loyalty_for_cancelled_order") as revloy_m, \
              patch("menu.views._restock_cancelled_order") as restock_m, \

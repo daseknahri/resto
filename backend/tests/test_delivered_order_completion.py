@@ -227,6 +227,26 @@ class DriverCashLedgerRowTests(SimpleTestCase):
         job = self._run_completion(order, Decimal("100.00"))
         self._mock_op.objects.create.assert_not_called()
 
+    def test_over_entry_clamped_to_shrunk_outstanding(self):
+        """R8-08: COD 150, driver enters 150 (the guard passed on the 150
+        outstanding) — but a 50 void lands before this helper runs, so the
+        fresh read sees outstanding 100. The helper completes with
+        job.cash_collected == 100 (not the stale 150), ledger row 100, order
+        PAID (50 already + 100 == 150), and no 50 phantom on the job."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        # _order_collected returns 50: the void already landed in the ledger
+        # by the time the helper re-reads (outstanding is now 100).
+        job = self._run_completion(order, Decimal("50.00"),
+                                   cash_collected=Decimal("150.00"))
+        self.assertEqual(job.cash_collected, Decimal("100.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("100.00"))
+
     def test_ledger_row_replay_is_idempotent(self):
         """A replayed completion whose row already exists must not raise and
         must not double-book — the IntegrityError is swallowed."""

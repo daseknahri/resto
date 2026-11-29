@@ -335,6 +335,13 @@ CELERY_BEAT_SCHEDULE = {
         "task": "cron.expire_charge_requests",
         "schedule": 600.0,  # every 10 min
     },
+    "sync-charged-request-bills": {
+        "task": "cron.sync_charged_request_bills",
+        # R8-05: hourly -- run _sync_charged_request_bills over every CHARGED +
+        # bill_synced=False request (including cancelled orders), so the R7-03
+        # orphan refund lands without owner action. Mirrors expire_charge_requests.
+        "schedule": 3600.0,  # hourly
+    },
     "sweep-delivery-jobs": {
         "task": "cron.sweep_delivery_jobs",
         # every 60s — advance ranked-offer cascades (60s offer window) + recover stuck jobs.
@@ -360,6 +367,14 @@ CELERY_BEAT_SCHEDULE = {
         # and alert on drift. DETECT-ONLY here (no --fix): Beat must never auto-mutate money;
         # a flagged drift is repaired by a human running the command with --fix after triage.
         "schedule": 6 * 60 * 60.0,
+    },
+    "check-commission-statement-drift": {
+        "task": "cron.check_commission_statement_drift",
+        # R8-17: weekly -- the drift check existed but nothing ever ran it, so a
+        # billed-then-cancelled order stayed billed until someone remembered the
+        # command. Monday 06:00 UTC, alongside the reconcile jobs; the command
+        # logs drift on the payments channel for triage. Flags only.
+        "schedule": crontab(day_of_week=1, hour=6, minute=0),
     },
     "reconcile-topups": {
         "task": "cron.reconcile_topups",
@@ -400,8 +415,11 @@ CELERY_BEAT_SCHEDULE = {
     },
     "send-daily-summary": {
         "task": "cron.send_daily_summary",
-        # 23:30 UTC ≈ 00:30 Morocco (UTC+1) — after the last orders of the day have settled.
-        "schedule": crontab(hour=23, minute=30),
+        # 00:30 UTC = 00:30 Morocco (permanent UTC+0 since 2026-09-20) —
+        # after the last orders of the day have settled. Was 23:30 UTC on the
+        # pre-Sept-2026 premise that Morocco is UTC+1; that fired at 23:30
+        # local, before midnight, so every summary went out one day late.
+        "schedule": crontab(hour=0, minute=30),
     },
     "auto-reset-availability": {
         "task": "cron.auto_reset_availability",

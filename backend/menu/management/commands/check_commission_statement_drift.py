@@ -2,11 +2,15 @@
 is now CANCELLED. Flags only; reissue stays a manual, reasoned act
 (issue_statement with reissue=True).
 """
+import logging
+
 from django.core.management.base import BaseCommand
 from django_tenants.utils import schema_context
 
 from menu.commission_statement import find_statement_drift
 from tenancy.models import Tenant
+
+payments_logger = logging.getLogger("payments")
 
 
 class Command(BaseCommand):
@@ -37,6 +41,16 @@ class Command(BaseCommand):
             if not drifted:
                 continue
             total += len(drifted)
+            # R8-17: the check now runs on Beat (weekly) -- surface drift on
+            # the payments channel, not just stdout, so a billed-then-cancelled
+            # order is triaged instead of sitting in a log nobody reads.
+            payments_logger.warning(
+                "%s: %s drifted commission-statement line(s) billed on "
+                "now-cancelled orders: %s",
+                tenant.slug,
+                len(drifted),
+                ", ".join(row["order_number"] for row in drifted),
+            )
             self.stdout.write(f"{tenant.slug}: {len(drifted)} drifted line(s)")
             for row in drifted:
                 self.stdout.write(

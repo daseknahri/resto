@@ -442,6 +442,14 @@ def expire_charge_requests():
     _run_command("expire_charge_requests")
 
 
+@shared_task(name="cron.sync_charged_request_bills", acks_late=True, **_CRON_RETRY)
+def sync_charged_request_bills():
+    # R8-05: hourly sweep of CHARGED + bill_synced=False requests (including
+    # cancelled orders) so the R7-03 orphan refund lands without owner action.
+    # Idempotent: _sync_charged_request_bills claims each request atomically.
+    _run_command("sync_charged_request_bills")
+
+
 @shared_task(name="cron.sweep_delivery_jobs", acks_late=True, **_CRON_RETRY)
 def sweep_delivery_jobs():
     _run_command("sweep_delivery_jobs")
@@ -463,6 +471,13 @@ def reconcile_profile_denorms():
 @shared_task(name="cron.reconcile_wallet_balances", acks_late=True, **_CRON_RETRY)
 def reconcile_wallet_balances():
     _run_command("reconcile_wallet_balances")
+
+
+@shared_task(name="cron.check_commission_statement_drift", acks_late=True, **_CRON_RETRY)
+def check_commission_statement_drift():
+    # R8-17: weekly drift check (flags only -- reissue stays manual). The
+    # command logs drift on the payments channel for triage.
+    _run_command("check_commission_statement_drift")
 
 
 @shared_task(name="cron.reconcile_topups", acks_late=True, **_CRON_RETRY)

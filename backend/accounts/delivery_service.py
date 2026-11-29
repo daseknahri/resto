@@ -5,8 +5,11 @@ live outside ``views`` to avoid circular imports and can be reused from manageme
 commands.
 """
 from decimal import Decimal
+import logging
 
 from django.db import transaction
+
+logger = logging.getLogger(__name__)
 
 
 # R6-11: a picked-up driver is "silent" when no position fix arrived for this
@@ -44,8 +47,9 @@ def is_job_picked_up(tenant_id, order_number) -> bool:
     live job is PICKED_UP or carries a picked_up_at stamp. The status is the
     authority; the stamp covers legacy rows whose status predates the stamp
     (R7-32: PICKED_UP rows with NULL picked_up_at exist). Best-effort — False
-    when no job exists or the read fails, so a lookup hiccup never blocks a
-    cancel path that has no job to protect."""
+    when no job exists or the read fails. R8-07: cancel paths MUST NOT rely
+    on this unlocked read alone — they re-check under the job lock via
+    is_job_picked_up_locked(), which fails CLOSED on the same error."""
     from .models import DeliveryJob
     try:
         row = (
@@ -62,7 +66,56 @@ def is_job_picked_up(tenant_id, order_number) -> bool:
             _status == DeliveryJob.Status.PICKED_UP or _picked_up_at is not None
         )
     except Exception:
+        # R8-07: a lookup hiccup must never silently authorise a refund.
+        # This unlocked read stays best-effort (False) for non-cancel
+        # readers, but it now logs loudly; every CANCEL path re-checks
+        # under the job lock via is_job_picked_up_locked(), which fails
+        # CLOSED on the same error instead of returning False here.
+        logger.exception(
+            "R8-07: picked-up guard unreadable tenant=%s order=%s",
+            tenant_id, order_number,
+        )
         return False
+
+
+def is_job_picked_up_locked(tenant_id, order_number) -> bool:
+    """R8-07: locked re-check of the picked-up guard — the cancel paths' fix.
+
+    MUST be called inside ``transaction.atomic()`` (same block as the order
+    row lock): ``select_for_update()`` on the DeliveryJob row serialises
+    against the driver's PICKED_UP commit, so a pickup landing between the
+    guard read and the money moving is caught here and the cancel rolls
+    back. True when the locked row is PICKED_UP or carries a ``picked_up_at``
+    stamp (a real datetime — a bare stamp is the authority for legacy rows
+    whose status predates it, R7-32).
+
+    Fail-CLOSED: any read error returns True (refuse the cancel) instead of
+    False — a lookup hiccup must never silently authorise a refund. The
+    stamp counts only when it is a real datetime, so a mocked row with an
+    auto-MagicMock stamp does not false-positive in unit tests.
+    """
+    from datetime import datetime as _dt
+
+    from .models import DeliveryJob
+
+    try:
+        job = (
+            DeliveryJob.objects.select_for_update()
+            .filter(tenant_id=tenant_id, order_number=order_number)
+            .first()
+        )
+        if job is None:
+            return False
+        if job.status == DeliveryJob.Status.PICKED_UP:
+            return True
+        return isinstance(getattr(job, "picked_up_at", None), _dt)
+    except Exception:
+        logger.exception(
+            "R8-07: locked picked-up guard unreadable tenant=%s order=%s "
+            "— failing closed (refusing the cancel)",
+            tenant_id, order_number,
+        )
+        return True
 
 
 def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
@@ -162,8 +215,8 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         )
         if job is None:
             return job
-        # R7-31: the owner completed the order themselves — a FAILED job (or a
-        # driverless SEARCHING one, the R6-04 case) was fulfilled by the owner.
+        # R7-31 / R8-25: the owner completed the order themselves — a FAILED
+        # job (or any pre-pickup job, the R6-04 case) was fulfilled by the owner.
         # Stamp the resolution so the job carries its own record: the FAILED
         # re-alert scan (resolution="") stops nagging even if the cross-schema
         # order read fails, and any reader checking resolution alone sees the
@@ -180,13 +233,15 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         # payout) — see the docstring. cancel_delivery_job_for_order is a
         # no-op on terminal jobs, so this is safe for every non-PICKED_UP row.
         if job.status != DeliveryJob.Status.PICKED_UP:
-            _stamp = (
-                DeliveryJob.Resolution.FULFILLED_BY_OWNER
-                if job.status == DeliveryJob.Status.SEARCHING and job.driver_id is None
-                else None
-            )
+            # R8-25: R7-31 narrow residual — the stamp applied only to FAILED
+            # and driverless SEARCHING jobs, leaving ASSIGNED / AT_RESTAURANT
+            # owner completions with a blank resolution. Stamp
+            # FULFILLED_BY_OWNER on ALL pre-pickup owner completions: the
+            # owner delivered the food themselves and stood the driver down,
+            # so any reader checking resolution alone sees the outcome.
             return cancel_delivery_job_for_order(
-                tenant_id, order_number, resolution=_stamp)
+                tenant_id, order_number,
+                resolution=DeliveryJob.Resolution.FULFILLED_BY_OWNER)
         # OPS-5f approval re-check at the money-emitting transition. Re-read the flag under
         # the lock; a revoked driver is neither credited nor marked DELIVERED (see docstring).
         if not Customer.objects.filter(pk=job.driver_id, driver_approved=True).exists():

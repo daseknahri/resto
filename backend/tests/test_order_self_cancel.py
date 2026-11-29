@@ -51,6 +51,11 @@ class CancelOrderTests(SimpleTestCase):
             # PERF: the cancel email now goes through the async queue, not an inline send.
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+            # R8-07: the cancel now re-checks under the job lock via
+            # is_job_picked_up_locked — pin it False so success tests never
+            # hit the real DeliveryJob table.
+            "picked_up_locked": patch(
+                "accounts.delivery_service.is_job_picked_up_locked", return_value=False),
         }
         self.m = {k: p.start() for k, p in self._patchers.items()}
 
@@ -264,6 +269,11 @@ class CancelResetsPaymentStateTests(SimpleTestCase):
             "broadcast": patch("menu.views._broadcast_order_change"),
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+            # R8-07: the cancel now re-checks under the job lock via
+            # is_job_picked_up_locked — pin it False so this success-path
+            # test never hits the real DeliveryJob table.
+            "picked_up_locked": patch(
+                "accounts.delivery_service.is_job_picked_up_locked", return_value=False),
         }
         self.m = {k: p.start() for k, p in self._patchers.items()}
 
@@ -324,7 +334,8 @@ class CancelOrderPickedUpTests(SimpleTestCase):
         principal.save = MagicMock()
         force_authenticate(req, user=principal)
         req.tenant = MagicMock(id=7)
-        with patch("accounts.delivery_service.is_job_picked_up",
+        # R8-07: the view now reads the LOCKED seam (under the order lock).
+        with patch("accounts.delivery_service.is_job_picked_up_locked",
                    return_value=True), \
              patch("django.db.transaction.set_rollback") as rollback:
             resp = self.view(req, order_number="ORD-1")

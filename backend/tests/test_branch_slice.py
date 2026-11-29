@@ -480,6 +480,44 @@ class ResolveOrderBranchUnavailableTests(SimpleTestCase):
         with self.assertRaises(BranchUnavailableError):
             resolve_order_branch(table_slug="m1-table")
 
+    @patch("menu.models.TableLink")
+    @patch("menu.models.Branch")
+    def test_table_with_no_section_raises(self, mock_branch, mock_tablelink):
+        """R8-31: a table whose link has no section yields no branch — the
+        caller asked for a specific table, so this raises instead of
+        falling through to the default branch."""
+        from menu.order_service import BranchUnavailableError, resolve_order_branch
+
+        link = SimpleNamespace(section_id=None, section=None)
+        mock_tablelink.objects.filter.return_value.select_related.return_value.first.return_value = link
+        with self.assertRaises(BranchUnavailableError):
+            resolve_order_branch(table_slug="orphan-table")
+
+    @patch("menu.models.TableLink")
+    @patch("menu.models.Branch")
+    def test_table_with_section_but_no_branch_raises(self, mock_branch, mock_tablelink):
+        """R8-31: a section with no branch is the same error — no silent
+        fallback to the default branch."""
+        from menu.order_service import BranchUnavailableError, resolve_order_branch
+
+        link = SimpleNamespace(section_id=1, section=SimpleNamespace(branch=None))
+        mock_tablelink.objects.filter.return_value.select_related.return_value.first.return_value = link
+        with self.assertRaises(BranchUnavailableError):
+            resolve_order_branch(table_slug="orphan-table")
+
+    @patch("menu.models.TableLink")
+    @patch("menu.models.Branch")
+    def test_table_with_section_branch_resolves(self, mock_branch, mock_tablelink):
+        """R8-31 control: a table with a section still resolves to the
+        section's branch (existing behaviour preserved)."""
+        from menu.order_service import resolve_order_branch
+
+        branch = SimpleNamespace(slug="annex", is_active=True)
+        link = SimpleNamespace(section_id=1, section=SimpleNamespace(branch=branch))
+        mock_tablelink.objects.filter.return_value.select_related.return_value.first.return_value = link
+        self.assertEqual(resolve_order_branch(table_slug="a1-table").slug, "annex")
+        mock_branch.objects.filter.assert_not_called()
+
     @patch("menu.models.Branch")
     def test_no_active_branch_raises(self, mock_branch):
         """R7-18: branches exist but none is active -> raise, not None."""

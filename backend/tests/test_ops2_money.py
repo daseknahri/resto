@@ -1103,6 +1103,13 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         self._tx_mock = _tx_patcher.start()
         self.addCleanup(_tx_patcher.stop)
         self._tx_mock.atomic.return_value = _Atomic()
+        # R8-14: the staff user is clocked in by default (an open Shift
+        # exists), as in the other staff-view test files; individual
+        # tests flip exists to False to prove the gate.
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _make_payment(self, method="wallet", original_method="", order_tenant_id=1,
                       wallet_amount_paid="30.00", customer_id=7):
@@ -1300,6 +1307,95 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         for field in ("original_method", "corrected_at", "corrected_by_name"):
             self.assertIn(field, resp.data, f"Missing audit field: {field}")
+
+    def test_capped_reversal_zeroes_row_amount(self):
+        """R8-18: tab 100 (50W row + 50C row), void 60 → counter 0, total 40.
+        Correcting the wallet row to cash must NOT flip the full 50 to cash
+        (phantom cash): the row amount is reduced to the reversal (0), so
+        ledger cash stays 50, not 100."""
+        payment = self._make_payment(method="wallet", wallet_amount_paid="0.00")
+        payment.amount = Decimal("50.00")
+        cash_row = MagicMock()
+        cash_row.method = "cash"
+        cash_row.amount = Decimal("50.00")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        self.assertEqual(payment.amount, Decimal("0.00"))
+        self.assertEqual(resp.data["amount"], "0.00")
+        mock_credit.assert_not_called()
+        # Ledger cash for the order: the 50 cash row + this zeroed row = 50.
+        rows = [cash_row, payment]
+        cash_total = sum((r.amount for r in rows if r.method == "cash"), Decimal("0"))
+        self.assertEqual(cash_total, Decimal("50.00"))
+
+    def test_partial_reversal_reduces_row_to_reversal(self):
+        """R8-18: row 50 wallet, counter 20 (30 already refunded) → the row
+        flips to cash at the live 20 only; the refunded 30 never becomes cash."""
+        payment = self._make_payment(method="wallet", wallet_amount_paid="20.00")
+        payment.amount = Decimal("50.00")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        self.assertEqual(payment.amount, Decimal("20.00"))
+        self.assertEqual(resp.data["amount"], "20.00")
+        mock_credit.assert_called_once()
+        args, _kwargs = mock_credit.call_args
+        self.assertEqual(args[1], Decimal("20.00"))
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+
+    def test_not_clocked_in_returns_409_and_moves_no_money(self):
+        """R8-14: a staff user with no open shift cannot correct a payment
+        method — 409 not_clocked_in, wallet balance and row untouched."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = False
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT, resp.data)
+        self.assertEqual(resp.data.get("code"), "not_clocked_in")
+        self.assertEqual(payment.method, "wallet")
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("30.00"))
+        mock_credit.assert_not_called()
+        payment.save.assert_not_called()
+
+    def test_clocked_in_correction_still_works(self):
+        """R8-14: the same user clocked in → 200, wallet credited back,
+        counter decremented (the gate passes, the M-03 flow is unchanged)."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_called_once()
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+        self._shift_mock.objects.filter.assert_called()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

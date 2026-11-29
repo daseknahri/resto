@@ -36,6 +36,28 @@ from tenancy.models import Tenant
 
 logger = logging.getLogger(__name__)
 
+# R8-10: the release cap for a FAILED existing job (same bound as the owner /
+# admin redispatch cap, menu.views MAX_REDISPATCH). At the cap the job is
+# escalated, never silently re-dispatched.
+MAX_RELEASE_REDISPATCH = 3
+
+
+def _alert_owner(tenant, order_number, title, body):
+    """R8-10: escalate a dead job at release to the owner via the sweep's push
+    channel (enqueue web_push_tenant + a NotificationLog row), best-effort.
+    Mirrors accounts.management.commands.sweep_delivery_jobs alert_owner."""
+    try:
+        from accounts.tasks import enqueue, web_push_tenant
+        enqueue(web_push_tenant, tenant.schema_name, title, body, "/owner/orders")
+    except Exception:
+        logger.exception("release: owner alert failed for %s", order_number)
+    try:
+        from accounts.notifications import record_notification
+        record_notification(channel="push", event="delivery.no_driver", status="sent",
+                            recipient=f"tenant:{tenant.id}", reference=str(order_number))
+    except Exception:
+        pass
+
 
 class Command(BaseCommand):
     help = ("Release advance/scheduled orders into the live kitchen flow as their time "
@@ -179,6 +201,9 @@ class Command(BaseCommand):
                                 from tenancy.delivery_pricing import split_delivery_fee as _split_fee
                                 # Split fee into driver payout + platform cut (default 0%).
                                 _dsplit = _split_fee(profile, order.delivery_fee)
+                                # R8-10: a freshly created job always dispatches;
+                                # the IntegrityError branch below may clear this.
+                                _dispatch = True
                                 try:
                                     _job = _DJob.objects.create(
                                         tenant_id=tenant.id,
@@ -210,19 +235,110 @@ class Command(BaseCommand):
                                     ).first()
                                     if _job is None:
                                         raise
-                                from accounts.dispatch import start_dispatch
-                                start_dispatch(_job)
-                                # Wave M M-04: stamp the food-ready time at job
-                                # creation — the release ETA was just stamped on
-                                # the order, so the driver gets it from the start.
-                                try:
-                                    from accounts.delivery_service import set_delivery_job_food_ready
-                                    set_delivery_job_food_ready(
-                                        tenant.id, order.order_number,
-                                        _delivery_job_ready_minutes(order, tenant),
-                                    )
-                                except Exception:
-                                    pass
+                                    # R8-10: start_dispatch is a no-op unless the
+                                    # job is SEARCHING (dispatch.offer_to_next_
+                                    # driver returns early otherwise) — calling it
+                                    # blindly on a FAILED job released the order
+                                    # with a dead job and no auto-recovery. Only
+                                    # dispatch SEARCHING; reset a FAILED job to
+                                    # SEARCHING like a redispatch first.
+                                    _dispatch = True
+                                    if _job.status == _DJob.Status.FAILED:
+                                        _picked_up = getattr(_job, "picked_up_at", None) is not None
+                                        _capped = (_job.redispatch_count or 0) >= MAX_RELEASE_REDISPATCH
+                                        if _picked_up or _capped:
+                                            # Never silently re-dispatch: at the
+                                            # cap the loop must stop (rule (f)
+                                            # re-alerts hourly from here), and a
+                                            # post-pickup failure must never
+                                            # re-enter dispatch (R8-02 — the food
+                                            # left with the first driver). The
+                                            # order still releases normally; the
+                                            # owner is escalated instead.
+                                            _why = ("food already picked up" if _picked_up
+                                                    else "redispatch cap exhausted")
+                                            logger.error(
+                                                "release: NOT re-dispatching FAILED job "
+                                                "for %s (%s, redispatch_count=%s) — "
+                                                "escalated to owner",
+                                                order.order_number, _why,
+                                                getattr(_job, "redispatch_count", None),
+                                            )
+                                            self.stdout.write(
+                                                f"  ! {tenant.slug} | {order.order_number}: "
+                                                f"existing FAILED delivery job NOT "
+                                                f"re-dispatched ({_why}) — owner alerted"
+                                            )
+                                            _alert_owner(
+                                                tenant, order.order_number,
+                                                "Delivery still failed",
+                                                f"Order #{order.order_number} was released "
+                                                f"but its delivery job failed ({_why}) — "
+                                                f"please re-dispatch or refund it.",
+                                            )
+                                            _dispatch = False
+                                        else:
+                                            # Reset like a redispatch (same
+                                            # fields the owner/admin redispatch
+                                            # clears), then dispatch below.
+                                            _job.driver = None
+                                            _job.status = _DJob.Status.SEARCHING
+                                            _job.assigned_at = None
+                                            _job.failed_at = None
+                                            _job.failure_reason = ""
+                                            _job.failure_note = ""
+                                            _job.owner_alerted_at = None
+                                            _job.code_attempts = 0
+                                            _job.code_locked_until = None
+                                            _job.redispatch_count = (_job.redispatch_count or 0) + 1
+                                            _job.resolution = ""
+                                            _job.pickup_arrival_notified = False
+                                            _job.offered_to = None
+                                            _job.offer_expires_at = None
+                                            _job.declined_by = []
+                                            _job.offer_round = 0
+                                            _job.is_open_pool = False
+                                            _job.save(update_fields=[
+                                                "driver", "status", "assigned_at",
+                                                "failed_at", "failure_reason",
+                                                "failure_note", "owner_alerted_at",
+                                                "code_attempts", "code_locked_until",
+                                                "redispatch_count", "resolution",
+                                                "pickup_arrival_notified", "offered_to",
+                                                "offer_expires_at", "declined_by",
+                                                "offer_round", "is_open_pool",
+                                            ])
+                                            logger.warning(
+                                                "release: reset FAILED job for %s to "
+                                                "SEARCHING (redispatch_count=%s)",
+                                                order.order_number, _job.redispatch_count,
+                                            )
+                                    elif _job.status != _DJob.Status.SEARCHING:
+                                        # Any other status (ASSIGNED with a live
+                                        # driver, terminal, ...) is already live
+                                        # or finished — dispatching would re-offer
+                                        # or resurrect it. Log loudly, dispatch
+                                        # nothing; the order still releases.
+                                        logger.warning(
+                                            "release: existing delivery job for %s "
+                                            "is %s — not dispatched",
+                                            order.order_number, _job.status,
+                                        )
+                                        _dispatch = False
+                                if _dispatch:
+                                    from accounts.dispatch import start_dispatch
+                                    start_dispatch(_job)
+                                    # Wave M M-04: stamp the food-ready time at job
+                                    # creation — the release ETA was just stamped on
+                                    # the order, so the driver gets it from the start.
+                                    try:
+                                        from accounts.delivery_service import set_delivery_job_food_ready
+                                        set_delivery_job_food_ready(
+                                            tenant.id, order.order_number,
+                                            _delivery_job_ready_minutes(order, tenant),
+                                        )
+                                    except Exception:
+                                        pass
                             except Exception:
                                 logger.exception("release: delivery job failed for %s", order.order_number)
 

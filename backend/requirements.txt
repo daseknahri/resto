@@ -1,12 +1,12 @@
 Django==6.1.2
-# R7-11: IANA timezone database as a PyPI package. Python's zoneinfo reads the
-# OS database (/usr/share/zoneinfo) FIRST and only consults this package for
-# zones MISSING from the system DB — so the pin alone does NOT fix a stale
-# system file; docker/entrypoint.sh also sets PYTHONTZPATH at runtime to point
-# zoneinfo at this package. Bump on IANA releases (Morocco's 2027 Ramadan dates
-# were still unpublished upstream as of 2026-11-28 — see the /api/health/
-# tzdata check, which warns while they are missing). Do NOT hand-roll Morocco
-# DST rules.
+# R7-11 (corrected R8-15): IANA timezone database as a PyPI package. Python's
+# zoneinfo reads the OS database (/usr/share/zoneinfo) FIRST and only consults
+# this package for zones MISSING from the system DB — so the pin alone does NOT
+# fix a stale system file; docker/entrypoint.sh also sets PYTHONTZPATH at
+# runtime to point zoneinfo at this package. Bump on IANA releases. Morocco is
+# permanent UTC+0 since 2026-09-20 (Decree 2.26.530, IANA tzdata 2026c) — there
+# are no 2027 Ramadan dates to wait for; see the /api/health/ tzdata check.
+# Do NOT hand-roll Morocco DST rules.
 tzdata==2026.6
 psycopg2==2.9.13
 djangorestframework==3.18.3

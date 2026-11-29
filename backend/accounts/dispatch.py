@@ -130,6 +130,30 @@ def _do_push(action, tenant_id):
         pass
 
 
+def _order_is_scheduled(tenant_id, order_number) -> bool:
+    """R8-24: is the tenant order behind this job still SCHEDULED (an advance
+    order not yet released to the kitchen)? True ONLY on a positive SCHEDULED
+    read. Any read failure / missing tenant / missing order returns False —
+    fail-OPEN toward offering, so a lookup hiccup never strands a live job
+    (same direction as the accept guard in DriverJobAcceptView; deliberately
+    opposite to R8-20's fail-closed admin redispatch, which moves money)."""
+    if tenant_id is None or not order_number:
+        return False
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return False
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first() == _Order.Status.SCHEDULED
+    except Exception:
+        return False
+
+
 def offer_to_next_driver(job_id):
     """Offer a SEARCHING job to the next-nearest free driver, or open the pool.
 
@@ -145,6 +169,12 @@ def offer_to_next_driver(job_id):
     with transaction.atomic():
         job = DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
         if job is None or job.status != DeliveryJob.Status.SEARCHING:
+            return None
+        # R8-24: never offer a job whose order is still SCHEDULED — the
+        # cascade must not put a driver on an advance order the kitchen has
+        # not seen. Returns None WITHOUT opening the pool (no offer, no
+        # broadcast); the job is offered for real at release time.
+        if _order_is_scheduled(job.tenant_id, getattr(job, "order_number", None)):
             return None
         # Idempotency against concurrent callers (e.g. two overlapping sweep runs):
         # if a live exclusive offer already exists, leave it alone rather than
