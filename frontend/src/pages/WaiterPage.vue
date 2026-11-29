@@ -149,7 +149,7 @@
                   @click="markTableStatus(expandedFloorTileData, 'dirty')"
                 >{{ t('waiterPage.markDirty') }}</button>
                 <button
-                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && canManageOrders"
+                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && expandedFloorTileData.orders.length === 0 && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
                   class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'open')"
@@ -387,7 +387,7 @@
                 @click="markTableStatus(group, 'dirty')"
               >{{ t('waiterPage.markDirty') }}</button>
               <button
-                v-if="group.tableId && group.tableStatus === 'dirty' && canManageOrders"
+                v-if="group.tableId && group.tableStatus === 'dirty' && group.orders.length === 0 && canManageOrders"
                 :disabled="markingTableId === group.tableId"
                 class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'open')"

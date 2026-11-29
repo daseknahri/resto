@@ -193,7 +193,9 @@ class StaffTableStatusViewTests(SimpleTestCase):
         table = _make_table(table_status="open")
         with patch("menu.views.TableLink.objects") as tl_om:
             tl_om.get.return_value = table
-            resp = self._patch(1, {"status": "reserved"})
+            with patch("menu.views.Order.objects") as ord_om:
+                ord_om.filter.return_value.exists.return_value = False
+                resp = self._patch(1, {"status": "reserved"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "reserved")
 
@@ -201,7 +203,9 @@ class StaffTableStatusViewTests(SimpleTestCase):
         table = _make_table(table_status="dirty")
         with patch("menu.views.TableLink.objects") as tl_om:
             tl_om.get.return_value = table
-            resp = self._patch(1, {"status": "open"})
+            with patch("menu.views.Order.objects") as ord_om:
+                ord_om.filter.return_value.exists.return_value = False
+                resp = self._patch(1, {"status": "open"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "open")
 
@@ -266,6 +270,110 @@ class StaffTableStatusViewTests(SimpleTestCase):
             resp = self._patch(1, {"status": "dirty"}, user=owner)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "dirty")
+
+
+# ── R9-10: live-order guard on mark-clean / reserve ─────────────────────────
+
+class StaffTableStatusLiveOrdersTests(SimpleTestCase):
+    """R9-10: StaffTableStatusView refuses "open" (mark-clean) and
+    "reserved" while any live order exists for the table's slug
+    (409 table_has_live_orders); "dirty" stays always allowed.
+    The live-order read is the shared _TABLE_LIVE_ORDER_STATUSES set
+    (SCHEDULED excluded per R8-28) and fails open on a read error.
+    """
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffTableStatusView.as_view()
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _patch(self, table_id, payload, user=None, tenant_id=1):
+        req = self.factory.patch(f"/api/staff/tables/{table_id}/status/", payload, format="json")
+        u = user or _user()
+        force_authenticate(req, user=u)
+        req.tenant = _tenant(tenant_id=tenant_id)
+        return self.view(req, table_id=table_id)
+
+    def _live_orders(self, exists):
+        """Patch menu.views.Order.objects so the live-order read answers
+        `exists`; returns the mock for call assertions."""
+        ord_patch = patch("menu.views.Order.objects")
+        ord_om = ord_patch.start()
+        self.addCleanup(ord_patch.stop)
+        ord_om.filter.return_value.exists.return_value = exists
+        return ord_om
+
+    def test_mark_open_with_live_order_is_409(self):
+        """R9-10: dirty table + live order -> mark-clean refused, table
+        stays dirty."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_om = self._live_orders(True)
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "table_has_live_orders")
+        table.save.assert_not_called()
+        self.assertEqual(table.status, "dirty")
+        # The live-order read is scoped to the table's slug and the
+        # shared live set (SCHEDULED excluded per R8-28).
+        _args, kwargs = ord_om.filter.call_args
+        self.assertEqual(kwargs["table_slug"], "t1")
+        self.assertNotIn(Order.Status.SCHEDULED, kwargs['status__in'])
+        self.assertIn(Order.Status.PENDING, kwargs['status__in'])
+
+    def test_mark_reserved_with_live_order_is_409(self):
+        """R9-10 (optional arm): reserving a table with live orders is
+        refused with the same code."""
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            self._live_orders(True)
+            resp = self._patch(1, {"status": "reserved"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "table_has_live_orders")
+        table.save.assert_not_called()
+
+    def test_mark_open_without_live_orders_is_200(self):
+        """R9-10 control: no live orders -> mark-clean works as before
+        (same table, order completed and the server already dirtied)."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            self._live_orders(False)
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "open")
+        table.save.assert_called_once_with(update_fields=["status", "updated_at"])
+
+    def test_mark_dirty_with_live_order_is_200_and_unread(self):
+        """R9-10: marking an occupied table dirty stays always allowed
+        (the manual override) — the guard is not even consulted."""
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_om = self._live_orders(True)
+            resp = self._patch(1, {"status": "dirty"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "dirty")
+        ord_om.filter.assert_not_called()
+
+    def test_unreadable_live_orders_fails_open(self):
+        """R9-10 fail-open pin (same posture as R8-24 accept): a live-order
+        read hiccup must never strand the floor workflow."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_patch = patch("menu.views.Order.objects")
+            ord_om = ord_patch.start()
+            self.addCleanup(ord_patch.stop)
+            ord_om.filter.side_effect = Exception("db down")
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "open")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

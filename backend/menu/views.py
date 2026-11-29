@@ -6713,6 +6713,37 @@ class StaffTableListView(APIView):
         return Response(data)
 
 
+# R9-10: the live-order set for table turn tracking — the non-terminal set
+# the owner Tables page counts as open (TableLinkViewSet._OPEN_STATUSES,
+# R9-11) and the auto-dirty helper uses (R8-28 dropped SCHEDULED: a future
+# booking occupies nothing yet). One shared tuple so the two _OPEN sets
+# cannot drift apart again. Used by StaffTableStatusView.patch (refuse
+# mark-clean / reserve with live orders) and by
+# _maybe_dirty_table_for_completed_order.
+_TABLE_LIVE_ORDER_STATUSES = (
+    Order.Status.PENDING,
+    Order.Status.CONFIRMED,
+    Order.Status.PREPARING,
+    Order.Status.READY,
+    Order.Status.OUT_FOR_DELIVERY,
+)
+
+
+def _table_has_live_orders(slug):
+    """R9-10: True when any live order exists for the table slug.
+    Best-effort fail-open: returns False on any read error (see the
+    guard's comment in StaffTableStatusView.patch)."""
+    try:
+        _slug = (slug or "").strip()
+        if not _slug:
+            return False
+        return Order.objects.filter(
+            table_slug=_slug, status__in=_TABLE_LIVE_ORDER_STATUSES
+        ).exists()
+    except Exception:
+        return False
+
+
 class StaffTableStatusView(APIView):
     """PATCH /api/staff/tables/<table_id>/status/
 
@@ -6720,6 +6751,10 @@ class StaffTableStatusView(APIView):
 
     Allowed values for `status`: "open", "dirty", "reserved".
     "occupied" is rejected — the waiter app derives occupancy from active orders.
+
+    R9-10: "open" and "reserved" are refused (409 table_has_live_orders)
+    while any live order exists for the table's slug; "dirty" is always
+    allowed (the manual override).
 
     Auth: perm_manage_orders gate (same as all staff order views).
     """
@@ -6753,6 +6788,21 @@ class StaffTableStatusView(APIView):
             table = TableLink.objects.get(pk=table_id, is_active=True)
         except TableLink.DoesNotExist:
             return Response({"detail": "Table not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # R9-10: occupancy invariant — a table with live orders cannot be
+        # marked clean (open) or reserved; the floor badge would contradict
+        # the table's real state and the turn would be lost. Marking dirty
+        # stays always allowed (harmless on an occupied table; the manual
+        # override). Fail-open toward allowing on a read hiccup (same
+        # posture as R8-24's accept): a failed live-order read must never
+        # strand the floor workflow — the damage is bounded to one turn,
+        # the next completion re-dirties via the server helper.
+        if new_status in (TableLink.Status.OPEN, TableLink.Status.RESERVED):
+            if _table_has_live_orders(table.slug):
+                return Response(
+                    {"detail": "Table has live orders.", "code": "table_has_live_orders"},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
         table.status = new_status
         table.save(update_fields=["status", "updated_at"])
@@ -10009,19 +10059,14 @@ def _maybe_dirty_table_for_completed_order(order):
         _slug = (getattr(order, "table_slug", "") or "").strip()
         if not _slug:
             return False
-        # Active = the non-terminal set the owner Tables page counts as open
+        # Active = the shared live-order set (R9-10): the non-terminal set
+        # the owner Tables page counts as open
         # (TableLinkViewSet._OPEN_STATUSES). Any other live order for the
         # slug keeps the table occupied.
         # R8-28: SCHEDULED is NOT occupying — a future booking for tonight
         # must not block auto-dirty after lunch. When it is released to
         # PENDING it occupies the table through the normal live-order check.
-        _OPEN = (
-            Order.Status.PENDING,
-            Order.Status.CONFIRMED,
-            Order.Status.PREPARING,
-            Order.Status.READY,
-            Order.Status.OUT_FOR_DELIVERY,
-        )
+        _OPEN = _TABLE_LIVE_ORDER_STATUSES
         if Order.objects.filter(table_slug=_slug, status__in=_OPEN).exclude(pk=order.pk).exists():
             return False
         return TableLink.objects.filter(slug=_slug).update(status=TableLink.Status.DIRTY) > 0

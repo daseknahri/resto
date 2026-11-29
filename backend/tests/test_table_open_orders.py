@@ -123,7 +123,7 @@ class TableOpenOrdersTests(TransactionTestCase):
         with schema_context(SCHEMA):
             return TableLink.objects.create(label=label, slug=slug, is_active=True, position=0)
 
-    def _make_order(self, number, table_slug="", status_val="pending"):
+    def _make_order(self, number, table_slug="", status_val="pending", fulfillment_type=""):
         from menu.models import Order
 
         with schema_context(SCHEMA):
@@ -132,6 +132,7 @@ class TableOpenOrdersTests(TransactionTestCase):
                 source=Order.Source.MARKETPLACE,
                 status=status_val,
                 table_slug=table_slug,
+                fulfillment_type=fulfillment_type,
                 customer_name="Table Tester",
                 total=Decimal("50.00"),
                 delivery_fee=Decimal("0.00"),
@@ -204,3 +205,41 @@ class TableOpenOrdersTests(TransactionTestCase):
             resp = view(req)
         self.assertEqual(resp.status_code, 201, getattr(resp, "data", None))
         self.assertEqual(resp.data["open_orders"], 0)
+
+    def test_r9_19_sweep_rule_dirties_pre_r8_completed_table(self):
+        """R9-19 (deploy-time sweep rule, NO code change): a TABLE order
+        COMPLETED before round 8 — whose table is still OPEN because no
+        dirty ever ran for it — is dirtied by the one-off sweep when its
+        table_slug has no live order and its table is currently OPEN.
+        The sweep applies the same rule as
+        _maybe_dirty_table_for_completed_order; this test pins that rule
+        through the helper (no sweep command exists by design).
+        """
+        from menu.views import _maybe_dirty_table_for_completed_order
+        table = self._make_table("Table 1", "t1")
+        order = self._make_order(
+            "TO-R919-1", table_slug="t1", status_val="completed", fulfillment_type="table"
+        )
+        with schema_context(SCHEMA):
+            from menu.models import TableLink
+            self.assertEqual(TableLink.objects.get(slug="t1").status, "open")
+            dirtied = _maybe_dirty_table_for_completed_order(order)
+            table.refresh_from_db()
+        self.assertTrue(dirtied)
+        self.assertEqual(table.status, "dirty")
+
+    def test_r9_19_sweep_rule_skips_table_with_live_order(self):
+        """R9-19 control: the same pre-R8 COMPLETED order does NOT dirty
+        its table while a live PENDING order still occupies the slug —
+        the sweep's "no live order" clause."""
+        from menu.views import _maybe_dirty_table_for_completed_order
+        table = self._make_table("Table 1", "t1")
+        order = self._make_order(
+            "TO-R919-2", table_slug="t1", status_val="completed", fulfillment_type="table"
+        )
+        self._make_order("TO-R919-3", table_slug="t1", status_val="pending", fulfillment_type="table")
+        with schema_context(SCHEMA):
+            dirtied = _maybe_dirty_table_for_completed_order(order)
+            table.refresh_from_db()
+        self.assertFalse(dirtied)
+        self.assertEqual(table.status, "open")

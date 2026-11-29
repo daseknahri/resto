@@ -851,3 +851,84 @@ describe("WaiterPage M-21 — Cash-full ignores a stale splitAmount", () => {
     expect(postPayment.mock.calls[0][2]).toBe(20);
   });
 });
+
+// ── R9-10 appends ─────────────────────────────────────────────────────────
+// Mark-clean hidden on tiles with live orders (backend 409 is the backstop
+// for the stale-tile race; the button itself must not be offered). Own
+// isolation like the describes above — the base hooks do NOT run here.
+
+describe("WaiterPage R9-10 — mark-clean hidden on tiles with live orders", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const dirtyTableRoutes = (withOrders) => ({
+    "/staff/orders/": {
+      data: {
+        count: withOrders ? 1 : 0,
+        results: withOrders
+          ? [tableOrder({ id: 1, order_number: "A100", status: "pending", table_slug: "t1" })]
+          : [],
+      },
+    },
+    "/staff/tables/": {
+      data: [{ id: 1, slug: "t1", status: "dirty", capacity: 4 }],
+    },
+  });
+
+  const openFloorView = async () => {
+    const tabBar = wrapper.findComponent({ name: "WaiterStatusTabBar" });
+    expect(tabBar.exists()).toBe(true);
+    await tabBar.vm.$emit("update:floor-view", true);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  const expandTile = async (key) => {
+    const grid = wrapper.findComponent({ name: "WaiterFloorTileGrid" });
+    expect(grid.exists()).toBe(true);
+    await grid.vm.$emit("toggle", { tableKey: key });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  it("list view: dirty tile with a live order shows no mark-clean button", async () => {
+    _routes = dirtyTableRoutes(true);
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Table 5");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).not.toContain("waiterPage.markOpen");
+  });
+
+  it("expanded floor tile: dirty tile with a live order shows no mark-clean button", async () => {
+    _routes = dirtyTableRoutes(true);
+    wrapper = mountPage();
+    await flushPromises();
+    await openFloorView();
+    await expandTile("t1");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).not.toContain("waiterPage.markOpen");
+  });
+
+  it("control: dirty tile with no orders still offers mark-clean", async () => {
+    _routes = dirtyTableRoutes(false);
+    wrapper = mountPage();
+    await flushPromises();
+    await openFloorView();
+    await expandTile("t1");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).toContain("waiterPage.markOpen");
+  });
+});
