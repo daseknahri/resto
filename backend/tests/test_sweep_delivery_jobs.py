@@ -699,6 +699,52 @@ class RealertCappedAssignedJobsTests(SimpleTestCase):
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
 
+    def test_freshly_assigned_capped_job_is_excluded_by_the_scan(self):
+        """R9-08: ASSIGNED, redispatch_count=3, owner_alerted_at=None, but the
+        driver accepted 2 min ago — the job never reaches the claim, so 0
+        alerts. The mocked scan feeds candidates directly, so the gate itself
+        is the assertion: the scan must carry the assignment-freshness arm
+        (NULL assigned_at, or assigned_at older than the 30-min en-route
+        allowance)."""
+        count, alert_owner, DJ = self._run(candidate=None, claimed=1)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+
+    def test_stale_assigned_capped_job_still_realerts(self):
+        """R9-08 control: same capped job with assigned_at 45 min ago (past
+        the allowance) → 1 alert as today, and the claim re-checks the same
+        freshness arm — a driver who accepted between scan and claim loses
+        the race instead of triggering a false alert."""
+        job = _job(status="assigned", redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=45),
+                   owner_alerted_at=None)
+        count, alert_owner, DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+        _claim = DJ.objects.filter.return_value.filter.call_args_list[0]
+        self.assertTrue(_q_has(_claim.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_claim.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+
+    def test_capped_job_realerts_again_after_an_hour_with_stale_assignment(self):
+        """R9-08: same job 61 min after its first (c3) alert, assignment 45 min
+        old → 1 more alert — the hourly throttle is preserved, not removed,
+        by the freshness gate."""
+        job = _job(status="assigned", redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=45),
+                   owner_alerted_at=_NOW - timedelta(minutes=61))
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+
     def test_uncapped_job_is_excluded_by_the_scan(self):
         """R8-19: an uncapped job never reaches the claim — the scan pins
         redispatch_count__gte=3, so count 0/1/2 jobs are excluded by

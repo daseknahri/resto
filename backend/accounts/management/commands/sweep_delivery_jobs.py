@@ -550,6 +550,9 @@ class Command(BaseCommand):
         via a manual redispatch, which never stamps it) — re-alert hourly via
         the same atomic owner_alerted_at claim (only the caller that flips the
         timestamp alerts). Never touches a picked-up job; no money moves.
+        R9-08: the scan and claim also require the assignment to be stale —
+        assigned_at NULL or older than the en-route allowance — so a driver
+        assigned that recently is not "still" without one.
         Returns the count re-alerted.
         """
         from django.db.models import Q
@@ -563,6 +566,11 @@ class Command(BaseCommand):
         for job in DeliveryJob.objects.filter(
             Q(owner_alerted_at__isnull=True)
             | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER),
+            # R9-08: assignment-freshness gate (mirrors (d)'s grace): a driver
+            # assigned within the en-route allowance is not "still" without
+            # one — NULL assigned_at stays releasable per M-15.
+            Q(assigned_at__isnull=True)
+            | Q(assigned_at__lte=now - _en_route_allowance()),
             status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
             redispatch_count__gte=MAX_AUTO_REDISPATCH,
             picked_up_at__isnull=True,
@@ -574,7 +582,12 @@ class Command(BaseCommand):
                 picked_up_at__isnull=True,
             ).filter(
                 Q(owner_alerted_at__isnull=True)
-                | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER)
+                | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER),
+                # R9-08: re-check the assignment freshness under the claim —
+                # a driver who accepted between the scan and now must not
+                # trigger a false "still has no driver" alert.
+                Q(assigned_at__isnull=True)
+                | Q(assigned_at__lte=now - _en_route_allowance())
             ).update(owner_alerted_at=now)
             if not claimed:
                 continue  # alerted within the last hour — skip

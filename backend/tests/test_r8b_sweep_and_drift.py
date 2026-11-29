@@ -24,6 +24,7 @@ from django.core.management import call_command
 from django.test import SimpleTestCase
 
 from menu.models import Order
+from tenancy.models import Tenant
 
 
 def _tenant():
@@ -116,6 +117,75 @@ class SyncChargedRequestBillsSweepTests(SimpleTestCase):
             call_command("sync_charged_request_bills", stdout=stdout)
         mock_sync.assert_not_called()
         self.assertIn("No unsynced charged requests found.", stdout.getvalue())
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# R9-14 -- orphan-charge sweep drops the lifecycle filter
+# ══════════════════════════════════════════════════════════════════════════════
+
+class SyncChargedRequestBillsSuspendedTenantTests(SimpleTestCase):
+    """R9-14: a SUSPENDED (or CANCELED) tenant can still hold a CHARGED +
+    unsynced request whose orphan refund is owed regardless of lifecycle —
+    the sweep must not filter it out. The ACTIVE tenant is the control:
+    unchanged behaviour."""
+
+    def _run_sweep_twice(self, tenant):
+        """Run the sweep twice for one tenant; return (credit, out1, out2, MockTenant).
+
+        Same orphan flow as the R8-05 test: CHARGED 60 on a CANCELLED order.
+        """
+        out1, out2 = StringIO(), StringIO()
+        with patch("menu.management.commands.sync_charged_request_bills.Tenant") as MockTenant, \
+             patch("menu.management.commands.sync_charged_request_bills.schema_context") as mock_schema, \
+             patch("menu.management.commands.sync_charged_request_bills.WalletChargeRequest") as mock_cmd_wcr, \
+             patch("accounts.models.WalletChargeRequest") as mock_sync_wcr, \
+             patch("menu.views.Order.objects") as mock_order, \
+             patch("menu.views.OrderPayment"), \
+             patch("accounts.wallet_service.credit_wallet") as mock_credit, \
+             patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()):
+            _mock_tenants(MockTenant, tenant)
+            _mock_schema(mock_schema)
+            mock_cmd_wcr.Status.CHARGED = "charged"
+            mock_sync_wcr.Status.CHARGED = "charged"
+            mock_cmd_wcr.objects.filter.return_value.values_list.side_effect = [["ORD-1"], []]
+            mock_sync_wcr.objects.filter.return_value.values_list.return_value = [
+                (1, "ORD-1", Decimal("60.00"), 777, 42)
+            ]
+            mock_sync_wcr.objects.filter.return_value.update.return_value = 1
+            mock_order.filter.return_value.only.return_value.first.return_value = _cancelled_order()
+            call_command("sync_charged_request_bills", stdout=out1)
+            call_command("sync_charged_request_bills", stdout=out2)
+            return mock_credit, out1.getvalue(), out2.getvalue(), MockTenant
+
+    def _assert_orphan_refunded_once(self, mock_credit, out1, out2, MockTenant):
+        mock_credit.assert_called_once()
+        args, kwargs = mock_credit.call_args
+        self.assertEqual(args, (42, Decimal("60.00")))
+        self.assertEqual(kwargs["tx_type"], "refund")
+        self.assertEqual(kwargs["idempotency_key"], "chargeorphan:public:1")
+        self.assertEqual(kwargs["reference"], "ORD-1")
+        self.assertEqual(kwargs["tenant_id"], 1)
+        self.assertIn("synced 1 charge request(s)", out1)
+        self.assertIn("No unsynced charged requests found.", out2)
+        # The tenant filter must not condition on lifecycle at all — the
+        # sweep iterates every is_active tenant, whatever its status.
+        _args, kwargs = MockTenant.objects.filter.call_args
+        self.assertEqual(kwargs, {"is_active": True})
+        self.assertNotIn("lifecycle_status", kwargs)
+
+    def test_suspended_tenant_orphan_charge_is_refunded(self):
+        tenant = SimpleNamespace(
+            id=1, schema_name="acme", slug="bistro",
+            lifecycle_status=Tenant.LifecycleStatus.SUSPENDED,
+        )
+        self._assert_orphan_refunded_once(*self._run_sweep_twice(tenant))
+
+    def test_active_tenant_orphan_charge_is_refunded_unchanged(self):
+        tenant = SimpleNamespace(
+            id=1, schema_name="acme", slug="bistro",
+            lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
+        )
+        self._assert_orphan_refunded_once(*self._run_sweep_twice(tenant))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -43,9 +43,13 @@ class Command(BaseCommand):
         # also risk a circular import from Django's command discovery.
         from menu.views import _sync_charged_request_bills
 
+        # R9-14: no lifecycle filter — a SUSPENDED/CANCELED tenant can still
+        # hold a CHARGED + unsynced request whose orphan refund is owed
+        # regardless of lifecycle; the per-request sync refuses live-order
+        # misuse and refunds orphans idempotently. is_active=True stays: it
+        # gates on the tenant row/schema existing.
         tenants = Tenant.objects.filter(
             is_active=True,
-            lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
         ).exclude(schema_name="public").select_related("profile")
         if options["tenant"]:
             tenants = tenants.filter(schema_name=options["tenant"])
