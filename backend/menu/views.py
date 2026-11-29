@@ -7797,6 +7797,19 @@ class OwnerDeliveryJobActionView(APIView):
                          "code": "already_paid"},
                         status=status.HTTP_409_CONFLICT,
                     )
+                # R8-02: the food already left with the first driver — a fresh
+                # dispatch would send a second driver for food that is gone
+                # (R7-06 principle, violated here by the manual redispatch
+                # path). Refuse 409; do NOT clear picked_up_at on this refusal
+                # (the stamp is the evidence no later rule can reconstruct).
+                # The correct actions are confirm_noshow (pay driver A for the
+                # wasted trip) or refund_cancel (after the food is recovered).
+                if job.picked_up_at is not None:
+                    return Response(
+                        {"detail": "This order was already picked up — the food left with the first driver, so it can't be re-dispatched.",
+                         "code": "already_picked_up"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 job.driver = None
                 job.status = _DJob.Status.SEARCHING
                 job.assigned_at = None
@@ -8273,6 +8286,7 @@ class OwnerOrderListView(APIView):
                         "driver_payout": str(_dj.driver_payout),
                         "assigned_at": _dj.assigned_at.isoformat() if _dj.assigned_at else None,
                         "picked_up_at": _dj.picked_up_at.isoformat() if _dj.picked_up_at else None,
+                        "food_picked_up": _dj.picked_up_at is not None,
                         "delivered_at": _dj.delivered_at.isoformat() if _dj.delivered_at else None,
                         "failure_reason": _dj.failure_reason,
                         "failure_note": _dj.failure_note,
@@ -8473,6 +8487,7 @@ class OwnerOrderDetailView(APIView):
                     "driver_payout": str(_dj.driver_payout),
                     "assigned_at": _dj.assigned_at.isoformat() if _dj.assigned_at else None,
                     "picked_up_at": _dj.picked_up_at.isoformat() if _dj.picked_up_at else None,
+                    "food_picked_up": _dj.picked_up_at is not None,
                     "delivered_at": _dj.delivered_at.isoformat() if _dj.delivered_at else None,
                     "failure_reason": _dj.failure_reason,
                     "failure_note": _dj.failure_note,

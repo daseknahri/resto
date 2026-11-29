@@ -212,7 +212,9 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
                     "driver_payout": Decimal("10"), "platform_commission": Decimal("0"),
                     "commission_pct": Decimal("0")}), \
                 patch("accounts.dispatch.start_dispatch") as sd_mock, \
-                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
+                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror, \
+                patch("accounts.tasks.enqueue") as enqueue_mock, \
+                patch("accounts.notifications.record_notification") as record_mock:
             TenantM.LifecycleStatus.ACTIVE = "active"
             (TenantM.objects.filter.return_value.exclude.return_value
                 .select_related.return_value) = [tenant]
@@ -223,6 +225,7 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
             OrderM.objects.filter.return_value.order_by.return_value.__getitem__.return_value = [order]
             OrderM.objects.filter.return_value.update.return_value = 1
             DJ.Status.SEARCHING = "searching"
+            DJ.Status.FAILED = "failed"
             if create_side_effect is not None:
                 DJ.objects.create.side_effect = create_side_effect
             if existing_job is not None:
@@ -237,6 +240,8 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
                 "mirror": mirror,
                 "order": order,
                 "start_dispatch": sd_mock,
+                "enqueue": enqueue_mock,
+                "record_notification": record_mock,
             }
 
     def test_release_delivery_stamps_food_ready(self):
@@ -260,6 +265,94 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
         self.assertEqual(out["eta_kwargs"], {"auto_accept": False})
         self.assertEqual(out["order"].status, "pending")
 
+    # ── R8-10: release IntegrityError path on a FAILED existing job ─────────
+
+    def test_release_failed_job_is_reset_and_dispatched(self):
+        """R8-10: SCHEDULED order with an existing FAILED job → release → job
+        reset to SEARCHING like a redispatch (driver/failed_at/failure cleared,
+        resolution blank, arrival flag reset, redispatch_count bumped) and then
+        dispatched with a live offer + push; order released normally."""
+        from datetime import timedelta
+        from django.db import IntegrityError
+        from django.utils import timezone
+        existing = MagicMock()
+        existing.id = 77
+        existing.status = "failed"
+        existing.driver = MagicMock()
+        existing.redispatch_count = 0
+        existing.picked_up_at = None
+        existing.failed_at = timezone.now() - timedelta(minutes=10)
+        existing.failure_reason = "customer_no_show"
+        existing.failure_note = "No answer"
+        existing.pickup_arrival_notified = True
+        out = self._run(auto_accept=False,
+                        create_side_effect=IntegrityError("duplicate key"),
+                        existing_job=existing)
+        self.assertEqual(existing.status, "searching")
+        self.assertIsNone(existing.driver)
+        self.assertIsNone(existing.failed_at)
+        self.assertEqual(existing.failure_reason, "")
+        self.assertEqual(existing.failure_note, "")
+        self.assertEqual(existing.resolution, "")
+        self.assertFalse(existing.pickup_arrival_notified)
+        self.assertEqual(existing.redispatch_count, 1)
+        existing.save.assert_called_once()
+        _fields = existing.save.call_args[1]["update_fields"]
+        for _f in ("status", "driver", "failed_at", "failure_reason",
+                   "resolution", "redispatch_count", "pickup_arrival_notified"):
+            self.assertIn(_f, _fields)
+        out["start_dispatch"].assert_called_once_with(existing)
+        out["mirror"].assert_called_once_with(7, "ORD-S1", 25)
+        self.assertEqual(out["order"].status, "pending")
+
+    def test_release_failed_job_at_cap_is_escalated_not_dispatched(self):
+        """R8-10: existing FAILED job with redispatch_count=3 → NOT silently
+        re-dispatched; the order still releases, but the owner is escalated
+        (loud log + owner push) instead."""
+        from django.db import IntegrityError
+        existing = MagicMock()
+        existing.id = 77
+        existing.status = "failed"
+        existing.redispatch_count = 3
+        existing.picked_up_at = None
+        with self.assertLogs("menu.management.commands.release_scheduled_orders",
+                             level="ERROR") as _logs:
+            out = self._run(auto_accept=False,
+                            create_side_effect=IntegrityError("duplicate key"),
+                            existing_job=existing)
+        self.assertEqual(existing.status, "failed")  # untouched
+        existing.save.assert_not_called()
+        out["start_dispatch"].assert_not_called()
+        out["mirror"].assert_not_called()
+        self.assertEqual(out["order"].status, "pending")
+        out["enqueue"].assert_called_once()
+        self.assertIn("ORD-S1", str(_logs.output))
+
+    def test_release_failed_job_picked_up_is_escalated_not_dispatched(self):
+        """R8-10 + R8-02: existing FAILED job whose food already left
+        (picked_up_at set) → never re-dispatched at release either; escalated
+        to the owner instead."""
+        from datetime import timedelta
+        from django.db import IntegrityError
+        from django.utils import timezone
+        existing = MagicMock()
+        existing.id = 77
+        existing.status = "failed"
+        existing.redispatch_count = 0
+        existing.picked_up_at = timezone.now() - timedelta(minutes=25)
+        with self.assertLogs("menu.management.commands.release_scheduled_orders",
+                             level="ERROR"):
+            out = self._run(auto_accept=False,
+                            create_side_effect=IntegrityError("duplicate key"),
+                            existing_job=existing)
+        self.assertEqual(existing.status, "failed")  # untouched
+        self.assertEqual(existing.picked_up_at is not None, True)
+        existing.save.assert_not_called()
+        out["start_dispatch"].assert_not_called()
+        out["mirror"].assert_not_called()
+        self.assertEqual(out["order"].status, "pending")
+        out["enqueue"].assert_called_once()
+
     def test_release_existing_job_enters_cascade(self):
         """R7-14: the create hits the unique (tenant, order_number) because a job
         already exists for the order (admin-created, or a previous release crashed
@@ -268,6 +361,7 @@ class ReleaseScheduledMirrorTests(SimpleTestCase):
         from django.db import IntegrityError
         existing = MagicMock()
         existing.id = 77
+        existing.status = "searching"
         out = self._run(auto_accept=False,
                         create_side_effect=IntegrityError("duplicate key"),
                         existing_job=existing)

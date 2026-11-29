@@ -215,8 +215,8 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         )
         if job is None:
             return job
-        # R7-31: the owner completed the order themselves — a FAILED job (or a
-        # driverless SEARCHING one, the R6-04 case) was fulfilled by the owner.
+        # R7-31 / R8-25: the owner completed the order themselves — a FAILED
+        # job (or any pre-pickup job, the R6-04 case) was fulfilled by the owner.
         # Stamp the resolution so the job carries its own record: the FAILED
         # re-alert scan (resolution="") stops nagging even if the cross-schema
         # order read fails, and any reader checking resolution alone sees the
@@ -233,13 +233,15 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         # payout) — see the docstring. cancel_delivery_job_for_order is a
         # no-op on terminal jobs, so this is safe for every non-PICKED_UP row.
         if job.status != DeliveryJob.Status.PICKED_UP:
-            _stamp = (
-                DeliveryJob.Resolution.FULFILLED_BY_OWNER
-                if job.status == DeliveryJob.Status.SEARCHING and job.driver_id is None
-                else None
-            )
+            # R8-25: R7-31 narrow residual — the stamp applied only to FAILED
+            # and driverless SEARCHING jobs, leaving ASSIGNED / AT_RESTAURANT
+            # owner completions with a blank resolution. Stamp
+            # FULFILLED_BY_OWNER on ALL pre-pickup owner completions: the
+            # owner delivered the food themselves and stood the driver down,
+            # so any reader checking resolution alone sees the outcome.
             return cancel_delivery_job_for_order(
-                tenant_id, order_number, resolution=_stamp)
+                tenant_id, order_number,
+                resolution=DeliveryJob.Resolution.FULFILLED_BY_OWNER)
         # OPS-5f approval re-check at the money-emitting transition. Re-read the flag under
         # the lock; a revoked driver is neither credited nor marked DELIVERED (see docstring).
         if not Customer.objects.filter(pk=job.driver_id, driver_approved=True).exists():

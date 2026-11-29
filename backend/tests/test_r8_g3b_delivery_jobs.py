@@ -62,6 +62,10 @@ def _make_job(**overrides):
     job.is_terminal = False
     job.cancelled_at = None
     job.driver_payout = 18.50
+    # R8-02: the picked-up stamp must be an explicit value — a bare MagicMock's
+    # auto-stamp is truthy, so an unpinned job would read as picked up and
+    # every existing redispatch 200 test would 409.
+    job.picked_up_at = None
     for k, v in overrides.items():
         setattr(job, k, v)
     return job
@@ -315,6 +319,44 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         self.assertEqual(job.status, "failed")
         mock_read.assert_not_called()
         job.save.assert_not_called()
+
+    # ── R8-02: post-pickup redispatch ─────────────────────────────────────
+
+    def test_redispatch_picked_up_job_returns_409(self):
+        """R8-02: PICKED_UP job → driver fails (no-show) → admin POST redispatch
+        → 409 already_picked_up, job still FAILED, picked_up_at intact, no
+        cascade push, no new offer, no audit entry."""
+        from datetime import timedelta
+        from django.utils import timezone as _tz
+        picked = _tz.now() - timedelta(minutes=25)
+        job = _make_job(picked_up_at=picked)
+        self._mock_models(job)
+        with patch("accounts.dispatch.offer_to_next_driver") as mock_offer, \
+             patch("sales.audit.log_admin_action") as mock_log:
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.picked_up_at, picked)  # evidence NOT cleared
+        job.save.assert_not_called()
+        mock_offer.assert_not_called()
+        mock_log.assert_not_called()
+
+    # ── R8-25: admin cancel leaves the resolution blank ─────────────────────
+
+    def test_cancel_pre_pickup_job_leaves_resolution_blank(self):
+        """R8-25: an admin-cancelled pre-pickup job keeps resolution blank —
+        the FULFILLED_BY_OWNER stamp is owner-completion only, never an admin
+        stand-down."""
+        job = _make_job(status="assigned", is_terminal=False, resolution="")
+        self._mock_models(job)
+        with patch("sales.audit.log_admin_action"), \
+             patch("accounts.views._serialize_delivery_job",
+                   return_value={"id": 9001, "status": "cancelled"}):
+            resp = self._post(9001, {"action": "cancel"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(job.resolution, "")
 
     def test_read_admin_order_status_returns_none_on_failure(self):
         """R8-20 contract, direct: the tenant lookup raising (transient DB /

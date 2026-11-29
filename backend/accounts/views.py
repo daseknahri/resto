@@ -6900,6 +6900,7 @@ def _serialize_delivery_job(
         "delivery_commission_rate_applied": str(job.delivery_commission_rate_applied),
         "assigned_at": job.assigned_at.isoformat() if job.assigned_at else None,
         "picked_up_at": job.picked_up_at.isoformat() if job.picked_up_at else None,
+        "food_picked_up": job.picked_up_at is not None,
         "delivered_at": job.delivered_at.isoformat() if job.delivered_at else None,
         "failed_at": job.failed_at.isoformat() if job.failed_at else None,
         # Owner-entered prep ETA (when the food is ready for pickup), so the driver
@@ -7601,6 +7602,21 @@ class DriverJobAcceptView(APIView):
                 )
             except DeliveryJob.DoesNotExist:
                 return Response({"detail": "Job not available."}, status=status.HTTP_404_NOT_FOUND)
+
+            # R8-24: the order behind this job is still SCHEDULED (an advance
+            # order not yet released to the kitchen) — a driver must not sit
+            # ASSIGNED on it, and rule (d) must never auto-refund it. Refuse
+            # 409. Fail-OPEN toward allowing: _read_admin_order_status returns
+            # None when the order cannot be read, and None never refuses — a
+            # read hiccup must never strand a live job. (Opposite direction
+            # to R8-20's fail-closed redispatch, deliberately: an accept only
+            # takes a job, a redispatch moves money.)
+            if _read_admin_order_status(job.tenant_id, job.order_number) == "scheduled":
+                return Response(
+                    {"detail": "This order is still scheduled and has not been released yet.",
+                     "code": "order_scheduled"},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             # Ranked-offer gate: while a job is exclusively offered to another driver
             # (offer still live), only that driver may claim it. Once it lapses or the
@@ -10458,6 +10474,16 @@ class AdminDeliveryJobActionView(APIView):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                # R8-02: same guard as the owner redispatch — the food already
+                # left with the first driver, so a fresh dispatch would send a
+                # second driver for food that is gone. Refuse 409; do NOT clear
+                # picked_up_at on this refusal (the stamp is the evidence).
+                if job.picked_up_at is not None:
+                    return Response(
+                        {"detail": "This order was already picked up — the food left with the first driver, so it can't be re-dispatched.",
+                         "code": "already_picked_up"},
                         status=status.HTTP_409_CONFLICT,
                     )
                 job.driver = None

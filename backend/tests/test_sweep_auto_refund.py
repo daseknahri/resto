@@ -269,6 +269,7 @@ class AutoRefundSweepPassTests(SimpleTestCase):
                 setattr(DJ.Status, name, val)
             OrderM.Status.COMPLETED = "completed"
             OrderM.Status.CANCELLED = "cancelled"
+            OrderM.Status.SCHEDULED = "scheduled"
             DJ.objects.filter.return_value.filter.return_value = [candidate] if candidate else []
             (DJ.objects.select_for_update.return_value
                 .filter.return_value.exclude.return_value.first.return_value) = locked_job
@@ -389,6 +390,31 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         self.assertEqual(count, 0)
         refund.assert_not_called()
         alert_owner.assert_not_called()
+
+    # ── R8-24: rule (d) never auto-refunds a SCHEDULED order ───────────────
+
+    def test_scheduled_order_is_never_auto_refunded(self):
+        """R8-24: SCHEDULED order with an admin-created SEARCHING job, past the
+        auto-refund deadline → sweep leaves the order SCHEDULED, no refund,
+        job untouched, no owner alert."""
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, _ = self._run(
+            candidate=job, locked_job=job, deadline=30, order_status="scheduled"
+        )
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_live_pending_order_is_refunded_as_before(self):
+        """R8-24 control: the same setup on a live PENDING order → refunded as
+        today (the SCHEDULED skip is status-specific, not a blanket skip)."""
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30, order_status="pending"
+        )
+        self.assertEqual(count, 1)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_called_once()
 
     def test_no_candidates_is_noop(self):
         count, refund, alert_owner, _ = self._run(candidate=None, locked_job=None, deadline=30)

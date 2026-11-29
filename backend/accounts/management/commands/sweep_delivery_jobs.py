@@ -885,6 +885,16 @@ class Command(BaseCommand):
                         # COMPLETED too; this skip avoids even calling it.)
                         if order.status in (Order.Status.COMPLETED, Order.Status.CANCELLED):
                             continue
+                        # R8-24: the order is still SCHEDULED — an advance order
+                        # not yet released to the kitchen. Its job must never be
+                        # auto-refunded (a driver should never have been on it
+                        # in the first place; the refund would cancel a delivery
+                        # that was days away). Skip it, job untouched. Fail-OPEN
+                        # toward refunding: only a positive SCHEDULED read
+                        # skips — an unreadable order never strands a prepaid
+                        # live order. (Opposite direction to R8-20, deliberately.)
+                        if order.status == Order.Status.SCHEDULED:
+                            continue
                         # Shared idempotent path: cancel + wallet-refund + reverse loyalty
                         # + restock + stand the driver down + realtime-broadcast to the
                         # customer's tracking page AND the owner's orders screen.

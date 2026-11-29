@@ -877,6 +877,63 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         )
         mock_offer.assert_called_once_with(42)
 
+    # ── R8-24: accept refuses a job for a SCHEDULED order ─────────────────
+
+    @patch("accounts.views._read_admin_order_status", return_value="scheduled")
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_scheduled_order_accept_returns_409(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24: SCHEDULED order with an admin-created SEARCHING job → driver
+        accept → 409 order_scheduled; the job stays SEARCHING, driverless, and
+        the driver takes nothing."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "order_scheduled")
+        self.assertIsNone(job.driver)
+        self.assertEqual(job.status, "searching")
+        job.save.assert_not_called()
+        mock_read.assert_called_once_with(1, "ORD-001")
+
+    @patch("accounts.views._read_admin_order_status", return_value="pending")
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_live_order_accept_still_works(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24 control: a live PENDING order → accept behaves as today (200,
+        driver assigned)."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+        self.assertEqual(job.status, "assigned")
+
+    @patch("accounts.views._read_admin_order_status", return_value=None)
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_unreadable_order_accept_fails_open(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24 fail-open: the order read fails (None) → the accept is ALLOWED
+        (200), so a read hiccup never strands a live job. Deliberately opposite
+        to R8-20's fail-closed admin redispatch."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+
     @patch("accounts.views._serialize_driver_active_job", return_value={})
     @patch("accounts.views._notify_customer_milestone")
     @patch("accounts.models.DeliveryJob")
