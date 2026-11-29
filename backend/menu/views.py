@@ -10771,6 +10771,12 @@ class StaffPaymentMethodCorrectionView(APIView):
         correction only), corrected_at, corrected_by_name.
       * The Z-report reads the (possibly corrected) method field, so the
         drawer split will reflect the correction immediately.
+      * R8-18: the flipped amount is capped at the reversal (the row's live
+        wallet money). When the reversal was capped below the row amount
+        because the money was already refunded (e.g. a void), the row amount
+        is reduced to the reversal — 0 when the whole row was already
+        refunded — instead of flipping the full row to cash and booking
+        phantom cash on the ledger and the Z-report.
 
     Auth: _can_access_order (same gate used by StaffOrderPaymentView, StaffVoidOrderItemView).
 
@@ -10888,7 +10894,15 @@ class StaffPaymentMethodCorrectionView(APIView):
                 locked_order.wallet_amount_paid = (_counter - _reversal).quantize(Decimal("0.01"))
                 locked_order.save(update_fields=["wallet_amount_paid", "updated_at"])
 
+            # R8-18: the reversal is capped at the counter, so the row's live
+            # wallet money is exactly `_reversal`. Flip only that much to
+            # cash: reduce the row amount to the reversal (0 when the whole
+            # row was already refunded) instead of flipping the full row and
+            # booking already-refunded money as till cash.
             update_fields = ["method", "corrected_at", "corrected_by_name"]
+            if _reversal < Decimal(str(locked_payment.amount)):
+                locked_payment.amount = _reversal
+                update_fields.append("amount")
             if not locked_payment.original_method:
                 # First correction — snapshot the original method.
                 locked_payment.original_method = locked_payment.method
@@ -15631,28 +15645,58 @@ def _drawer_transaction_dict(tx):
     }
 
 
+def _driver_held_cash_checked(tenant_id, order_numbers):
+    """R8-16: un-remitted COD cash held by drivers, with a trust flag.
+
+    Returns (amount, unverified). Sums DeliveryJob.cash_collected (public
+    schema) for the tenant's jobs whose order is in `order_numbers`. There is
+    no remit flow yet (D5, still open), so every recorded amount is
+    un-remitted by definition. The aggregate is retried once; if it still
+    cannot be read, the failure is logged on the `payments` channel and
+    unverified=True — the caller must surface the flag instead of silently
+    treating the driver-held figure as 0 (a silent 0 restores the R7-05
+    phantom shortfall at close).
+    """
+    if not tenant_id or not order_numbers:
+        return Decimal("0"), False
+    _last_exc = None
+    for _attempt in (0, 1):
+        try:
+            from django.db.models import Sum as _Sum
+            from accounts.models import DeliveryJob as _DJ
+
+            _agg = _DJ.objects.filter(
+                tenant_id=tenant_id,
+                order_number__in=list(order_numbers),
+                cash_collected__gt=0,
+            ).aggregate(_s=_Sum("cash_collected"))["_s"]
+            return Decimal(str(_agg or 0)), False
+        except Exception as _exc:  # noqa: BLE001 — retried once, then flagged
+            _last_exc = _exc
+    import logging as _logging
+
+    _logging.getLogger("payments").warning(
+        "driver-held cash unreadable for tenant %s (%d orders); "
+        "drawer close proceeds with driver_cash_unverified=True: %s",
+        tenant_id,
+        len(list(order_numbers)),
+        _last_exc,
+    )
+    return Decimal("0"), True
+
+
 def _driver_held_cash(tenant_id, order_numbers):
     """Un-remitted COD cash held by drivers for the given orders (R7-05).
 
     Sums DeliveryJob.cash_collected (public schema) for the tenant's jobs whose
     order is in `order_numbers`. There is no remit flow yet (D5, still open), so
     every recorded amount is un-remitted by definition. Best-effort: any read
-    failure returns 0 rather than blocking a drawer close.
+    failure returns 0 rather than blocking a drawer close. R8-16: callers
+    that reconcile (drawer close / history) must use
+    `_driver_held_cash_checked` and surface `driver_cash_unverified` instead
+    of silently treating the figure as 0.
     """
-    if not tenant_id or not order_numbers:
-        return Decimal("0")
-    try:
-        from django.db.models import Sum as _Sum
-        from accounts.models import DeliveryJob as _DJ
-
-        _agg = _DJ.objects.filter(
-            tenant_id=tenant_id,
-            order_number__in=list(order_numbers),
-            cash_collected__gt=0,
-        ).aggregate(_s=_Sum("cash_collected"))["_s"]
-        return Decimal(str(_agg or 0))
-    except Exception:
-        return Decimal("0")
+    return _driver_held_cash_checked(tenant_id, order_numbers)[0]
 
 
 def _compute_expected_total(session, cash_collected):
@@ -15676,6 +15720,34 @@ def _compute_expected_total(session, cash_collected):
         + pay_in
         - pay_out
     ).quantize(Decimal("0.01"))
+
+
+def _drawer_window_start(session):
+    """R8-06: the start of a session's cash window.
+
+    Returns (start, from_previous_close). The window starts at the previous
+    CLOSED session's closed_at — not at this session's opened_at — so a cash
+    payment landing in the lock-to-commit instant (after the previous close's
+    `now`, before its commit) belongs to exactly one session: the next one.
+    The previous close counted paid_at <= its `now` (= its stored closed_at);
+    this session counts paid_at > that instant, so no payment is counted
+    twice and none falls between sessions. With no previous closed session
+    the window starts at this session's opened_at (unchanged behaviour). A
+    read failure falls back to opened_at — the window is never widened
+    silently past the previous close.
+    """
+    try:
+        prev = (
+            DrawerSession.objects.filter(status=DrawerSession.Status.CLOSED)
+            .exclude(pk=session.pk)
+            .order_by("-closed_at")
+            .first()
+        )
+    except Exception:
+        return session.opened_at, False
+    if prev is not None and isinstance(getattr(prev, "closed_at", None), datetime):
+        return prev.closed_at, True
+    return session.opened_at, False
 
 
 class DrawerCurrentView(APIView):
@@ -15900,9 +15972,12 @@ class DrawerCloseView(APIView):
             # R6-01: capture `now` AFTER the session lock, not before the block —
             # a cash payment landing between the pre-block capture and the close
             # commit used to be excluded from this close yet predate the next
-            # session, so it was never counted anywhere. (A payment landing in
-            # the remaining lock-to-commit instant is a known micro-gap; the
-            # window below is paid_at-based, so the next session bounds it.)
+            # session, so it was never counted anywhere.
+            # R8-06: the remaining lock-to-commit instant (after this `now`,
+            # before the close commit) is bounded by the NEXT session: its
+            # window starts at this close's stored `closed_at` (see
+            # `_drawer_window_start`), so the straggler belongs to exactly
+            # one session — the next one — never zero, never two.
             now = timezone.now()
 
             # Cash collected = cash payments on PAID orders paid since the drawer was opened.
@@ -15917,11 +15992,21 @@ class DrawerCloseView(APIView):
             # keeps its PAID + paid_at (legacy rows) and must never count as
             # till cash. (The payment state is also reset on cancel; the
             # predicate stops the leak even for legacy cancelled rows.)
-            collected_qs = Order.objects.filter(
-                payment_status=Order.PaymentStatus.PAID,
-                paid_at__gte=session.opened_at,
-                paid_at__lte=now,
-            ).exclude(status=Order.Status.CANCELLED)
+            # R8-06: window start is the previous closed session's closed_at
+            # (or this session's opened_at when there is none) — see
+            # `_drawer_window_start`. The lower bound is exclusive when it
+            # comes from a previous close (that close already counted
+            # paid_at <= its `now`), inclusive otherwise.
+            _window_start, _window_from_prev = _drawer_window_start(session)
+            _collected_kwargs = {
+                "payment_status": Order.PaymentStatus.PAID,
+                "paid_at__lte": now,
+            }
+            if _window_from_prev:
+                _collected_kwargs["paid_at__gt"] = _window_start
+            else:
+                _collected_kwargs["paid_at__gte"] = session.opened_at
+            collected_qs = Order.objects.filter(**_collected_kwargs).exclude(status=Order.Status.CANCELLED)
             split = split_revenue_for_orders(collected_qs)
             # R7-05 × R7-16: the driver-cash ledger row (R7-16) makes
             # split["cash"] include COD cash the driver collected — but that
@@ -15929,7 +16014,7 @@ class DrawerCloseView(APIView):
             # un-remitted driver-held cash (clamped at 0) so the drawer counts
             # till cash only; the Z-report keeps the revenue figure unchanged.
             _close_tenant = getattr(request, "tenant", None)
-            _driver_held = _driver_held_cash(
+            _driver_held, _driver_unverified = _driver_held_cash_checked(
                 getattr(_close_tenant, "id", None),
                 list(collected_qs.values_list("order_number", flat=True)),
             )
@@ -15956,6 +16041,7 @@ class DrawerCloseView(APIView):
         # sees the 150 and why the till does not hold it.
         _close_data = _drawer_session_dict(session)
         _close_data["cash_with_drivers"] = str(_driver_held.quantize(Decimal("0.01")))
+        _close_data["driver_cash_unverified"] = _driver_unverified
         return Response(_close_data)
 
 
@@ -16006,14 +16092,20 @@ class DrawerHistoryView(APIView):
                 # R6-01: same paid_at-only rule as DrawerCloseView — a PAID order
                 # still in the kitchen counts toward the live expected total.
                 # R7-01: CANCELLED orders excluded, as in DrawerCloseView.
-                _collected_qs = Order.objects.filter(
-                    payment_status=Order.PaymentStatus.PAID,
-                    paid_at__gte=sess.opened_at,
-                    paid_at__lte=_now,
-                ).exclude(status=Order.Status.CANCELLED)
+                # R8-06: same previous-closed_at window start as DrawerCloseView.
+                _hist_start, _hist_from_prev = _drawer_window_start(sess)
+                _hist_kwargs = {
+                    "payment_status": Order.PaymentStatus.PAID,
+                    "paid_at__lte": _now,
+                }
+                if _hist_from_prev:
+                    _hist_kwargs["paid_at__gt"] = _hist_start
+                else:
+                    _hist_kwargs["paid_at__gte"] = sess.opened_at
+                _collected_qs = Order.objects.filter(**_hist_kwargs).exclude(status=Order.Status.CANCELLED)
                 # R7-05: same till-only adjustment as DrawerCloseView.
                 _hist_tenant = getattr(request, "tenant", None)
-                _hist_held = _driver_held_cash(
+                _hist_held, _hist_unverified = _driver_held_cash_checked(
                     getattr(_hist_tenant, "id", None),
                     list(_collected_qs.values_list("order_number", flat=True)),
                 )
@@ -16023,6 +16115,7 @@ class DrawerHistoryView(APIView):
                 )
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
                 sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))
+                sess_dict["driver_cash_unverified"] = _hist_unverified
             result.append({
                 **sess_dict,
                 "transactions": [_drawer_transaction_dict(t) for t in txs],
