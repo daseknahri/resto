@@ -6730,6 +6730,10 @@ def _order_summary_dict(o, include_contact: bool = False) -> dict:
     # COD: the driver collects the order total in cash unless it's prepaid.
     out["collect_cash"] = _pay != "paid"
     out["fulfillment_type"] = getattr(o, "fulfillment_type", "") or ""
+    # R9-07: the order status rides along so DriverJobListView can hide
+    # SCHEDULED jobs (an advance order occupies nothing yet) from the
+    # pending list without a per-job schema read.
+    out["status"] = str(getattr(o, "status", "") or "")
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -7601,12 +7605,22 @@ class DriverJobListView(APIView):
         _pending_sum = _summaries_by_tenant(pending_jobs, False)
         pending_serialized = []
         for j in pending_jobs:
+            # R9-07: a job whose order still reads SCHEDULED is an advance
+            # order — it must not sit in the driver's pending list
+            # (drivers would tap it and get 409 order_scheduled, R8-24).
+            # Only a positive SCHEDULED read hides the job: a
+            # missing/unreadable summary (no status) keeps it listed —
+            # fail-open toward the live behaviour, mirroring rule (d).
+            # Active jobs are untouched: an assigned driver keeps their own job.
+            _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
+            if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+                continue
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
                 restaurant_phone=_phones.get(j.tenant_id, ""),
             )
-            d.update(_pending_sum.get((j.tenant_id, j.order_number), {}))
+            d.update(_summ)
             # Is this job exclusively offered to *this* driver right now? (drives the
             # "offered to you" badge + the decline button in the app).
             d["offered_to_me"] = bool(
@@ -10424,11 +10438,23 @@ class AdminCreateDeliveryJobView(APIView):
             # exists" outcome the guard promises, not a 500.
             return Response({"detail": "A delivery job already exists for this order."}, status=409)
         # Real-time dispatch: nudge online/free drivers to claim the new job.
+        # R9-07: skip the broadcast when the order still reads SCHEDULED —
+        # an advance order's job can be accepted by nobody (R8-24 409s the
+        # accept), so broadcasting it only summons drivers to a phantom job.
+        # Only a positive SCHEDULED read skips (fail-open toward the live
+        # behaviour, mirroring rule (d)); the start_dispatch call below is
+        # already a no-op there via R8-24.
         try:
-            from accounts.push import push_new_job_to_drivers as _pnj
-            _pnj(None)
+            from accounts.dispatch import _order_is_scheduled as _is_sched
+            _order_sched = _is_sched(tenant_id, order_number)
         except Exception:
-            pass
+            _order_sched = False
+        if not _order_sched:
+            try:
+                from accounts.push import push_new_job_to_drivers as _pnj
+                _pnj(None)
+            except Exception:
+                pass
         # R7-14: enter the ranked cascade — a bare broadcast push never offers
         # the job to a specific driver, so without this the job ages unoffered
         # until rule (b) alerts / rule (d) refunds it. Same call the

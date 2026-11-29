@@ -379,6 +379,89 @@ class DriverJobListViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual([d["id"] for d in resp.data["pending"]], [9, 100, 101, 102])
 
+    def _list_with_summaries(self, customer, pending_jobs, summaries):
+        """Drive the list view with mocked DeliveryJob queries and a stubbed
+        batched order-summary read. Returns the response."""
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            active_qs = MagicMock()
+            active_qs.select_related.return_value = []
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
+            pending_qs = MagicMock()
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = pending_jobs
+
+            def _filter(**kwargs):
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return pending_qs
+                return active_qs
+
+            mock_dj.objects.filter.side_effect = _filter
+            mock_dj.Status.ASSIGNED = "assigned"
+            mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+            mock_dj.Status.PICKED_UP = "picked_up"
+            mock_dj.Status.SEARCHING = "searching"
+
+            with patch("accounts.views._serialize_delivery_job", side_effect=lambda j, **kw: {"id": j.id}), \
+                    patch("accounts.views._job_order_summaries", return_value=summaries):
+                req = self._get(customer=customer)
+                return self.view(req)
+
+    def test_scheduled_job_is_excluded_from_pending(self):
+        """R9-07: a SEARCHING job whose order still reads SCHEDULED must not
+        sit in the driver's pending list — drivers would tap it and get
+        409 order_scheduled (R8-24)."""
+        customer = _make_customer()
+        job_sched = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-SCHED")
+        job_live = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-LIVE")
+        resp = self._list_with_summaries(customer, [job_sched, job_live], {
+            "ORD-SCHED": {"status": "scheduled", "order_total": "50.00"},
+            "ORD-LIVE": {"status": "pending", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [3])
+
+    def test_live_jobs_still_listed(self):
+        """R9-07 control: two live jobs, same setup → both listed as today."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {
+            "ORD-A": {"status": "pending", "order_total": "50.00"},
+            "ORD-B": {"status": "confirmed", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+    def test_unreadable_summary_keeps_job_listed(self):
+        """R9-07 fail-open: no summary at all (read hiccup) → the job stays
+        listed; only a positive SCHEDULED read hides it."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+
+# ── _order_summary_dict carries the order status (R9-07) ─────────────────────
+
+class OrderSummaryDictTests(SimpleTestCase):
+    def test_status_rides_along_for_the_pending_list_filter(self):
+        from accounts.views import _order_summary_dict
+        o = MagicMock()
+        o.items.all.return_value = []
+        o.total = "50.00"
+        o.currency = "MAD"
+        o.payment_status = "unpaid"
+        o.fulfillment_type = "delivery"
+        o.delivery_address = "123 St"
+        o.status = "scheduled"
+        d = _order_summary_dict(o)
+        self.assertEqual(d["status"], "scheduled")
+
 
 # ── DriverDeliveriesView ──────────────────────────────────────────────────────
 

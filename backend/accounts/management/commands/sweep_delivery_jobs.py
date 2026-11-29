@@ -238,14 +238,7 @@ class Command(BaseCommand):
             repushed += 1
 
         # (b) Escalate to the restaurant once when still unclaimed after 10 min.
-        for job in DeliveryJob.objects.filter(
-            status=DeliveryJob.Status.SEARCHING, driver__isnull=True,
-            owner_alerted_at__isnull=True, created_at__lte=now - OWNER_ALERT_AFTER,
-        ):
-            if DeliveryJob.objects.filter(pk=job.id, owner_alerted_at__isnull=True).update(owner_alerted_at=now):
-                alert_owner(job.tenant_id, job.order_number, "No driver yet",
-                            f"Order #{job.order_number} still has no driver — you may need to deliver it yourself.")
-                alerted += 1
+        alerted += self._alert_unclaimed_searching_jobs(now, alert_owner)
 
         # (c) Release abandoned pre-pickup jobs back to the pool.
         # Wave M M-11/M-15 scan: (assigned 2+ min ago AND driver offline) OR
@@ -377,6 +370,36 @@ class Command(BaseCommand):
             f"silent_alerted={silent_alerted} refunded={refunded} "
             f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts}"
         ))
+
+    def _alert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
+        """Rule (b): alert the restaurant once when a SEARCHING job is still
+        unclaimed after 10 min. Extracted from handle() so the throttle logic
+        is unit-testable (same shape as (f2) below).
+        R9-07: a job whose order still reads SCHEDULED is an advance order —
+        it must not nag the owner about "no driver" for a delivery days away.
+        Only a positive SCHEDULED read skips (fail-open toward alerting,
+        mirroring rule (d)); the check is injectable for tests and defaults
+        to the shared _order_is_scheduled read. The skip happens BEFORE the
+        atomic claim, so a SCHEDULED job's owner_alerted_at is never stamped
+        — once the order is released, rule (b) can still fire for it.
+        Returns the count alerted.
+        """
+        from accounts.dispatch import _order_is_scheduled as _is_scheduled
+        from accounts.models import DeliveryJob
+
+        _order_sched = order_is_scheduled or _is_scheduled
+        alerted = 0
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.SEARCHING, driver__isnull=True,
+            owner_alerted_at__isnull=True, created_at__lte=now - OWNER_ALERT_AFTER,
+        ):
+            if _order_sched(job.tenant_id, job.order_number):
+                continue  # R9-07: advance order — no "no driver yet" nag
+            if DeliveryJob.objects.filter(pk=job.id, owner_alerted_at__isnull=True).update(owner_alerted_at=now):
+                alert_owner(job.tenant_id, job.order_number, "No driver yet",
+                            f"Order #{job.order_number} still has no driver — you may need to deliver it yourself.")
+                alerted += 1
+        return alerted
 
     def _release_idle_assigned_jobs(self, now, alert_owner) -> int:
         """Release ASSIGNED/AT_RESTAURANT jobs whose driver is idle past the pickup SLA.
@@ -652,7 +675,7 @@ class Command(BaseCommand):
             alerted += 1
         return alerted
 
-    def _realert_unclaimed_searching_jobs(self, now, alert_owner) -> int:
+    def _realert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
         """Wave M M-12: re-alert the owner for SEARCHING jobs nobody claimed.
 
         Rule (b) alerts once at 10 min unclaimed; after that the job went silent
@@ -660,17 +683,28 @@ class Command(BaseCommand):
         unclaimed it re-alerts hourly, throttled exactly like the FAILED
         re-alert: an atomic owner_alerted_at claim (only the caller that flips
         the timestamp alerts). Jobs with a driver are not SEARCHING-unclaimed
-        by definition. Returns the count re-alerted.
+        by definition.
+        R9-07: a job whose order still reads SCHEDULED is an advance order —
+        it must not re-alert hourly about "still no driver". Only a positive
+        SCHEDULED read skips (fail-open toward alerting, mirroring rule (d));
+        the check is injectable for tests (order_is_scheduled) and defaults
+        to the shared _order_is_scheduled read. The skip happens BEFORE the
+        claim, so a SCHEDULED job's owner_alerted_at is never stamped.
+        Returns the count re-alerted.
         """
         from django.db.models import Q
+        from accounts.dispatch import _order_is_scheduled as _is_scheduled
         from accounts.models import DeliveryJob
 
+        _order_sched = order_is_scheduled or _is_scheduled
         realerted = 0
         for job in DeliveryJob.objects.filter(
             status=DeliveryJob.Status.SEARCHING,
             driver__isnull=True,
             created_at__lte=now - FAILED_REALERT_AFTER,
         ):
+            if _order_sched(job.tenant_id, job.order_number):
+                continue  # R9-07: advance order — no hourly "still no driver" nag
             claimed = DeliveryJob.objects.filter(
                 pk=job.id, status=DeliveryJob.Status.SEARCHING, driver__isnull=True,
             ).filter(

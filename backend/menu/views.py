@@ -1157,8 +1157,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
 
     # Statuses that count as an "open" order for a table — the non-terminal set
     # the owner board treats as active (mirrors the hot-poll ACTIVE_STATUSES).
+    # R9-11 (mirroring R8-28, which dropped SCHEDULED from the auto-dirty
+    # helper's _OPEN set): SCHEDULED is NOT occupying — a future booking for
+    # tonight must not show as a live open order on the Tables page all day.
+    # When it is released to PENDING it counts through the normal live-order
+    # check. No separate scheduled_orders count is added: the delete confirm
+    # falls back to its default body for a SCHEDULED-only table.
     _OPEN_STATUSES = [
-        Order.Status.SCHEDULED,
         Order.Status.PENDING,
         Order.Status.CONFIRMED,
         Order.Status.PREPARING,

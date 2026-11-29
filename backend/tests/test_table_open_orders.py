@@ -1,8 +1,9 @@
 """POS-UX-42/47 — per-table open-order counts on the /tables/ list (REAL-DB).
 
 Covers the backend half end-to-end inside a real tenant schema:
-  * the list payload carries open_orders per table (open = non-terminal
-    statuses: scheduled/pending/confirmed/preparing/ready/out_for_delivery);
+  * the list payload carries open_orders per table (open = live statuses:
+    pending/confirmed/preparing/ready/out_for_delivery — R9-11: SCHEDULED
+    no longer counts, mirroring R8-28 on the auto-dirty helper);
   * completed/cancelled orders and orders for other tables (or no table)
     do not count;
   * a create response still serializes open_orders: 0 (serializer default).
@@ -168,6 +169,29 @@ class TableOpenOrdersTests(TransactionTestCase):
         by_slug = {row["slug"]: row for row in resp.data}
         self.assertEqual(by_slug["t1"]["open_orders"], 2)
         self.assertEqual(by_slug["t2"]["open_orders"], 1)
+
+    def test_scheduled_order_does_not_count_as_open(self):
+        """R9-11: a table whose only order is SCHEDULED (tonight's booking)
+        shows open_orders == 0 — a future booking occupies nothing yet
+        (mirrors R8-28, which dropped SCHEDULED from the auto-dirty set)."""
+        self._make_table("Table 1", "t1")
+        self._make_order("TO-SCHED-1", table_slug="t1", status_val="scheduled")
+
+        resp = self._call_list()
+        self.assertEqual(resp.status_code, 200, getattr(resp, "data", None))
+        by_slug = {row["slug"]: row for row in resp.data}
+        self.assertEqual(by_slug["t1"]["open_orders"], 0)
+
+    def test_scheduled_plus_live_counts_only_live(self):
+        """R9-11 control: one SCHEDULED + one live PENDING → open_orders == 1."""
+        self._make_table("Table 1", "t1")
+        self._make_order("TO-SCHED-1", table_slug="t1", status_val="scheduled")
+        self._make_order("TO-LIVE-1", table_slug="t1", status_val="pending")
+
+        resp = self._call_list()
+        self.assertEqual(resp.status_code, 200, getattr(resp, "data", None))
+        by_slug = {row["slug"]: row for row in resp.data}
+        self.assertEqual(by_slug["t1"]["open_orders"], 1)
 
     def test_create_response_serializes_open_orders_zero(self):
         from menu.views import TableLinkViewSet
