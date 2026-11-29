@@ -1383,7 +1383,11 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         tenant_name = getattr(tenant, "name", "Restaurant")
 
         if export_format == "pdf":
-            pdf_bytes = self._qr_pdf_bytes(rows=rows, base_url=base_url, tenant_name=tenant_name)
+            # R8-30: inactive tables get no printable card — the row is
+            # inventory (manifest only in the zip), not a code a guest
+            # can scan. An all-inactive export yields an empty PDF;
+            # the zip still carries the manifest.
+            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active], base_url=base_url, tenant_name=tenant_name)
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -1399,6 +1403,10 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             for table in rows:
                 short_url = self._table_short_url(table, base_url)
                 csv_writer.writerow([_csv_safe(table.label), table.slug, short_url, "true" if table.is_active else "false"])
+                if not table.is_active:
+                    # R8-30: manifest only — no QR PNG for an inactive
+                    # table (its code would 404 at the table).
+                    continue
                 qr_name = f"qr/{self._safe_filename_token(table.slug, fallback='table')}.png"
                 archive.writestr(qr_name, self._qr_png_bytes(short_url))
 
@@ -6887,11 +6895,15 @@ class StaffTransferItemsView(APIView):
 
             remaining_active = [i for i in src.items.all() if not i.is_voided]
             if not remaining_active:
+                # R8-29: the source is cancelled with a bare save — move
+                # its loyalty figures onto the destination so a later
+                # destination cancel claws them back in one place.
+                _move_loyalty_points_to_destination(src, dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at"])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_MOVE_FIELDS])
             else:
                 src.save(update_fields=["total", "updated_at"])
-            dest.save(update_fields=["total", "updated_at"])
+            dest.save(update_fields=["total", "updated_at"] + (list(_LOYALTY_MOVE_FIELDS) if not remaining_active else []))
 
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
@@ -7012,15 +7024,18 @@ class StaffMergeOrdersView(APIView):
             if active_src_item_ids:
                 _OI.objects.filter(pk__in=active_src_item_ids).update(order_id=dest.pk)
 
-            # Cancel src (zero its total)
+            # Cancel src (zero its total). R8-29: move its loyalty
+            # figures onto the destination first, so a later
+            # destination cancel claws them back in one place.
+            _move_loyalty_points_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at"])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_MOVE_FIELDS])
 
             # Recalculate dest
             dest.refresh_from_db()
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at"])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_MOVE_FIELDS])
 
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
@@ -8950,6 +8965,58 @@ def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
     order.save(update_fields=["wallet_amount_paid"])
 
 
+_LOYALTY_MOVE_FIELDS = (
+    "points_earned",
+    "first_order_bonus_points_granted",
+    "birthday_bonus_points_granted",
+    "referral_reward_points_granted",
+)
+
+
+def _loyalty_points_int(value) -> int:
+    """Strict int coercion for loyalty point figures (R8-29).
+
+    Real rows carry ints (or None); a mocked order attribute is a MagicMock
+    whose int() is 1 — that must never move phantom points. Only real
+    int/Decimal/numeric-str values count; anything else is 0.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, Decimal):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(Decimal(value))
+        except Exception:
+            return 0
+    return 0
+
+
+def _move_loyalty_points_to_destination(src, dest) -> bool:
+    """R8-29: move a cancelled source order's loyalty figures onto the
+    destination order, so a later cancel of the destination claws them back
+    in one place (via _reverse_loyalty_for_cancelled_order).
+
+    Transfer/merge cancel the emptied source with a bare save — no cancel
+    path runs, so without this the source's granted points stay on the
+    customer's balance forever, and a later destination cancel reverses
+    only the destination's own points. The figures move, not the balance:
+    the customer already holds the points from placement; moving the
+    figure keeps the audit trail on the order that still serves the food.
+    Returns True when any figure moved.
+    """
+    _moved_any = False
+    for _field in _LOYALTY_MOVE_FIELDS:
+        _moved = _loyalty_points_int(getattr(src, _field, 0))
+        if _moved:
+            setattr(dest, _field, _loyalty_points_int(getattr(dest, _field, 0)) + _moved)
+            setattr(src, _field, 0)
+            _moved_any = True
+    return _moved_any
+
+
 def _reverse_loyalty_for_cancelled_order(order) -> None:
     """Undo this order's loyalty effects on cancellation: claw back the points EARNED at
     placement and restore the points SPENT as a checkout discount. The net change is
@@ -10869,6 +10936,16 @@ class StaffPaymentMethodCorrectionView(APIView):
     def post(self, request, order_id, payment_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R8-14: the last unguarded staff money mutation — mirror the
+        # StaffOrderPaymentView clock-in gate. Owners are exempt inside
+        # _staff_clocked_in itself, so the owner correction flow is
+        # unaffected.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_method = str(request.data.get("method") or "").strip().lower()
         if new_method not in {"cash", "wallet"}:

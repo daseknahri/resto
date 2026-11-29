@@ -1103,6 +1103,13 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         self._tx_mock = _tx_patcher.start()
         self.addCleanup(_tx_patcher.stop)
         self._tx_mock.atomic.return_value = _Atomic()
+        # R8-14: the staff user is clocked in by default (an open Shift
+        # exists), as in the other staff-view test files; individual
+        # tests flip exists to False to prove the gate.
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _make_payment(self, method="wallet", original_method="", order_tenant_id=1,
                       wallet_amount_paid="30.00", customer_id=7):
@@ -1350,6 +1357,45 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         args, _kwargs = mock_credit.call_args
         self.assertEqual(args[1], Decimal("20.00"))
         self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+
+    def test_not_clocked_in_returns_409_and_moves_no_money(self):
+        """R8-14: a staff user with no open shift cannot correct a payment
+        method — 409 not_clocked_in, wallet balance and row untouched."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = False
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT, resp.data)
+        self.assertEqual(resp.data.get("code"), "not_clocked_in")
+        self.assertEqual(payment.method, "wallet")
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("30.00"))
+        mock_credit.assert_not_called()
+        payment.save.assert_not_called()
+
+    def test_clocked_in_correction_still_works(self):
+        """R8-14: the same user clocked in → 200, wallet credited back,
+        counter decremented (the gate passes, the M-03 flow is unchanged)."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_called_once()
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+        self._shift_mock.objects.filter.assert_called()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

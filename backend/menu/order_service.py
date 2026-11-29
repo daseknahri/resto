@@ -443,7 +443,7 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
     Returns None only when the tenant has no branches at all — callers
     treat None as "unstamped", never as an error. Raises
     BranchUnavailableError when an explicit branch_slug matches no ACTIVE
-    branch, when the table's branch is inactive, or when branches exist
+    branch, when the table yields no branch or its branch is inactive, or when branches exist
     but none is active: only a MISSING slug falls through silently to
     the table/default chain.
     """
@@ -463,15 +463,24 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
             .select_related("section__branch")
             .first()
         )
-        if link is not None and link.section_id is not None:
+        if link is not None:
+            # R8-31: the caller asked for a specific table, so a link
+            # that yields no branch (no section, or a section with no
+            # branch) is an error, not "no preference" — falling
+            # through would cook the order at the default branch with
+            # no signal. A missing link (unknown slug) still falls
+            # through to the default chain as today.
+            if link.section_id is None:
+                raise BranchUnavailableError(table_slug)
             branch = getattr(link.section, "branch", None)
-            if branch is not None:
-                # R7-18: an inactive branch is unavailable, not a silent
-                # fallback — a QR order at a closed location's table must
-                # 400, not cook at the closed branch.
-                if not branch.is_active:
-                    raise BranchUnavailableError(branch.slug)
-                return branch
+            if branch is None:
+                raise BranchUnavailableError(table_slug)
+            # R7-18: an inactive branch is unavailable, not a silent
+            # fallback — a QR order at a closed location's table must
+            # 400, not cook at the closed branch.
+            if not branch.is_active:
+                raise BranchUnavailableError(branch.slug)
+            return branch
     # R7-18: the default chain and the fallback both consider ACTIVE
     # branches only — a deactivated default must not keep receiving
     # orders through either chain.

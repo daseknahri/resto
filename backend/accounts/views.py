@@ -10382,20 +10382,30 @@ class AdminCreateDeliveryJobView(APIView):
         except Exception:
             _admin_bt = "restaurant"
 
-        job = DeliveryJob.objects.create(
-            tenant_id=tenant_id,
-            order_number=order_number,
-            pickup_address=str(data.get("pickup_address") or "")[:200],
-            pickup_lat=pickup_lat,
-            pickup_lng=pickup_lng,
-            delivery_address=str(data.get("delivery_address") or "")[:200],
-            delivery_lat=del_lat,
-            delivery_lng=del_lng,
-            delivery_fee=delivery_fee,
-            driver_payout=driver_payout,
-            zone=zone,
-            business_type=_admin_bt,
-        )
+        from django.db import IntegrityError
+
+        try:
+            job = DeliveryJob.objects.create(
+                tenant_id=tenant_id,
+                order_number=order_number,
+                pickup_address=str(data.get("pickup_address") or "")[:200],
+                pickup_lat=pickup_lat,
+                pickup_lng=pickup_lng,
+                delivery_address=str(data.get("delivery_address") or "")[:200],
+                delivery_lat=del_lat,
+                delivery_lng=del_lng,
+                delivery_fee=delivery_fee,
+                driver_payout=driver_payout,
+                zone=zone,
+                business_type=_admin_bt,
+            )
+        except IntegrityError:
+            # R8-26: the .exists() guard above is an unlocked
+            # check-then-act — a double-submit can pass it twice and
+            # the second create hits the unique (tenant_id,
+            # order_number) constraint. That is the same "already
+            # exists" outcome the guard promises, not a 500.
+            return Response({"detail": "A delivery job already exists for this order."}, status=409)
         # Real-time dispatch: nudge online/free drivers to claim the new job.
         try:
             from accounts.push import push_new_job_to_drivers as _pnj
