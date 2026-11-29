@@ -273,6 +273,52 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
             update_fields=["payment_status", "paid_at", "updated_at"]
         )
 
+    # ── R8-11 / R8-27: READY+PAID is NOT completed; payload carries the slug ──
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views.transaction")
+    @patch("menu.views.Order.objects")
+    def test_full_cash_payment_on_ready_order_reports_not_completed_with_slug(
+        self, order_om, tx_mock, broadcast_mock
+    ):
+        """R8-11: a READY tab paid in full via the split-bill sheet stays on
+        the board — `completed` is status == COMPLETED only, so the store
+        keeps the order, no table-dirty PATCH, no rating prompt.
+        R8-27: the same payload carries `table_slug` equal to the order's
+        slug, so a consumer swapping this payload into the store keeps
+        slug-keyed auto-dirty working."""
+        order = _make_order(
+            total=Decimal("20.00"), status_val=Order.Status.READY, payments=[]
+        )
+        # NOTE: fulfillment_type stays a MagicMock (non-TABLE) on purpose —
+        # a TABLE locked order would send _can_access_order to the real
+        # section table, which SimpleTestCase forbids. The payload is built
+        # from the reload order below, so this changes nothing asserted.
+        order.table_slug = "t1-a"
+        reload_order = _make_order(
+            total=Decimal("20.00"),
+            status_val=Order.Status.READY,
+            payment_status=Order.PaymentStatus.PAID,
+            payments=[_make_payment_row(amount=Decimal("20.00"), method="cash")],
+        )
+        reload_order.table_slug = "t1-a"
+        _setup_atomic_and_lock(tx_mock, order_om, order)
+        order_om.prefetch_related.return_value.get.return_value = reload_order
+
+        with patch("menu.models.OrderPayment.objects") as op_om:
+            created_payment = _make_payment_row(amount=Decimal("20.00"), method="cash")
+            created_payment.id = 78
+            op_om.create.return_value = created_payment
+
+            # No amount key in body → full outstanding.
+            resp = self._post(body={"method": "cash"})
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.READY)
+        self.assertEqual(resp.data["payment_status"], Order.PaymentStatus.PAID)
+        self.assertEqual(resp.data["table_slug"], "t1-a")
+
     # ── Partial cash + partial wallet reaching total flips PAID exactly once ──
 
     @patch("menu.views._broadcast_order_change")
@@ -494,9 +540,11 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views.transaction")
     @patch("menu.views.Order.objects")
-    def test_completed_true_when_fully_settled(self, order_om, tx_mock, broadcast_mock):
-        """completed must be True when the payment brings a READY order to PAID
-        status (R7-17: PAID + READY = settled & closed)."""
+    def test_completed_false_when_ready_order_fully_settled(self, order_om, tx_mock, broadcast_mock):
+        """R8-11: completed is status == COMPLETED only — a READY order paid
+        in full via the split-bill sheet is NOT completed; it stays on the
+        waiter board until it is actually completed. (This test asserted
+        the old R7-17 widening, PAID + READY = settled & closed.)"""
         order = _make_order(total=Decimal("20.00"), payments=[])
         reload_order = _make_order(
             total=Decimal("20.00"),
@@ -516,7 +564,7 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertIn("completed", resp.data)
-        self.assertTrue(resp.data["completed"])
+        self.assertFalse(resp.data["completed"])
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views.transaction")
@@ -573,8 +621,9 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
             resp = self._post(body={"method": "cash", "amount": "20.00", "idempotency_key": "pay-abc-123"})
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        # completed must be True in the replayed response
-        self.assertTrue(resp.data["completed"])
+        # R8-11: the replayed payload is a READY (not COMPLETED) order, so
+        # completed is False under the single definition.
+        self.assertFalse(resp.data["completed"])
         # cache was checked with the schema-namespaced key
         cache_mock.get.assert_called_once_with("staff_pay_idem:public:10:pay-abc-123")
         # No new payment row was created (OrderPayment.objects.create not called)
@@ -885,7 +934,8 @@ class StaffOrderPaymentIdempotencyScopeTests(SimpleTestCase):
             )
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(resp.data["order_number"], "ORD-001")
-        self.assertTrue(resp.data["completed"])
+        # R8-11: reload is READY+PAID, not COMPLETED.
+        self.assertFalse(resp.data["completed"])
         _calls = [c.kwargs for c in mock_op.objects.filter.call_args_list]
         self.assertIn({"idempotency_key": "pay-key-k", "order_id": 10}, _calls)
 

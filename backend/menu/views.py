@@ -5284,19 +5284,19 @@ def _staff_order_payload(order):
         "order_number": order.order_number,
         "status": order.status,
         "payment_status": order.payment_status,
-        # R7-17: "completed" means settled AND closed — PAID and (COMPLETED,
-        # or READY: food ready + tab settled = the meal is over). A merely
-        # paid PREPARING order must NOT drop off the waiter board, mark its
-        # table dirty, or prompt a customer rating while the guests are
-        # still eating. (The MarkPaid view's "completed" is narrower — True
-        # only when the flip to COMPLETED happened in that call.)
-        "completed": order.status == Order.Status.COMPLETED
-        or (
-            order.payment_status == Order.PaymentStatus.PAID
-            and order.status == Order.Status.READY
-        ),
+        # R8-11: one `completed` definition across every settle path:
+        # completed := status == COMPLETED. The R7-17 widening (READY+PAID
+        # counts as completed) is dropped — a READY tab paid in full stays
+        # on the waiter board until it is actually completed (MarkPaid
+        # complete: true, or the status PATCH), matching MarkPaid exactly.
+        # The alternative (READY+PAID = completed) needs the owner's call.
+        "completed": order.status == Order.Status.COMPLETED,
         "fulfillment_type": order.fulfillment_type,
         "table_label": order.table_label,
+        # R8-27: the slug travels with the payload so any consumer that
+        # replaces an order from a payload response keeps slug-keyed
+        # auto-dirty working (R7-20) instead of degrading to the label.
+        "table_slug": order.table_slug,
         "customer_name": order.customer_name,
         "customer_id": order.customer_id,
         "customer_note": order.customer_note,
@@ -8349,6 +8349,9 @@ class OwnerOrderListView(APIView):
                 "payment_status": order.payment_status,
                 "fulfillment_type": order.fulfillment_type,
                 "table_label": order.table_label,
+                # R8-27: same slug as _staff_order_payload, for symmetry —
+                # any auto-dirty consumer of the owner list keys on it too.
+                "table_slug": order.table_slug,
                 # Floor section + the waiter(s) responsible for this table.
                 "section_name": section_by_slug.get(order.table_slug, {}).get("name", "") if order.table_slug else "",
                 "responsible_waiters": section_by_slug.get(order.table_slug, {}).get("waiters", []) if order.table_slug else [],
@@ -9506,6 +9509,16 @@ class OwnerOrderStatusUpdateView(APIView):
             except Exception:
                 pass
 
+        # R8-13: a TABLE order completed via the status PATCH dirties its
+        # table the same way MarkPaid does (R7-21) — the owner Complete
+        # button is a normal close path, not a settle, so the helper must
+        # fire here too. Best-effort (the helper never raises), so a dirty
+        # failure never breaks the status change. The already_at_target
+        # early return above skips this on purpose: the original completion
+        # already dirtied, and this must not dirty twice.
+        if new_status == Order.Status.COMPLETED:
+            _maybe_dirty_table_for_completed_order(order)
+
         # Real-time ping so other connected owner/kitchen screens refresh immediately
         # (no-op if WS not configured). Low-sensitivity signal only.
         try:
@@ -9760,8 +9773,10 @@ def _maybe_dirty_table_for_completed_order(order):
         # Active = the non-terminal set the owner Tables page counts as open
         # (TableLinkViewSet._OPEN_STATUSES). Any other live order for the
         # slug keeps the table occupied.
+        # R8-28: SCHEDULED is NOT occupying — a future booking for tonight
+        # must not block auto-dirty after lunch. When it is released to
+        # PENDING it occupies the table through the normal live-order check.
         _OPEN = (
-            Order.Status.SCHEDULED,
             Order.Status.PENDING,
             Order.Status.CONFIRMED,
             Order.Status.PREPARING,
@@ -9821,6 +9836,9 @@ class OwnerOrderMarkPaidView(APIView):
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # R8-12: parsed up here (was only parsed on the slow path) so the
+        # already-paid fast paths below can honour `complete` too.
+        _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
         if idempotency_key:
             from django.db import connection as _mark_paid_conn
             _idem_cache_key = f"mark_paid_idem:{_mark_paid_conn.schema_name}:{order_id}:{idempotency_key}"
@@ -9836,22 +9854,33 @@ class OwnerOrderMarkPaidView(APIView):
                             {"detail": "This order was cancelled.", "code": "order_cancelled"},
                             status=status.HTTP_409_CONFLICT,
                         )
-                    return Response({
-                        "id": _cached_order.id,
-                        "order_number": _cached_order.order_number,
-                        "payment_status": _cached_order.payment_status,
-                        "paid_at": _cached_order.paid_at.isoformat() if _cached_order.paid_at else None,
-                        "status": _cached_order.status,
-                        "already_paid": True,
-                        # R7-17: derive from the re-fetched order's status,
-                        # as the slow path does — a retried settle-&-close
-                        # must replay completed == true.
-                        "completed": _cached_order.status == Order.Status.COMPLETED,
-                        # R7-21: the table was already dirtied by the
-                        # original call — the page must not PATCH twice.
-                        "table_dirtied": _table_is_dirty(_cached_order),
-                        "idempotent_replay": True,
-                    })
+                    # R8-12: a retry that now asks to close a READY
+                    # non-delivery order must NOT replay early — fall through
+                    # to the locked path below, which honours `complete` on
+                    # the already-paid order (same rule as the slow path).
+                    # Any other cache hit replays as before.
+                    _cache_wants_close = (
+                        _want_complete
+                        and _cached_order.status == Order.Status.READY
+                        and _cached_order.fulfillment_type != Order.FulfillmentType.DELIVERY
+                    )
+                    if not _cache_wants_close:
+                        return Response({
+                            "id": _cached_order.id,
+                            "order_number": _cached_order.order_number,
+                            "payment_status": _cached_order.payment_status,
+                            "paid_at": _cached_order.paid_at.isoformat() if _cached_order.paid_at else None,
+                            "status": _cached_order.status,
+                            "already_paid": True,
+                            # R7-17: derive from the re-fetched order's status,
+                            # as the slow path does — a retried settle-&-close
+                            # must replay completed == true.
+                            "completed": _cached_order.status == Order.Status.COMPLETED,
+                            # R7-21: the table was already dirtied by the
+                            # original call — the page must not PATCH twice.
+                            "table_dirtied": _table_is_dirty(_cached_order),
+                            "idempotent_replay": True,
+                        })
 
         with transaction.atomic():
             order = Order.objects.select_for_update().filter(id=order_id).first()
@@ -9874,6 +9903,25 @@ class OwnerOrderMarkPaidView(APIView):
             if was_paid:
                 if idempotency_key:
                     cache.set(_idem_cache_key, True, timeout=300)
+                # R8-12: honour `complete` on the already-paid fast path the
+                # same way the slow path does — a settle sent with a stale
+                # client status (PREPARING) that later retries with
+                # complete: true must be able to close a READY order, not
+                # go silent with completed == false forever. Same guard as
+                # the slow path: READY + not DELIVERY only.
+                _fast_completed = order.status == Order.Status.COMPLETED
+                _fast_dirtied = _table_is_dirty(order)
+                if (
+                    _want_complete
+                    and order.status == Order.Status.READY
+                    and order.fulfillment_type != Order.FulfillmentType.DELIVERY
+                ):
+                    order.status = Order.Status.COMPLETED
+                    order.status_updated_at = timezone.now()
+                    order.save(update_fields=["status", "status_updated_at", "updated_at"])
+                    _fast_completed = True
+                    # R7-21: server-side auto-dirty, same as the slow path.
+                    _fast_dirtied = _maybe_dirty_table_for_completed_order(order)
                 return Response({
                     "id": order.id,
                     "order_number": order.order_number,
@@ -9883,9 +9931,9 @@ class OwnerOrderMarkPaidView(APIView):
                     "already_paid": True,
                     # R7-17: the locked order's real status — a replay of
                     # a completed settle reports completed == true.
-                    "completed": order.status == Order.Status.COMPLETED,
+                    "completed": _fast_completed,
                     # R7-21: see the cache-hit fast path above.
-                    "table_dirtied": _table_is_dirty(order),
+                    "table_dirtied": _fast_dirtied,
                 })
 
             # ── S1 reconciliation guard ────────────────────────────────────────
@@ -10018,7 +10066,6 @@ class OwnerOrderMarkPaidView(APIView):
             # food never left. Settling still records payment; only the auto-complete is gated.
             completed = False
             table_dirtied = False
-            _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
             if (
                 _want_complete
                 and order.status == Order.Status.READY

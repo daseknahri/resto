@@ -644,6 +644,70 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "completed")
 
+    # ── R8-13: status PATCH completion auto-dirties the table ─────────────
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_ready_to_completed_dirties_table_when_last_active(self, objects_mock, tz_mock):
+        """Table order READY + PAID, owner PATCHes status COMPLETED ->
+        order COMPLETED and the table flips dirty (same rule, same
+        table_slug keying as MarkPaid's R7-21 hook)."""
+        from menu.models import TableLink
+
+        order = _make_order(
+            order_status="ready",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.update.return_value = 1
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "completed")
+        tl_mock.filter.assert_called_once_with(slug="table-3")
+        tl_mock.filter.return_value.update.assert_called_once_with(status=TableLink.Status.DIRTY)
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_ready_to_completed_keeps_table_open_with_second_active_order(self, objects_mock, tz_mock):
+        """A second active order on the same table -> the table stays
+        as-is (no dirty)."""
+        order = _make_order(
+            order_status="ready",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = True
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "completed")
+        tl_mock.filter.assert_not_called()
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_already_completed_patch_does_not_redirty_table(self, objects_mock, tz_mock):
+        """No double-dirty: PATCHing status COMPLETED on an order that is
+        already COMPLETED is an already_at_target no-op — the dirty helper
+        must not fire a second time (the original completion dirtied once)."""
+        order = _make_order(
+            order_status="completed",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["code"], "already_at_target")
+        tl_mock.filter.assert_not_called()
+
     # ── K-2: payment guard on the ->COMPLETED transition ──────────────────────
 
     @patch("menu.views.timezone")

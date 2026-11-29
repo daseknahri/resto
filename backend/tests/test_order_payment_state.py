@@ -20,7 +20,7 @@ from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
 from menu.models import Order, OrderPayment
-from menu.views import OwnerOrderMarkPaidView
+from menu.views import OwnerOrderMarkPaidView, _maybe_dirty_table_for_completed_order
 
 
 class OrderPaymentStateModelTests(SimpleTestCase):
@@ -626,6 +626,138 @@ class OwnerOrderMarkPaidAutoDirtyTests(_MarkPaidR7Harness):
         self.assertFalse(resp.data["completed"])
         self.assertEqual(resp.data["status"], Order.Status.READY)
         self.assertFalse(resp.data["table_dirtied"])
+        tl_mock.filter.assert_not_called()
+
+
+class MarkPaidAlreadyPaidCompleteTests(_MarkPaidR7Harness):
+    """R8-12: the already-paid fast paths honour `complete` the same way
+    the slow path does — a settle sent with a stale client status
+    (PREPARING) that later retries with complete: true must close a READY
+    order instead of going silent with completed == false forever."""
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_already_paid_ready_order_honours_complete_on_retry(self, objects_mock, _gate):
+        """Locked fast path: order READY server-side, store stale at
+        PREPARING. First POST mark-paid complete: false -> PAID,
+        completed == false; second POST complete: true -> 200,
+        completed == true, status COMPLETED, table dirtied."""
+        from menu.models import TableLink
+
+        order = self._order(
+            status=Order.Status.READY, payment_status=Order.PaymentStatus.PAID,
+            table_slug="t1-a",
+        )
+        self._locked(objects_mock, order)
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.update.return_value = 1
+            tl_mock.filter.return_value.values_list.return_value.first.return_value = "open"
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": False}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertTrue(resp.data["already_paid"])
+            self.assertFalse(resp.data["completed"])
+            self.assertEqual(resp.data["status"], Order.Status.READY)
+            self.assertFalse(resp.data["table_dirtied"])
+
+            req2 = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": True}, format="json"
+            )
+            req2.user = MagicMock(id=9)
+            resp2 = self.view(req2, order_id=5)
+        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp2.data["already_paid"])
+        self.assertTrue(resp2.data["completed"])
+        self.assertEqual(resp2.data["status"], Order.Status.COMPLETED)
+        self.assertTrue(resp2.data["table_dirtied"])
+        tl_mock.filter.assert_called_with(slug="t1-a")
+        tl_mock.filter.return_value.update.assert_called_once_with(status=TableLink.Status.DIRTY)
+
+    @patch("menu.views.cache")
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_cache_hit_replay_honours_complete_on_ready_order(
+        self, objects_mock, _gate, cache_mock
+    ):
+        """Cache-hit fast path: the same sequence inside the 5-minute
+        idempotency window — the retry with complete: true falls through
+        to the locked path, closes the order, and dirties the table
+        instead of replaying completed == false."""
+        order = self._order(
+            status=Order.Status.READY, payment_status=Order.PaymentStatus.PAID,
+            table_slug="t1-a",
+        )
+        cache_mock.get.return_value = True
+        objects_mock.filter.return_value.first.return_value = order
+        self._locked(objects_mock, order)
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.update.return_value = 1
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/",
+                {"idempotency_key": "k1", "complete": True},
+                format="json",
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["already_paid"])
+        self.assertTrue(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.COMPLETED)
+        self.assertTrue(resp.data["table_dirtied"])
+        # Fell through to the locked path — this is NOT an idempotent replay.
+        self.assertNotIn("idempotent_replay", resp.data)
+        from menu.models import TableLink
+
+        tl_mock.filter.return_value.update.assert_called_once_with(
+            status=TableLink.Status.DIRTY
+        )
+
+
+class MaybeDirtyTableScheduledTests(SimpleTestCase):
+    """R8-28: a SCHEDULED order does not occupy the table — the helper's
+    _OPEN set must not contain it."""
+
+    def _order(self):
+        order = Order(
+            status=Order.Status.COMPLETED,
+            fulfillment_type=Order.FulfillmentType.TABLE,
+            table_slug="t1-a",
+        )
+        order.save = MagicMock()
+        return order
+
+    @patch("menu.views.TableLink.objects")
+    @patch("menu.views.Order.objects")
+    def test_scheduled_order_does_not_block_dirty(self, objects_mock, tl_mock):
+        """Table T1, lunch order completes, one SCHEDULED order for T1
+        tonight (modelled by the still-busy query finding no LIVE order)
+        -> table status dirty, and the still-busy query never asks for
+        SCHEDULED rows."""
+        order = self._order()
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+        tl_mock.filter.return_value.update.return_value = 1
+        result = _maybe_dirty_table_for_completed_order(order)
+        self.assertTrue(result)
+        _kwargs = objects_mock.filter.call_args[1]
+        self.assertEqual(_kwargs["table_slug"], "t1-a")
+        self.assertIn("status__in", _kwargs)
+        self.assertNotIn(Order.Status.SCHEDULED, _kwargs["status__in"])
+        tl_mock.filter.assert_called_once_with(slug="t1-a")
+
+    @patch("menu.views.TableLink.objects")
+    @patch("menu.views.Order.objects")
+    def test_live_pending_order_still_blocks_dirty(self, objects_mock, tl_mock):
+        """Same setup with a live PENDING order for T1 (the still-busy
+        query finds one) -> table stays as-is."""
+        order = self._order()
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = True
+        result = _maybe_dirty_table_for_completed_order(order)
+        self.assertFalse(result)
         tl_mock.filter.assert_not_called()
 
 # ═══════════════════════════════════════════════════════════════════════════════
