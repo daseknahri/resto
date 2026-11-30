@@ -147,13 +147,18 @@ class MarketplaceCodPlaceOrderTests(SimpleTestCase):
             force_authenticate(req, user=customer)
         return self.view(req)
 
-    def _run_order(self, *, cod_eligible, profile, customer, payload, created_order=None):
+    def _run_order(self, *, cod_eligible, profile, customer, payload, created_order=None, loyalty_cfg=None):
         """Drive a marketplace order through the schema_context block with the menu
-        models + Customer + transaction mocked. Returns (response, order_cls, wtx_cls)."""
+        models + Customer + transaction mocked. Returns (response, order_cls, wtx_cls).
+
+        loyalty_cfg: when given, the fake menu.models LoyaltyConfig returns it
+        (R9-20 birthday tests drive the loyalty grant block through here)."""
         dish = _dish()
         fake_menu, order_cls = _fake_menu_models(dish)
         if created_order is not None:
             order_cls.objects.create.return_value = created_order
+        if loyalty_cfg is not None:
+            fake_menu.LoyaltyConfig.objects.filter.return_value.first.return_value = loyalty_cfg
 
         tenant = MagicMock()
         tenant.id = 1
@@ -304,6 +309,110 @@ class MarketplaceCodPlaceOrderTests(SimpleTestCase):
         # Scheduled → cash ignored → wallet gate applies → short balance → 402.
         self.assertEqual(resp.status_code, status.HTTP_402_PAYMENT_REQUIRED)
         self.assertEqual(resp.data["code"], "wallet_insufficient")
+
+
+# ── MarketplacePlaceOrderView — birthday bonus uses the tenant-local date (R9-20) ──
+
+def _fixed_dt_cls(fixed_utc):
+    """datetime subclass whose now(tz) projects a FIXED UTC instant into the
+    asked tz — lets tenant_local_now return a deterministic tenant-local now."""
+    import datetime as _dm
+
+    class _FixedDt(_dm.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed_utc.replace(tzinfo=None)
+            return fixed_utc.astimezone(tz)
+
+    return _FixedDt
+
+
+class MarketplaceBirthdayBonusTests(SimpleTestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = MarketplacePlaceOrderView.as_view()
+
+    def _post(self, data, customer=None):
+        req = self.factory.post("/api/marketplace/order/", data, format="json")
+        req.session = {}
+        if customer is not None:
+            force_authenticate(req, user=customer)
+        return self.view(req)
+
+    def _run_birthday_order(self, birthday):
+        """Drive a COD cash pickup for a customer born on `birthday`.
+
+        Returns (resp, order_cls). The loyalty config grants a 50-point
+        birthday bonus."""
+        import datetime as _dt
+        from datetime import date as _date, timezone as _utc
+        from types import SimpleNamespace
+
+        profile = _profile(cod_enabled=True)
+        profile.timezone = "Europe/Paris"
+        customer = _customer(cid=7, wallet="0")
+        customer.birthday = birthday
+        customer.loyalty_points = 0
+        customer.lifetime_loyalty_points = 0
+
+        created_order = MagicMock()
+        created_order.order_number = "ORD-MKT-BDAY"
+        created_order.status = "pending"
+        created_order.total = Decimal("10.00")
+        created_order.delivery_fee = Decimal("0")
+        created_order.currency = "MAD"
+        created_order.wallet_amount_paid = Decimal("0")
+        created_order.scheduled_for = None
+
+        cfg = SimpleNamespace(
+            enabled=True, points_per_unit=0, tier_enabled=False,
+            first_order_bonus_points=0, birthday_bonus_points=50,
+        )
+        payload = {
+            "restaurant": "bistro",
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "pickup",
+            "payment_method": "cash",
+        }
+        fixed = _dt.datetime(2026, 11, 29, 23, 30, tzinfo=_utc.utc)  # = Nov 30 00:30 Paris
+        with patch("datetime.datetime", _fixed_dt_cls(fixed)):
+            resp, order_cls, _wtx = MarketplaceCodPlaceOrderTests._run_order(
+                self, cod_eligible=True, profile=profile, customer=customer,
+                payload=payload, created_order=created_order, loyalty_cfg=cfg,
+            )
+        return resp, order_cls
+
+    def _birthday_granted(self, order_cls):
+        """True iff the order was stamped with the birthday bonus grant."""
+        for call in order_cls.objects.filter.return_value.update.call_args_list:
+            if call.kwargs.get("birthday_bonus_points_granted") == 50:
+                return True
+        return False
+
+    def test_birthday_bonus_grants_on_tenant_local_birthday(self):
+        """R9-20: at 23:30 UTC the UTC date is Nov 29 but the Paris local date
+        is Nov 30 — a customer born Nov 30 must get the birthday bonus."""
+        from datetime import date as _date
+
+        resp, order_cls = self._run_birthday_order(_date(1990, 11, 30))
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            self._birthday_granted(order_cls),
+            "birthday bonus must grant on the tenant-local birthday",
+        )
+
+    def test_birthday_bonus_does_not_grant_on_utc_date_only(self):
+        """R9-20 control: a customer born Nov 29 (the UTC date, not the local
+        one) must NOT get the bonus at 23:30 UTC on Nov 29."""
+        from datetime import date as _date
+
+        resp, order_cls = self._run_birthday_order(_date(1990, 11, 29))
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(
+            self._birthday_granted(order_cls),
+            "birthday bonus must not grant on the UTC date alone",
+        )
 
 
 # ── MarketplacePlaceOrderView — scheduling on a holiday / closure date ────────

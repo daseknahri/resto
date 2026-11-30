@@ -698,18 +698,29 @@ class CommissionStatementDriftTests(SimpleTestCase):
     def _lines(self):
         stmt = SimpleNamespace(id=1, year=2026, month=6, revision=1)
         line1 = SimpleNamespace(statement=stmt, statement_id=1, order_id=1,
-                            order_number="ORD-1", status="completed")
+                            order_number="ORD-1", status="completed",
+                            total=Decimal("100.00"),
+                            commission_amount=Decimal("10.00"))
         line2 = SimpleNamespace(statement=stmt, statement_id=1, order_id=2,
-                            order_number="ORD-2", status="completed")
+                            order_number="ORD-2", status="completed",
+                            total=Decimal("100.00"),
+                            commission_amount=Decimal("10.00"))
         return [line1, line2]
 
-    def _run(self, cancelled_ids):
+    def _run(self, cancelled_ids, live_rows=None, lines=None):
         from menu.commission_statement import find_statement_drift
-        lines = self._lines()
+        from menu.models import Order
+        lines = self._lines() if lines is None else lines
         with patch("menu.commission_statement.CommissionStatementLine") as MockLine, \
                 patch("menu.views.Order") as MockOrder:
             MockLine.objects.filter.return_value.select_related.return_value.order_by.return_value.__iter__.return_value = iter(lines)
             MockOrder.objects.filter.return_value.values_list.return_value = cancelled_ids
+            # R9-06: the amount comparison reads live rows via .values(); the
+            # live-status comparison reads the real enum values (a bare
+            # MagicMock's str() would never equal a real status string).
+            MockOrder.objects.filter.return_value.values.return_value = live_rows or []
+            MockOrder.Status.CANCELLED = Order.Status.CANCELLED
+            MockOrder.Status.COMPLETED = Order.Status.COMPLETED
             return find_statement_drift()
 
     def test_cancelled_billed_order_is_listed(self):
@@ -726,6 +737,74 @@ class CommissionStatementDriftTests(SimpleTestCase):
 
     def test_no_drift_when_nothing_cancelled(self):
         self.assertEqual(self._run([]), [])
+
+    def test_void_reducing_live_commission_is_listed(self):
+        """R9-06: post-issue void drops the live commission 10 -> 5 — the
+        frozen line is flagged with frozen vs live figures."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("50.00"),
+             "commission_amount": Decimal("5.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        drifted = self._run([], live_rows=live)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["order_number"], "ORD-1")
+        self.assertEqual(row["reason"], "commission_changed")
+        self.assertEqual(row["frozen_commission_amount"], "10.00")
+        self.assertEqual(row["current_commission_amount"], "5.00")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "50.00")
+
+    def test_append_raising_live_commission_is_listed(self):
+        """R9-06: post-issue append raises the live commission 10 -> 15 —
+        the statement under-bills, and the drift run flags it."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("150.00"),
+             "commission_amount": Decimal("15.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        drifted = self._run([], live_rows=live)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["order_number"], "ORD-1")
+        self.assertEqual(row["reason"], "commission_changed")
+        self.assertEqual(row["frozen_commission_amount"], "10.00")
+        self.assertEqual(row["current_commission_amount"], "15.00")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "150.00")
+
+    def test_total_only_change_on_completed_order_is_listed(self):
+        """R9-06: with a zero commission rate the commission cannot move, but
+        a post-issue append still moves the total — the total comparison
+        flags it (reason total_changed)."""
+        stmt = SimpleNamespace(id=1, year=2026, month=6, revision=1)
+        lines = [SimpleNamespace(statement=stmt, statement_id=1, order_id=1,
+                                 order_number="ORD-1", status="completed",
+                                 total=Decimal("100.00"),
+                                 commission_amount=Decimal("0.00"))]
+        live = [{"id": 1, "status": "completed", "total": Decimal("150.00"),
+                 "commission_amount": Decimal("0.00")}]
+        drifted = self._run([], live_rows=live, lines=lines)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["reason"], "total_changed")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "150.00")
+        self.assertEqual(row["frozen_commission_amount"], "0.00")
+        self.assertEqual(row["current_commission_amount"], "0.00")
+
+    def test_no_drift_when_amounts_unchanged(self):
+        """R9-06: live figures equal to the frozen line -> no drift."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        self.assertEqual(self._run([], live_rows=live), [])
 
 
 class CheckCommissionStatementDriftCommandTests(SimpleTestCase):
@@ -755,3 +834,19 @@ class CheckCommissionStatementDriftCommandTests(SimpleTestCase):
     def test_no_drift_is_clean(self):
         out = self._run_command([])
         self.assertIn("No commission-statement drift found.", out)
+
+    def test_amount_drift_lists_frozen_vs_live_figures(self):
+        """R9-06: an amount-drift row renders frozen -> live figures and is
+        never described as cancelled."""
+        out = self._run_command([{
+            "year": 2026, "month": 6, "revision": 1, "order_number": "ORD-9",
+            "frozen_status": "completed", "reason": "commission_changed",
+            "frozen_commission_amount": "10.00",
+            "current_commission_amount": "5.00",
+            "frozen_total": "100.00", "current_total": "50.00",
+        }])
+        self.assertIn("ORD-9", out)
+        self.assertIn("10.00", out)
+        self.assertIn("5.00", out)
+        self.assertIn("DRIFT", out)
+        self.assertNotIn("now cancelled", out)

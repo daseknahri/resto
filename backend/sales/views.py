@@ -2561,6 +2561,11 @@ class OwnerReservationExportView(APIView):
         if from_date and to_date and from_date > to_date:
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # R9-20 (Contract E): render timestamps in the TENANT-local tz, not
+        # server UTC. Resolved here (tenant schema) — the Profile row lives in
+        # the tenant schema, not the public schema the Lead rows are read from.
+        from tenancy.openstate import tenant_timezone as _tenant_tz_fn
+        _tenant_tz = _tenant_tz_fn(getattr(tenant, "profile", None))
         with schema_context(get_public_schema_name()):
             # The CSV never emits reminder-metric columns, so use the lean queryset
             # (same filters, no reminder-metrics annotation).
@@ -2587,7 +2592,7 @@ class OwnerReservationExportView(APIView):
                 writer.writerow(
                     [
                         getattr(lead, "id", ""),            # system id — safe
-                        timezone.localtime(getattr(lead, "created_at", timezone.now())).isoformat()
+                        getattr(lead, "created_at", None).astimezone(_tenant_tz).isoformat()
                         if getattr(lead, "created_at", None)
                         else "",
                         getattr(lead, "status", ""),        # enum — safe
@@ -2726,14 +2731,25 @@ class OwnerDashboardView(APIView):
         # schema where Lead lives.  Query Lead directly (not the metric-annotated
         # _owner_reservations_queryset) since we only need counts, not the
         # per-row reminder subqueries.
-        from datetime import date as _date
-        _today = _date.today()
+        # R9-20 (Contract E): "today" is the TENANT-local date, not the server
+        # date — a reservation made at 00:30 local (23:30 UTC the day before)
+        # belongs to the local today. Count over the aware local-midnight
+        # window [today 00:00, tomorrow 00:00), built from date components
+        # (DST-safe); a UTC __date filter would miss the early local hours.
+        from datetime import datetime as _dt, timedelta as _td
+        from tenancy.openstate import tenant_timezone as _tz_fn
+        _tenant_tz = _tz_fn(getattr(tenant, "profile", None))
+        _today = _dt.now(_tenant_tz).date()
+        _today_start = _dt(_today.year, _today.month, _today.day, 0, 0, tzinfo=_tenant_tz)
+        _tomorrow = _today + _td(days=1)
+        _today_end = _dt(_tomorrow.year, _tomorrow.month, _tomorrow.day, 0, 0, tzinfo=_tenant_tz)
         with schema_context(get_public_schema_name()):
             _today_base = Lead.objects.filter(
                 tenant_id=tenant.id,
                 source__in=RESERVATION_SOURCES,
                 archived_at__isnull=True,
-                created_at__date=_today,
+                created_at__gte=_today_start,
+                created_at__lt=_today_end,
             )
             today_reservations = _today_base.count()
             today_new_reservations = _today_base.filter(status=Lead.Status.NEW).count()

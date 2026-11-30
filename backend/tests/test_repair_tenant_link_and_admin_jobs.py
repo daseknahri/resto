@@ -387,6 +387,46 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
                 })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
 
+    def test_scheduled_order_skips_broadcast_push(self):
+        """R9-07: admin creates a job for an order that still reads SCHEDULED
+        → 201 (the job is created), but no broadcast push goes out — nobody
+        can accept it (R8-24), so the push would summon drivers to a phantom
+        job. start_dispatch is already a no-op there via R8-24."""
+        job = _make_job()
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("accounts.dispatch._order_is_scheduled", return_value=True), \
+                patch("accounts.push.push_new_job_to_drivers") as mock_push:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.return_value = job
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}):
+                resp = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mock_push.assert_not_called()
+
+    def test_live_order_still_broadcasts(self):
+        """R9-07 control: a live (non-SCHEDULED) order → 201 and the broadcast
+        push fires exactly once, as today."""
+        job = _make_job()
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("accounts.dispatch._order_is_scheduled", return_value=False), \
+                patch("accounts.push.push_new_job_to_drivers") as mock_push:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.return_value = job
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}):
+                resp = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mock_push.assert_called_once_with(None)
+
     def test_order_number_uppercased(self):
         job = _make_job()
         with patch("accounts.models.DeliveryJob") as mock_dj:

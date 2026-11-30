@@ -257,7 +257,7 @@
             <AppIcon name="link" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.copyShort") }}
           </button>
-          <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
+          <button v-if="table.is_active" class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
             <AppIcon name="download" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.downloadQr") }}
           </button>
@@ -300,7 +300,7 @@
             <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.copyQr") }}
           </button>
-          <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
+          <button v-if="table.is_active" class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
             <AppIcon name="download" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.downloadQr") }}
           </button>
@@ -598,6 +598,10 @@ const tableQrSrc = (table) => qrDataUrls.value[table.id] || "";
 
 const generateQrForTable = async (table) => {
   if (!table?.id) return false;
+  // R9-17: an inactive table's code is dead (the table page 404s it) — never
+  // re-create it client-side, whatever called for it (download fallback,
+  // copy-QR, print).
+  if (!table.is_active) return false;
   const url = tableShortUrl(table);
   try {
     const QRCode = (await import("qrcode")).default;  // lazy — load the QR lib on demand
@@ -921,6 +925,10 @@ const downloadBlob = (filename, blob) => {
 
 const downloadQrPng = async (table) => {
   if (!table?.id) return;
+  // R9-17: the button is hidden for inactive rows; this is the backstop so a
+  // stale call can never download the dead code, server-side or client-side
+  // (the server 404s it too, and the fallback below would re-create it).
+  if (!table.is_active) return;
   try {
     const response = await api.get(`/tables/${table.id}/qr-image/`, {
       responseType: "blob",

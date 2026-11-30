@@ -28,7 +28,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from tenancy.cache_utils import get_or_build_single_flight
-from tenancy.openstate import schedule_open_now, tenant_local_now
+from tenancy.openstate import closure_check_date, schedule_open_now, tenant_local_now
 
 from django.core.management import call_command
 
@@ -3727,17 +3727,21 @@ def _compute_is_open_now(profile) -> bool:
         return False
     if getattr(profile, "is_menu_temporarily_disabled", False):
         return False
-    # Denormalized holiday closures: check tenant-local today against the date list.
+    # Denormalized holiday closures (R9-12): check the date the current window
+    # STARTED on — yesterday when now sits in the after-midnight tail of an
+    # overnight window, else today — so a closure date does not cut an in-flight
+    # window at midnight. Compute "now" once so the closure check and the
+    # window rule agree.
     _closure_dates = getattr(profile, "closure_dates", None) or []
+    _now_local = tenant_local_now(profile)
+    schedule = getattr(profile, "business_hours_schedule", None)
     if _closure_dates:
-        _today_str = tenant_local_now(profile).date().isoformat()
-        if _today_str in set(_closure_dates):
+        if closure_check_date(schedule, _now_local).isoformat() in set(_closure_dates):
             return False
     # The window rule (tenant-local weekday + [open, close) HH:MM) is the SINGLE source of
     # truth in tenancy.openstate.schedule_open_now — shared with the menu-page serializer and
     # the order-acceptance gate. None means "no schedule configured" → fall back to is_open.
-    schedule = getattr(profile, "business_hours_schedule", None)
-    result = schedule_open_now(schedule, tenant_local_now(profile))
+    result = schedule_open_now(schedule, _now_local)
     return bool(profile.is_open) if result is None else result
 
 
@@ -3870,12 +3874,14 @@ def _is_open_now_from_row(row) -> bool:
     if row.get("_raw_menu_disabled"):
         return False
     _closure_dates = row.get("_raw_closure_dates") or []
-    if _closure_dates:
-        _today_str = _row_local_now(row).date().isoformat()
-        if _today_str in set(_closure_dates):
-            return False
+    _row_now = _row_local_now(row)
     schedule = row.get("_raw_schedule") or None
-    result = schedule_open_now(schedule, _row_local_now(row))
+    if _closure_dates:
+        # R9-12 (mirror of _compute_is_open_now): the closure that can close the
+        # current window is the one on the date the window started on.
+        if closure_check_date(schedule, _row_now).isoformat() in set(_closure_dates):
+            return False
+    result = schedule_open_now(schedule, _row_now)
     return bool(row.get("_raw_is_open")) if result is None else result
 
 
@@ -5810,8 +5816,11 @@ class MarketplacePlaceOrderView(APIView):
                                 # C3: birthday bonus
                                 _mkt_bday_bonus = int(getattr(_earn_cfg, "birthday_bonus_points", 0) or 0)
                                 if _mkt_bday_bonus > 0:
-                                    from django.utils import timezone as _tzMkt
-                                    _mkt_today = _tzMkt.localtime(_tzMkt.now()).date()
+                                    # R9-20: "today" is the TENANT-local date, not
+                                    # the server-UTC date — a customer ordering at
+                                    # 00:30 local on their birthday (23:30 UTC the
+                                    # day before) must still get the bonus.
+                                    _mkt_today = tenant_local_now(profile).date()
                                     _mkt_bday = getattr(_linked_customer, "birthday", None)
                                     # Fresh-read the rewarded-year under the row lock above
                                     # (NOT the stale _linked_customer snapshot) so a concurrent
@@ -6730,6 +6739,10 @@ def _order_summary_dict(o, include_contact: bool = False) -> dict:
     # COD: the driver collects the order total in cash unless it's prepaid.
     out["collect_cash"] = _pay != "paid"
     out["fulfillment_type"] = getattr(o, "fulfillment_type", "") or ""
+    # R9-07: the order status rides along so DriverJobListView can hide
+    # SCHEDULED jobs (an advance order occupies nothing yet) from the
+    # pending list without a per-job schema read.
+    out["status"] = str(getattr(o, "status", "") or "")
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -7406,11 +7419,32 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
             return  # tenant unreadable — do not claim the flag; retry next fix
         # R8-22: claim the flag atomically (same pattern the sweep's re-alerts
         # use for owner_alerted_at). Only the caller that flips it pushes.
+        # R9-15: the status transition is folded INTO the claim — one
+        # conditional UPDATE sets the flag AND moves ASSIGNED -> AT_RESTAURANT
+        # (or only the flag where already AT_RESTAURANT). The old trailing
+        # in-memory job.save() could overwrite a PICKED_UP / FAILED commit
+        # landing between the claim and the save, resurrecting the job as
+        # AT_RESTAURANT with a pickup stamp. There is no save after the claim.
+        # (R7-30, kept: the proximity event already proves the driver is at
+        # the restaurant, so the (c2) pickup-SLA wait is measured from
+        # arrival, not assignment. The first-sighting stamp above is untouched.)
+        from django.db.models import Case, CharField, F, Value, When
+
         claimed = DeliveryJob.objects.filter(
             pk=job.id,
             pickup_arrival_notified=False,
             status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
-        ).update(pickup_arrival_notified=True)
+        ).update(
+            pickup_arrival_notified=True,
+            status=Case(
+                When(
+                    status=DeliveryJob.Status.ASSIGNED,
+                    then=Value(DeliveryJob.Status.AT_RESTAURANT),
+                ),
+                default=F("status"),
+                output_field=CharField(),
+            ),
+        )
         if not claimed:
             return  # a concurrent update already notified for this approach
         from accounts.tasks import enqueue, web_push_tenant
@@ -7420,19 +7454,6 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
             f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
             "/owner/orders",
         )
-        job.pickup_arrival_notified = True
-        _fields = ["pickup_arrival_notified"]
-        # R7-30: the proximity event already proves the driver is at the
-        # restaurant — auto-transition so the (c2) pickup-SLA wait is measured
-        # from arrival (food-aware), not assignment. A driver waiting on food
-        # that isn't ready must not be SLA-released for never tapping "Arrived".
-        # An already-AT_RESTAURANT job keeps its tap-stamped arrival
-        # (re-stamping would reset the wait clock), and a two-fix proximity
-        # arrival keeps its FIRST-sighting stamp.
-        if job.status == DeliveryJob.Status.ASSIGNED:
-            job.status = DeliveryJob.Status.AT_RESTAURANT
-            _fields += ["status"]
-        job.save(update_fields=_fields)
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -7593,12 +7614,22 @@ class DriverJobListView(APIView):
         _pending_sum = _summaries_by_tenant(pending_jobs, False)
         pending_serialized = []
         for j in pending_jobs:
+            # R9-07: a job whose order still reads SCHEDULED is an advance
+            # order — it must not sit in the driver's pending list
+            # (drivers would tap it and get 409 order_scheduled, R8-24).
+            # Only a positive SCHEDULED read hides the job: a
+            # missing/unreadable summary (no status) keeps it listed —
+            # fail-open toward the live behaviour, mirroring rule (d).
+            # Active jobs are untouched: an assigned driver keeps their own job.
+            _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
+            if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+                continue
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
                 restaurant_phone=_phones.get(j.tenant_id, ""),
             )
-            d.update(_pending_sum.get((j.tenant_id, j.order_number), {}))
+            d.update(_summ)
             # Is this job exclusively offered to *this* driver right now? (drives the
             # "offered to you" badge + the decline button in the app).
             d["offered_to_me"] = bool(
@@ -7813,8 +7844,12 @@ def _mark_order_out_for_delivery(job) -> None:
             return
         with schema_context(tenant.schema_name):
             order = _O.objects.filter(order_number=job.order_number).first()
+            # R9-16: PENDING is a live status here — checkout dispatches a
+            # delivery order before the owner confirms it (manual-confirm
+            # flow), so a pickup is proof the order is live regardless of
+            # the confirm tap.
             if order and order.status in (
-                _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
+                _O.Status.PENDING, _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
             ):
                 order.status = _O.Status.OUT_FOR_DELIVERY
                 order.status_updated_at = _tz.now()
@@ -7956,8 +7991,11 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
     send one). The order flips to PAID only when collected >= total; a short
     payment leaves it UNPAID with the recorded partial (visible outstanding for
     the owner to chase) — the Z-report/drawer only count PAID orders, so the
-    shortfall is never booked as cash. The job records exactly the entered
-    amount. The code/photo gate is unchanged.
+    shortfall is never booked as cash. R9-02: the outstanding below is the NET
+    figure (void/comp wallet refunds netted off, R8-03) — a gross read let the
+    order flip PAID short after a void refund. The job records the CLAMPED
+    amount (R8-08), never a stale entered amount above the fresh outstanding.
+    The code/photo gate is unchanged.
     """
     # D G2: the cash the driver collected on handover (0 for prepaid orders).
     # Computed inside the tenant-schema block below (it needs the order + its
@@ -7983,13 +8021,15 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
             # D G2: capture the outstanding BEFORE flipping to PAID — the cash the
             # driver collected is the order total minus everything already collected
             # (wallet + any staff-collected cash/card partials, via the shared
-            # _order_collected measure). 0 for a prepaid order. The ledger read is
+            # NET _order_collected_net measure, R9-02: a gross read double-counts
+            # wallet money refunded by a void/comp and flips the order PAID
+            # short). 0 for a prepaid order. The ledger read is
             # best-effort: if it fails, fall back to the wallet counter, which is
             # exact for the standard COD / prepaid cases.
             from decimal import Decimal as _D
             try:
-                from menu.views import _order_collected as _collected
-                _already = _collected(order)
+                from menu.views import _order_collected_net as _collected
+                _already = _collected(order, job.tenant_id)
             except Exception:
                 _already = _D(str(order.wallet_amount_paid or "0"))
             _total = _D(str(order.total or "0"))
@@ -8310,8 +8350,8 @@ class DriverJobStatusUpdateView(APIView):
                     )
 
                 # R7-15: a typo books phantom cash the driver never held — an
-                # entered amount above the outstanding (total − _order_collected,
-                # the same measure _complete_delivered_order uses) 400s before
+                # entered amount above the outstanding (total − _order_collected_net
+                # (R9-02), the same measure _complete_delivered_order uses) 400s before
                 # anything flips. R8-08: fail-CLOSED — if the tenant order can't
                 # be read the outstanding is None and the amount is accepted
                 # UNCHECKED below (a 1500 typo sails through exactly when the
@@ -8322,7 +8362,7 @@ class DriverJobStatusUpdateView(APIView):
                         from decimal import Decimal as _D15
                         from django_tenants.utils import schema_context as _sc15
                         from menu.models import Order as _O15
-                        from menu.views import _order_collected as _oc15
+                        from menu.views import _order_collected_net as _oc15
                         from tenancy.models import Tenant as _T15
                         _schema15 = _T15.objects.filter(id=job.tenant_id).values_list(
                             "schema_name", flat=True).first()
@@ -8332,7 +8372,7 @@ class DriverJobStatusUpdateView(APIView):
                                     order_number=job.order_number).first()
                                 if _ord15 is not None:
                                     try:
-                                        _already15 = _oc15(_ord15)
+                                        _already15 = _oc15(_ord15, job.tenant_id)
                                     except Exception:
                                         _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
                                     _outstanding = max(
@@ -10407,11 +10447,23 @@ class AdminCreateDeliveryJobView(APIView):
             # exists" outcome the guard promises, not a 500.
             return Response({"detail": "A delivery job already exists for this order."}, status=409)
         # Real-time dispatch: nudge online/free drivers to claim the new job.
+        # R9-07: skip the broadcast when the order still reads SCHEDULED —
+        # an advance order's job can be accepted by nobody (R8-24 409s the
+        # accept), so broadcasting it only summons drivers to a phantom job.
+        # Only a positive SCHEDULED read skips (fail-open toward the live
+        # behaviour, mirroring rule (d)); the start_dispatch call below is
+        # already a no-op there via R8-24.
         try:
-            from accounts.push import push_new_job_to_drivers as _pnj
-            _pnj(None)
+            from accounts.dispatch import _order_is_scheduled as _is_sched
+            _order_sched = _is_sched(tenant_id, order_number)
         except Exception:
-            pass
+            _order_sched = False
+        if not _order_sched:
+            try:
+                from accounts.push import push_new_job_to_drivers as _pnj
+                _pnj(None)
+            except Exception:
+                pass
         # R7-14: enter the ranked cascade — a bare broadcast push never offers
         # the job to a specific driver, so without this the job ages unoffered
         # until rule (b) alerts / rule (d) refunds it. Same call the

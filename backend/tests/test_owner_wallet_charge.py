@@ -16,6 +16,7 @@ from accounts.views import _WALLET_PAY_SALT
 from menu.models import Order, OrderPayment
 from menu.views import (
     OwnerWalletChargeView,
+    _settle_order_if_wallet_covers,
     _sync_charged_request_bills,
     _validate_wallet_charge_order,
 )
@@ -150,13 +151,22 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         tx.id = 555
         tx.balance_after = "40.00"
         charged_order = MagicMock(id=77)
+        # Real bill figures: the R9-13 strict recheck reads the net
+        # outstanding off this row — a MagicMock total/wallet makes the
+        # real _order_collected_net raise and the recheck 503.
+        charged_order.total = Decimal("100.00")
+        charged_order.wallet_amount_paid = Decimal("0.00")
+        charged_order.status = Order.Status.PENDING
+        charged_order.payment_status = Order.PaymentStatus.UNPAID
         with patch("accounts.wallet_service.debit_wallet", return_value=tx), \
              patch("django.db.transaction.atomic", _RecordingAtomic()), \
              patch("menu.views.Order.objects") as mock_order_objects, \
              patch("menu.views.OrderPayment.objects") as mock_op_objects, \
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")), \
              patch("menu.views._settle_order_if_wallet_covers"):
             mock_order_objects.filter.return_value.update.return_value = 1
             mock_order_objects.filter.return_value.only.return_value.first.return_value = charged_order
+            mock_order_objects.select_for_update.return_value.filter.return_value.only.return_value.first.return_value = charged_order
             resp = self._post({"token": token, "amount": "10.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         mock_op_objects.create.assert_called_once()
@@ -181,12 +191,21 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         tx.id = 555
         tx.balance_after = "40.00"
         charged_order = MagicMock(id=77)
+        # Real bill figures: the R9-13 strict recheck reads the net
+        # outstanding off this row — a MagicMock total/wallet makes the
+        # real _order_collected_net raise and the recheck 503.
+        charged_order.total = Decimal("100.00")
+        charged_order.wallet_amount_paid = Decimal("0.00")
+        charged_order.status = Order.Status.PENDING
+        charged_order.payment_status = Order.PaymentStatus.UNPAID
         with patch("accounts.wallet_service.debit_wallet", return_value=tx), \
              patch("django.db.transaction.atomic", _RecordingAtomic()), \
              patch("menu.views.Order.objects") as mock_order_objects, \
              patch("menu.views.OrderPayment.objects") as mock_op_objects, \
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")), \
              patch("menu.views._settle_order_if_wallet_covers") as mock_settle:
             mock_order_objects.filter.return_value.only.return_value.first.return_value = charged_order
+            mock_order_objects.select_for_update.return_value.filter.return_value.only.return_value.first.return_value = charged_order
             mock_op_objects.create.side_effect = IntegrityError("duplicate key")
             resp = self._post({"token": token, "amount": "10.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -376,7 +395,7 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
         self.assertEqual(rec.exit_exceptions, [None])  # clean commit
         WCR.objects.filter.return_value.update.assert_called_once()
         O.objects.filter.return_value.update.assert_called_once()
-        settle.assert_called_once_with("ORD-1")
+        settle.assert_called_once_with("ORD-1", tenant_id=1)
         # R6-20: the ledger row is created inside the same block, anchored on
         # the approved wallet tx id.
         OP.objects.create.assert_called_once()
@@ -519,3 +538,152 @@ class ValidateWalletChargeOrderNettedTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "overpay")
         self.assertEqual(resp.data["outstanding"], "30.00")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R9-01 — _settle_order_if_wallet_covers must read the NET figure: after a
+# void-refund + append the gross figure can clear the total while net money
+# is still owed, flipping the bill PAID short (W8-A dismissal overturned).
+# R9-13 — _validate_wallet_charge_order fails CLOSED in the instant-charge
+# recheck only (strict=True): an unreadable outstanding returns 503
+# order_unreadable instead of None; the pre-debit path stays fail-open.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class SettleOrderIfWalletCoversNetTests(SimpleTestCase):
+    """R9-01: the settle helper flips only on net cover."""
+
+    def _order(self, total):
+        order = Order(
+            id=9,
+            order_number="ORD-9",
+            status=Order.Status.READY,
+            total=Decimal(total),
+            wallet_amount_paid=Decimal("0"),
+            payment_status=Order.PaymentStatus.UNPAID,
+        )
+        order.save = MagicMock()
+        return order
+
+    def _rows(self, amounts):
+        # amounts: [(amount, method)] — ledger rows as _order_collected sees them.
+        rows = []
+        for amount, method in amounts:
+            row = MagicMock()
+            row.amount = Decimal(amount)
+            row.method = method
+            rows.append(row)
+        return rows
+
+    def _ledger_ctx(self, order, rows, refunds):
+        """Context driving the REAL _order_collected_net on `order` with the
+        ledger mocked to `rows` and prior void/comp refunds mocked to
+        `refunds`; the order lookup returns `order` and the settle side
+        effects (broadcast, referral) are stubbed."""
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        mock_objects = stack.enter_context(patch("menu.views.Order.objects"))
+        mock_op = stack.enter_context(patch("menu.models.OrderPayment"))
+        stack.enter_context(
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal(refunds))
+        )
+        stack.enter_context(patch("menu.views._broadcast_order_change"))
+        stack.enter_context(patch("menu.views._maybe_award_referral_on_paid"))
+        mock_objects.filter.return_value.only.return_value.first.return_value = order
+        mock_op.objects.filter.return_value = rows
+        mock_op.Method.WALLET = "wallet"
+        return stack
+
+    def test_net_short_after_void_refund_and_append_does_not_flip(self):
+        """R9-01 chain, net terms: tab 100 (20W + 80C), void 50 -> wallet
+        refunded 20, append 40 -> total 90, instant charge 5 -> gross 105,
+        net 85 < 90. The settle must NOT flip the bill PAID (gross would)."""
+        from menu.views import _order_collected_net
+
+        order = self._order("90.00")
+        rows = self._rows([
+            ("20.00", "wallet"), ("80.00", "cash"), ("5.00", "wallet"),
+        ])
+        with self._ledger_ctx(order, rows, "20.00"):
+            # Guard against a vacuous pass: the harness really computes net 85.
+            self.assertEqual(_order_collected_net(order, 1), Decimal("85.00"))
+            _settle_order_if_wallet_covers("ORD-9", tenant_id=1)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        order.save.assert_not_called()
+
+    def test_exact_net_cover_flips_paid(self):
+        """R9-01 control: same tab with an exact-cover charge (10 after the
+        append) -> net 90 == total 90 -> PAID, as before."""
+        order = self._order("90.00")
+        rows = self._rows([
+            ("20.00", "wallet"), ("80.00", "cash"), ("10.00", "wallet"),
+        ])
+        with self._ledger_ctx(order, rows, "20.00"):
+            _settle_order_if_wallet_covers("ORD-9", tenant_id=1)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertIsNotNone(order.paid_at)
+        order.save.assert_called_once_with(
+            update_fields=["payment_status", "paid_at", "updated_at"]
+        )
+
+    def test_tenant_id_reaches_the_net_read(self):
+        """The tenant_id the callers pass must reach _order_collected_net —
+        it scopes the void/comp refund netting to this tenant."""
+        order = self._order("90.00")
+        with (
+            patch("menu.views.Order.objects") as mock_objects,
+            patch("menu.views._order_collected_net", return_value=Decimal("90.00")) as mock_net,
+            patch("menu.views._broadcast_order_change"),
+            patch("menu.views._maybe_award_referral_on_paid"),
+        ):
+            mock_objects.filter.return_value.only.return_value.first.return_value = order
+            _settle_order_if_wallet_covers("ORD-9", tenant_id=7)
+        mock_net.assert_called_once_with(order, 7)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+
+class ValidateWalletChargeOrderStrictTests(SimpleTestCase):
+    """R9-13: the instant-charge recheck fails closed (strict=True)."""
+
+    def _order(self):
+        order = Order(
+            id=5,
+            order_number="ORD-V",
+            status=Order.Status.READY,
+            total=Decimal("50.00"),
+            wallet_amount_paid=Decimal("0"),
+            payment_status=Order.PaymentStatus.UNPAID,
+        )
+        order.save = MagicMock()
+        return order
+
+    def test_unreadable_outstanding_503s_when_strict_none_when_not(self):
+        """_order_collected_net raises inside the recheck: strict=True ->
+        503 order_unreadable (the caller reverses the debit); the default
+        pre-debit path stays fail-open (None) so a transient read failure
+        still degrades to the sync-time check."""
+        order = self._order()
+        with patch("menu.views._order_collected_net", side_effect=Exception("ledger down")):
+            strict_resp = _validate_wallet_charge_order(
+                "ORD-V", Decimal("60.00"), order=order, tenant_id=1, strict=True
+            )
+            open_resp = _validate_wallet_charge_order(
+                "ORD-V", Decimal("60.00"), order=order, tenant_id=1
+            )
+        self.assertIsNotNone(strict_resp)
+        self.assertEqual(strict_resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(strict_resp.data["code"], "order_unreadable")
+        self.assertIsNone(open_resp)
+
+    def test_healthy_read_still_409s_overpay_when_strict(self):
+        """Same setup with the read healthy -> the strict recheck still 409s
+        overpay exactly as the R7-10 recheck does today."""
+        order = self._order()
+        with patch("menu.views._order_collected_net", return_value=Decimal("40.00")):
+            resp = _validate_wallet_charge_order(
+                "ORD-V", Decimal("60.00"), order=order, tenant_id=1, strict=True
+            )
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay")
+        self.assertEqual(resp.data["outstanding"], "10.00")

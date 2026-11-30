@@ -465,11 +465,13 @@ class RealertFailedJobsTests(SimpleTestCase):
 # ── Wave M M-12: long-unclaimed SEARCHING re-alert ──────────────────────────
 
 class RealertUnclaimedSearchingTests(SimpleTestCase):
-    def _run(self, *, candidate, claimed=1):
+    def _run(self, *, candidate, claimed=1, order_is_scheduled=None):
         """Drive Command._realert_unclaimed_searching_jobs.
 
         candidate: the SEARCHING job the scan yields (or None). claimed: what the
-        atomic owner_alerted_at claim returns. Returns (count, alert_owner_mock).
+        atomic owner_alerted_at claim returns. order_is_scheduled: injectable
+        R9-07 order check (None = the real tenant-schema read, fail-open to
+        False). Returns (count, alert_owner_mock).
         """
         alert_owner = MagicMock()
         with patch("accounts.models.DeliveryJob") as DJ:
@@ -478,7 +480,8 @@ class RealertUnclaimedSearchingTests(SimpleTestCase):
             scan.__iter__.return_value = iter([candidate] if candidate else [])
             scan.filter.return_value.update.return_value = claimed
             DJ.objects.filter.return_value = scan
-            count = Command()._realert_unclaimed_searching_jobs(_NOW, alert_owner)
+            count = Command()._realert_unclaimed_searching_jobs(
+                _NOW, alert_owner, order_is_scheduled=order_is_scheduled)
         return count, alert_owner
 
     def test_unclaimed_past_an_hour_realerts(self):
@@ -502,6 +505,79 @@ class RealertUnclaimedSearchingTests(SimpleTestCase):
         count, alert_owner = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+
+    def test_scheduled_job_is_not_realerted(self):
+        """R9-07: SEARCHING job unclaimed past an hour, order still SCHEDULED
+        → 0 re-alerts (the skip runs before the claim, so owner_alerted_at
+        is never stamped for the advance order)."""
+        job = _job(status="searching", created_at=_NOW - timedelta(minutes=120),
+                   owner_alerted_at=_NOW - timedelta(minutes=120))
+        count, alert_owner = self._run(
+            candidate=job, claimed=1, order_is_scheduled=lambda tid, num: True)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+
+    def test_live_job_still_realerts(self):
+        """R9-07 control: same job, order live → 1 re-alert as today."""
+        job = _job(status="searching", created_at=_NOW - timedelta(minutes=120),
+                   owner_alerted_at=_NOW - timedelta(minutes=120))
+        count, alert_owner = self._run(
+            candidate=job, claimed=1, order_is_scheduled=lambda tid, num: False)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertIn("Still no driver", _args[2])
+
+
+# ── R9-07: rule (b) skips SCHEDULED jobs ─────────────────────────────────────
+
+class AlertUnclaimedSearchingTests(SimpleTestCase):
+    def _run(self, *, candidate, claimed=1, order_is_scheduled=None):
+        """Drive Command._alert_unclaimed_searching_jobs (rule (b), extracted
+        from handle() in R9-07 so the throttle logic is unit-testable like (f2)).
+
+        candidate: the SEARCHING job the scan yields (or None). claimed: what the
+        atomic owner_alerted_at claim returns (1 = this caller won the throttle).
+        order_is_scheduled: injectable R9-07 order check (None = the real
+        tenant-schema read, fail-open to False). Returns (count, alert_owner, DJ).
+        """
+        alert_owner = MagicMock()
+        with patch("accounts.models.DeliveryJob") as DJ:
+            DJ.Status.SEARCHING = "searching"
+            scan = MagicMock()
+            scan.__iter__.return_value = iter([candidate] if candidate else [])
+            scan.update.return_value = claimed
+            DJ.objects.filter.return_value = scan
+            count = Command()._alert_unclaimed_searching_jobs(
+                _NOW, alert_owner, order_is_scheduled=order_is_scheduled)
+        return count, alert_owner, DJ
+
+    def test_scheduled_job_is_not_alerted(self):
+        """R9-07: SEARCHING job unclaimed 20 min, order still SCHEDULED → 0
+        alerts and the atomic claim never runs (owner_alerted_at stays
+        unset, so rule (b) can still fire once the order is released)."""
+        job = _job(status="searching", created_at=_NOW - timedelta(minutes=20),
+                   owner_alerted_at=None)
+        count, alert_owner, DJ = self._run(
+            candidate=job, claimed=1, order_is_scheduled=lambda tid, num: True)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        DJ.objects.filter.return_value.update.assert_not_called()
+
+    def test_live_job_still_alerts(self):
+        """R9-07 control: same job, order live → 1 alert as today."""
+        job = _job(status="searching", created_at=_NOW - timedelta(minutes=20),
+                   owner_alerted_at=None)
+        count, alert_owner, DJ = self._run(
+            candidate=job, claimed=1, order_is_scheduled=lambda tid, num: False)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertIn("No driver yet", _args[2])
+        scan_kwargs = DJ.objects.filter.call_args_list[0].kwargs
+        self.assertTrue(scan_kwargs.get("owner_alerted_at__isnull"))
 
 
 # ── D G3: missing-job backfill ────────────────────────────────────────────────
@@ -694,6 +770,52 @@ class RealertCappedAssignedJobsTests(SimpleTestCase):
         """R8-19: same job one hour later (first alert 61 min ago) → 1 more
         alert — the hourly throttle is preserved, not removed, by the NULL fix."""
         job = _job(status="assigned", redispatch_count=3,
+                   owner_alerted_at=_NOW - timedelta(minutes=61))
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+
+    def test_freshly_assigned_capped_job_is_excluded_by_the_scan(self):
+        """R9-08: ASSIGNED, redispatch_count=3, owner_alerted_at=None, but the
+        driver accepted 2 min ago — the job never reaches the claim, so 0
+        alerts. The mocked scan feeds candidates directly, so the gate itself
+        is the assertion: the scan must carry the assignment-freshness arm
+        (NULL assigned_at, or assigned_at older than the 30-min en-route
+        allowance)."""
+        count, alert_owner, DJ = self._run(candidate=None, claimed=1)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+
+    def test_stale_assigned_capped_job_still_realerts(self):
+        """R9-08 control: same capped job with assigned_at 45 min ago (past
+        the allowance) → 1 alert as today, and the claim re-checks the same
+        freshness arm — a driver who accepted between scan and claim loses
+        the race instead of triggering a false alert."""
+        job = _job(status="assigned", redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=45),
+                   owner_alerted_at=None)
+        count, alert_owner, DJ = self._run(candidate=job, claimed=1)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_scan.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+        _claim = DJ.objects.filter.return_value.filter.call_args_list[0]
+        self.assertTrue(_q_has(_claim.args[1], "assigned_at__isnull", True))
+        self.assertTrue(_q_has(_claim.args[1], "assigned_at__lte",
+                                _NOW - timedelta(minutes=30)))
+
+    def test_capped_job_realerts_again_after_an_hour_with_stale_assignment(self):
+        """R9-08: same job 61 min after its first (c3) alert, assignment 45 min
+        old → 1 more alert — the hourly throttle is preserved, not removed,
+        by the freshness gate."""
+        job = _job(status="assigned", redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=45),
                    owner_alerted_at=_NOW - timedelta(minutes=61))
         count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)

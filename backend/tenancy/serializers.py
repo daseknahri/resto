@@ -379,13 +379,15 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # Evaluate in the restaurant's OWN timezone (was UTC — the bug: schedule
         # open/close strings AND the closure-date calendar day are tenant-local, not
         # server/UTC). Compute "now" once so the closure check and the window rule agree.
-        from .openstate import is_closure_date, schedule_open_now, tenant_local_now
+        from .openstate import closure_check_date, is_closure_date, schedule_open_now, tenant_local_now
         now_local = tenant_local_now(obj)
-        # Is today (tenant-local) an explicit closure date? Shared single-source helper.
-        if is_closure_date(now_local.date()):
+        schedule = getattr(obj, "business_hours_schedule", None)
+        # R9-12: a closure date does NOT cut an in-flight overnight window — the
+        # tail belongs to yesterday's entry, so check the closure status of the
+        # date the current window started on (yesterday in the tail, else today).
+        if is_closure_date(closure_check_date(schedule, now_local)):
             return False
         # None → no schedule configured → fall back to the manual is_open boolean.
-        schedule = getattr(obj, "business_hours_schedule", None)
         result = schedule_open_now(schedule, now_local)
         return bool(obj.is_open) if result is None else result
 

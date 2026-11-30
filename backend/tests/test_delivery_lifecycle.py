@@ -564,6 +564,10 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         job.redispatch_count = 0
         job.resolution = ""
         job.pickup_arrival_notified = True
+        # R9-15: pin the stamp explicitly — a bare MagicMock's auto-stamp is
+        # truthy, so an unpinned job would read as picked up (same trap as
+        # _redispatch's R8-02 pin and the _unassign harness pin).
+        job.picked_up_at = None
         req = self.factory.post("/api/owner/orders/1/delivery-action/", {"action": "unassign"}, format="json")
         force_authenticate(req, user=MagicMock(is_authenticated=True))
         req.tenant = SimpleNamespace(id=1, name="R")
@@ -686,7 +690,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
 
     # ── unassign: owner stands down an assigned-but-idle driver (D G5) ─────────
 
-    def _unassign(self, *, job_status="assigned", driver_id=7, redispatch_count=0):
+    def _unassign(self, *, job_status="assigned", driver_id=7, redispatch_count=0,
+                    picked_up_at=None):
         """Drive an `unassign` action on a job with the DB collaborators mocked."""
         import contextlib
         order = SimpleNamespace(order_number="ORD-1", status="ready", pk=1)
@@ -695,6 +700,10 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         job.status = job_status
         job.driver_id = driver_id
         job.redispatch_count = redispatch_count
+        # R9-15: pin the stamp explicitly — a bare MagicMock's auto-stamp is
+        # truthy, so an unpinned job would read as picked up (same trap as
+        # _redispatch's R8-02 pin).
+        job.picked_up_at = picked_up_at
         req = self.factory.post("/api/owner/orders/1/delivery-action/", {"action": "unassign"}, format="json")
         force_authenticate(req, user=MagicMock(is_authenticated=True))
         req.tenant = SimpleNamespace(id=1, name="R")
@@ -790,6 +799,125 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertEqual(job.status, "searching")
         self.assertIsNone(job.picked_up_at)
         mock_offer.assert_called_once_with(55)
+
+    # ── R9-03: owner refund_cancel on a post-pickup FAILED job ──
+
+    def test_refund_cancel_failed_picked_up_job_proceeds(self):
+        """R9-03: PICKED_UP job -> driver fails (bad_address) -> owner POST
+        refund_cancel -> 200, order CANCELLED, wallet refunded, job CANCELLED
+        with resolution REFUNDED_CANCELLED. Driven through the view with the
+        REAL helper (DB collaborators mocked) to prove the view passes the
+        owner-decision flag and the helper honours it."""
+        from contextlib import contextmanager
+        from datetime import datetime, timezone as _tz
+
+        @contextmanager
+        def _noop_cm(*a, **k):
+            yield
+
+        from menu.models import Order
+        _picked = datetime(2026, 8, 12, 12, 20, tzinfo=_tz.utc)
+        order = MagicMock()
+        order.order_number = "ORD-1"
+        order.status = Order.Status.OUT_FOR_DELIVERY
+        order.payment_status = "paid"
+        order.pk = 1
+        locked = MagicMock()
+        locked.status = "pending"
+        locked.wallet_amount_paid = 0
+        _locked_job = MagicMock()
+        _locked_job.status = "failed"
+        _locked_job.picked_up_at = _picked
+        req = self.factory.post("/api/owner/orders/1/delivery-action/",
+                                {"action": "refund_cancel"}, format="json")
+        force_authenticate(req, user=MagicMock(is_authenticated=True))
+        req.tenant = SimpleNamespace(id=1, name="R")
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views.Order.objects") as om, \
+             patch("django.db.transaction.atomic", lambda *a, **k: _noop_cm()), \
+             patch("accounts.models.DeliveryJob") as dj_m, \
+             patch("accounts.delivery_service.cancel_delivery_job_for_order") as cancel_job_m, \
+             patch("menu.views._broadcast_order_change") as broadcast_m, \
+             patch("menu.views._restock_cancelled_order") as restock_m, \
+             patch("menu.views._reverse_loyalty_for_cancelled_order") as loyalty_m, \
+             patch("menu.views._refund_wallet_for_cancelled_order") as refund_m, \
+             patch("accounts.delivery_service.is_job_picked_up", return_value=True), \
+             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True):
+            om.filter.return_value.first.return_value = order
+            om.select_for_update.return_value.filter.return_value.first.return_value = locked
+            dj_m.Status.FAILED = "failed"
+            dj_m.objects.filter.return_value.values_list.return_value.first.return_value = "failed"
+            (dj_m.objects.select_for_update.return_value
+                .filter.return_value.first.return_value) = _locked_job
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data.get("ok"))
+        self.assertEqual(resp.data.get("order_status"), Order.Status.CANCELLED)
+        self.assertEqual(resp.data.get("resolution"), "refunded_cancelled")
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+        loyalty_m.assert_called_once_with(order)
+        restock_m.assert_called_once_with(order)
+        broadcast_m.assert_called_once_with(order)
+        cancel_job_m.assert_called_once_with(1, "ORD-1")
+        dj_m.objects.filter.return_value.update.assert_called_once_with(
+            resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
+
+    def test_refund_cancel_live_picked_up_job_returns_409(self):
+        """R9-03(b): the owner view returns the helper's refusal honestly — a
+        live PICKED_UP job (not failed) -> 409 already_picked_up, order still
+        OUT_FOR_DELIVERY, wallet untouched."""
+        from menu.models import Order
+        order = SimpleNamespace(order_number="ORD-1", status=Order.Status.OUT_FOR_DELIVERY, pk=1)
+        req = self.factory.post("/api/owner/orders/1/delivery-action/",
+                                {"action": "refund_cancel"}, format="json")
+        force_authenticate(req, user=MagicMock(is_authenticated=True))
+        req.tenant = SimpleNamespace(id=1, name="R")
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.views.refund_and_cancel_delivery_order", return_value=False) as helper:
+            om.filter.return_value.first.return_value = order
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "already_picked_up")
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+
+    def test_refund_cancel_already_cancelled_order_replays_ok(self):
+        """R9-03(b) replay carve-out: an already-CANCELLED order is the
+        idempotent replay (helper False, keyed wallet credit already ran) —
+        the view still answers ok:true, not 409."""
+        from menu.models import Order
+        order = SimpleNamespace(order_number="ORD-1", status=Order.Status.CANCELLED,
+                                payment_status="unpaid", pk=1)
+        req = self.factory.post("/api/owner/orders/1/delivery-action/",
+                                {"action": "refund_cancel"}, format="json")
+        force_authenticate(req, user=MagicMock(is_authenticated=True))
+        req.tenant = SimpleNamespace(id=1, name="R")
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.views.refund_and_cancel_delivery_order", return_value=False) as helper:
+            om.filter.return_value.first.return_value = order
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data.get("ok"))
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+
+    def test_unassign_at_restaurant_job_with_pickup_stamp_is_rejected(self):
+        """R9-15 (defence in depth): an AT_RESTAURANT row carrying a
+        picked_up_at stamp is a picked-up job, whatever the status says —
+        unassign 409s already_picked_up, job untouched, stamp intact."""
+        from datetime import timedelta
+        from django.utils import timezone as _tz
+        picked = _tz.now() - timedelta(minutes=25)
+        resp, offer, job = self._unassign(job_status="at_restaurant", driver_id=7,
+                                          picked_up_at=picked)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "already_picked_up")
+        self.assertEqual(job.status, "at_restaurant")  # untouched
+        self.assertEqual(job.picked_up_at, picked)  # evidence NOT cleared
+        job.save.assert_not_called()
+        offer.assert_not_called()
 
 
 class CancelDeliveryJobPickedUpTests(SimpleTestCase):

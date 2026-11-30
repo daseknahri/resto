@@ -100,6 +100,29 @@ class TableQrExportTests(SimpleTestCase):
         self.assertEqual(response["Content-Type"], "image/png")
         self.assertTrue(response.content.startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_qr_image_refuses_inactive_table(self):
+        """R9-17: single-QR download for an inactive table 404s
+        table_unavailable (mirroring TableContextView) — the bulk export
+        (R8-30) already omits it; this closes the single-download path."""
+        DummyTableLinkViewSet.test_object = SimpleNamespace(id=2, label="Table B", slug="table-b", is_active=False)
+        req = self.factory.get("/api/tables/2/qr-image/?menu_base_url=https://demo.example.com")
+        req.tenant = SimpleNamespace(slug="demo")
+
+        response = DummyTableLinkViewSet.as_view({"get": "qr_image"})(req, pk=2)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data["code"], "table_unavailable")
+
+    def test_qr_image_inactive_beats_mismatched_base(self):
+        """R9-17: the inactive check runs before the base-URL validation —
+        a dead code is refused as unavailable even with a bad base URL."""
+        DummyTableLinkViewSet.test_object = SimpleNamespace(id=2, label="Table B", slug="table-b", is_active=False)
+        req = self.factory.get("/api/tables/2/qr-image/?menu_base_url=https://evil.example.com")
+        req.tenant = SimpleNamespace(slug="demo")
+
+        response = DummyTableLinkViewSet.as_view({"get": "qr_image"})(req, pk=2)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data["code"], "table_unavailable")
+
     def test_qr_export_include_disabled_skips_inactive_pngs(self):
         """R8-30: export with include_disabled=true → zip contains 1 QR PNG
         (the active table) and the manifest lists both with correct flags."""

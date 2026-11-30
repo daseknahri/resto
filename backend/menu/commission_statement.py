@@ -615,13 +615,18 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
 
 
 def find_statement_drift():
-    """R7-25: list issued-statement lines whose live order is now CANCELLED.
+    """R7-25 + R9-06: list issued-statement lines whose live order drifted.
 
     A statement freezes its rows at issue time; a marketplace order billed on it
-    can still be cancelled afterwards (and refunded), so the frozen payout no
-    longer matches reality. This is a FLAGS-ONLY check — reissue stays a manual,
-    reasoned act (issue_statement with reissue=True). Returns one dict per drifted
-    line, ordered by statement then row order; [] when nothing drifted.
+    can still change afterwards, so the frozen payout no longer matches reality:
+      * the order is cancelled afterwards (R7-25), or
+      * a post-issue void/comp changes the live ``commission_amount`` (R9-06), or
+      * a post-issue append changes the live order total while the order is
+        still COMPLETED — the same comparison covers appends (R9-06).
+    This is a FLAGS-ONLY check — reissue stays a manual, reasoned act
+    (issue_statement with reissue=True). Returns one dict per drifted line,
+    ordered by statement then row order; [] when nothing drifted. Amount-drift
+    dicts report the frozen vs live figures so triage is immediate.
     """
     lines = list(
         CommissionStatementLine.objects
@@ -639,17 +644,63 @@ def find_statement_drift():
             id__in=order_ids, status=_Order.Status.CANCELLED
         ).values_list("id", flat=True)
     )
+    # R9-06: live figures for the amount comparison (one query for all lines).
+    live_by_id = {
+        _row["id"]: _row
+        for _row in _Order.objects.filter(id__in=order_ids).values(
+            "id", "status", "total", "commission_amount"
+        )
+    }
     drifted = []
     for line in lines:
+        _base = {
+            "statement_id": line.statement_id,
+            "year": line.statement.year,
+            "month": line.statement.month,
+            "revision": line.statement.revision,
+            "order_number": line.order_number,
+            "order_id": line.order_id,
+            "frozen_status": line.status,
+        }
         if line.order_id in cancelled_ids:
             drifted.append({
-                "statement_id": line.statement_id,
-                "year": line.statement.year,
-                "month": line.statement.month,
-                "revision": line.statement.revision,
-                "order_number": line.order_number,
-                "order_id": line.order_id,
-                "frozen_status": line.status,
+                **_base,
+                "reason": "cancelled",
                 "current_status": "cancelled",
             })
+            continue
+        _live = live_by_id.get(line.order_id)
+        if _live is None:
+            continue
+        _live_commission = _live.get("commission_amount")
+        _live_total = _live.get("total")
+        _frozen_commission = getattr(line, "commission_amount", None)
+        _frozen_total = getattr(line, "total", None)
+        _commission_drifted = (
+            _live_commission is not None
+            and _frozen_commission is not None
+            and Decimal(str(_live_commission)) != Decimal(str(_frozen_commission))
+        )
+        # The total comparison only applies while the order is still COMPLETED:
+        # a live (not yet completed) order's total is expected to move.
+        _live_status = str(_live.get("status") or "")
+        _total_drifted = (
+            _live_total is not None
+            and _frozen_total is not None
+            and _live_status == str(_Order.Status.COMPLETED)
+            and Decimal(str(_live_total)) != Decimal(str(_frozen_total))
+        )
+        if not (_commission_drifted or _total_drifted):
+            continue
+        drifted.append({
+            **_base,
+            "reason": (
+                "commission_changed" if _commission_drifted else "total_changed"
+            ),
+            "current_status": _live_status,
+            "frozen_commission_amount": str(_frozen_commission),
+            "current_commission_amount": str(_live_commission),
+            "frozen_total": str(_frozen_total),
+            "current_total": str(_live_total),
+        })
     return drifted

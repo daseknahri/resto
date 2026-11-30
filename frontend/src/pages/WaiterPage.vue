@@ -149,7 +149,7 @@
                   @click="markTableStatus(expandedFloorTileData, 'dirty')"
                 >{{ t('waiterPage.markDirty') }}</button>
                 <button
-                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && canManageOrders"
+                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && expandedFloorTileData.orders.length === 0 && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
                   class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'open')"
@@ -387,7 +387,7 @@
                 @click="markTableStatus(group, 'dirty')"
               >{{ t('waiterPage.markDirty') }}</button>
               <button
-                v-if="group.tableId && group.tableStatus === 'dirty' && canManageOrders"
+                v-if="group.tableId && group.tableStatus === 'dirty' && group.orders.length === 0 && canManageOrders"
                 :disabled="markingTableId === group.tableId"
                 class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'open')"
@@ -1989,6 +1989,30 @@ const seatGroupLabel = (seat) => {
     : t('waiterPage.seatSubtotal', { n: seat.seat, amount });
 };
 
+// R9-09: "fully paid" is decoupled from "completed" (R8-11 redefined
+// `completed` as status == COMPLETED). A READY tab can be fully paid while
+// guests are still eating — the settle feedback must say so, but the order
+// stays on the board, no rating prompt opens, and no table is dirtied:
+// those stay keyed on `data.completed`.
+const isFullyPaid = (data) =>
+  data?.payment_status === "paid" || Number(data?.outstanding) === 0;
+
+// Shared settle feedback for the four postPayment paths (seat/full,
+// cash/wallet): completed → close out (dirty + rating or settledFull toast);
+// fully paid but not completed → settledFull toast only; otherwise →
+// partialPaid with the remaining balance.
+const showSettleFeedback = async (data, order) => {
+  if (data.completed) {
+    await maybeAutoDirtyTable(order);
+    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
+    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
+  } else if (isFullyPaid(data)) {
+    toast.show(t('waiterPage.settledFull'), 'success');
+  } else {
+    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
+  }
+};
+
 // Pay cash for a specific seat's subtotal (uses the existing split-bill path).
 const payCashForSeat = async (order, seat) => {
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
@@ -2017,13 +2041,7 @@ const payCashForSeat = async (order, seat) => {
   }
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
 // Pay via wallet for a specific seat's subtotal — mirrors payCashForSeat.
@@ -2056,13 +2074,7 @@ const payWalletForSeat = async (order, seat) => {
   }
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
 // Outstanding balance for an order — the single source of truth for both the
@@ -2590,6 +2602,11 @@ const _finishSettle = async (order) => {
     openCustomerRating(order);
   } else if (res.completed) {
     toast.show(t("waiterPage.orderSettled"), "success");
+  } else if (isFullyPaid(res)) {
+    // R9-09: paid in full but not closed (e.g. the first mark-paid call on a
+    // stale PREPARING store status) — say so. The order stays on the board
+    // and no rating prompt opens until it actually completes.
+    toast.show(t("waiterPage.settledFull"), "success");
   }
 };
 
@@ -2627,13 +2644,7 @@ const payCash = async (order, mode) => {
   // Clear the intent key on success so the next settle gets a fresh key.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
 // Wallet: charge the customer's wallet via their pay-code, then close out.
@@ -2659,13 +2670,7 @@ const payWallet = async (order) => {
     // Clear on success.
     settleIntentKey.value = null;
     settleIntentOrderId.value = null;
-    if (data.completed) {
-      await maybeAutoDirtyTable(order);
-      const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-      if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-    } else {
-      toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-    }
+    await showSettleFeedback(data, order);
     return;
   }
   // Full amount: use the existing wallet charge-sheet flow (pay-code entry).

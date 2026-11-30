@@ -65,7 +65,7 @@ from sales.audit import log_admin_action
 from sales.models import AdminAuditLog
 from tenancy.cache_utils import get_or_build_single_flight
 from tenancy.models import Profile
-from tenancy.openstate import is_closure_date, schedule_open_now, tenant_timezone
+from tenancy.openstate import closure_check_date, is_closure_date, schedule_open_now, tenant_timezone
 
 from django_tenants.utils import schema_context
 
@@ -257,7 +257,13 @@ def _is_restaurant_currently_open(profile) -> bool:
     """
     if profile.is_open is False:
         return False
-    if is_closure_date(_profile_now(profile).date()):
+    # R9-12: a closure date does NOT cut an in-flight overnight window — the
+    # tail belongs to yesterday's entry, so the closure that can close the tail
+    # is yesterday's (a closure applies to windows STARTING on the closure
+    # date). closure_check_date() returns yesterday when now sits in the tail,
+    # else today.
+    _now_local = _profile_now(profile)
+    if is_closure_date(closure_check_date(getattr(profile, "business_hours_schedule", None), _now_local)):
         return False
     result = _schedule_open(profile)
     if result is not None:
@@ -1157,8 +1163,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
 
     # Statuses that count as an "open" order for a table — the non-terminal set
     # the owner board treats as active (mirrors the hot-poll ACTIVE_STATUSES).
+    # R9-11 (mirroring R8-28, which dropped SCHEDULED from the auto-dirty
+    # helper's _OPEN set): SCHEDULED is NOT occupying — a future booking for
+    # tonight must not show as a live open order on the Tables page all day.
+    # When it is released to PENDING it counts through the normal live-order
+    # check. No separate scheduled_orders count is added: the delete confirm
+    # falls back to its default body for a SCHEDULED-only table.
     _OPEN_STATUSES = [
-        Order.Status.SCHEDULED,
         Order.Status.PENDING,
         Order.Status.CONFIRMED,
         Order.Status.PREPARING,
@@ -1337,6 +1348,14 @@ class TableLinkViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="qr-image")
     def qr_image(self, request, pk=None):
         table = self.get_object()
+        if not table.is_active:
+            # R9-17: an inactive table's code is dead — TableContextView 404s
+            # it and the bulk export (R8-30) omits it. Refuse the single
+            # download the same way instead of serving a printable dead code.
+            return Response(
+                {"detail": "Table link is unavailable.", "code": "table_unavailable"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         base_url = self._public_menu_base_url(request)
         refused = self._validate_menu_base_url(request, base_url)
         if refused is not None:
@@ -1671,14 +1690,23 @@ class OwnerRevenueChartView(APIView):
         from django.utils import timezone as _tz
         import datetime
 
-        now = _tz.now()
-        since = now - datetime.timedelta(days=period - 1)
-        since_date = since.date()
+        # R9-20 (Contract E): bucket by the TENANT-local day, not the server-UTC
+        # day — a late-night order (00:30 UTC = 01:30 local) belongs to the local
+        # date. Resolve the tenant tz once and build the window + day map from
+        # the tenant-local now.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
+        _now_local = _tz.now().astimezone(_tenant_tz)
+        since_date = (_now_local - datetime.timedelta(days=period - 1)).date()
+        # Aware local-midnight lower bound (not created_at__date): a UTC-date
+        # filter would drop the first local day's early hours (orders after
+        # local midnight but before UTC midnight) — the bound must agree with
+        # the TruncDate bucketing below.
+        _since_start = datetime.datetime(since_date.year, since_date.month, since_date.day, 0, 0, tzinfo=_tenant_tz)
 
         rows = (
             Order.objects
-            .filter(status__in=self._COUNTED, created_at__date__gte=since_date, **_branch_kw)
-            .annotate(day=TruncDate("created_at"))
+            .filter(status__in=self._COUNTED, created_at__gte=_since_start, **_branch_kw)
+            .annotate(day=TruncDate("created_at", tzinfo=_tenant_tz))
             .values("day")
             .annotate(
                 revenue=_Sum("total", output_field=_FF()),
@@ -1688,9 +1716,10 @@ class OwnerRevenueChartView(APIView):
         )
 
         # Build a full date-range map so every day is present (even with 0)
+        # — keyed on tenant-LOCAL dates, matching the TruncDate bucketing.
         day_map = {}
         for i in range(period):
-            d = (since + datetime.timedelta(days=i)).date()
+            d = since_date + datetime.timedelta(days=i)
             day_map[d] = {"date": d.isoformat(), "revenue": 0.0, "order_count": 0}
         for row in rows:
             d = row["day"]
@@ -1701,7 +1730,7 @@ class OwnerRevenueChartView(APIView):
         # Currency from the most recent order (best-effort)
         currency = (
             Order.objects
-            .filter(status__in=self._COUNTED, created_at__date__gte=since_date, **_branch_kw)
+            .filter(status__in=self._COUNTED, created_at__gte=_since_start, **_branch_kw)
             .order_by("-created_at")
             .values_list("currency", flat=True)
             .first()
@@ -1805,10 +1834,12 @@ class OwnerAnalyticsExportView(APIView):
         days = max(1, min(365, requested_days))
         since = timezone.now() - timedelta(days=days)
 
+        # R9-20 (Contract E): bucket by the TENANT-local day, not the UTC day.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
         from django.db.models.functions import TruncDate
         rows = (
             AnalyticsEvent.objects.filter(created_at__gte=since)
-            .annotate(day=TruncDate("created_at"))
+            .annotate(day=TruncDate("created_at", tzinfo=_tenant_tz))
             .values("day", "event_type")
             .annotate(count=Count("id"))
             .order_by("day", "event_type")
@@ -3914,8 +3945,11 @@ class PlaceOrderView(APIView):
                         # C3: birthday bonus (platform-wide, once per calendar year)
                         _bday_bonus = int(getattr(_loyalty_cfg, "birthday_bonus_points", 0) or 0)
                         if _bday_bonus > 0:
-                            from django.utils import timezone as _tzloy
-                            _today = _tzloy.localtime(_tzloy.now()).date()
+                            # R9-20: "today" is the TENANT-local date, not the
+                            # server-UTC date — a customer ordering at 00:30 local
+                            # on their birthday (23:30 UTC the day before) must
+                            # still get the bonus.
+                            _today = _profile_now(profile).date()
                             _bday = getattr(_linked_customer, "birthday", None)
                             # Fresh-read the rewarded-year from the DB under the row lock
                             # acquired above (NOT the stale _linked_customer snapshot, which
@@ -6708,6 +6742,37 @@ class StaffTableListView(APIView):
         return Response(data)
 
 
+# R9-10: the live-order set for table turn tracking — the non-terminal set
+# the owner Tables page counts as open (TableLinkViewSet._OPEN_STATUSES,
+# R9-11) and the auto-dirty helper uses (R8-28 dropped SCHEDULED: a future
+# booking occupies nothing yet). One shared tuple so the two _OPEN sets
+# cannot drift apart again. Used by StaffTableStatusView.patch (refuse
+# mark-clean / reserve with live orders) and by
+# _maybe_dirty_table_for_completed_order.
+_TABLE_LIVE_ORDER_STATUSES = (
+    Order.Status.PENDING,
+    Order.Status.CONFIRMED,
+    Order.Status.PREPARING,
+    Order.Status.READY,
+    Order.Status.OUT_FOR_DELIVERY,
+)
+
+
+def _table_has_live_orders(slug):
+    """R9-10: True when any live order exists for the table slug.
+    Best-effort fail-open: returns False on any read error (see the
+    guard's comment in StaffTableStatusView.patch)."""
+    try:
+        _slug = (slug or "").strip()
+        if not _slug:
+            return False
+        return Order.objects.filter(
+            table_slug=_slug, status__in=_TABLE_LIVE_ORDER_STATUSES
+        ).exists()
+    except Exception:
+        return False
+
+
 class StaffTableStatusView(APIView):
     """PATCH /api/staff/tables/<table_id>/status/
 
@@ -6715,6 +6780,10 @@ class StaffTableStatusView(APIView):
 
     Allowed values for `status`: "open", "dirty", "reserved".
     "occupied" is rejected — the waiter app derives occupancy from active orders.
+
+    R9-10: "open" and "reserved" are refused (409 table_has_live_orders)
+    while any live order exists for the table's slug; "dirty" is always
+    allowed (the manual override).
 
     Auth: perm_manage_orders gate (same as all staff order views).
     """
@@ -6749,6 +6818,21 @@ class StaffTableStatusView(APIView):
         except TableLink.DoesNotExist:
             return Response({"detail": "Table not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        # R9-10: occupancy invariant — a table with live orders cannot be
+        # marked clean (open) or reserved; the floor badge would contradict
+        # the table's real state and the turn would be lost. Marking dirty
+        # stays always allowed (harmless on an occupied table; the manual
+        # override). Fail-open toward allowing on a read hiccup (same
+        # posture as R8-24's accept): a failed live-order read must never
+        # strand the floor workflow — the damage is bounded to one turn,
+        # the next completion re-dirties via the server helper.
+        if new_status in (TableLink.Status.OPEN, TableLink.Status.RESERVED):
+            if _table_has_live_orders(table.slug):
+                return Response(
+                    {"detail": "Table has live orders.", "code": "table_has_live_orders"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
         table.status = new_status
         table.save(update_fields=["status", "updated_at"])
         return Response({"id": table.id, "slug": table.slug, "label": table.label, "status": table.status})
@@ -6775,7 +6859,10 @@ class StaffTransferItemsView(APIView):
                            onto it would raise its total above what was collected)
 
     On success both orders are recalculated, saved, and broadcast. Responds with
-    the updated src payload. If all items are moved the src order is cancelled.
+    the updated src payload. If all items are moved the src order is cancelled
+    and its loyalty figures (earned + redeemed, R8-29/R9-05) move onto the
+    destination; a partial move carries earned points pro-rata (R9-18) while
+    the redeemed discount stays on the source.
     """
 
     permission_classes = [IsAuthenticated]
@@ -6877,12 +6964,23 @@ class StaffTransferItemsView(APIView):
             ):
                 return Response({"detail": "Source and destination orders belong to different branches.", "code": "cross_branch"}, status=status.HTTP_409_CONFLICT)
 
-            # Validate items belong to src and are non-voided
-            src_item_ids = {i.id for i in src.items.all() if not i.is_voided}
+            # Validate items belong to src and are non-voided. Keep the
+            # pre-move snapshot: R9-18 needs the moved items' subtotal share
+            # against the pre-transfer subtotal, and the post-move refresh
+            # can no longer see the moved lines.
+            _src_non_voided = [i for i in src.items.all() if not i.is_voided]
+            src_item_ids = {i.id for i in _src_non_voided}
             requested = requested_item_ids
             missing = requested - src_item_ids
             if missing:
                 return Response({"detail": "Some items not found in source order.", "code": "items_not_found"}, status=status.HTTP_409_CONFLICT)
+            _pre_transfer_subtotal = sum(
+                (Decimal(str(i.subtotal)) for i in _src_non_voided), Decimal("0")
+            )
+            _moved_subtotal = sum(
+                (Decimal(str(i.subtotal)) for i in _src_non_voided if i.pk in requested),
+                Decimal("0"),
+            )
 
             # Move items
             _OI.objects.filter(pk__in=requested).update(order_id=dest.pk)
@@ -6895,15 +6993,33 @@ class StaffTransferItemsView(APIView):
 
             remaining_active = [i for i in src.items.all() if not i.is_voided]
             if not remaining_active:
-                # R8-29: the source is cancelled with a bare save — move
-                # its loyalty figures onto the destination so a later
-                # destination cancel claws them back in one place.
+                # R8-29 / R9-05: the source is cancelled with a bare save - move
+                # its loyalty figures (earned AND redeemed, incl. the discount)
+                # onto the destination so a later destination cancel claws
+                # them back in one place.
                 _move_loyalty_points_to_destination(src, dest)
+                # R9-05: the recompute above ran before the move, so dest.total
+                # still carries no moved discount - recompute again now that
+                # dest.loyalty_discount holds it.
+                _recompute_order_totals(dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_MOVE_FIELDS])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
             else:
-                src.save(update_fields=["total", "updated_at"])
-            dest.save(update_fields=["total", "updated_at"] + (list(_LOYALTY_MOVE_FIELDS) if not remaining_active else []))
+                # R9-18: partial transfer moves earned points pro-rata with the
+                # moved items' subtotal share (same ratio as the void clawback).
+                # The redeemed side stays on the source - it keeps its discount.
+                _moved_pts = _loyalty_points_for_moved_subtotal(
+                    src.points_earned, _moved_subtotal, _pre_transfer_subtotal
+                )
+                if _moved_pts:
+                    src.points_earned = _loyalty_points_int(src.points_earned) - _moved_pts
+                    dest.points_earned = _loyalty_points_int(dest.points_earned) + _moved_pts
+                    src.save(update_fields=["total", "updated_at", "points_earned"])
+                    dest.save(update_fields=["total", "updated_at", "points_earned"])
+                else:
+                    src.save(update_fields=["total", "updated_at"])
+                    dest.save(update_fields=["total", "updated_at"])
 
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
@@ -6935,9 +7051,10 @@ class StaffMergeOrdersView(APIView):
     Merge a source table order into a destination table order.
 
     All non-voided items from the source are moved to the destination; the source
-    order is then cancelled (its total is zeroed). Discounts / tips on the source
-    order are NOT transferred — the destination's existing totals are unaffected
-    other than the additional food items.
+    order is then cancelled (its total is zeroed). The source's loyalty discount
+    follows the food (R9-05: redeemed points + loyalty_discount move onto the
+    destination, so its total drops by the discount); promo discounts / tips on
+    the source order are NOT transferred.
 
     Body: { "src_order_id": int }
 
@@ -7024,18 +7141,25 @@ class StaffMergeOrdersView(APIView):
             if active_src_item_ids:
                 _OI.objects.filter(pk__in=active_src_item_ids).update(order_id=dest.pk)
 
-            # Cancel src (zero its total). R8-29: move its loyalty
-            # figures onto the destination first, so a later
-            # destination cancel claws them back in one place.
+            # Reload dest FIRST: the refresh must run BEFORE the loyalty move -
+            # a real refresh_from_db() reloads every field from the DB, so
+            # moving first and refreshing after (the R8-29 order) silently
+            # discards the moved figures on dest in production (the mocked
+            # refresh in the R8-29 test hid it). R9-05.
+            dest.refresh_from_db()
+            # Cancel src (zero its total). R8-29 / R9-05: move its loyalty
+            # figures (earned AND redeemed, incl. the discount) onto the
+            # destination, so a later destination cancel claws them back
+            # in one place.
             _move_loyalty_points_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_MOVE_FIELDS])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
 
-            # Recalculate dest
-            dest.refresh_from_db()
+            # Recalculate dest - runs after the move, so the moved
+            # loyalty_discount reaches dest.total.
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at", *_LOYALTY_MOVE_FIELDS])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
 
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
@@ -7750,7 +7874,21 @@ class OwnerDeliveryJobActionView(APIView):
             # sweep): cancel + wallet-refund + reverse loyalty + restock + stand the
             # driver down (Resolution.REFUNDED_CANCELLED) + realtime broadcast. Runs in
             # this request's tenant schema, as the helper requires.
-            refund_and_cancel_delivery_order(order, tenant.id)
+            # R9-03(b): return the helper's result honestly — a live picked-up
+            # job refuses (409 already_picked_up) instead of a lying ok:true.
+            # An already-CANCELLED order is the idempotent replay: the helper
+            # already ran its keyed wallet credit + broadcast, so ok:true stands.
+            _refunded = refund_and_cancel_delivery_order(
+                order, tenant.id, allow_failed_picked_up=True
+            )
+            if not _refunded and order.status != Order.Status.CANCELLED:
+                return Response(
+                    {"detail": "This order was already picked up — the food left "
+                               "with the driver, so it can't be refunded and cancelled "
+                               "while the delivery is live.",
+                     "code": "already_picked_up"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             return Response({"ok": True, "order_status": order.status,
                              "payment_status": order.payment_status, "resolution": "refunded_cancelled"})
 
@@ -7894,6 +8032,14 @@ class OwnerDeliveryJobActionView(APIView):
                 if job.status not in (_DJob.Status.ASSIGNED, _DJob.Status.AT_RESTAURANT):
                     return Response({"detail": "Only an assigned (pre-pickup) job can be unassigned.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                # R9-15 (defence in depth): a pre-pickup-only action must never
+                # fire on a row carrying a pickup stamp, whatever the status
+                # says — a stale AT_RESTAURANT row with picked_up_at set is a
+                # picked-up job, not a waiting one.
+                if job.picked_up_at is not None:
+                    return Response({"detail": "This order was already picked up — the food left "
+                                               "with the driver, so the driver can't be unassigned.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
                 if job.driver_id is None:
                     return Response({"detail": "This job has no driver to unassign.",
                                      "code": "no_driver"}, status=status.HTTP_409_CONFLICT)
@@ -8972,6 +9118,18 @@ _LOYALTY_MOVE_FIELDS = (
     "referral_reward_points_granted",
 )
 
+# R9-05: the SPENT side of the loyalty move - points the customer already
+# redeemed for this order's checkout discount, and the discount itself. The
+# earned-side fields above are ints; loyalty_discount is money (Decimal), so
+# the mover handles this pair separately instead of through
+# _loyalty_points_int.
+_LOYALTY_REDEEMED_MOVE_FIELDS = (
+    "redeemed_loyalty_points",
+    "loyalty_discount",
+)
+
+_LOYALTY_ALL_MOVE_FIELDS = _LOYALTY_MOVE_FIELDS + _LOYALTY_REDEEMED_MOVE_FIELDS
+
 
 def _loyalty_points_int(value) -> int:
     """Strict int coercion for loyalty point figures (R8-29).
@@ -8994,8 +9152,32 @@ def _loyalty_points_int(value) -> int:
     return 0
 
 
+def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transfer_subtotal) -> int:
+    """R9-18: pro-rata share of an order's earned points for a partial transfer.
+
+    Mirrors the void clawback ratio (moved_subtotal / pre_transfer_subtotal x
+    points_earned, rounded to the nearest point), clamped to the remaining
+    points_earned - the same shape as StaffVoidOrderItemView's clawback, so a
+    sequence of partial transfers can never move more than the order earned.
+    Returns 0 when there is nothing to move (no points, no pre-transfer
+    subtotal, or nothing moved).
+    """
+    _earned = _loyalty_points_int(points_earned)
+    if _earned <= 0:
+        return 0
+    try:
+        _pre = Decimal(str(pre_transfer_subtotal or "0"))
+        _moved = Decimal(str(moved_subtotal or "0"))
+    except Exception:
+        return 0
+    if _pre <= Decimal("0") or _moved <= Decimal("0"):
+        return 0
+    _raw = int(round(float(_earned) * float(_moved) / float(_pre)))
+    return max(0, min(_raw, _earned))
+
+
 def _move_loyalty_points_to_destination(src, dest) -> bool:
-    """R8-29: move a cancelled source order's loyalty figures onto the
+    """R8-29 / R9-05: move a cancelled source order's loyalty figures onto the
     destination order, so a later cancel of the destination claws them back
     in one place (via _reverse_loyalty_for_cancelled_order).
 
@@ -9005,6 +9187,9 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
     only the destination's own points. The figures move, not the balance:
     the customer already holds the points from placement; moving the
     figure keeps the audit trail on the order that still serves the food.
+    R9-05: the redeemed side moves too - redeemed_loyalty_points and
+    loyalty_discount - so the discount follows the food and a later
+    destination cancel restores the points via the existing reverse.
     Returns True when any figure moved.
     """
     _moved_any = False
@@ -9014,6 +9199,24 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
             setattr(dest, _field, _loyalty_points_int(getattr(dest, _field, 0)) + _moved)
             setattr(src, _field, 0)
             _moved_any = True
+    # R9-05: the spent side. Redeemed points are ints (same coercion as the
+    # earned side); loyalty_discount is money - move it as Decimal so the
+    # destination's recompute (which subtracts it) sees the real figure.
+    _redeemed = _loyalty_points_int(getattr(src, "redeemed_loyalty_points", 0))
+    if _redeemed:
+        setattr(dest, "redeemed_loyalty_points", _loyalty_points_int(getattr(dest, "redeemed_loyalty_points", 0)) + _redeemed)
+        setattr(src, "redeemed_loyalty_points", 0)
+        _moved_any = True
+    try:
+        _discount = Decimal(str(getattr(src, "loyalty_discount", 0) or "0"))
+        _dest_discount = Decimal(str(getattr(dest, "loyalty_discount", 0) or "0"))
+    except Exception:
+        _discount = Decimal("0")
+        _dest_discount = Decimal("0")
+    if _discount > Decimal("0"):
+        setattr(dest, "loyalty_discount", _dest_discount + _discount)
+        setattr(src, "loyalty_discount", Decimal("0"))
+        _moved_any = True
     return _moved_any
 
 
@@ -9142,7 +9345,34 @@ def _restock_cancelled_order(order) -> None:
         )
 
 
-def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
+def _delivery_job_is_failed(tenant_id, order_number, *, locked=False) -> bool:
+    """R9-03: is the delivery job for this order in terminal FAILED status?
+
+    `locked=True` re-reads the row under select_for_update (call inside the
+    helper's atomic block); otherwise a plain best-effort read. False when
+    there is no job or the read fails — fail closed, the caller refuses.
+    """
+    from accounts.models import DeliveryJob as _DJob
+
+    try:
+        if locked:
+            _job = (
+                _DJob.objects.select_for_update()
+                .filter(tenant_id=tenant_id, order_number=order_number)
+                .first()
+            )
+            return _job is not None and _job.status == _DJob.Status.FAILED
+        return (
+            _DJob.objects.filter(tenant_id=tenant_id, order_number=order_number)
+            .values_list("status", flat=True)
+            .first()
+            == _DJob.Status.FAILED
+        )
+    except Exception:
+        return False
+
+
+def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=False) -> bool:
     """Refund + cancel a delivery order — the ONE idempotent implementation shared by
     the owner's manual "refund & cancel" action (OwnerDeliveryJobActionView) and the
     stuck-job auto-refund sweep (accounts.sweep_delivery_jobs).
@@ -9169,6 +9399,12 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
 
     Caller contract: NEVER call this for a job whose food was already picked up — that is
     an owner decision, not an automatic refund.
+
+    R9-03 owner-decision path: when allow_failed_picked_up is True (the owner's
+    manual refund_cancel only — never the auto-refund sweep), a job whose status
+    is FAILED may proceed past the picked-up guard: the delivery already failed,
+    so the food disposition is the owner's call. A live PICKED_UP job still
+    refuses. This adds NO auto-refund (D4 stays open).
     """
     from django.db import transaction as _tx
     from django.utils import timezone as _tz
@@ -9180,7 +9416,15 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
     # below refuses PICKED_UP too; this pre-check stops the money moving.
     from accounts.delivery_service import is_job_picked_up as _picked_up
     if _picked_up(tenant_id, order.order_number):
-        return False
+        # R9-03: the owner-decision path — a terminal FAILED job may proceed
+        # past the picked-up guard when the owner explicitly asked (the food
+        # disposition is theirs to decide). A live PICKED_UP job still refuses,
+        # and an unreadable job row refuses too (fail closed).
+        if not (
+            allow_failed_picked_up
+            and _delivery_job_is_failed(tenant_id, order.order_number)
+        ):
+            return False
 
     newly_cancelled = False
     with _tx.atomic():
@@ -9199,7 +9443,14 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
         # restock). Fail-closed: an unreadable job row also refuses.
         from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
         if _picked_up_locked(tenant_id, order.order_number):
-            return False
+            # R9-03: same owner-decision path, re-checked under the job lock —
+            # a PICKED_UP commit landing between the pre-check and this lock is
+            # caught here unless the job has since FAILED (terminal).
+            if not (
+                allow_failed_picked_up
+                and _delivery_job_is_failed(tenant_id, order.order_number, locked=True)
+            ):
+                return False
         # R6-04: a COMPLETED order was fulfilled — return False without mutating
         # anything (no cancel, no wallet refund, no loyalty reversal, no restock).
         # The stuck-job sweep re-verifies this too, but the shared helper is the
@@ -9837,19 +10088,14 @@ def _maybe_dirty_table_for_completed_order(order):
         _slug = (getattr(order, "table_slug", "") or "").strip()
         if not _slug:
             return False
-        # Active = the non-terminal set the owner Tables page counts as open
+        # Active = the shared live-order set (R9-10): the non-terminal set
+        # the owner Tables page counts as open
         # (TableLinkViewSet._OPEN_STATUSES). Any other live order for the
         # slug keeps the table occupied.
         # R8-28: SCHEDULED is NOT occupying — a future booking for tonight
         # must not block auto-dirty after lunch. When it is released to
         # PENDING it occupies the table through the normal live-order check.
-        _OPEN = (
-            Order.Status.PENDING,
-            Order.Status.CONFIRMED,
-            Order.Status.PREPARING,
-            Order.Status.READY,
-            Order.Status.OUT_FOR_DELIVERY,
-        )
+        _OPEN = _TABLE_LIVE_ORDER_STATUSES
         if Order.objects.filter(table_slug=_slug, status__in=_OPEN).exclude(pk=order.pk).exists():
             return False
         return TableLink.objects.filter(slug=_slug).update(status=TableLink.Status.DIRTY) > 0
@@ -10218,6 +10464,9 @@ class OwnerOrderExportView(APIView):
             qs = qs.filter(created_at__date__lte=to_date)
 
         tenant_slug = getattr(getattr(request, "tenant", None), "slug", "export")
+        # R9-20 (Contract E): render timestamps in the TENANT-local tz, not
+        # server UTC — the CSV must agree with the on-screen report it exports.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
         filename = f"{tenant_slug}-orders-{timezone.now():%Y%m%d}.csv"
 
         # Compute total before slicing so we can signal truncation to the caller.
@@ -10276,7 +10525,7 @@ class OwnerOrderExportView(APIView):
             subtotal = order.total - order.delivery_fee - (order.tip_amount or Decimal("0"))
             writer.writerow([
                 order.order_number,                          # system-generated — safe
-                timezone.localtime(order.created_at).isoformat(),
+                order.created_at.astimezone(_tenant_tz).isoformat(),
                 order.status,
                 order.payment_status,
                 order.fulfillment_type or "",
@@ -10294,7 +10543,7 @@ class OwnerOrderExportView(APIView):
                 str(order.loyalty_discount or "0"),          # loyalty redemption value
                 str(order.promotion_discount or "0"),
                 str(order.wallet_amount_paid or "0"),
-                timezone.localtime(order.paid_at).isoformat() if order.paid_at else "",
+                order.paid_at.astimezone(_tenant_tz).isoformat() if order.paid_at else "",
                 str(order.total),
                 str(order.commission_amount or "0"),
                 order.currency or "",
@@ -10452,11 +10701,15 @@ class OwnerZReportView(APIView):
         # the same day, which used to understate net by the full refund. REFUND
         # rows carry reference=order_number on every creation path (cancel refund,
         # void/comp refund, correction), so join on it: refunds whose order is in
-        # the collected set reduce net; refunds for orders never collected are
-        # shown on their own line instead of being folded into net.
+        # the collected set reduce net (R9-04: only void/comp refunds, keyed
+        # voiditem:/compitem: — correction/orphan/reversal refunds never entered
+        # collected); refunds for orders never collected are shown on their own
+        # line instead of being folded into net.
         _collected_numbers = set(collected_qs.values_list("order_number", flat=True))
         _refund_rows = list(
-            _WTx.objects.filter(**refund_filter).values("reference", "amount")
+            _WTx.objects.filter(**refund_filter).values(
+                "reference", "amount", "idempotency_key"
+            )
         )
         uncollected_refund_total = sum(
             (
@@ -10466,9 +10719,28 @@ class OwnerZReportView(APIView):
             ),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        collected_refund_total = (refund_total - uncollected_refund_total).quantize(
-            Decimal("0.01")
-        )
+        # R9-04: `net` only subtracts refunds OF COLLECTED MONEY — void/comp
+        # refunds, keyed voiditem:/compitem: (the same scoping
+        # _prior_wallet_refunds applies, R8-04). Correction reversals
+        # (correct:...:wallet-reversal), orphan refunds (chargeorphan:) and
+        # instant-charge reversals (ownercharge:...:reversal:) refund money that
+        # never entered `collected` — the ledger row was flipped to cash, the
+        # charge was never applied — so folding them into net understated the
+        # day by the full amount. The headline refund_total / refund_count
+        # lines stay unscoped (all refunds in window, as today); only the
+        # amount folded into net changes.
+        _COLLECTED_REFUND_PREFIXES = ("voiditem:", "compitem:")
+        collected_refund_total = sum(
+            (
+                Decimal(str(_r["amount"] or 0))
+                for _r in _refund_rows
+                if (_r["reference"] or "") in _collected_numbers
+                and (_r.get("idempotency_key") or "").startswith(
+                    _COLLECTED_REFUND_PREFIXES
+                )
+            ),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"))
 
         # ── Voids in window ───────────────────────────────────────────────────
         # OrderItem.is_voided=True AND voided_at in [start, end).
@@ -10743,8 +11015,8 @@ class OwnerZReportView(APIView):
                 "basis": (
                     "WalletTransaction REFUND rows created in window. "
                     "Cash refunds not tracked (no cash-refund ledger exists). "
-                    "Only refunds on collected orders reduce net; refunds for "
-                    "orders never collected are on uncollected_total."
+                    "Only void/comp refunds on collected orders reduce net; "
+                    "refunds for orders never collected are on uncollected_total."
                 ),
             },
             "voids": {
@@ -10777,7 +11049,9 @@ class OwnerZReportView(APIView):
                 "food_cost_pct": food_cost_pct,
             },
             "net_cash_position": str(net_cash_position),
-            # R6-14: net = collected − refunds on collected orders only.
+            # R6-14 + R9-04: net = collected − void/comp refunds on collected
+            # orders only (correction/orphan/reversal refunds never entered
+            # collected, so they must not reduce net).
             "net": str((collected_total - collected_refund_total).quantize(Decimal("0.01"))),
         }
 
@@ -12675,7 +12949,6 @@ class OwnerWaitlistView(APIView):
 
     def get(self, request):
         from datetime import date as date_cls
-        from django.utils.timezone import make_aware, get_current_timezone
 
         date_raw = request.query_params.get("date", "").strip()
         qs = WaitlistEntry.objects.all()
@@ -12685,11 +12958,18 @@ class OwnerWaitlistView(APIView):
                 target_date = date_cls.fromisoformat(date_raw)
             except ValueError:
                 return Response({"detail": "Invalid date format."}, status=status.HTTP_400_BAD_REQUEST)
-            local_tz = get_current_timezone()
-            day_start = make_aware(
-                datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0), local_tz
-            )
-            day_end = day_start + timedelta(days=1)
+            # R9-21: waitlist entries are tenant-local bookings — build the day
+            # window in the TENANT tz (not the server tz, which is UTC), from
+            # date components (mirroring service_day_window's date-param path).
+            # Adding timedelta(days=1) to an aware midnight is wrong across DST
+            # (spring-forward lands an hour late, fall-back an hour early) —
+            # this was the sole get_current_timezone() call in non-test backend
+            # code and the last instance of that anti-pattern.
+            _tenant = getattr(request, "tenant", None)
+            local_tz = tenant_timezone(getattr(_tenant, "profile", None))
+            day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=local_tz)
+            _next_day = target_date + timedelta(days=1)
+            day_end = datetime(_next_day.year, _next_day.month, _next_day.day, 0, 0, 0, tzinfo=local_tz)
             qs = qs.filter(booked_for__gte=day_start, booked_for__lt=day_end)
 
         entries = list(qs.values(
@@ -14284,10 +14564,16 @@ def _order_collected_net(order, tenant_id=None):
     )
 
 
-def _settle_order_if_wallet_covers(order_number):
+def _settle_order_if_wallet_covers(order_number, tenant_id=None):
     """Flip an order to PAID once its accumulated payments cover the total. This is what
     lets paying a (dine-in) tab from the wallet actually close the bill. Best-effort — the
     wallet ledger is the source of truth regardless.
+
+    R9-01: read the NET collected figure (_order_collected_net) — the gross
+    figure double-counts wallet money refunded by a void/comp, so after a
+    void-refund + append the gross figure can clear the total while net money
+    is still owed, flipping the bill PAID short. tenant_id scopes the refund
+    netting to this tenant (see _prior_wallet_refunds).
     """
     if not order_number:
         return
@@ -14304,7 +14590,8 @@ def _settle_order_if_wallet_covers(order_number):
             and o.total > Decimal("0")
             # Ledger-aware: a cash/card partial (OrderPayment rows) + wallet together can
             # cover the tab even when wallet_amount_paid alone does not.
-            and _order_collected(o) >= o.total
+            # R9-01: net, not gross — see the docstring.
+            and _order_collected_net(o, tenant_id) >= o.total
         ):
             o.mark_paid()  # sets payment_status=PAID + paid_at + saves
             _broadcast_order_change(o)
@@ -14453,7 +14740,7 @@ class CustomerOrderPayWalletView(APIView):
         })
 
 
-def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None):
+def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None, strict=False):
     """R6-03: resolve the order behind a wallet charge BEFORE any debit.
 
     Returns a 4xx Response when the charge must not proceed, else None.
@@ -14461,13 +14748,20 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
       * unknown order_number → 404 (a typo must not debit a wallet)
       * CANCELLED / COMPLETED order → 409 (no money moves on a dead order)
       * already-PAID order → 409 (no top-up on a settled bill)
-      * amount above the outstanding (total − _order_collected) → 409 overpay
+      * amount above the outstanding (total − _order_collected_net) → 409 overpay
     A charge with no order_number is not validated (no bill to settle).
     The outstanding read is fail-open on an unexpected read error: the
     bill-sync guard (_sync_charged_request_bills) re-checks before applying,
     so a transient read failure degrades to the old sync-time check instead
     of blocking a legitimate charge — and a missing order / terminal status
     still refuses outright.
+    R9-13: that fail-open justification covers the charge-REQUEST path only.
+    The INSTANT path applies the debit directly in its own block and has no
+    later re-check — the recheck IS the last line of defence — so a recheck
+    that cannot compute the outstanding must fail CLOSED. Pass strict=True
+    at the recheck call site: on a read error it returns 503
+    `order_unreadable` instead of None, and the caller reverses the debit
+    (R7-10 path) and returns the 503.
     order: optional pre-fetched Order row (R7-10). When given, no fresh read
     is done, so a caller holding the row lock re-validates against the locked
     snapshot instead of a second unlocked read.
@@ -14501,6 +14795,17 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
         # the room for a legitimate charge.
         _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id)
     except Exception:
+        if strict:
+            # R9-13: fail closed in the instant-charge recheck only — the
+            # outstanding could not be computed, so the charge must not be
+            # applied. The caller reverses the debit and returns this 503.
+            return Response(
+                {
+                    "detail": "Could not read the outstanding balance — try again.",
+                    "code": "order_unreadable",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return None
     if amount > _outstanding:
         return Response(
@@ -14765,6 +15070,9 @@ class OwnerWalletChargeView(APIView):
                         _recheck_err = _validate_wallet_charge_order(
                             order_number, amount, order=_locked,
                             tenant_id=(tenant.id if tenant else None),
+                            # R9-13: fail closed in the recheck — the instant
+                            # path has no later re-check.
+                            strict=True,
                         )
                     if _recheck_err is not None:
                         try:
@@ -14835,7 +15143,7 @@ class OwnerWalletChargeView(APIView):
                             Order.objects.filter(order_number=order_number).update(
                                 wallet_amount_paid=_F("wallet_amount_paid") + amount
                             )
-                        _settle_order_if_wallet_covers(order_number)
+                        _settle_order_if_wallet_covers(order_number, tenant_id=(tenant.id if tenant else None))
             except Exception:
                 pass  # the payment is recorded regardless; bill update is best-effort
             if _recheck_err is not None:
@@ -14978,7 +15286,7 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 )
         except Exception:
             continue  # claim, bill update, or ledger row failed — stays unsynced, retried next poll
-        _settle_order_if_wallet_covers(onum)
+        _settle_order_if_wallet_covers(onum, tenant_id=tenant_id)
         applied[onum] = applied.get(onum, Decimal("0")) + amount
     return applied
 

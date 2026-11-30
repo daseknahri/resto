@@ -124,6 +124,8 @@ _CELERY_HEARTBEAT_START_GRACE_SECONDS = 240
 logger = logging.getLogger(__name__)
 
 # R7-11: tzdata staleness probe — cached 1h (the data only changes on a rebuild).
+# R9-26: the empty-list failure is NOT cached (see _check_tzdata) -- a transient
+# enumeration failure must not stay loud for an hour after recovery.
 _TZDATA_CACHE_TTL_SECONDS = 3600
 _tzdata_cache = {"at": None, "result": None}
 
@@ -277,13 +279,17 @@ def _check_tzdata() -> dict:
         zones = _tenant_timezones()
         if not zones:
             # R8-15: fail loud — zero zones evaluated is not "current".
+            # R9-26: do NOT cache this verdict. _tenant_timezones() also
+            # returns [] on a transient read failure, and caching that for
+            # the full 1-hour TTL would keep tzdata.ok == False for up to
+            # 60 minutes after the database recovered. The enumeration is
+            # one cheap DISTINCT query, so the next poll simply re-runs it;
+            # only the normal evaluated verdict below is cached.
             result["ok"] = False
             detail = "no tenant timezones configured — check unevaluated"
             if _tenant_timezone_errors:
                 detail += "; enumeration failed: " + ", ".join(_tenant_timezone_errors)
             result["detail"] = detail
-            cached["at"] = now_mono
-            cached["result"] = result
             return result
         stale, unknown = [], []
         for z in zones:

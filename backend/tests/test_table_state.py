@@ -32,7 +32,12 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from menu.views import StaffTableStatusView, StaffTransferItemsView, StaffMergeOrdersView
+from menu.views import (
+    StaffTableStatusView,
+    StaffTransferItemsView,
+    StaffMergeOrdersView,
+    _loyalty_points_for_moved_subtotal,
+)
 from menu.models import Order, TableLink
 from accounts.models import User
 
@@ -136,6 +141,7 @@ def _make_item(pk=1, subtotal=Decimal("10.00"), is_voided=False, order_id=1):
     item.pk = pk
     item.id = pk
     item.is_voided = is_voided
+    item.is_comped = False
     item.subtotal = subtotal
     item.order_id = order_id
     return item
@@ -187,7 +193,9 @@ class StaffTableStatusViewTests(SimpleTestCase):
         table = _make_table(table_status="open")
         with patch("menu.views.TableLink.objects") as tl_om:
             tl_om.get.return_value = table
-            resp = self._patch(1, {"status": "reserved"})
+            with patch("menu.views.Order.objects") as ord_om:
+                ord_om.filter.return_value.exists.return_value = False
+                resp = self._patch(1, {"status": "reserved"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "reserved")
 
@@ -195,7 +203,9 @@ class StaffTableStatusViewTests(SimpleTestCase):
         table = _make_table(table_status="dirty")
         with patch("menu.views.TableLink.objects") as tl_om:
             tl_om.get.return_value = table
-            resp = self._patch(1, {"status": "open"})
+            with patch("menu.views.Order.objects") as ord_om:
+                ord_om.filter.return_value.exists.return_value = False
+                resp = self._patch(1, {"status": "open"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "open")
 
@@ -260,6 +270,110 @@ class StaffTableStatusViewTests(SimpleTestCase):
             resp = self._patch(1, {"status": "dirty"}, user=owner)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "dirty")
+
+
+# ── R9-10: live-order guard on mark-clean / reserve ─────────────────────────
+
+class StaffTableStatusLiveOrdersTests(SimpleTestCase):
+    """R9-10: StaffTableStatusView refuses "open" (mark-clean) and
+    "reserved" while any live order exists for the table's slug
+    (409 table_has_live_orders); "dirty" stays always allowed.
+    The live-order read is the shared _TABLE_LIVE_ORDER_STATUSES set
+    (SCHEDULED excluded per R8-28) and fails open on a read error.
+    """
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffTableStatusView.as_view()
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _patch(self, table_id, payload, user=None, tenant_id=1):
+        req = self.factory.patch(f"/api/staff/tables/{table_id}/status/", payload, format="json")
+        u = user or _user()
+        force_authenticate(req, user=u)
+        req.tenant = _tenant(tenant_id=tenant_id)
+        return self.view(req, table_id=table_id)
+
+    def _live_orders(self, exists):
+        """Patch menu.views.Order.objects so the live-order read answers
+        `exists`; returns the mock for call assertions."""
+        ord_patch = patch("menu.views.Order.objects")
+        ord_om = ord_patch.start()
+        self.addCleanup(ord_patch.stop)
+        ord_om.filter.return_value.exists.return_value = exists
+        return ord_om
+
+    def test_mark_open_with_live_order_is_409(self):
+        """R9-10: dirty table + live order -> mark-clean refused, table
+        stays dirty."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_om = self._live_orders(True)
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "table_has_live_orders")
+        table.save.assert_not_called()
+        self.assertEqual(table.status, "dirty")
+        # The live-order read is scoped to the table's slug and the
+        # shared live set (SCHEDULED excluded per R8-28).
+        _args, kwargs = ord_om.filter.call_args
+        self.assertEqual(kwargs["table_slug"], "t1")
+        self.assertNotIn(Order.Status.SCHEDULED, kwargs['status__in'])
+        self.assertIn(Order.Status.PENDING, kwargs['status__in'])
+
+    def test_mark_reserved_with_live_order_is_409(self):
+        """R9-10 (optional arm): reserving a table with live orders is
+        refused with the same code."""
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            self._live_orders(True)
+            resp = self._patch(1, {"status": "reserved"})
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "table_has_live_orders")
+        table.save.assert_not_called()
+
+    def test_mark_open_without_live_orders_is_200(self):
+        """R9-10 control: no live orders -> mark-clean works as before
+        (same table, order completed and the server already dirtied)."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            self._live_orders(False)
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "open")
+        table.save.assert_called_once_with(update_fields=["status", "updated_at"])
+
+    def test_mark_dirty_with_live_order_is_200_and_unread(self):
+        """R9-10: marking an occupied table dirty stays always allowed
+        (the manual override) — the guard is not even consulted."""
+        table = _make_table(table_status="open")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_om = self._live_orders(True)
+            resp = self._patch(1, {"status": "dirty"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "dirty")
+        ord_om.filter.assert_not_called()
+
+    def test_unreadable_live_orders_fails_open(self):
+        """R9-10 fail-open pin (same posture as R8-24 accept): a live-order
+        read hiccup must never strand the floor workflow."""
+        table = _make_table(table_status="dirty")
+        with patch("menu.views.TableLink.objects") as tl_om:
+            tl_om.get.return_value = table
+            ord_patch = patch("menu.views.Order.objects")
+            ord_om = ord_patch.start()
+            self.addCleanup(ord_patch.stop)
+            ord_om.filter.side_effect = Exception("db down")
+            resp = self._patch(1, {"status": "open"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "open")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -350,6 +464,147 @@ class StaffTransferItemsViewTests(SimpleTestCase):
         self.assertEqual(src.status, Order.Status.CANCELLED)
         self.assertEqual(src.points_earned, 0)
         self.assertEqual(dest.points_earned, 15)
+        self.assertIn("points_earned", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("points_earned", dest.save.call_args.kwargs["update_fields"])
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
+    def test_transfer_emptying_source_moves_redeemed_discount_to_destination(self, payload_mock, broadcast_mock):
+        """R9-05: source 100 with 40 redeemed points (loyalty_discount 40) transfers
+        its last item -> dest total 60 (not 100), dest carries redeemed 40, and the
+        source keeps nothing. Real _recompute_order_totals (not mocked) so the
+        moved discount is proven to reach dest.total."""
+        item1 = _make_item(pk=10, subtotal=Decimal("100.00"), order_id=1)
+        src = _make_order(pk=1, items=[item1])
+        src.points_earned = 10
+        src.redeemed_loyalty_points = 40
+        src.loyalty_discount = Decimal("40.00")
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 5
+        dest.redeemed_loyalty_points = None
+        dest.loyalty_discount = Decimal("0")
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        dest.items.all = MagicMock(return_value=[item1])
+        # src.items.all: validation [item1], _recompute(src) [], remaining [].
+        src.items.all = MagicMock(side_effect=[[item1], [], []])
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [src, dest]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(1, {"item_ids": [10], "dest_order_id": 2})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(dest.total, Decimal("60.00"))
+        self.assertEqual(dest.loyalty_discount, Decimal("40.00"))
+        self.assertEqual(dest.redeemed_loyalty_points, 40)
+        self.assertEqual(src.redeemed_loyalty_points, 0)
+        self.assertEqual(src.loyalty_discount, Decimal("0"))
+        self.assertEqual(dest.points_earned, 15)
+        self.assertIn("loyalty_discount", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("redeemed_loyalty_points", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("loyalty_discount", dest.save.call_args.kwargs["update_fields"])
+        self.assertIn("redeemed_loyalty_points", dest.save.call_args.kwargs["update_fields"])
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
+    def test_partial_transfer_keeps_redeemed_discount_on_source(self, payload_mock, broadcast_mock):
+        """R9-05 control: a partial transfer moves no redeemed side - the source
+        keeps its discount (40) and redeemed figure; dest gains none. (Earned
+        points DO split pro-rata per R9-18: 10 -> 5/5.)"""
+        item1 = _make_item(pk=10, subtotal=Decimal("50.00"), order_id=1)
+        item2 = _make_item(pk=11, subtotal=Decimal("50.00"), order_id=1)
+        src = _make_order(pk=1, items=[item1, item2])
+        src.points_earned = 10
+        src.redeemed_loyalty_points = 40
+        src.loyalty_discount = Decimal("40.00")
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 0
+        dest.redeemed_loyalty_points = None
+        dest.loyalty_discount = Decimal("0")
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        dest.items.all = MagicMock(return_value=[item1])
+        # src.items.all: validation [item1, item2], _recompute(src) [item2], remaining [item2].
+        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2]])
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [src, dest]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(1, {"item_ids": [10], "dest_order_id": 2})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertNotEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(src.loyalty_discount, Decimal("40.00"))
+        self.assertEqual(src.redeemed_loyalty_points, 40)
+        self.assertEqual(dest.loyalty_discount, Decimal("0"))
+        self.assertEqual(dest.redeemed_loyalty_points, None)
+        self.assertEqual(src.total, Decimal("10.00"))  # remaining food 50 - discount 40
+        self.assertEqual(dest.total, Decimal("50.00"))
+        self.assertEqual(src.points_earned, 5)
+        self.assertEqual(dest.points_earned, 5)
+        self.assertNotIn("loyalty_discount", src.save.call_args.kwargs["update_fields"])
+        self.assertNotIn("redeemed_loyalty_points", dest.save.call_args.kwargs["update_fields"])
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
+    def test_partial_transfer_moves_points_pro_rata(self, payload_mock, broadcast_mock):
+        """R9-18: source 100 (points_earned 10), transfer items worth 50 -> source
+        keeps 5, dest gains 5; both saves persist points_earned."""
+        item1 = _make_item(pk=10, subtotal=Decimal("50.00"), order_id=1)
+        item2 = _make_item(pk=11, subtotal=Decimal("50.00"), order_id=1)
+        src = _make_order(pk=1, items=[item1, item2])
+        src.points_earned = 10
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 0
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        dest.items.all = MagicMock(return_value=[item1])
+        # src.items.all: validation [item1, item2], _recompute(src) [item2], remaining [item2].
+        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2]])
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [src, dest]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(1, {"item_ids": [10], "dest_order_id": 2})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertNotEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(src.points_earned, 5)
+        self.assertEqual(dest.points_earned, 5)
+        self.assertEqual(src.total, Decimal("50.00"))
+        self.assertEqual(dest.total, Decimal("50.00"))
         self.assertIn("points_earned", src.save.call_args.kwargs["update_fields"])
         self.assertIn("points_earned", dest.save.call_args.kwargs["update_fields"])
 
@@ -777,6 +1032,66 @@ class StaffMergeOrdersViewTests(SimpleTestCase):
         self.assertIn("points_earned", src.save.call_args.kwargs["update_fields"])
         self.assertIn("points_earned", dest.save.call_args.kwargs["update_fields"])
 
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 2})
+    def test_merge_moves_redeemed_discount_to_destination(self, payload_mock, broadcast_mock):
+        """R9-05: merge moves the redeemed side too (dest total 60, redeemed 40).
+        Pins the R8-29 merge ordering: dest.refresh_from_db() runs BEFORE the
+        mover - a real reload after the move would wipe dest's moved figures
+        (the mocked refresh in the R8-29 test hid that). The fake refresh below
+        resets dest's loyalty fields to their DB values on its FIRST call only."""
+        item1 = _make_item(pk=10, subtotal=Decimal("100.00"), order_id=1)
+        src = _make_order(pk=1, items=[item1])
+        src.points_earned = 10
+        src.redeemed_loyalty_points = 40
+        src.loyalty_discount = Decimal("40.00")
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 5
+        dest.redeemed_loyalty_points = None
+        dest.loyalty_discount = Decimal("0")
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        dest.items.all = MagicMock(return_value=[item1])
+        _refresh_calls = {"n": 0}
+
+        def _fake_refresh():
+            _refresh_calls["n"] += 1
+            if _refresh_calls["n"] == 1:
+                dest.points_earned = 5
+                dest.loyalty_discount = Decimal("0")
+                dest.redeemed_loyalty_points = None
+
+        dest.refresh_from_db = MagicMock(side_effect=_fake_refresh)
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [dest, src]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(2, {"src_order_id": 1})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(dest.total, Decimal("60.00"))
+        self.assertEqual(dest.loyalty_discount, Decimal("40.00"))
+        self.assertEqual(dest.redeemed_loyalty_points, 40)
+        self.assertEqual(src.redeemed_loyalty_points, 0)
+        self.assertEqual(src.loyalty_discount, Decimal("0"))
+        self.assertEqual(dest.points_earned, 15)
+        self.assertEqual(_refresh_calls["n"], 2)  # in-block + post-commit refresh both ran
+        self.assertIn("loyalty_discount", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("redeemed_loyalty_points", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("loyalty_discount", dest.save.call_args.kwargs["update_fields"])
+        self.assertIn("redeemed_loyalty_points", dest.save.call_args.kwargs["update_fields"])
+
     def test_no_section_gate_on_merge(self):
         """OWNER-DECISION #7 guardrail: no floor-section ownership gate on merge — managers
         legitimately consolidate across sections. Assert the view never calls
@@ -893,3 +1208,17 @@ class StaffMergeOrdersViewTests(SimpleTestCase):
             resp = self._post(1, {"src_order_id": 2})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_paid")
+
+
+class LoyaltyPartialMoveRatioTests(SimpleTestCase):
+    """R9-18: _loyalty_points_for_moved_subtotal mirrors the void clawback ratio
+    (moved_subtotal / pre_transfer_subtotal x points_earned, rounded, clamped
+    to the remaining points_earned)."""
+
+    def test_ratio_cases(self):
+        self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("50"), Decimal("100")), 5)
+        self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("33"), Decimal("100")), 3)
+        self.assertEqual(_loyalty_points_for_moved_subtotal(7, Decimal("100"), Decimal("100")), 7)
+        self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("50"), Decimal("0")), 0)
+        self.assertEqual(_loyalty_points_for_moved_subtotal(0, Decimal("50"), Decimal("100")), 0)
+        self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("0"), Decimal("100")), 0)

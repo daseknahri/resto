@@ -227,6 +227,77 @@ class OwnerWaitlistViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         qs_all.filter.assert_called_once()
 
+    def test_date_filter_uses_tenant_timezone(self):
+        """R9-21: ?date= filters by the TENANT-local day, not the server day.
+
+        A Paris tenant asking for 2026-11-29 must get the window [Nov 29
+        00:00+01:00, Nov 30 00:00+01:00) — entries at 00:30 UTC (= 01:30
+        local) belong to it, and the old UTC window would have missed them."""
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo
+
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(
+            id=1, schema_name="tenant1",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        with patch("menu.views.WaitlistEntry") as mock_we:
+            qs_all = MagicMock()
+            mock_we.objects.all.return_value = qs_all
+            qs_filtered = MagicMock()
+            qs_all.filter.return_value = qs_filtered
+            qs_filtered.values.return_value = []
+            resp = self._get(tenant=tenant, params={"date": "2026-11-29"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        qs_all.filter.assert_called_once_with(
+            booked_for__gte=_dt(2026, 11, 29, 0, 0, tzinfo=paris),
+            booked_for__lt=_dt(2026, 11, 30, 0, 0, tzinfo=paris),
+        )
+
+    def test_date_filter_window_is_exactly_the_local_day_across_dst(self):
+        """R9-21: the ?date= window is exactly [00:00, 24:00) LOCAL time.
+
+        Spring-forward 2026-03-29 spans 23 h, fall-back 2026-10-25 spans 25 h
+        — the old `+ timedelta(days=1)` arithmetic would have landed an hour
+        late / early on those days. Elapsed time is measured in UTC: two
+        aware datetimes sharing one ZoneInfo subtract as wall-clock time
+        in CPython, so a plain `end - start` would read 24 h on both days."""
+        from datetime import timedelta as _td, timezone as _utc
+        from zoneinfo import ZoneInfo
+
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(
+            id=1, schema_name="tenant1",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+
+        def _window(date_raw):
+            with patch("menu.views.WaitlistEntry") as mock_we:
+                qs_all = MagicMock()
+                mock_we.objects.all.return_value = qs_all
+                qs_filtered = MagicMock()
+                qs_all.filter.return_value = qs_filtered
+                qs_filtered.values.return_value = []
+                resp = self._get(tenant=tenant, params={"date": date_raw})
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            kwargs = qs_all.filter.call_args.kwargs
+            return kwargs["booked_for__gte"], kwargs["booked_for__lt"]
+
+        start, end = _window("2026-03-29")
+        self.assertEqual(
+            end.astimezone(_utc.utc) - start.astimezone(_utc.utc),
+            _td(hours=23), "spring-forward day is 23 h",
+        )
+        self.assertEqual(start.utcoffset(), _td(hours=1))
+        self.assertEqual(end.utcoffset(), _td(hours=2))
+        start, end = _window("2026-10-25")
+        self.assertEqual(
+            end.astimezone(_utc.utc) - start.astimezone(_utc.utc),
+            _td(hours=25), "fall-back day is 25 h",
+        )
+        self.assertEqual(start.utcoffset(), _td(hours=2))
+        self.assertEqual(end.utcoffset(), _td(hours=1))
+
 
 # ── OwnerPushSubscribeView ────────────────────────────────────────────────────
 

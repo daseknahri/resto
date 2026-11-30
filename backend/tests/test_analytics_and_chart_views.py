@@ -182,6 +182,45 @@ class OwnerRevenueChartViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["period"], 14)
 
+    def test_buckets_by_tenant_local_day_not_utc(self):
+        """R9-20: a Paris tenant's chart buckets on the LOCAL day.
+
+        Fixed instant 2026-11-29 23:30 UTC = 2026-11-30 00:30 Europe/Paris:
+        the local day is Nov 30 while the UTC day is still Nov 29. The day
+        map must be keyed on local dates, the rows filter must start at the
+        local midnight, and TruncDate must receive the tenant tz."""
+        from datetime import datetime as _dt, timezone as _utc
+        from zoneinfo import ZoneInfo
+
+        fixed = _dt(2026, 11, 29, 23, 30, tzinfo=_utc.utc)
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(
+            id=1, schema_name="tenant1",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        with patch("django.utils.timezone.now", return_value=fixed):
+            with patch("django.db.models.functions.TruncDate") as mock_trunc:
+                with patch("menu.views.Order") as mock_order:
+                    qs = MagicMock()
+                    mock_order.objects.filter.return_value = qs
+                    qs.annotate.return_value.values.return_value.annotate.return_value.order_by.return_value = []
+                    mock_order.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = None
+                    resp = self._get(tenant=tenant)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        dates = [d["date"] for d in resp.data["days"]]
+        self.assertIn("2026-11-30", dates, "day map must contain the LOCAL today")
+        self.assertEqual(dates[0], "2026-11-17", "window starts 13 local days back")
+        self.assertNotIn("2026-11-16", dates)
+        mock_trunc.assert_called_once_with("created_at", tzinfo=paris)
+        first_filter = mock_order.objects.filter.call_args_list[0].kwargs
+        self.assertEqual(
+            first_filter.get("created_at__gte"),
+            _dt(2026, 11, 17, 0, 0, tzinfo=paris),
+            "rows filter must start at the local midnight, not a UTC date",
+        )
+        self.assertNotIn("created_at__date__gte", first_filter)
+
 
 # ── AnalyticsSummaryView ──────────────────────────────────────────────────────
 
@@ -295,6 +334,25 @@ class OwnerAnalyticsExportViewTests(SimpleTestCase):
 
         self.assertIn(b"date", resp.content)
         self.assertIn(b"event_type", resp.content)
+
+    def test_buckets_by_tenant_local_day_not_utc(self):
+        """R9-20: the analytics export buckets events on the TENANT-local day."""
+        from zoneinfo import ZoneInfo
+
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(
+            id=1, schema_name="tenant1",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        with patch("django.db.models.functions.TruncDate") as mock_trunc:
+            with patch("menu.views.AnalyticsEvent") as mock_ae:
+                qs = MagicMock()
+                mock_ae.objects.filter.return_value = qs
+                qs.annotate.return_value.values.return_value.annotate.return_value.order_by.return_value = []
+                resp = self._get(tenant=tenant)
+
+        self.assertIn("csv", resp.get("Content-Type", "").lower())
+        mock_trunc.assert_called_once_with("created_at", tzinfo=paris)
 
 
 # ── SlotAvailabilityView ──────────────────────────────────────────────────────

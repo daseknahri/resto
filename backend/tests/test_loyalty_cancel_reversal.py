@@ -80,6 +80,28 @@ class ReverseLoyaltyTests(SimpleTestCase):
         self.cust.loyalty_points = 20
         self._run(_order(earned=100, redeemed=0))  # would be -80 → clamp 0
         self.assertEqual(self.cust.loyalty_points, 0)
+
+    def test_cancel_destination_after_full_transfer_restores_redeemed(self):
+        # R9-05: dest carries the moved earned 10 + redeemed 40. Cancelling it
+        # claws back 10 and restores 40 (net +30): 70 -> 100.
+        self.cust.loyalty_points = 70
+        self._run(_order(earned=10, redeemed=40))
+        self.assertEqual(self.cust.loyalty_points, 100)
+
+    def test_cancel_source_after_partial_transfer_claws_only_remaining(self):
+        # R9-18: src 100 (earned 10) -> 50 moved to dest, src keeps 5. Cancelling
+        # the source claws back only the remaining 5, not the moved share.
+        self.cust.loyalty_points = 100
+        self._run(_order(earned=5, redeemed=0))
+        self.assertEqual(self.cust.loyalty_points, 95)
+
+    def test_cancel_destination_after_partial_transfer_claws_moved_share(self):
+        # R9-18: dest carried its own 2 + the moved 5 = 7. Cancelling the dest
+        # claws back all 7, including the moved share.
+        self.cust.loyalty_points = 100
+        self._run(_order(earned=7, redeemed=0))
+        self.assertEqual(self.cust.loyalty_points, 93)
+
 class ReverseMilestoneBonusTests(SimpleTestCase):
     """R7-04: milestone bonuses recorded on the order are clawed back on cancel —
     otherwise place → cancel → place mints points with zero spend."""

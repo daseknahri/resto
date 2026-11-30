@@ -851,3 +851,219 @@ describe("WaiterPage M-21 — Cash-full ignores a stale splitAmount", () => {
     expect(postPayment.mock.calls[0][2]).toBe(20);
   });
 });
+
+// ── R9-10 appends ─────────────────────────────────────────────────────────
+// Mark-clean hidden on tiles with live orders (backend 409 is the backstop
+// for the stale-tile race; the button itself must not be offered). Own
+// isolation like the describes above — the base hooks do NOT run here.
+
+describe("WaiterPage R9-10 — mark-clean hidden on tiles with live orders", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const dirtyTableRoutes = (withOrders) => ({
+    "/staff/orders/": {
+      data: {
+        count: withOrders ? 1 : 0,
+        results: withOrders
+          ? [tableOrder({ id: 1, order_number: "A100", status: "pending", table_slug: "t1" })]
+          : [],
+      },
+    },
+    "/staff/tables/": {
+      data: [{ id: 1, slug: "t1", status: "dirty", capacity: 4 }],
+    },
+  });
+
+  const openFloorView = async () => {
+    const tabBar = wrapper.findComponent({ name: "WaiterStatusTabBar" });
+    expect(tabBar.exists()).toBe(true);
+    await tabBar.vm.$emit("update:floor-view", true);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  const expandTile = async (key) => {
+    const grid = wrapper.findComponent({ name: "WaiterFloorTileGrid" });
+    expect(grid.exists()).toBe(true);
+    await grid.vm.$emit("toggle", { tableKey: key });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  it("list view: dirty tile with a live order shows no mark-clean button", async () => {
+    _routes = dirtyTableRoutes(true);
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Table 5");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).not.toContain("waiterPage.markOpen");
+  });
+
+  it("expanded floor tile: dirty tile with a live order shows no mark-clean button", async () => {
+    _routes = dirtyTableRoutes(true);
+    wrapper = mountPage();
+    await flushPromises();
+    await openFloorView();
+    await expandTile("t1");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).not.toContain("waiterPage.markOpen");
+  });
+
+  it("control: dirty tile with no orders still offers mark-clean", async () => {
+    _routes = dirtyTableRoutes(false);
+    wrapper = mountPage();
+    await flushPromises();
+    await openFloorView();
+    await expandTile("t1");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).toContain("waiterPage.markOpen");
+  });
+});
+
+
+// ── R9-09 appends ─────────────────────────────────────────────────────────
+// Settle feedback decoupled from `completed` (R8-11 redefined completed as
+// status == COMPLETED): a READY tab paid in full must toast `settledFull`
+// while staying on the board — no rating prompt, no dirty PATCH. Own
+// isolation like the describes above.
+
+describe("WaiterPage R9-09 — settle feedback decoupled from completed", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountReadyTab = async (orderOverrides = {}) => {
+    _routes = {
+      "/staff/orders/": {
+        data: {
+          count: 1,
+          results: [tableOrder({ id: 1, order_number: "A100", status: "ready", total: "100.00", ...orderOverrides })],
+        },
+      },
+      // A live shift, or payCash/payWallet refuse at the clock-in guard.
+      "/staff/my-shift/": { data: { id: 9, clock_in: new Date().toISOString() } },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    const card = wrapper.findComponent({ name: "WaiterOrderCard" });
+    expect(card.exists()).toBe(true);
+    await card.vm.$emit("settle");
+    await flushPromises();
+    const sheet = wrapper.findComponent({ name: "WaiterSettleSheet" });
+    expect(sheet.exists()).toBe(true);
+    return sheet;
+  };
+
+  const toastStore = async () => {
+    const { useToastStore } = await import("../../stores/toast");
+    return useToastStore();
+  };
+
+  const waiterStore = async () => {
+    const { useWaiterStore } = await import("../../stores/waiter");
+    return useWaiterStore();
+  };
+
+  const expectNoRatingPrompt = () =>
+    expect(wrapper.findComponent({ name: "WaiterCustomerRatingForm" }).exists()).toBe(false);
+
+  it("full cash on a READY tab toasts settledFull and leaves the order on the board", async () => {
+    const sheet = await mountReadyTab();
+    const waiter = await waiterStore();
+    vi.spyOn(waiter, "postPayment").mockResolvedValue({
+      data: { completed: false, payment_status: "paid", outstanding: "0.00" },
+      errorCode: null,
+    });
+    await sheet.vm.$emit("pay-cash", "full");
+    await flushPromises();
+
+    const toast = await toastStore();
+    expect(toast.message).toBe("waiterPage.settledFull");
+    expect(toast.type).toBe("success");
+    expect(waiter.orders.map((o) => o.id)).toContain(1);
+    expectNoRatingPrompt();
+    const api = (await import("../../lib/api")).default;
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("partial cash still toasts partialPaid with the remaining balance", async () => {
+    const sheet = await mountReadyTab();
+    const waiter = await waiterStore();
+    vi.spyOn(waiter, "postPayment").mockResolvedValue({
+      data: { completed: false, payment_status: "unpaid", outstanding: "40.00" },
+      errorCode: null,
+    });
+    await sheet.vm.$emit("pay-cash", "full");
+    await flushPromises();
+
+    const toast = await toastStore();
+    expect(toast.message).toContain("waiterPage.partialPaid");
+    expect(toast.message).toContain("40.00");
+    expect(waiter.orders.map((o) => o.id)).toContain(1);
+    expectNoRatingPrompt();
+  });
+
+  it("mark-paid that pays in full without closing toasts settledFull, no rating, no dirty PATCH", async () => {
+    const sheet = await mountReadyTab();
+    const waiter = await waiterStore();
+    vi.spyOn(waiter, "markPaid").mockResolvedValue({
+      completed: false, payment_status: "paid", status: "ready",
+    });
+    await sheet.vm.$emit("pay-wallet");
+    await flushPromises();
+    const charge = wrapper.findComponent({ name: "WalletChargeSheet" });
+    expect(charge.exists()).toBe(true);
+    await charge.vm.$emit("charged");
+    await flushPromises();
+
+    const toast = await toastStore();
+    expect(toast.message).toBe("waiterPage.settledFull");
+    expect(toast.type).toBe("success");
+    expect(waiter.orders.map((o) => o.id)).toContain(1);
+    expectNoRatingPrompt();
+    const api = (await import("../../lib/api")).default;
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("control: mark-paid with complete:true on READY still closes and opens the rating prompt", async () => {
+    const sheet = await mountReadyTab({ customer_id: 5, handled_by_me: true });
+    const waiter = await waiterStore();
+    vi.spyOn(waiter, "markPaid").mockResolvedValue({
+      completed: true, payment_status: "paid", status: "completed", table_dirtied: true,
+    });
+    await sheet.vm.$emit("pay-wallet");
+    await flushPromises();
+    const charge = wrapper.findComponent({ name: "WalletChargeSheet" });
+    expect(charge.exists()).toBe(true);
+    await charge.vm.$emit("charged");
+    await flushPromises();
+
+    expect(wrapper.findComponent({ name: "WaiterCustomerRatingForm" }).exists()).toBe(true);
+    const toast = await toastStore();
+    expect(toast.message).not.toBe("waiterPage.settledFull");
+  });
+});

@@ -379,6 +379,89 @@ class DriverJobListViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual([d["id"] for d in resp.data["pending"]], [9, 100, 101, 102])
 
+    def _list_with_summaries(self, customer, pending_jobs, summaries):
+        """Drive the list view with mocked DeliveryJob queries and a stubbed
+        batched order-summary read. Returns the response."""
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            active_qs = MagicMock()
+            active_qs.select_related.return_value = []
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
+            pending_qs = MagicMock()
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = pending_jobs
+
+            def _filter(**kwargs):
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return pending_qs
+                return active_qs
+
+            mock_dj.objects.filter.side_effect = _filter
+            mock_dj.Status.ASSIGNED = "assigned"
+            mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+            mock_dj.Status.PICKED_UP = "picked_up"
+            mock_dj.Status.SEARCHING = "searching"
+
+            with patch("accounts.views._serialize_delivery_job", side_effect=lambda j, **kw: {"id": j.id}), \
+                    patch("accounts.views._job_order_summaries", return_value=summaries):
+                req = self._get(customer=customer)
+                return self.view(req)
+
+    def test_scheduled_job_is_excluded_from_pending(self):
+        """R9-07: a SEARCHING job whose order still reads SCHEDULED must not
+        sit in the driver's pending list — drivers would tap it and get
+        409 order_scheduled (R8-24)."""
+        customer = _make_customer()
+        job_sched = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-SCHED")
+        job_live = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-LIVE")
+        resp = self._list_with_summaries(customer, [job_sched, job_live], {
+            "ORD-SCHED": {"status": "scheduled", "order_total": "50.00"},
+            "ORD-LIVE": {"status": "pending", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [3])
+
+    def test_live_jobs_still_listed(self):
+        """R9-07 control: two live jobs, same setup → both listed as today."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {
+            "ORD-A": {"status": "pending", "order_total": "50.00"},
+            "ORD-B": {"status": "confirmed", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+    def test_unreadable_summary_keeps_job_listed(self):
+        """R9-07 fail-open: no summary at all (read hiccup) → the job stays
+        listed; only a positive SCHEDULED read hides it."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+
+# ── _order_summary_dict carries the order status (R9-07) ─────────────────────
+
+class OrderSummaryDictTests(SimpleTestCase):
+    def test_status_rides_along_for_the_pending_list_filter(self):
+        from accounts.views import _order_summary_dict
+        o = MagicMock()
+        o.items.all.return_value = []
+        o.total = "50.00"
+        o.currency = "MAD"
+        o.payment_status = "unpaid"
+        o.fulfillment_type = "delivery"
+        o.delivery_address = "123 St"
+        o.status = "scheduled"
+        d = _order_summary_dict(o)
+        self.assertEqual(d["status"], "scheduled")
+
 
 # ── DriverDeliveriesView ──────────────────────────────────────────────────────
 
@@ -1140,6 +1223,66 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         _fields = job.save.call_args.kwargs.get("update_fields")
         self.assertIn("at_restaurant_at", _fields)
 
+    # ── R9-16: pickup of a PENDING order advances it out for delivery ──
+
+    def _picked_up(self, *, order_status):
+        """Drive a driver PICKED_UP tap on an AT_RESTAURANT job whose tenant
+        order sits at `order_status` (real Order.Status value). Returns
+        (resp, order, broadcast)."""
+        from menu.models import Order as _RealOrder
+
+        customer = _make_customer()
+        job = _make_job(status_val="at_restaurant", driver=customer)
+        order = MagicMock()
+        order.order_number = "ORD-001"
+        order.status = order_status
+        order.save = MagicMock()
+        tenant = MagicMock()
+        tenant.schema_name = "schema1"
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+             patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}), \
+             patch("accounts.views._batch_business_types", return_value={}), \
+             patch("accounts.views._notify_customer_milestone") as milestone, \
+             patch("django.utils.timezone.now", return_value=MagicMock()), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.views._broadcast_order_change") as broadcast:
+            mock_dj.objects.select_for_update.return_value.get.return_value = job
+            self._wire_status(mock_dj)
+            mock_tenant.objects.filter.return_value.first.return_value = tenant
+            # The helper reads the status tuple off the patched Order class —
+            # pin the real enum values (mocked-enum trap: a bare mock's
+            # Status.PENDING would never equal the order's real status).
+            mock_order_m.Status.PENDING = _RealOrder.Status.PENDING
+            mock_order_m.Status.CONFIRMED = _RealOrder.Status.CONFIRMED
+            mock_order_m.Status.PREPARING = _RealOrder.Status.PREPARING
+            mock_order_m.Status.READY = _RealOrder.Status.READY
+            mock_order_m.Status.OUT_FOR_DELIVERY = _RealOrder.Status.OUT_FOR_DELIVERY
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            resp = self._patch(1, {"status": "picked_up"}, customer=customer)
+        return resp, order, broadcast
+
+    def test_picked_up_advances_pending_order_out_for_delivery(self):
+        """R9-16: a delivery order in PENDING (manual-confirm flow — checkout
+        dispatches before the owner confirms) advances to OUT_FOR_DELIVERY
+        when the driver picks it up, and the customer timeline is pinged."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.PENDING)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
+
+    def test_picked_up_advances_confirmed_order_as_before(self):
+        """R9-16 control: a CONFIRMED order advances exactly as today."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.CONFIRMED)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
+
     @patch("accounts.views._on_job_failed")
     @patch("accounts.models.DeliveryJob")
     def test_failed_requires_reason(self, mock_dj, mock_failed):
@@ -1245,6 +1388,41 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data.get("code"), "cash_collected_exceeds_outstanding")
         self.assertEqual(resp.data.get("outstanding"), "150")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_above_net_outstanding_is_rejected(self, mock_objs, mock_dj, mock_complete):
+        """R9-02: delivery order total 50 after a void (30W prepaid, 30
+        refunded by the void) — gross outstanding would be 20, but the NET
+        outstanding is 50. Driver enters 51 -> 400 with outstanding "50",
+        job still PICKED_UP, nothing recorded."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        order = MagicMock()
+        order.total = Decimal("50")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("30")), \
+             patch("menu.views._prior_wallet_refunds", return_value=Decimal("30")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 51},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data.get("code"), "cash_collected_exceeds_outstanding")
+        self.assertEqual(resp.data.get("outstanding"), "50")
         mock_complete.assert_not_called()
         self.assertEqual(job.status, "picked_up")  # untouched
 

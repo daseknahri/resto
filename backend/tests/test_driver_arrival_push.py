@@ -71,8 +71,12 @@ class _DJPatch:
     ``from .models import DeliveryJob`` import inside the view picks up the mock,
     and wires .objects.filter(...).first() to return a fixed job (or None)."""
 
-    def __init__(self, job, claim=None):
+    def __init__(self, job, claim=None, claim_side_effect=None):
         self.job = job
+        # R9-15: claim_side_effect models a concurrent commit landing
+        # between the claim and the (now removed) trailing save — it runs
+        # when the claim UPDATE executes and must return the row count.
+        self.claim_side_effect = claim_side_effect
         # R8-22: what the atomic flag claim returns — 1 = this caller won the
         # flag, 0 = a concurrent update already claimed it. None leaves the
         # default MagicMock (truthy: claim wins).
@@ -87,12 +91,33 @@ class _DJPatch:
         qs.first.return_value = self.job
         if self.claim is not None:
             qs.update.return_value = self.claim
+        if self.claim_side_effect is not None:
+            qs.update.side_effect = self.claim_side_effect
         mock_dj.objects.filter.return_value = qs
         self.mock_dj = mock_dj
         return mock_dj
 
     def __exit__(self, *exc):
         return self._patcher.__exit__(*exc)
+
+
+def _assert_claim_transition(testcase, mock_dj):
+    """R9-15: the claim UPDATE carried pickup_arrival_notified=True AND the
+    ASSIGNED -> AT_RESTAURANT transition (a Case: ASSIGNED rows move, other
+    rows keep their status via default F("status"))."""
+    from django.db.models import Case, F
+
+    qs = mock_dj.objects.filter.return_value
+    qs.update.assert_called_once()
+    _upd = qs.update.call_args.kwargs
+    testcase.assertTrue(_upd["pickup_arrival_notified"])
+    _case = _upd["status"]
+    testcase.assertIsInstance(_case, Case)
+    testcase.assertEqual(len(_case.cases), 1)
+    testcase.assertIn("assigned", str(_case.cases[0].condition))
+    testcase.assertEqual(_case.cases[0].result.value, "at_restaurant")
+    testcase.assertIsInstance(_case.default, F)
+    testcase.assertEqual(_case.default.name, "status")
 
 
 class DriverArrivalPushTests(SimpleTestCase):
@@ -127,9 +152,11 @@ class DriverArrivalPushTests(SimpleTestCase):
         self.assertIsNotNone(_stamped)
         job.save.assert_called_once_with(update_fields=["at_restaurant_at"])
 
-        # Second confirming fix -> exactly one push + flag + AT_RESTAURANT.
+        # Second confirming fix -> exactly one push; the flag + AT_RESTAURANT
+        # transition now live in the atomic claim UPDATE (R9-15), not in a
+        # trailing in-memory save — so the in-memory job is untouched here.
         req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
-        with _DJPatch(job):
+        with _DJPatch(job) as mock_dj:
             resp2 = self.view(req2)
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)
@@ -137,14 +164,15 @@ class DriverArrivalPushTests(SimpleTestCase):
         self.assertEqual(args[2], "Driver arriving")
         self.assertIn("ORD-001", args[3])
         self.assertEqual(args[4], "/owner/orders")
-        self.assertTrue(job.pickup_arrival_notified)
         # R7-30: the proximity event also moves the ASSIGNED job to
         # AT_RESTAURANT, so the (c2) pickup-SLA wait is measured from arrival,
         # not assignment — keeping the FIRST-sighting stamp (no re-stamp).
-        self.assertEqual(job.status, "at_restaurant")
+        # The move now happens inside the claim UPDATE, not on this object.
+        _assert_claim_transition(self, mock_dj)
         self.assertEqual(job.at_restaurant_at, _stamped)
-        job.save.assert_called_with(
-            update_fields=["pickup_arrival_notified", "status"])
+        # Only the first fix's sighting save ever ran — no stale save after
+        # the claim (R9-15).
+        job.save.assert_called_once_with(update_fields=["at_restaurant_at"])
 
     # (b) A third update (still close / flag already set) must NOT push again.
     @patch("accounts.tasks.enqueue")
@@ -194,15 +222,14 @@ class DriverArrivalPushTests(SimpleTestCase):
         mock_tenant.objects.filter.return_value.first.return_value = _make_tenant("tenant_demo")
 
         req = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
-        with _DJPatch(job):
+        with _DJPatch(job) as mock_dj:
             resp = self.view(req)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)
-        self.assertTrue(job.pickup_arrival_notified)
-        self.assertEqual(job.status, "at_restaurant")
+        _assert_claim_transition(self, mock_dj)
         self.assertEqual(job.at_restaurant_at, _tapped_at)  # untouched
-        job.save.assert_called_once_with(update_fields=["pickup_arrival_notified"])
+        job.save.assert_not_called()  # R9-15: no trailing in-memory save
 
     # (c) Far-away position -> nothing enqueued, flag untouched.
     @patch("accounts.tasks.enqueue")
@@ -289,11 +316,11 @@ class DriverArrivalPushTests(SimpleTestCase):
 
         # First update wins the atomic claim -> the one push.
         req1 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
-        with _DJPatch(job, claim=1):
+        with _DJPatch(job, claim=1) as mock_dj:
             resp1 = self.view(req1)
         self.assertEqual(resp1.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)
-        self.assertTrue(job.pickup_arrival_notified)
+        _assert_claim_transition(self, mock_dj)
 
         # Second (concurrent) update: the claim finds the flag already taken
         # (update returns 0 rows) -> no second push.
@@ -321,7 +348,6 @@ class DriverArrivalPushTests(SimpleTestCase):
         with _DJPatch(job):
             self.view(req2)
         self.assertEqual(mock_enqueue.call_count, 1)
-        self.assertTrue(job.pickup_arrival_notified)
 
         # Release/reset (what rule (c)/(c2) does on re-entering the pool).
         job.pickup_arrival_notified = False
@@ -337,7 +363,6 @@ class DriverArrivalPushTests(SimpleTestCase):
         with _DJPatch(job):
             self.view(req4)
         self.assertEqual(mock_enqueue.call_count, 2)
-        self.assertTrue(job.pickup_arrival_notified)
 
     # ── R8-23: sustained proximity ─────────────────────────────────────────
 
@@ -363,13 +388,75 @@ class DriverArrivalPushTests(SimpleTestCase):
         self.assertIsNotNone(_stamped)
 
         req2 = self._post({"lat": 33.57355, "lng": -7.5898}, customer=customer)
-        with _DJPatch(job):
+        with _DJPatch(job) as mock_dj:
             resp2 = self.view(req2)
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)
-        self.assertTrue(job.pickup_arrival_notified)
-        self.assertEqual(job.status, "at_restaurant")
+        _assert_claim_transition(self, mock_dj)
         self.assertEqual(job.at_restaurant_at, _stamped)
+
+    # ── R9-15: a transition landing between the claim and the (removed) save ──
+
+    @patch("accounts.tasks.enqueue")
+    @patch("tenancy.models.Tenant")
+    def test_picked_up_commit_between_claim_and_save_does_not_resurrect(self, mock_tenant, mock_enqueue):
+        """R9-15: job ASSIGNED with a valid first sighting; the claim wins,
+        then a PICKED_UP commit lands in the window where the old trailing
+        in-memory save() used to run. The job stays PICKED_UP (not resurrected
+        to AT_RESTAURANT), the push fires once, and no save runs at all."""
+        from datetime import datetime, timezone as _tz
+        customer = _make_customer()
+        _assigned = datetime(2026, 8, 12, 11, 30, tzinfo=_tz.utc)
+        _sighted = datetime(2026, 8, 12, 11, 55, tzinfo=_tz.utc)
+        job = _make_job(pickup_lat=33.5731, pickup_lng=-7.5898,
+                        assigned_at=_assigned, at_restaurant_at=_sighted)
+        mock_tenant.objects.filter.return_value.first.return_value = _make_tenant("tenant_demo")
+
+        def _race(**kwargs):
+            # The driver's PICKED_UP commit lands after the claim won.
+            job.status = "picked_up"
+            job.picked_up_at = datetime(2026, 8, 12, 12, 0, tzinfo=_tz.utc)
+            return 1
+
+        req = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
+        with _DJPatch(job, claim_side_effect=_race) as mock_dj:
+            resp = self.view(req)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_enqueue.call_count, 1)  # the claim won: push once
+        self.assertEqual(job.status, "picked_up")  # NOT resurrected to at_restaurant
+        self.assertIsNotNone(job.picked_up_at)  # stamp intact
+        job.save.assert_not_called()  # R9-15: no stale save after the claim
+        _assert_claim_transition(self, mock_dj)
+
+    @patch("accounts.tasks.enqueue")
+    @patch("tenancy.models.Tenant")
+    def test_failed_commit_between_claim_and_save_does_not_resurrect(self, mock_tenant, mock_enqueue):
+        """R9-15, FAILED flavour: same window, the driver fails the job
+        instead — the job stays FAILED (rule (f) sees it next sweep), the push
+        fires once for the won claim, and no save resurrects it."""
+        from datetime import datetime, timezone as _tz
+        customer = _make_customer()
+        _assigned = datetime(2026, 8, 12, 11, 30, tzinfo=_tz.utc)
+        _sighted = datetime(2026, 8, 12, 11, 55, tzinfo=_tz.utc)
+        job = _make_job(pickup_lat=33.5731, pickup_lng=-7.5898,
+                        assigned_at=_assigned, at_restaurant_at=_sighted)
+        mock_tenant.objects.filter.return_value.first.return_value = _make_tenant("tenant_demo")
+
+        def _race(**kwargs):
+            # The driver's FAILED commit lands after the claim won.
+            job.status = "failed"
+            job.failed_at = datetime(2026, 8, 12, 12, 0, tzinfo=_tz.utc)
+            job.failure_reason = "bad_address"
+            return 1
+
+        req = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
+        with _DJPatch(job, claim_side_effect=_race) as mock_dj:
+            resp = self.view(req)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_enqueue.call_count, 1)  # the claim won: push once
+        self.assertEqual(job.status, "failed")  # NOT resurrected to at_restaurant
+        job.save.assert_not_called()  # R9-15: no stale save after the claim
+        _assert_claim_transition(self, mock_dj)
 
 
 # ── DB-independent bonus tests (pure function + constant, no mocking needed) ──

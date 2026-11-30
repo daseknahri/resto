@@ -88,6 +88,49 @@ def is_closure_date(local_date):
         return False
 
 
+def _overnight_tail_open(schedule, now_local):
+    """True iff ``now_local`` sits in the after-midnight tail of an overnight
+    window that started YESTERDAY (R9-12).
+
+    Mirrors ``day_time_window_open`` (menu/schedule_window.py) and the HappyHour
+    rule (menu/pricing.py): the evening leg (``now >= open``) belongs to today's
+    entry, the after-midnight leg (``now < close``) belongs to *yesterday's*
+    entry. A same-day window that ended yesterday has no tail, and a disabled /
+    missing / malformed yesterday entry covers nothing.
+    """
+    if not schedule or not isinstance(schedule, dict):
+        return False
+    yesterday_key = _WEEKDAY_TO_KEY[(now_local.weekday() - 1) % 7]
+    y_entry = schedule.get(yesterday_key)
+    if not y_entry or not isinstance(y_entry, dict):
+        return False
+    if not y_entry.get("enabled", False):
+        return False
+    y_open = (y_entry.get("open") or "").strip()
+    y_close = (y_entry.get("close") or "").strip()
+    if not y_open or not y_close or y_open == y_close:
+        return False
+    if y_open < y_close:
+        return False  # a same-day window ended yesterday; it has no tail
+    return now_local.strftime("%H:%M") < y_close
+
+
+def closure_check_date(schedule, now_local):
+    """The tenant-local date whose closure status governs ``now_local`` (R9-12).
+
+    CLOSURE-DATE DECISION (recorded explicitly — do not change silently): a
+    closure date does NOT cut an in-flight overnight window. The after-midnight
+    tail belongs to yesterday's entry, so when ``now_local`` sits in that tail
+    the governing date is YESTERDAY — a closure applies to windows STARTING on
+    the closure date. Cutting the tail at midnight would strand a live overnight
+    service (orders already being served past midnight). Otherwise the governing
+    date is today.
+    """
+    from datetime import timedelta as _td
+    if _overnight_tail_open(schedule, now_local):
+        return now_local.date() - _td(days=1)
+    return now_local.date()
+
 def schedule_open_now(schedule, now_local):
     """The SINGLE window rule shared by every "is open now?" derivation.
 
@@ -108,8 +151,11 @@ def schedule_open_now(schedule, now_local):
 
     An overnight window (``close`` earlier than ``open`` on the clock, e.g. a bar open
     ``18:00``–``02:00``) is treated as spanning midnight: it is open from ``open`` to
-    end-of-day AND from start-of-day up to (but not including) ``close``. This mirrors
-    what the business-hours editor now allows the owner to save.
+    end-of-day AND from start-of-day up to (but not including) ``close`` — but the
+    after-midnight tail belongs to YESTERDAY's entry (R9-12), not today's: the
+    evening leg (``now >= open``) is today's entry, the tail (``now < close``) is
+    yesterday's. This mirrors what the business-hours editor now allows the owner
+    to save, and mirrors ``day_time_window_open`` / the HappyHour rule.
     """
     if not schedule or not isinstance(schedule, dict):
         return None
@@ -120,6 +166,12 @@ def schedule_open_now(schedule, now_local):
         for v in schedule.values()
     ):
         return None
+
+    # R9-12: the after-midnight tail of an overnight window belongs to YESTERDAY's
+    # entry — check it BEFORE today's entry, so a disabled / missing today cannot
+    # hide an in-flight window that started yesterday and runs past midnight.
+    if _overnight_tail_open(schedule, now_local):
+        return True
 
     day_key = _WEEKDAY_TO_KEY.get(now_local.weekday())
     entry = schedule.get(day_key)
@@ -148,6 +200,9 @@ def schedule_open_now(schedule, now_local):
         return open_str <= current_hhmm < close_str
 
     # close_str < open_str → the window wraps past midnight (e.g. 18:00–02:00):
-    # open from `open` to end-of-day, and again from start-of-day up to (but not
-    # including) `close`. Keeps the same half-open [open, close) close semantics.
-    return current_hhmm >= open_str or current_hhmm < close_str
+    # only the EVENING leg (from `open` to end-of-day) belongs to today's entry —
+    # the after-midnight tail was already attributed to yesterday's entry above,
+    # so `current_hhmm < close_str` here would wrongly credit today's entry with
+    # a window that does not start until this evening. Keeps the same half-open
+    # [open, close) close semantics.
+    return current_hhmm >= open_str
