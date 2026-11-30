@@ -1,4 +1,4 @@
-Django==6.1.2
+Django==6.1.3
 # R7-11 (corrected R8-15): IANA timezone database as a PyPI package. Python's
 # zoneinfo reads the OS database (/usr/share/zoneinfo) FIRST and only consults
 # this package for zones MISSING from the system DB — so the pin alone does NOT
@@ -17,20 +17,20 @@ djangorestframework==3.18.3
 drf-spectacular==0.30.0
 inflection==0.5.1
 uritemplate==4.2.0
-django-tenants==4.0.0
+django-tenants==4.1.1
 python-dotenv==1.2.4
 dj-database-url==2.1.0
 django-cors-headers==4.9.0
 Pillow==13.0.0
 qrcode==7.4.2
-reportlab==5.1.0
+reportlab==5.1.2
 gunicorn==26.2.0
 whitenoise==6.12.0
 sentry-sdk==2.74.0
 django-storages==1.14.6
-boto3==1.43.125
+boto3==1.44.12
 django-redis==5.4.0
-redis==8.1.0
+redis==8.2.0
 # Durable task queue for outbound notifications + scheduled jobs (broker = REDIS_URL).
 # Optional at runtime: without a broker the app falls back to in-process dispatch.
 celery==5.7.0
@@ -42,6 +42,6 @@ channels==4.3.2
 channels-redis==4.3.0
 daphne==4.2.3
 uvicorn[standard]==0.54.0
-pyotp==2.10.0
+pyotp==2.12.2
 # PSP top-up seam (dormant until PSP_TOPUP_ENABLED=1 is set in env).
 stripe>=10.0.0,<13.0.0
