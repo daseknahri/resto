@@ -236,12 +236,12 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = OwnerDashboardView.as_view()
 
-    def _get(self, params=None):
+    def _get(self, params=None, tenant=None):
         user = _owner()
         req = self.factory.get("/api/owner/dashboard/", params or {})
         force_authenticate(req, user=user)
         req.user = user
-        req.tenant = _tenant()
+        req.tenant = tenant or _tenant()
         return req
 
     @patch("accounts.models.WalletTransaction")
@@ -429,3 +429,65 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["revenue_summary"]["avg_order_value"], 0.0)
+
+    @patch("accounts.models.WalletTransaction")
+    @patch("menu.revenue.split_revenue_for_orders")
+    @patch("sales.views.Lead.objects")
+    @patch("sales.views.OrderItem.objects")
+    @patch("sales.views.TierUpgradeRequestSerializer")
+    @patch("sales.views.TierUpgradeRequest.objects")
+    @patch("sales.views.Plan.objects")
+    @patch("sales.views.Tenant.objects")
+    @patch("sales.views.AnalyticsEvent.objects")
+    @patch("sales.views.Order.objects")
+    @patch("sales.views.Dish.objects")
+    @patch("sales.views.Category.objects")
+    @patch("sales.views.schema_context")
+    def test_today_reservations_use_tenant_local_day(
+        self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
+        mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
+        mock_split, mock_wallet_tx,
+    ):
+        """R9-20: "today" for the dashboard counts is the TENANT-local day.
+
+        Fixed instant 2026-11-29 23:30 UTC = 2026-11-30 00:30 Europe/Paris:
+        the local today is Nov 30 while the UTC date is still Nov 29. The
+        count query must span the local-midnight window, not the UTC date."""
+        import datetime as _dm
+        from zoneinfo import ZoneInfo
+
+        fixed = _dm.datetime(2026, 11, 29, 23, 30, tzinfo=_dm.timezone.utc)
+        paris = ZoneInfo("Europe/Paris")
+
+        class _FixedDt(_dm.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return fixed.replace(tzinfo=None)
+                return fixed.astimezone(tz)
+
+        tenant = SimpleNamespace(
+            id=1, is_active=True,
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        _apply_common_mocks(
+            mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
+            mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
+            mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+        )
+        with patch("datetime.datetime", _FixedDt):
+            resp = self.view(self._get(tenant=tenant))
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        _kwargs = mock_lead.filter.call_args.kwargs
+        self.assertEqual(
+            _kwargs.get("created_at__gte"),
+            _dm.datetime(2026, 11, 30, 0, 0, tzinfo=paris),
+            "today must start at the LOCAL midnight",
+        )
+        self.assertEqual(
+            _kwargs.get("created_at__lt"),
+            _dm.datetime(2026, 12, 1, 0, 0, tzinfo=paris),
+            "today must end at the next LOCAL midnight",
+        )
+        self.assertNotIn("created_at__date", _kwargs)

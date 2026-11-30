@@ -28,7 +28,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from tenancy.cache_utils import get_or_build_single_flight
-from tenancy.openstate import schedule_open_now, tenant_local_now
+from tenancy.openstate import closure_check_date, schedule_open_now, tenant_local_now
 
 from django.core.management import call_command
 
@@ -3727,17 +3727,21 @@ def _compute_is_open_now(profile) -> bool:
         return False
     if getattr(profile, "is_menu_temporarily_disabled", False):
         return False
-    # Denormalized holiday closures: check tenant-local today against the date list.
+    # Denormalized holiday closures (R9-12): check the date the current window
+    # STARTED on — yesterday when now sits in the after-midnight tail of an
+    # overnight window, else today — so a closure date does not cut an in-flight
+    # window at midnight. Compute "now" once so the closure check and the
+    # window rule agree.
     _closure_dates = getattr(profile, "closure_dates", None) or []
+    _now_local = tenant_local_now(profile)
+    schedule = getattr(profile, "business_hours_schedule", None)
     if _closure_dates:
-        _today_str = tenant_local_now(profile).date().isoformat()
-        if _today_str in set(_closure_dates):
+        if closure_check_date(schedule, _now_local).isoformat() in set(_closure_dates):
             return False
     # The window rule (tenant-local weekday + [open, close) HH:MM) is the SINGLE source of
     # truth in tenancy.openstate.schedule_open_now — shared with the menu-page serializer and
     # the order-acceptance gate. None means "no schedule configured" → fall back to is_open.
-    schedule = getattr(profile, "business_hours_schedule", None)
-    result = schedule_open_now(schedule, tenant_local_now(profile))
+    result = schedule_open_now(schedule, _now_local)
     return bool(profile.is_open) if result is None else result
 
 
@@ -3870,12 +3874,14 @@ def _is_open_now_from_row(row) -> bool:
     if row.get("_raw_menu_disabled"):
         return False
     _closure_dates = row.get("_raw_closure_dates") or []
-    if _closure_dates:
-        _today_str = _row_local_now(row).date().isoformat()
-        if _today_str in set(_closure_dates):
-            return False
+    _row_now = _row_local_now(row)
     schedule = row.get("_raw_schedule") or None
-    result = schedule_open_now(schedule, _row_local_now(row))
+    if _closure_dates:
+        # R9-12 (mirror of _compute_is_open_now): the closure that can close the
+        # current window is the one on the date the window started on.
+        if closure_check_date(schedule, _row_now).isoformat() in set(_closure_dates):
+            return False
+    result = schedule_open_now(schedule, _row_now)
     return bool(row.get("_raw_is_open")) if result is None else result
 
 
@@ -5810,8 +5816,11 @@ class MarketplacePlaceOrderView(APIView):
                                 # C3: birthday bonus
                                 _mkt_bday_bonus = int(getattr(_earn_cfg, "birthday_bonus_points", 0) or 0)
                                 if _mkt_bday_bonus > 0:
-                                    from django.utils import timezone as _tzMkt
-                                    _mkt_today = _tzMkt.localtime(_tzMkt.now()).date()
+                                    # R9-20: "today" is the TENANT-local date, not
+                                    # the server-UTC date — a customer ordering at
+                                    # 00:30 local on their birthday (23:30 UTC the
+                                    # day before) must still get the bonus.
+                                    _mkt_today = tenant_local_now(profile).date()
                                     _mkt_bday = getattr(_linked_customer, "birthday", None)
                                     # Fresh-read the rewarded-year under the row lock above
                                     # (NOT the stale _linked_customer snapshot) so a concurrent

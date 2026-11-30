@@ -65,7 +65,7 @@ from sales.audit import log_admin_action
 from sales.models import AdminAuditLog
 from tenancy.cache_utils import get_or_build_single_flight
 from tenancy.models import Profile
-from tenancy.openstate import is_closure_date, schedule_open_now, tenant_timezone
+from tenancy.openstate import closure_check_date, is_closure_date, schedule_open_now, tenant_timezone
 
 from django_tenants.utils import schema_context
 
@@ -257,7 +257,13 @@ def _is_restaurant_currently_open(profile) -> bool:
     """
     if profile.is_open is False:
         return False
-    if is_closure_date(_profile_now(profile).date()):
+    # R9-12: a closure date does NOT cut an in-flight overnight window — the
+    # tail belongs to yesterday's entry, so the closure that can close the tail
+    # is yesterday's (a closure applies to windows STARTING on the closure
+    # date). closure_check_date() returns yesterday when now sits in the tail,
+    # else today.
+    _now_local = _profile_now(profile)
+    if is_closure_date(closure_check_date(getattr(profile, "business_hours_schedule", None), _now_local)):
         return False
     result = _schedule_open(profile)
     if result is not None:
@@ -1684,14 +1690,23 @@ class OwnerRevenueChartView(APIView):
         from django.utils import timezone as _tz
         import datetime
 
-        now = _tz.now()
-        since = now - datetime.timedelta(days=period - 1)
-        since_date = since.date()
+        # R9-20 (Contract E): bucket by the TENANT-local day, not the server-UTC
+        # day — a late-night order (00:30 UTC = 01:30 local) belongs to the local
+        # date. Resolve the tenant tz once and build the window + day map from
+        # the tenant-local now.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
+        _now_local = _tz.now().astimezone(_tenant_tz)
+        since_date = (_now_local - datetime.timedelta(days=period - 1)).date()
+        # Aware local-midnight lower bound (not created_at__date): a UTC-date
+        # filter would drop the first local day's early hours (orders after
+        # local midnight but before UTC midnight) — the bound must agree with
+        # the TruncDate bucketing below.
+        _since_start = datetime.datetime(since_date.year, since_date.month, since_date.day, 0, 0, tzinfo=_tenant_tz)
 
         rows = (
             Order.objects
-            .filter(status__in=self._COUNTED, created_at__date__gte=since_date, **_branch_kw)
-            .annotate(day=TruncDate("created_at"))
+            .filter(status__in=self._COUNTED, created_at__gte=_since_start, **_branch_kw)
+            .annotate(day=TruncDate("created_at", tzinfo=_tenant_tz))
             .values("day")
             .annotate(
                 revenue=_Sum("total", output_field=_FF()),
@@ -1701,9 +1716,10 @@ class OwnerRevenueChartView(APIView):
         )
 
         # Build a full date-range map so every day is present (even with 0)
+        # — keyed on tenant-LOCAL dates, matching the TruncDate bucketing.
         day_map = {}
         for i in range(period):
-            d = (since + datetime.timedelta(days=i)).date()
+            d = since_date + datetime.timedelta(days=i)
             day_map[d] = {"date": d.isoformat(), "revenue": 0.0, "order_count": 0}
         for row in rows:
             d = row["day"]
@@ -1714,7 +1730,7 @@ class OwnerRevenueChartView(APIView):
         # Currency from the most recent order (best-effort)
         currency = (
             Order.objects
-            .filter(status__in=self._COUNTED, created_at__date__gte=since_date, **_branch_kw)
+            .filter(status__in=self._COUNTED, created_at__gte=_since_start, **_branch_kw)
             .order_by("-created_at")
             .values_list("currency", flat=True)
             .first()
@@ -1818,10 +1834,12 @@ class OwnerAnalyticsExportView(APIView):
         days = max(1, min(365, requested_days))
         since = timezone.now() - timedelta(days=days)
 
+        # R9-20 (Contract E): bucket by the TENANT-local day, not the UTC day.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
         from django.db.models.functions import TruncDate
         rows = (
             AnalyticsEvent.objects.filter(created_at__gte=since)
-            .annotate(day=TruncDate("created_at"))
+            .annotate(day=TruncDate("created_at", tzinfo=_tenant_tz))
             .values("day", "event_type")
             .annotate(count=Count("id"))
             .order_by("day", "event_type")
@@ -3927,8 +3945,11 @@ class PlaceOrderView(APIView):
                         # C3: birthday bonus (platform-wide, once per calendar year)
                         _bday_bonus = int(getattr(_loyalty_cfg, "birthday_bonus_points", 0) or 0)
                         if _bday_bonus > 0:
-                            from django.utils import timezone as _tzloy
-                            _today = _tzloy.localtime(_tzloy.now()).date()
+                            # R9-20: "today" is the TENANT-local date, not the
+                            # server-UTC date — a customer ordering at 00:30 local
+                            # on their birthday (23:30 UTC the day before) must
+                            # still get the bonus.
+                            _today = _profile_now(profile).date()
                             _bday = getattr(_linked_customer, "birthday", None)
                             # Fresh-read the rewarded-year from the DB under the row lock
                             # acquired above (NOT the stale _linked_customer snapshot, which
@@ -10443,6 +10464,9 @@ class OwnerOrderExportView(APIView):
             qs = qs.filter(created_at__date__lte=to_date)
 
         tenant_slug = getattr(getattr(request, "tenant", None), "slug", "export")
+        # R9-20 (Contract E): render timestamps in the TENANT-local tz, not
+        # server UTC — the CSV must agree with the on-screen report it exports.
+        _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
         filename = f"{tenant_slug}-orders-{timezone.now():%Y%m%d}.csv"
 
         # Compute total before slicing so we can signal truncation to the caller.
@@ -10501,7 +10525,7 @@ class OwnerOrderExportView(APIView):
             subtotal = order.total - order.delivery_fee - (order.tip_amount or Decimal("0"))
             writer.writerow([
                 order.order_number,                          # system-generated — safe
-                timezone.localtime(order.created_at).isoformat(),
+                order.created_at.astimezone(_tenant_tz).isoformat(),
                 order.status,
                 order.payment_status,
                 order.fulfillment_type or "",
@@ -10519,7 +10543,7 @@ class OwnerOrderExportView(APIView):
                 str(order.loyalty_discount or "0"),          # loyalty redemption value
                 str(order.promotion_discount or "0"),
                 str(order.wallet_amount_paid or "0"),
-                timezone.localtime(order.paid_at).isoformat() if order.paid_at else "",
+                order.paid_at.astimezone(_tenant_tz).isoformat() if order.paid_at else "",
                 str(order.total),
                 str(order.commission_amount or "0"),
                 order.currency or "",
@@ -12925,7 +12949,6 @@ class OwnerWaitlistView(APIView):
 
     def get(self, request):
         from datetime import date as date_cls
-        from django.utils.timezone import make_aware, get_current_timezone
 
         date_raw = request.query_params.get("date", "").strip()
         qs = WaitlistEntry.objects.all()
@@ -12935,11 +12958,18 @@ class OwnerWaitlistView(APIView):
                 target_date = date_cls.fromisoformat(date_raw)
             except ValueError:
                 return Response({"detail": "Invalid date format."}, status=status.HTTP_400_BAD_REQUEST)
-            local_tz = get_current_timezone()
-            day_start = make_aware(
-                datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0), local_tz
-            )
-            day_end = day_start + timedelta(days=1)
+            # R9-21: waitlist entries are tenant-local bookings — build the day
+            # window in the TENANT tz (not the server tz, which is UTC), from
+            # date components (mirroring service_day_window's date-param path).
+            # Adding timedelta(days=1) to an aware midnight is wrong across DST
+            # (spring-forward lands an hour late, fall-back an hour early) —
+            # this was the sole get_current_timezone() call in non-test backend
+            # code and the last instance of that anti-pattern.
+            _tenant = getattr(request, "tenant", None)
+            local_tz = tenant_timezone(getattr(_tenant, "profile", None))
+            day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=local_tz)
+            _next_day = target_date + timedelta(days=1)
+            day_end = datetime(_next_day.year, _next_day.month, _next_day.day, 0, 0, 0, tzinfo=local_tz)
             qs = qs.filter(booked_for__gte=day_start, booked_for__lt=day_end)
 
         entries = list(qs.values(

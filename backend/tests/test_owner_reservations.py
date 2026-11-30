@@ -717,6 +717,35 @@ class OwnerReservationExportViewTests(SimpleTestCase):
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    @patch("sales.views.schema_context")
+    @patch("sales.views._owner_reservations_base_queryset")
+    def test_created_at_renders_in_tenant_local_time(self, base_queryset_mock, schema_context_mock):
+        """R9-20: the reservations CSV renders created_at in the TENANT tz.
+
+        Lead created 2026-11-29 00:30 UTC (= 01:30 Europe/Paris) must show
+        01:30+01:00, not 00:30+00:00."""
+        from types import SimpleNamespace
+
+        schema_context_mock.return_value = _passthrough_cm()
+        queryset = Mock()
+        queryset.order_by.return_value = [
+            _lead_row(status_value="contacted", created_at=datetime(2026, 11, 29, 0, 30, tzinfo=timezone.utc)),
+        ]
+        base_queryset_mock.return_value = queryset
+
+        request = self.factory.get("/api/owner/reservations/export/")
+        request.tenant = SimpleNamespace(
+            id=10, slug="demo",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        body = response.content.decode("utf-8")
+        self.assertIn("2026-11-29T01:30:00+01:00", body, "created_at must be tenant-local")
+        self.assertNotIn("00:30:00+00:00", body)
+
     def test_rejects_invalid_reminder_filter(self):
         request = self.factory.get("/api/owner/reservations/export/?reminder_status=bad")
         request.tenant = Mock(id=10, slug="demo")
