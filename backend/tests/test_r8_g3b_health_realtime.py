@@ -339,17 +339,46 @@ class TzdataStalenessTests(SimpleTestCase):
         # no transitions to expect — the raw forward scan still returns False,
         # but the criterion must NOT call that stale.
         from config.api import (
-            _zone_has_transition_in_past,
             _zone_has_transition_within,
             _zone_is_stale,
         )
 
         self.assertFalse(_zone_has_transition_within("Africa/Casablanca"))
-        # The allow-list is load-bearing here, not the sampling: Casablanca
-        # DID transition within the past 12 months (2026-09-20, +01 -> +00),
-        # so without the allow-list the new criterion would still flag it.
-        self.assertTrue(_zone_has_transition_in_past("Africa/Casablanca"))
+        # R9-24: assert the verdict, not the transient past. The
+        # allow-list is load-bearing here, not the sampling: Casablanca DID
+        # transition within the past 12 months (2026-09-20, +01 -> +00), so
+        # without the allow-list the new criterion would still flag it --
+        # but that transition ages out of the 12-month past window on
+        # 2027-09-20, and the old assertTrue(_zone_has_transition_in_past)
+        # line would have gone red on that date even though the code stays
+        # correct. _zone_is_stale is False either way (allow-listed
+        # permanent zone).
         self.assertFalse(_zone_is_stale("Africa/Casablanca"))
+
+    def test_casablanca_still_clean_after_past_window_ages_out(self):
+        # R9-24: the 2026-09-20 transition ages out of the 12-month past
+        # window on 2027-09-20 -- simulated here by pinning both samplers
+        # to their post-2027 values (no transition either way). The verdict
+        # must still be clean: the allow-list, not the sampling, carries it.
+        # (The samplers read datetime.now() internally, so the post-2027
+        # world is modelled by patching them, not by freezing the clock.)
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_zone_has_transition_within", return_value=False),
+            patch.object(api_module, "_zone_has_transition_in_past", return_value=False),
+            patch.object(api_module, "_tenant_timezones", return_value=["Africa/Casablanca"]),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            self.assertFalse(api_module._zone_is_stale("Africa/Casablanca"))
+            resp = self._get_health()
+        self.assertEqual(resp.status_code, 200)
+        tzdata = resp.data["tzdata"]
+        self.assertTrue(tzdata["ok"])
+        self.assertEqual(tzdata["stale_zones"], [])
 
     def test_zone_is_stale_flags_rule_exhaustion(self):
         # The real tripwire, as a fixture: a rule-driven zone whose rules
@@ -452,6 +481,28 @@ class TzdataStalenessTests(SimpleTestCase):
         self.assertIn("no tenant timezones", tzdata["detail"])
         self.assertEqual(tzdata["stale_zones"], [])
         self.assertNotEqual(resp.data["status"], "down")
+
+    def test_health_transient_empty_zone_list_is_not_cached(self):
+        # R9-26: a transient empty enumeration (e.g. a one-second profile
+        # read hiccup -- the real _tenant_timezones() swallows its own
+        # read errors into []) must not stay loud for the full 1-hour TTL.
+        # First call fails loud (ok False); once the enumeration recovers,
+        # the very next call -- well within the hour -- reports ok True.
+        import config.api as api_module
+
+        api_module._tzdata_cache["at"] = None
+        api_module._tzdata_cache["result"] = None
+        self.addCleanup(lambda: api_module._tzdata_cache.update({"at": None, "result": None}))
+        with (
+            patch.object(api_module, "_tenant_timezones", side_effect=[[], ["Africa/Casablanca"]]),
+            patch.object(api_module, "_check_db", return_value={"ok": True, "latency_ms": 1}),
+        ):
+            first = self._get_health()
+            self.assertFalse(first.data["tzdata"]["ok"])
+            second = self._get_health()
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.data["tzdata"]["ok"])
+        self.assertEqual(second.data["tzdata"]["stale_zones"], [])
 
     def test_send_daily_summary_beat_is_0030_utc(self):
         # R8-15: 00:30 UTC = 00:30 Morocco (permanent UTC+0 since

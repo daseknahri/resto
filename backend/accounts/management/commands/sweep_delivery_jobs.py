@@ -66,9 +66,9 @@ STALE_DRIVER_AFTER = timedelta(minutes=10)
 OFFLINE_RELEASE_AFTER = timedelta(minutes=2)
 MAX_AUTO_REDISPATCH = 3  # match menu.views MAX_REDISPATCH — then escalate, don't loop forever
 _PUSH_THROTTLE_SECONDS = 170  # ~ one sweep interval, so re-push fires at most once per run
-# D G5 pickup SLA — CONFIGURABLE DEFAULT, 15 min proposed. The owner has NOT confirmed
-# this value yet: treat it as a proposal, not policy. Override with the
-# DELIVERY_PICKUP_SLA_MINUTES Django setting (minutes). See _pickup_sla().
+# D3 decided: pickup SLA is 15 min (blanket go 2026-11-29; R9-25).
+# Override with the DELIVERY_PICKUP_SLA_MINUTES Django setting
+# (minutes). See _pickup_sla().
 PICKUP_SLA_DEFAULT_MINUTES = 15
 # D G4: a FAILED job re-alerts the owner once per hour once it is this old.
 FAILED_REALERT_AFTER = timedelta(minutes=60)
@@ -100,7 +100,7 @@ def _pre_pickup_release_due(*, assigned_at, created_at, driver_online,
 
 
 def _pickup_sla() -> timedelta:
-    """Pickup SLA (D G5) as a timedelta, from settings or the proposed default."""
+    """Pickup SLA (D3 decided: 15 min) as a timedelta, from settings or the default."""
     from django.conf import settings
     try:
         minutes = int(getattr(settings, "DELIVERY_PICKUP_SLA_MINUTES", PICKUP_SLA_DEFAULT_MINUTES)

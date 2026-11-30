@@ -3,7 +3,8 @@ Management command: send_winback_nudges
 
 Hourly sweep (via Celery Beat). For each ACTIVE tenant that has
 ``Profile.winback_enabled = True``, checks whether the tenant's current local
-hour is 11 (pre-lunch) and, if a per-(tenant, date) cache marker is not yet
+hour is 11 or later (pre-lunch; 11:00 is the earliest send hour, not the
+only one -- R9-23 mirrors M-18) and, if a per-(tenant, date) cache marker is not yet
 set, finds lapsed customers and delivers ONE push reminder per qualifying
 customer — at most once every 90 days (enforced durably in accounts.WinbackNudge).
 
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 _CACHE_PREFIX = "winback"
 _CACHE_TTL = 60 * 60 * 24 * 2  # 2 days
-_SEND_HOUR = 11                  # tenant-local hour to fire
+_SEND_HOUR = 11  # tenant-local hour from which to fire (earliest send hour; R9-23)
 _DEDUPE_DAYS = 90                # durable 90-day cooldown per (tenant, customer)
 _CAP_PER_RUN = 50                # max nudges per tenant per run
 
@@ -253,7 +254,7 @@ class Command(BaseCommand):
     help = (
         "Hourly sweep: send a win-back reminder (push AND/OR email) to lapsed customers "
         "for tenants that have Profile.winback_enabled=True. "
-        "Sends at tenant-local hour 11 (pre-lunch), at most once per customer per 90 days."
+        "Sends from tenant-local hour 11 (pre-lunch) on, at most once per customer per 90 days."
     )
 
     def add_arguments(self, parser):
@@ -291,7 +292,14 @@ class Command(BaseCommand):
                     continue
 
                 local_hour, day_str = _tenant_local_hour(tenant)
-                if local_hour != _SEND_HOUR:
+                # R9-23 (mirrors M-18 in auto_reset_availability): trigger is
+                # "local hour >= _SEND_HOUR AND no marker for today", not
+                # "exactly 11:00". A missed 11:00 tick (deploy, worker/beat
+                # restart, slow tick) used to skip the whole day; now any
+                # later hourly tick catches up, and the per-day marker below
+                # is the once-per-day guard. _SEND_HOUR keeps its meaning
+                # (the 11:00 run is the earliest send hour).
+                if local_hour < _SEND_HOUR:
                     total_skipped_hour += 1
                     continue
 
@@ -444,7 +452,7 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"\nDone. {total_sent} nudge(s) {label}, "
-                f"{total_skipped_hour} not at hour {_SEND_HOUR}, "
+                f"{total_skipped_hour} before hour {_SEND_HOUR}, "
                 f"{total_skipped_flag} winback-disabled, "
                 f"{total_skipped_marker} already-run (idempotent) skips, "
                 f"{total_capped} tenant(s) with deferred customers (cap reached)."
