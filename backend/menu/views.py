@@ -1342,6 +1342,14 @@ class TableLinkViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="qr-image")
     def qr_image(self, request, pk=None):
         table = self.get_object()
+        if not table.is_active:
+            # R9-17: an inactive table's code is dead — TableContextView 404s
+            # it and the bulk export (R8-30) omits it. Refuse the single
+            # download the same way instead of serving a printable dead code.
+            return Response(
+                {"detail": "Table link is unavailable.", "code": "table_unavailable"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         base_url = self._public_menu_base_url(request)
         refused = self._validate_menu_base_url(request, base_url)
         if refused is not None:

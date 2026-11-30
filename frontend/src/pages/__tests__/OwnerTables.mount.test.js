@@ -279,3 +279,82 @@ describe("OwnerTables — G4b-A (B-29 bulk cap + print popup / B-30 delete warni
     expect(api.delete).toHaveBeenCalledWith("/tables/1/");
   });
 });
+
+
+// ── R9-17 appends ─────────────────────────────────────────────────────────
+// Single-QR download gated on active tables (R8-30 fixed only the bulk
+// export): inactive rows show no download button, and the client-side QR
+// path cannot re-create the dead code. Own isolation like the describes
+// above; the qrcode mock is the module-level one (mockResolvedValue).
+
+describe("OwnerTables R9-17 — single-QR download gated on active tables", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const downloadButtons = () =>
+    wrapper.findAll("button").filter((b) => b.text().includes("ownerTables.downloadQr"));
+
+  const mountRows = async (rows) => {
+    _routes = { "/tables/": { data: rows } };
+    wrapper = mountTables();
+    await flushPromises();
+    await flushPromises(); // drain applyTables -> generateQrBatch (async qrcode import)
+  };
+
+  it("inactive row shows no download-QR button; active row shows it", async () => {
+    await mountRows([
+      makeTable({ id: 1, label: "Table 1", slug: "table-1", is_active: true }),
+      makeTable({ id: 2, label: "Patio 2", slug: "patio-2", is_active: false }),
+    ]);
+    // Mobile quick actions + desktop grid: exactly the active row's two.
+    expect(downloadButtons().length).toBe(2);
+    expect(wrapper.text()).toContain("Patio 2");
+  });
+
+  it("copy-QR on an inactive table with an empty QR cache generates no code", async () => {
+    const QRCode = (await import("qrcode")).default;
+    QRCode.toDataURL.mockRejectedValueOnce(new Error("no canvas"));
+    await mountRows([makeTable({ id: 2, label: "Patio 2", slug: "patio-2", is_active: false })]);
+    // The mount batch is the only generation attempt so far (it failed).
+    expect(QRCode.toDataURL).toHaveBeenCalledTimes(1);
+    const copyBtn = wrapper.findAll("button").find((b) => b.text().includes("ownerTables.copyQr"));
+    expect(copyBtn).toBeDefined();
+    await copyBtn.trigger("click");
+    await flushPromises();
+    // generateQrForTable is gated on is_active: no second generation, and
+    // the user gets the failure toast instead of a dead code.
+    expect(QRCode.toDataURL).toHaveBeenCalledTimes(1);
+    expect(useToastStore().message).toContain("ownerTables.qrGenerateFailed");
+  });
+
+  it("active table download falls back to client-side generation when the server fails", async () => {
+    const QRCode = (await import("qrcode")).default;
+    QRCode.toDataURL.mockRejectedValueOnce(new Error("no canvas"));
+    await mountRows([makeTable()]);
+    expect(QRCode.toDataURL).toHaveBeenCalledTimes(1); // batch attempt failed -> cache empty
+    const api = (await import("../../lib/api")).default;
+    api.get.mockImplementation((url) =>
+      url.includes("qr-image") ? Promise.reject(new Error("server down")) : Promise.resolve(_match(url)),
+    );
+    const dlBtn = wrapper.findAll("button").find((b) => b.text().includes("ownerTables.downloadQr"));
+    expect(dlBtn).toBeDefined();
+    await dlBtn.trigger("click");
+    await flushPromises();
+    await flushPromises();
+    // Fallback re-generated client-side (batch + fallback = 2 calls).
+    expect(QRCode.toDataURL).toHaveBeenCalledTimes(2);
+    expect(useToastStore().message).toContain("ownerTables.downloadSuccess");
+  });
+});
