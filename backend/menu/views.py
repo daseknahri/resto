@@ -16240,12 +16240,37 @@ class AdminWalletListView(APIView):
 _CAMPAIGN_DAILY_CAP = 2  # hard per-tenant per-day limit
 
 
-def _campaign_day_window(tenant):
+def _campaign_day_window(tenant, now_local=None):
     """Return (day_start_utc, day_end_utc) for TODAY in the tenant's timezone.
 
     Mirrors the _tenant_yesterday helper in send_daily_summary but returns the
     CURRENT day, so the campaign cap counts campaigns already sent today.
+
+    DST-SAFE BY CONSTRUCTION (W10-H T1): both bounds are built from date
+    components — today @ 00:00 local and tomorrow @ 00:00 local — exactly
+    like service_day_window's date branch. The old code did
+    `day_start_local + timedelta(days=1)` on an aware datetime; on CPython
+    that arithmetic is wall-clock, so it already gave the right bounds —
+    but the date-component form states the intent explicitly, matches the
+    codebase convention, and stays correct if the arithmetic ever moves
+    after the astimezone(UTC) conversion (where a 24 h absolute step WOULD
+    land an hour late on spring-forward days — the next day's 00:00–01:00
+    hour counted by BOTH days' caps — and an hour early on fall-back days
+    — the 23:00–00:00 hour counted by NEITHER day's cap). The window is
+    23 h on spring-forward days and 25 h on fall-back days, 24 h otherwise.
+
+    SEMANTICS UNCHANGED (recorded decision): this is the CALENDAR day
+    [00:00, next 00:00) in the tenant's tz, NOT the service-day window —
+    a tenant with service_day_cutover_hour != 0 still caps campaigns by
+    calendar day. Only the construction changed, not what "today" means.
+
+    Args:
+        tenant: tenant row (profile.timezone is the tz contract).
+        now_local: an aware datetime in the tenant's tz used as "now"
+            (test seam, same pattern as service_day_window's now_local);
+            defaults to the actual current time in the tenant's tz.
     """
+    from datetime import datetime as _dt, timedelta as _td
     from datetime import timezone as _tz
     try:
         from zoneinfo import ZoneInfo
@@ -16255,10 +16280,14 @@ def _campaign_day_window(tenant):
     except Exception:
         tz = _tz.utc
 
-    from datetime import datetime as _dt, timedelta as _td
-    now_local = _dt.now(tz)
-    day_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end_local = day_start_local + _td(days=1)
+    if now_local is None:
+        now_local = _dt.now(tz)
+    else:
+        now_local = now_local.astimezone(tz)
+    today = now_local.date()
+    tomorrow = today + _td(days=1)
+    day_start_local = _dt(today.year, today.month, today.day, 0, 0, 0, tzinfo=tz)
+    day_end_local = _dt(tomorrow.year, tomorrow.month, tomorrow.day, 0, 0, 0, tzinfo=tz)
     return day_start_local.astimezone(_tz.utc), day_end_local.astimezone(_tz.utc)
 
 

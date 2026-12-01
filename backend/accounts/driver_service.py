@@ -8,7 +8,7 @@ import logging
 from decimal import Decimal
 
 from django.db import connection, transaction
-from django.db.models import Count, Sum
+from django.db.models import Sum
 
 from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + error semantics + safe ref kind
 
@@ -28,9 +28,81 @@ def _schema() -> str:
         return "?"
 
 
-def driver_earnings_summary(driver_id) -> dict:
+def _tenant_timezone(tenant_id) -> str:
+    """IANA timezone name for a tenant, from its public-schema Profile.
+
+    Drivers have no tenant tz of their own (the Customer row carries no
+    timezone field — verified against accounts/models.py), so the tenant tz
+    is the contract: Profile.timezone (default "Africa/Casablanca"; blank
+    falls back to settings.TIME_ZONE, then UTC — the same fallback chain
+    service_day_window / _profile_now use).
+
+    A missing Profile row, a blank/invalid name, or any read failure falls
+    back to UTC (never raises: the earnings summary is a read surface).
+    The name is validated with ZoneInfo so a stored typo degrades to UTC
+    instead of crashing every driver summary.
+    """
+    try:
+        from tenancy.models import Profile
+
+        name = (
+            Profile.objects.filter(tenant_id=tenant_id)
+            .values_list("timezone", flat=True)
+            .first()
+        )
+        name = (name or "").strip()
+        if name:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(name)  # raises on an unknown IANA name -> UTC fallback
+            return name
+    except Exception:
+        pass
+    try:
+        from django.conf import settings as _settings
+
+        return (getattr(_settings, "TIME_ZONE", "") or "UTC").strip() or "UTC"
+    except Exception:
+        return "UTC"
+
+
+def _is_tenant_today(moment, tz_name, now) -> bool:
+    """True iff `moment` falls on the same tenant-local calendar day as `now`.
+
+    Pure (no DB): both aware instants are converted to the tenant tz and
+    their LOCAL dates are compared. This is the whole T2 bucketing rule —
+    a job counts in "today" iff its delivered_at local date (in the JOB's
+    tenant tz) equals today's local date (in that same tz). An unknown tz
+    name falls back to UTC, mirroring _tenant_timezone.
+    """
+    from zoneinfo import ZoneInfo
+
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        from datetime import timezone as _tz
+
+        tz = _tz.utc
+    return moment.astimezone(tz).date() == now.astimezone(tz).date()
+
+
+def driver_earnings_summary(driver_id, *, now=None) -> dict:
     """Return {earned, paid, owed, ride_earned, rides_completed, earned_today, deliveries_today}
-    for a driver, as quantised Decimals."""
+    for a driver, as quantised Decimals.
+
+    `earned_today` / `deliveries_today` bucket by the JOB'S TENANT-LOCAL
+    calendar day (W10-H T2), not server-UTC midnight: a job counts iff its
+    delivered_at local date in the job tenant's tz equals today's local
+    date in that same tz (see _is_tenant_today). A driver spanning tenants
+    is bucketed PER JOB — each job against its own tenant's tz — because
+    no single driver-level tz exists and a per-driver tz would mis-bucket
+    the other tenant's jobs. The tz source is Profile.timezone via
+    _tenant_timezone (UTC fallback). This is the CALENDAR day, not the
+    restaurant service day (no cutover hour applies to driver earnings).
+
+    `now` is an aware datetime used as "now" (test seam, same pattern as
+    service_day_window's now_local); defaults to timezone.now().
+    """
     from django.utils import timezone as _tz
     from .models import Customer, DeliveryJob, DriverPayout, RideRequest, WalletTransaction
 
@@ -53,17 +125,40 @@ def driver_earnings_summary(driver_id) -> dict:
         driver_id=driver_id, status=RideRequest.Status.COMPLETED
     ).count()
 
-    # Today stats — delivery jobs delivered since midnight (server date). One aggregate
-    # (was a Sum then a separate .count() over the identical queryset — two round trips
-    # for numbers the DB can return together).
-    today_start = _tz.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    today_agg = DeliveryJob.objects.filter(
-        driver_id=driver_id,
-        status=DeliveryJob.Status.DELIVERED,
-        delivered_at__gte=today_start,
-    ).aggregate(s=Sum("driver_payout"), n=Count("id"))
-    earned_today_raw = today_agg["s"] or Decimal("0")
-    deliveries_today = today_agg["n"] or 0
+    # Today stats — delivery jobs delivered on the driver's tenant-local day
+    # (W10-H T2). The old code bucketed by server-UTC midnight
+    # (`timezone.now().replace(hour=0, ...)`, TIME_ZONE is UTC): a job
+    # delivered at 00:30 UTC for a Casablanca driver was counted in the
+    # UTC day even when the driver's local day was still yesterday (and a
+    # job at 23:xx UTC was missed from the local day it belonged to). One
+    # values_list fetch + Python bucketing (still one round trip): the
+    # coarse 48 h window covers every tenant-local "today" — local midnight
+    # is never more than 24 h before now for any tz — and each job is then
+    # judged against ITS OWN tenant's tz (per-job rule, see the docstring).
+    # DELIVERED jobs with a NULL delivered_at cannot be bucketed and are
+    # skipped (both DELIVERED writers stamp delivered_at atomically with
+    # the status flip, so this is defensive only). The lifetime `earned`
+    # aggregate above is untouched.
+    from datetime import timedelta as _td
+
+    now = now if now is not None else _tz.now()
+    _tz_cache: dict = {}
+    today_rows = (
+        DeliveryJob.objects.filter(
+            driver_id=driver_id,
+            status=DeliveryJob.Status.DELIVERED,
+            delivered_at__isnull=False,
+            delivered_at__gte=now - _td(days=2),
+        ).values_list("tenant_id", "delivered_at", "driver_payout")
+    )
+    earned_today_raw = Decimal("0")
+    deliveries_today = 0
+    for _job_tenant_id, _delivered_at, _payout in today_rows:
+        if _job_tenant_id not in _tz_cache:
+            _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
+        if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
+            earned_today_raw += _payout if _payout is not None else Decimal("0")
+            deliveries_today += 1
 
     earned = _money(earned)
     paid = _money(paid)
