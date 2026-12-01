@@ -606,7 +606,7 @@ class VoidPriorRefundNettingTests(SimpleTestCase):
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views.Dish.objects") as dish_om,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             patch("accounts.models.WalletTransaction", mock_wt),
@@ -684,7 +684,7 @@ class CompPriorRefundNettingTests(SimpleTestCase):
             patch("menu.views.Order.objects") as order_om,
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             patch("accounts.models.WalletTransaction", mock_wt),
@@ -760,7 +760,7 @@ class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views.Dish.objects") as dish_om,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             # The corrected function nets 0 here: the only REFUND row for this

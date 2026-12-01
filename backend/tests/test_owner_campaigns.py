@@ -412,10 +412,10 @@ class DigestLedgerVsLegacyTests(SimpleTestCase):
             # values("id") returns a mock queryset used as DB subquery.
             qs.exists.return_value = True
             # Wave M M-02: the per-order mixed-wallet chain
-            # filter().annotate().annotate().aggregate(_s=...) — these scenarios
+            # filter().annotate().annotate().aggregate(_e=..., _u_sum=...) — these scenarios
             # have no mixed order, so the extra is 0.
             (qs.annotate.return_value.annotate.return_value
-             .aggregate.return_value) = {"_s": Decimal("0")}
+             .aggregate.return_value) = {"_e": Decimal("0"), "_u_sum": Decimal("0")}  # R10-E2: R10 M2 rewrite aggregates _e/_u_sum, not _s
             # Contract C: qs.filter(payment_status=PAID) must return qs so that
             # split_revenue_for_orders sees the correctly configured queryset mock.
             qs.filter.return_value = qs
