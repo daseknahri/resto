@@ -103,6 +103,7 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         mock_dj.Status.CANCELLED = "cancelled"
         mock_dj.Resolution.NOSHOW_PAID = "noshow_paid"
         mock_dj.Resolution.REDISPATCHED = "redispatched"
+        mock_dj.Resolution.ADMIN_CANCELLED = "admin_cancelled"
         mock_dj.DoesNotExist = _DoesNotExist
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         p_wtx = patch("accounts.models.WalletTransaction")
@@ -219,6 +220,10 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         self.assertEqual(resp.data["resolution"], "cancelled")
         self.assertEqual(job.status, "cancelled")
         self.assertIsNotNone(job.cancelled_at)
+        # R10-D D1: the admin stand-down is stamped on the row so the
+        # missing-job backfill (rule g) never resurrects it.
+        self.assertEqual(job.resolution, "admin_cancelled")
+        self.assertIn("resolution", job.save.call_args[1]["update_fields"])
         # Cancel clears the offer but touches no money/order fields.
         self.assertIsNone(job.offered_to)
         job.save.assert_called_once()
@@ -342,12 +347,15 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         mock_offer.assert_not_called()
         mock_log.assert_not_called()
 
-    # ── R8-25: admin cancel leaves the resolution blank ─────────────────────
+    # ── R8-25 (rewritten R10-D D1): admin cancel stamps ADMIN_CANCELLED ──
 
-    def test_cancel_pre_pickup_job_leaves_resolution_blank(self):
-        """R8-25: an admin-cancelled pre-pickup job keeps resolution blank —
-        the FULFILLED_BY_OWNER stamp is owner-completion only, never an admin
-        stand-down."""
+    def test_cancel_pre_pickup_job_stamps_admin_cancelled(self):
+        """R8-25, rewritten R10-D D1: an admin-cancelled pre-pickup job is
+        stamped ADMIN_CANCELLED — the FULFILLED_BY_OWNER stamp is still
+        owner-completion only (never an admin stand-down), but the row no
+        longer keeps a blank resolution: the stamp is what records WHO
+        cancelled, and the missing-job backfill (rule g) keys on it so an
+        explicit admin stand-down is never resurrected."""
         job = _make_job(status="assigned", is_terminal=False, resolution="")
         self._mock_models(job)
         with patch("sales.audit.log_admin_action"), \
@@ -356,7 +364,9 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
             resp = self._post(9001, {"action": "cancel"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(job.status, "cancelled")
-        self.assertEqual(job.resolution, "")
+        self.assertEqual(job.resolution, "admin_cancelled")
+        self.assertNotEqual(job.resolution, "fulfilled_by_owner")
+        self.assertIn("resolution", job.save.call_args[1]["update_fields"])
 
     def test_read_admin_order_status_returns_none_on_failure(self):
         """R8-20 contract, direct: the tenant lookup raising (transient DB /

@@ -327,6 +327,47 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
         kwargs = self._mock_op.objects.create.call_args.kwargs
         self.assertEqual(kwargs["amount"], Decimal("50.00"))
 
+    def test_retry_with_recorded_cash_does_not_inflate(self):
+        """R10-D D3: the stranded state — the first completion recorded a 50
+        partial collection (ledger row 50, job.cash_collected 50) and then
+        the order flip threw, so the order is still OUT_FOR_DELIVERY. The
+        reconciler retries the helper WITH the recorded 50 (not None): the
+        job field stays 50 instead of re-inflating to the fresh 100
+        outstanding, the order still COMPLETES (food was delivered) and
+        stays UNPAID (50 + 50 < 150), and the ledger row is attempted once
+        with the drivercash:{job.id} key."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY,
+                      payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion_net(order, Decimal("50.00"), Decimal("0"),
+                                       cash_collected=Decimal("50.00"))
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.assertEqual(job.cash_collected, Decimal("50.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("50.00"))
+        self.assertTrue(kwargs["idempotency_key"].startswith("drivercash:"))
+
+    def test_retry_without_recorded_cash_recomputes_outstanding(self):
+        """R10-D D3 control: the same stranded state, but the first attempt
+        died before recording any cash (job field 0) — the retry with None
+        correctly completes against the full fresh outstanding (100), which
+        is exactly why the reconciler must pass the RECORDED amount when
+        one exists and None only when none does."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY,
+                      payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion_net(order, Decimal("50.00"), Decimal("0"))
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("100.00"))
+
     def test_no_amount_defaults_to_net_outstanding_not_gross(self):
         """R9-02: driver sends no amount -> the helper defaults to the NET
         outstanding 50 (not the gross 20), ledger 50, PAID."""

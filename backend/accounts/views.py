@@ -10531,11 +10531,13 @@ class AdminDeliveryJobActionView(APIView):
         NOSHOW_PAID resolution / noshow:{id} wallet-ledger guard), then
         re-enters the ranked-offer cascade best-effort.
       - "cancel" → stand a non-terminal job down (status CANCELLED +
-        cancelled_at, offer cleared). Deliberately NOT the owner's
-        refund_cancel: no order cancel, no wallet refund, no loyalty reversal,
-        no restock — money movement stays owner-side (refund_and_cancel_
-        delivery_order runs in the tenant schema). A cancelled job's order is
-        the owner's to refund/cancel.
+        cancelled_at, offer cleared, resolution ADMIN_CANCELLED). Deliberately
+        NOT the owner's refund_cancel: no order cancel, no wallet refund, no
+        loyalty reversal, no restock — money movement stays owner-side
+        (refund_and_cancel_delivery_order runs in the tenant schema). A
+        cancelled job's order is the owner's to refund/cancel. The
+        ADMIN_CANCELLED stamp (R10-D D1) is what stops the missing-job
+        backfill (rule g) resurrecting the stand-down.
 
     Platform admin only. Idempotent per action: redispatch on a non-FAILED job
     and cancel on a terminal job both 409 (job_changed). Audited with the plain
@@ -10656,13 +10658,21 @@ class AdminDeliveryJobActionView(APIView):
                 if job.status == _DJob.Status.PICKED_UP:
                     return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
                                      "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
+                # R10-D D1: stamp the admin stand-down on the row — the
+                # missing-job backfill (rule g) must never resurrect a job
+                # the admin explicitly cancelled. This is deliberately a
+                # DISTINCT stamp from FULFILLED_BY_OWNER (R8-25: that one
+                # is owner-completion only) — the resolution now records
+                # WHO cancelled, and the backfill keys on it.
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
+                job.resolution = _DJob.Resolution.ADMIN_CANCELLED
                 job.offered_to = None
                 job.offer_expires_at = None
                 job.is_open_pool = False
                 job.save(update_fields=[
-                    "status", "cancelled_at", "offered_to", "offer_expires_at", "is_open_pool",
+                    "status", "cancelled_at", "resolution", "offered_to",
+                    "offer_expires_at", "is_open_pool",
                 ])
                 resolution = "cancelled"
 
