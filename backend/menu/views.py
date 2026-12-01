@@ -7821,6 +7821,14 @@ class OwnerDriverCashoutConfirmView(APIView):
     def post(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
@@ -7862,6 +7870,14 @@ class OwnerDeliveryJobActionView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
@@ -8778,6 +8794,14 @@ class OwnerCustomerRatingView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         order = Order.objects.select_related("customer").filter(id=order_id).first()
         if order is None:
@@ -9556,6 +9580,14 @@ class OwnerOrderStatusUpdateView(APIView):
     def patch(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_status = (request.data.get("status") or "").strip().lower()
         owner_note = request.data.get("owner_note")
@@ -9978,6 +10010,14 @@ class OwnerOrderBulkStatusView(APIView):
     def post(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_status = (request.data.get("status") or "").strip().lower()
         if new_status != "confirmed":
@@ -10160,6 +10200,14 @@ class OwnerOrderMarkPaidView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         # OPS-3 contract C: idempotency key mirrors the cash StaffOrderPaymentView path.
         # The SPA mints a key when the settle action is triggered and resends it on retry.
@@ -12137,6 +12185,14 @@ class OwnerRatingReplyView(APIView):
     def _get_rating(self, request, pk):
         if not _can_edit_tenant_order(request):
             return None, Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return None, Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         try:
             rating = Rating.objects.select_related("order").get(pk=pk)
         except Rating.DoesNotExist:
@@ -14969,6 +15025,14 @@ class OwnerWalletChargeView(APIView):
         # Waiter capability: charging a customer's wallet is taking payment for an order.
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         from decimal import Decimal as _Dec, InvalidOperation
         from django.core import signing

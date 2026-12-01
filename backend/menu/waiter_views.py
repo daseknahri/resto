@@ -144,6 +144,15 @@ class OwnerWaiterCallAcknowledgeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, call_id):
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        from .views import _staff_clocked_in  # lazy import avoids a heavy module load cycle
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         from tenancy.capabilities import tenant_capability_enabled
         if not tenant_capability_enabled(getattr(request, "tenant", None), "waiter"):
             return Response(

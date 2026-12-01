@@ -200,10 +200,17 @@ class OwnerWaiterCallAcknowledgeSectionScopeTests(SimpleTestCase):
         )
         self._cap_mock = _cap_patcher.start()
         self.addCleanup(_cap_patcher.stop)
+        # R10-01: the ack endpoint gates staff on clock-in — the tests below
+        # drive a clocked-in staff principal (open shift), so they exercise
+        # the section scope, not the gate.
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _post(self, call_id=5, user=None):
         req = self.factory.post(f"/api/owner/waiter-calls/{call_id}/acknowledge/")
-        force_authenticate(req, user=user or MagicMock(id=9, is_authenticated=True))
+        force_authenticate(req, user=user or _staff())
         req.tenant = SimpleNamespace(id=1)
         return self.view(req, call_id=call_id)
 
