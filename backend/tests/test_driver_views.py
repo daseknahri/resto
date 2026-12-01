@@ -1434,7 +1434,6 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         computed — the guard now fails CLOSED (503 order_unreadable) instead
         of accepting the entered amount unchecked. Job still PICKED_UP, no
         earning, nothing recorded; the driver retries."""
-        from decimal import Decimal
         customer = _make_customer()
         job = _make_job(status_val="picked_up", driver=customer)
         mock_dj.objects.select_for_update.return_value.get.return_value = job
@@ -1756,7 +1755,6 @@ class OrderDeliveryCodeHelperTests(SimpleTestCase):
 
     def _run(self, *, tenant=None, order=None, exc=None):
         from types import SimpleNamespace
-        from django_tenants.utils import schema_context as _real_sc
         import contextlib
         job = SimpleNamespace(tenant_id=7, order_number="ORD-1")
         with patch("tenancy.models.Tenant") as TM, \

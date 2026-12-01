@@ -346,7 +346,7 @@ class MarketplaceBirthdayBonusTests(SimpleTestCase):
         Returns (resp, order_cls). The loyalty config grants a 50-point
         birthday bonus."""
         import datetime as _dt
-        from datetime import date as _date, timezone as _utc
+        from datetime import timezone as _utc
         from types import SimpleNamespace
 
         profile = _profile(cod_enabled=True)

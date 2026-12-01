@@ -745,7 +745,7 @@ class PlaceOrderViewTests(SimpleTestCase):
         Returns (resp, order_mock, cust_mock). The loyalty config grants a
         50-point birthday bonus; the Customer row is mocked with
         loyalty_birthday_rewarded_year unset (None)."""
-        from datetime import date as _date, datetime as _dt, timezone as _utc
+        from datetime import datetime as _dt, timezone as _utc
 
         profile = _profile()
         profile.timezone = "Europe/Paris"

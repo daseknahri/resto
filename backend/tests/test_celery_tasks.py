@@ -334,6 +334,19 @@ class TaskQueueRoutingTests(SimpleTestCase):
         self.assertEqual(entry["task"], "cron.reconcile_order_content")
         self.assertEqual(entry["schedule"], 24 * 60 * 60.0)  # daily
 
+    def test_relay_outbox_is_scheduled(self):
+        """R10-E (I2): the ASYNC-1 outbox relay is a Beat task, not boot-only.
+        Before this wave the relay ran only from docker/entrypoint.sh, so a
+        broker outage mid-day stranded PENDING rows until the next restart.
+        This pins the Beat entry so a removal regresses loudly; the generic
+        test_every_scheduled_cron_task_is_registered_and_routes_to_cron
+        above pins registration + cron-queue routing."""
+        from django.conf import settings
+        entry = settings.CELERY_BEAT_SCHEDULE.get("relay-outbox")
+        self.assertIsNotNone(entry, "outbox relay is not scheduled")
+        self.assertEqual(entry["task"], "cron.relay_outbox")
+        self.assertEqual(entry["schedule"], 300.0)  # every 5 min = one grace window
+
 
 class ChargeRequestDispatchTests(SimpleTestCase):
     """R14b FIX1: push_charge_request now routes through accounts.tasks.enqueue (bounded

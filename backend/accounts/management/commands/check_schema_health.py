@@ -23,7 +23,6 @@ fails the deploy loudly (Coolify keeps the old healthy container serving) instea
 of silently shipping 500s. Set SKIP_SCHEMA_HEALTHCHECK=1 to bypass in an
 emergency.
 """
-from django.apps import apps as django_apps
 from django.core.management.base import BaseCommand
 from django.db import connection
 

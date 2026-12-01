@@ -94,6 +94,9 @@ fi
 # boot gate — a relay failure must not keep a healthy app from serving, so swallow a
 # non-zero exit (set -e would otherwise halt boot). Only rows older than the grace
 # window are touched, so this never re-sends work a sibling container is still running.
+# R10-E (I2): this boot relay is restart recovery ONLY — the runtime runner is the
+# Celery Beat task cron.relay_outbox (every 300s); a broker outage mid-day no longer
+# waits for the next restart.
 echo "[entrypoint] relay_outbox (ASYNC-1 restart recovery)"
 python manage.py relay_outbox || echo "[entrypoint] relay_outbox failed (non-fatal), continuing"
 

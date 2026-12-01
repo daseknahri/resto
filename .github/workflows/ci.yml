@@ -183,10 +183,12 @@ jobs:
         # small, documented ALLOWLIST of dev-only advisories that have no in-range
         # fix (npm audit has no native per-advisory ignore, unlike pip-audit's
         # --ignore-vuln or Trivy's .trivyignore). One entry today:
-        # GHSA-mh99-v99m-4gvg (brace-expansion OOM, CVE-2026-14257) — present only
-        # in build/lint/test tooling, never shipped; fixed only in brace-expansion
-        # 5.0.8, whose export shape breaks eslint's minimatch, so there is no
-        # in-range fix. Keep the allowlist in lockstep with the repo-root
+        # GHSA-vfj7-8cjw-p6xm (braces stack-exhaustion DoS on deeply nested
+        # patterns, braces <=3.0.3) — present only in build/lint/test tooling
+        # (chokidar + micromatch under tailwindcss 3.4), never shipped, never
+        # fed untrusted input; no patched braces release exists, so there is
+        # no in-range fix — the fix is the deferred tailwindcss 4 major
+        # (#154). Keep the allowlist in lockstep with the repo-root
         # .trivyignore. Never re-add a blanket --omit=dev that hides critical advisories.
         run: |
           cd frontend

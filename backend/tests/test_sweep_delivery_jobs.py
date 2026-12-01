@@ -921,7 +921,6 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         fail-opens to False under SimpleTestCase's no-DB rule). Returns
         (count, alert_owner_mock, DJ mock).
         """
-        from types import SimpleNamespace
         alert_owner = MagicMock()
         with patch("accounts.models.DeliveryJob") as DJ:
             DJ.Status.PICKED_UP = "picked_up"

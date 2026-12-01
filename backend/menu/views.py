@@ -14352,7 +14352,6 @@ class OwnerMenuImportView(APIView):
             return Response({"detail": "File too large (max 2 MB).", "code": "too_large"}, status=status.HTTP_400_BAD_REQUEST)
 
         import io as _io
-        from decimal import Decimal as _Dec, InvalidOperation
 
         try:
             text = uploaded.read().decode("utf-8-sig")  # utf-8-sig strips BOM if present

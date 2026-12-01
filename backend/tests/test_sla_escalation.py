@@ -328,7 +328,6 @@ class TestAutoCancelStalePendingOrders(SimpleTestCase):
 
     def test_cancel_query_uses_the_configured_threshold(self):
         """The cancel pass filters created_at <= now - 60 min (not the 10-min SLA)."""
-        from datetime import datetime as _dt
         cmd = TestEscalateStalePendingOrdersCommand()
         tenant = cmd._make_tenant(pending_auto_cancel_minutes=60)
         order = cmd._make_order(minutes_ago=61)

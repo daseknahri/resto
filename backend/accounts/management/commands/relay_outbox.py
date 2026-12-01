@@ -2,9 +2,12 @@
 
 RISK ASYNC-1. ``accounts.tasks.enqueue`` persists an ``OutboxMessage`` before running a
 task on the in-process inline pool (the no-broker / broker-outage fallback); the row is
-deleted on success. If the process dies mid-run the row stays ``pending`` — this command,
-run at boot from ``docker/entrypoint.sh`` (before the server starts serving), re-dispatches
-those rows: via the broker if one is now configured (durable), else inline again.
+deleted on success. If the process dies mid-run the row stays ``pending`` — this command
+re-dispatches those rows: via the broker if one is now configured (durable), else inline
+again. It has TWO runners: Celery Beat (``cron.relay_outbox``, every 300s — the runtime
+runner, R10-E/I2) and boot (``docker/entrypoint.sh``, before the server starts serving —
+restart recovery only). Before R10-E only the boot runner existed, so a broker outage
+mid-day stranded rows until the next restart.
 
 Safety:
   * Only rows older than ``RELAY_GRACE_SECONDS`` are touched, so a task still running in a

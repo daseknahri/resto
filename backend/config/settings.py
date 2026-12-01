@@ -384,6 +384,16 @@ CELERY_BEAT_SCHEDULE = {
         # guards untouched) and alerts on the payments channel per credit.
         "schedule": 3600.0,
     },
+    "relay-outbox": {
+        "task": "cron.relay_outbox",
+        # R10-E (I2): every 300s — runtime runner for the ASYNC-1 durable
+        # outbox. 300s is exactly one RELAY_GRACE_SECONDS, so a row left
+        # PENDING by a broker outage becomes eligible at 5 min and the next
+        # tick re-dispatches it (worst case ~10 min). Same 5-min cadence as
+        # release_scheduled_orders; the boot relay in entrypoint.sh stays as
+        # restart recovery only.
+        "schedule": 300.0,
+    },
     "reconcile-order-refs": {
         "task": "cron.reconcile_order_refs",
         # daily — DATA-1: detect public order-refs (DeliveryJob/CustomerOrderRef/CustomerRating)

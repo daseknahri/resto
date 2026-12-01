@@ -318,7 +318,6 @@ class WebhookGapHuntTests(SimpleTestCase):
         return {"id": event_id, "type": event_type, "data": {"object": obj}}
 
     def _post(self, event):
-        from accounts.views import CustomerTopUpWebhookView
         payload = json.dumps(event).encode()
         factory = APIRequestFactory()
         req = factory.post("/api/customer/topup/webhook/", data=payload, content_type="application/json")
