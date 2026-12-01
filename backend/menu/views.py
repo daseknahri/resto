@@ -9627,8 +9627,11 @@ class OwnerOrderStatusUpdateView(APIView):
         # OPS-3 contract B: wrap the read-mutate-write in transaction.atomic() +
         # select_for_update() for ALL transitions (not only cancel).  This prevents
         # last-write-wins races when two devices (or a retry) PATCH simultaneously.
+        # of=("self",) locks only the Order row: a bare FOR UPDATE over the
+        # select_related("customer") LEFT OUTER JOIN is rejected by
+        # PostgreSQL and 500d every call (R10-B2).
         with transaction.atomic():
-            order = Order.objects.select_for_update().select_related("customer").filter(id=order_id).first()
+            order = Order.objects.select_for_update(of=("self",)).select_related("customer").filter(id=order_id).first()
             if order is None:
                 return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -10048,9 +10051,12 @@ class OwnerOrderBulkStatusView(APIView):
         # the same orders cannot race this confirm sweep.  Without the lock
         # a CANCEL committed between our read and bulk_update would be
         # silently overwritten back to CONFIRMED.
+        # of=("self",) locks only the Order rows: a bare FOR UPDATE over the
+        # select_related("customer") LEFT OUTER JOIN is rejected by
+        # PostgreSQL and 500d every call (R10-B2).
         with transaction.atomic():
             orders = list(
-                Order.objects.select_for_update().filter(
+                Order.objects.select_for_update(of=("self",)).filter(
                     id__in=order_ids,
                     status=Order.Status.PENDING,
                 ).select_related("customer")[:self._MAX]

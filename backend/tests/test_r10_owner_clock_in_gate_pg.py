@@ -185,21 +185,14 @@ class OwnerClockInGatePgTests(TransactionTestCase):
         return signing.dumps({"cid": customer.id}, salt=_WALLET_PAY_SALT)
 
     # ── status update ─────────────────────────────────────────────────────
-    # NOTE (found during W10-B apply, 1 Dec 2026 — NOT fixed here, not in
-    # the R10-01 pack): the clocked-in/owner 200-path tests for the status
-    # PATCH and bulk confirm were REMOVED, because both views' locked
-    # fetch — Order.objects.select_for_update().select_related("customer")
-    # — 500s on PostgreSQL with "FOR UPDATE cannot be applied to the
-    # nullable side of an outer join" (Django emits bare FOR UPDATE over a
-    # LEFT OUTER JOIN). Verified by execution against resto-db-1; the
-    # identical lines are in the live round-9 build (024f891d), so the
-    # owner status PATCH and bulk confirm are broken in production for
-    # EVERY caller, not just staff. The gate itself is proven for these
-    # endpoints by the 409 tests below (gate fires before the query) and
-    # by the no-PG sweep (gate passes for clocked-in staff / owner). The
-    # 200-path tests belong with the FOR UPDATE fix (drop the
-    # select_related or lock of=("self",) — a locking-semantics decision
-    # for the coordinator, not this wave).
+    # NOTE (R10-B2, 1 Dec 2026): the clocked-in/owner 200-path tests for
+    # the status PATCH and bulk confirm were removed by W10-B because
+    # both views' locked fetch - select_for_update() over the
+    # select_related("customer") LEFT OUTER JOIN - 500d on PostgreSQL
+    # ("FOR UPDATE cannot be applied to the nullable side of an outer
+    # join"). Fixed here with select_for_update(of=("self",)), which
+    # locks only the Order rows; the tests below prove the 200 paths
+    # against the real Postgres.
 
     def test_status_update_clocked_out_staff_409_no_mutation(self):
         """R10-01: off-shift staff PATCHing the owner status endpoint gets
@@ -227,6 +220,35 @@ class OwnerClockInGatePgTests(TransactionTestCase):
             {"status": "confirmed"}, self.staff, order_id=order.id)
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(resp.data["code"], "not_clocked_in")
+
+    def test_status_update_clocked_in_staff_200_advances(self):
+        """R10-B2: with the of=("self",) lock the owner status PATCH no
+        longer 500s on Postgres - a clocked-in staff advance lands."""
+        from menu.views import OwnerOrderStatusUpdateView
+
+        self._clock_in(self.staff)
+        customer = self._make_customer("0.00")
+        order = self._make_order("ORD-R10-B2-S1", "25.00", status="pending",
+                                 customer=customer)
+        resp = self._call(
+            OwnerOrderStatusUpdateView, "patch",
+            f"/api/owner/orders/{order.id}/status/",
+            {"status": "confirmed"}, self.staff, order_id=order.id)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._refetch_order(order.id).status, "confirmed")
+
+    def test_status_update_owner_200_without_shift(self):
+        """R10-B2: owner PATCH (no shift, no customer on the order) - 200
+        and the order advances."""
+        from menu.views import OwnerOrderStatusUpdateView
+
+        order = self._make_order("ORD-R10-B2-S2", "25.00", status="pending")
+        resp = self._call(
+            OwnerOrderStatusUpdateView, "patch",
+            f"/api/owner/orders/{order.id}/status/",
+            {"status": "confirmed"}, self.owner, order_id=order.id)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._refetch_order(order.id).status, "confirmed")
 
     # ── mark paid ─────────────────────────────────────────────────────────
 
@@ -278,8 +300,8 @@ class OwnerClockInGatePgTests(TransactionTestCase):
         self.assertEqual(self._refetch_order(order.id).payment_status, "paid")
 
     # ── bulk status ───────────────────────────────────────────────────────
-    # (200-path tests removed — see the FOR UPDATE note above the status
-    # section; the 409 test below proves the gate for this endpoint.)
+    # (200-path tests restored by R10-B2 - see the FOR UPDATE note above
+    # the status section; the 409 test below proves the gate.)
 
     def test_bulk_clocked_out_staff_409_no_mutation(self):
         from menu.views import OwnerOrderBulkStatusView
@@ -292,6 +314,40 @@ class OwnerClockInGatePgTests(TransactionTestCase):
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(resp.data["code"], "not_clocked_in")
         self.assertEqual(self._refetch_order(order.id).status, "pending")
+
+    def test_bulk_clocked_in_staff_200_confirms(self):
+        """R10-B2: with the of=("self",) lock the bulk confirm no longer
+        500s on Postgres - clocked-in staff confirms both orders (one
+        with a customer, one without)."""
+        from menu.views import OwnerOrderBulkStatusView
+
+        self._clock_in(self.staff)
+        customer = self._make_customer("0.00")
+        o1 = self._make_order("ORD-R10-B2-B1", "25.00", status="pending",
+                             customer=customer)
+        o2 = self._make_order("ORD-R10-B2-B2", "30.00", status="pending")
+        resp = self._call(
+            OwnerOrderBulkStatusView, "post",
+            "/api/owner/orders/bulk-status/",
+            {"order_ids": [o1.id, o2.id], "status": "confirmed"}, self.staff)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data, {"updated": 2, "skipped": 0})
+        self.assertEqual(self._refetch_order(o1.id).status, "confirmed")
+        self.assertEqual(self._refetch_order(o2.id).status, "confirmed")
+
+    def test_bulk_owner_200_without_shift(self):
+        """R10-B2: owner bulk confirm (no shift) - 200 and the order
+        confirms."""
+        from menu.views import OwnerOrderBulkStatusView
+
+        order = self._make_order("ORD-R10-B2-B3", "25.00", status="pending")
+        resp = self._call(
+            OwnerOrderBulkStatusView, "post",
+            "/api/owner/orders/bulk-status/",
+            {"order_ids": [order.id], "status": "confirmed"}, self.owner)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data, {"updated": 1, "skipped": 0})
+        self.assertEqual(self._refetch_order(order.id).status, "confirmed")
 
     # ── waiter-call acknowledge ───────────────────────────────────────────
 
