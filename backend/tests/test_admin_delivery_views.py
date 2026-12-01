@@ -27,6 +27,7 @@ from accounts.views import (
     OwnerDeliveryRadiusUpdateView,
 )
 from accounts.models import User
+from sales.models import AdminAuditLog
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -175,6 +176,30 @@ class AdminDeliveryZoneListCreateViewTests(SimpleTestCase):
                     resp = self.view(req)
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
 
+    def test_post_writes_audit_log(self):
+        """A delivery zone sets fee_tiers (what customers are charged) — creating one is a
+        money-affecting config write that must land in AdminAuditLog."""
+        zone = _make_zone()
+        req = self._post({
+            "name": "Downtown",
+            "city": "Casablanca",
+            "polygon": [{"lat": 33.5, "lng": -7.6}, {"lat": 33.6, "lng": -7.5}, {"lat": 33.5, "lng": -7.5}],
+            "fee_tiers": [{"min_km": 0, "fee": "10"}],
+        })
+        with patch("accounts.models.DeliveryZone") as mock_dz, \
+             patch("accounts.views.log_admin_action") as mock_log:
+            mock_dz.objects.create.return_value = zone
+            with patch("django_tenants.utils.schema_context", return_value=_sc_mock()):
+                with patch("accounts.views._serialize_zone", side_effect=lambda z: {"id": z.id}):
+                    resp = self.view(req)
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mock_log.assert_called_once()
+        kwargs = mock_log.call_args[1]
+        self.assertEqual(kwargs["action"], AdminAuditLog.Actions.DELIVERY_ZONE_CREATED)
+        self.assertEqual(kwargs["target_repr"], f"zone:{zone.id}")
+        self.assertEqual(kwargs["metadata"]["city"], zone.city)
+        self.assertIn("fee_tiers", kwargs["metadata"])
+
 
 # ── AdminDeliveryZoneDetailView ───────────────────────────────────────────────
 
@@ -249,11 +274,63 @@ class AdminDeliveryZoneDetailViewTests(SimpleTestCase):
                 resp = self._delete(1)
         self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
 
+    def test_patch_writes_audit_log(self):
+        """Editing a zone's fee_tiers changes what customers are charged — must be audited."""
+        zone = _make_zone()
+        with patch("accounts.models.DeliveryZone") as mock_dz, \
+             patch("accounts.views.log_admin_action") as mock_log:
+            mock_dz.objects.get.return_value = zone
+            with patch("django_tenants.utils.schema_context", return_value=_sc_mock()):
+                with patch("accounts.views._serialize_zone", return_value={"id": 1}):
+                    resp = self._patch(1, {"fee_tiers": [{"min_km": 0, "fee": "12"}]})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_log.assert_called_once()
+        kwargs = mock_log.call_args[1]
+        self.assertEqual(kwargs["action"], AdminAuditLog.Actions.DELIVERY_ZONE_UPDATED)
+        self.assertEqual(kwargs["target_repr"], "zone:1")
+        self.assertIn("fee_tiers", kwargs["metadata"]["changed_fields"])
+
+    def test_patch_no_change_does_not_audit(self):
+        """A no-op PATCH (no recognized fields) changes nothing, so it writes no audit row."""
+        zone = _make_zone()
+        with patch("accounts.models.DeliveryZone") as mock_dz, \
+             patch("accounts.views.log_admin_action") as mock_log:
+            mock_dz.objects.get.return_value = zone
+            with patch("django_tenants.utils.schema_context", return_value=_sc_mock()):
+                with patch("accounts.views._serialize_zone", return_value={"id": 1}):
+                    resp = self._patch(1, {"unknown_field": "x"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_log.assert_not_called()
+
+    def test_delete_writes_audit_log(self):
+        """Deleting a zone must be audited (snapshotting the fee schedule it removed)."""
+        zone = _make_zone(zone_id=3)
+        with patch("accounts.models.DeliveryZone") as mock_dz, \
+             patch("accounts.views.log_admin_action") as mock_log:
+            mock_dz.objects.get.return_value = zone
+            with patch("django_tenants.utils.schema_context", return_value=_sc_mock()):
+                resp = self._delete(3)
+        self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
+        zone.delete.assert_called_once()
+        mock_log.assert_called_once()
+        kwargs = mock_log.call_args[1]
+        self.assertEqual(kwargs["action"], AdminAuditLog.Actions.DELIVERY_ZONE_DELETED)
+        self.assertEqual(kwargs["target_repr"], "zone:3")
+        self.assertIn("fee_tiers", kwargs["metadata"])
+
 
 # ── AdminDriverListView ───────────────────────────────────────────────────────
 
 class AdminDriverListViewTests(SimpleTestCase):
     def setUp(self):
+        # AdminPIIThrottle is cache-backed: clean bucket per test (no 429 accumulation).
+        from django.core.cache import cache
+        cache.clear()
+        # The KYC-docs read audit writes an AdminAuditLog row; stub it so SimpleTestCase never
+        # touches the DB (and so tests can assert on the call).
+        patcher = patch("accounts.views.log_admin_action")
+        self.mock_log = patcher.start()
+        self.addCleanup(patcher.stop)
         self.factory = APIRequestFactory()
         self.view = AdminDriverListView.as_view()
 
@@ -269,10 +346,18 @@ class AdminDriverListViewTests(SimpleTestCase):
     def test_returns_empty_list_when_no_drivers(self):
         with patch("accounts.models.Customer") as mock_cust:
             mock_cust.objects.filter.return_value.order_by.return_value = []
+            mock_cust.objects.filter.return_value.count.return_value = 0
+            # A2-08 stats chain a second .filter() off the mocked queryset.
+            mock_cust.objects.filter.return_value.filter.return_value.count.return_value = 0
             with patch("accounts.models.DeliveryJob") as mock_dj:
+                mock_dj.objects.filter.return_value.count.return_value = 0
                 resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data, [])
+        # Run 8 G3a A2-08: the list is the envelope {results, total, limit, stats}.
+        self.assertEqual(resp.data["results"], [])
+        self.assertEqual(resp.data["total"], 0)
+        self.assertEqual(resp.data["limit"], 200)
+        self.assertEqual(resp.data["stats"], {"total": 0, "online": 0, "pending": 0, "total_deliveries": 0})
 
     def test_returns_driver_list(self):
         driver = MagicMock()
@@ -289,15 +374,20 @@ class AdminDriverListViewTests(SimpleTestCase):
 
         with patch("accounts.models.Customer") as mock_cust:
             mock_cust.objects.filter.return_value.order_by.return_value = [driver]
+            mock_cust.objects.filter.return_value.count.return_value = 1
             with patch("accounts.models.DeliveryJob") as mock_dj, \
                  patch("accounts.models.DriverPayout") as mock_dp:
                 mock_dj.objects.filter.return_value.values.return_value.annotate.return_value = []
+                mock_dj.objects.filter.return_value.count.return_value = 0
                 mock_dp.objects.filter.return_value.values.return_value.annotate.return_value = []
                 resp = self._get()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["name"], "Ali")
+        # Run 8 G3a A2-08: the list is the envelope {results, total, limit, stats}.
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["name"], "Ali")
+        self.assertEqual(resp.data["total"], 1)
+        self.assertEqual(resp.data["limit"], 200)
 
     def test_response_shape(self):
         driver = MagicMock()
@@ -314,6 +404,50 @@ class AdminDriverListViewTests(SimpleTestCase):
 
         with patch("accounts.models.Customer") as mock_cust:
             mock_cust.objects.filter.return_value.order_by.return_value = [driver]
+            mock_cust.objects.filter.return_value.count.return_value = 1
+            with patch("accounts.models.DeliveryJob") as mock_dj, \
+                 patch("accounts.models.DriverPayout") as mock_dp:
+                mock_dj.objects.filter.return_value.values.return_value.annotate.return_value = []
+                mock_dj.objects.filter.return_value.count.return_value = 0
+                mock_dp.objects.filter.return_value.values.return_value.annotate.return_value = []
+                resp = self._get()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Run 8 G3a A2-08: rows live in results; stats are computed over the full set.
+        d = resp.data["results"][0]
+        self.assertEqual(set(resp.data["stats"]), {"total", "online", "pending", "total_deliveries"})
+        for field in ("id", "name", "phone", "email", "is_online", "driver_lat", "driver_lng",
+                      "total_jobs", "completed_jobs", "avg_rating"):
+            self.assertIn(field, d, f"Missing field: {field}")
+
+    # ── Audit / throttle completeness (KYC docs + phone/email/GPS) ───────────
+    def test_has_pii_throttle(self):
+        from accounts.throttles import AdminPIIThrottle
+        self.assertIn(AdminPIIThrottle, AdminDriverListView.throttle_classes)
+
+    def test_non_admin_403_writes_no_audit(self):
+        self._get(user=_non_admin())
+        self.mock_log.assert_not_called()
+
+    def test_get_writes_car_docs_viewed_audit_with_count_only(self):
+        """The payload carries licence/insurance URLs + contact + GPS, so every read is audited
+        under CAR_DOCS_VIEWED — and the audit row itself must hold no driver PII."""
+        driver = MagicMock()
+        driver.id = 1
+        driver.name = "Ali"
+        driver.phone = "0612345678"
+        driver.email = "ali@example.com"
+        driver.driver_licence_url = "https://files.example/licence-secret.jpg"
+        driver.driver_insurance_url = "https://files.example/insurance-secret.jpg"
+        driver.is_driver_online = False
+        driver.driver_lat = None
+        driver.driver_lng = None
+        driver.driver_position_updated_at = None
+        driver.created_at = MagicMock()
+        driver.created_at.isoformat.return_value = "2026-01-01T00:00:00+00:00"
+
+        with patch("accounts.models.Customer") as mock_cust:
+            mock_cust.objects.filter.return_value.order_by.return_value = [driver]
             with patch("accounts.models.DeliveryJob") as mock_dj, \
                  patch("accounts.models.DriverPayout") as mock_dp:
                 mock_dj.objects.filter.return_value.values.return_value.annotate.return_value = []
@@ -321,10 +455,22 @@ class AdminDriverListViewTests(SimpleTestCase):
                 resp = self._get()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        d = resp.data[0]
-        for field in ("id", "name", "phone", "email", "is_online", "driver_lat", "driver_lng",
-                      "total_jobs", "completed_jobs", "avg_rating"):
-            self.assertIn(field, d, f"Missing field: {field}")
+        self.mock_log.assert_called_once()
+        kwargs = self.mock_log.call_args[1]
+        self.assertEqual(kwargs["action"], AdminAuditLog.Actions.CAR_DOCS_VIEWED)
+        self.assertEqual(kwargs["target_repr"], "admin:driver_list")
+        self.assertEqual(kwargs["metadata"], {"count": 1})
+        flat = repr(kwargs)
+        for secret in ("0612345678", "ali@example.com", "licence-secret", "insurance-secret"):
+            self.assertNotIn(secret, flat)
+
+    def test_empty_list_is_still_audited(self):
+        with patch("accounts.models.Customer") as mock_cust:
+            mock_cust.objects.filter.return_value.order_by.return_value = []
+            with patch("accounts.models.DeliveryJob"):
+                self._get()
+        self.mock_log.assert_called_once()
+        self.assertEqual(self.mock_log.call_args[1]["metadata"], {"count": 0})
 
 
 # ── AdminPlatformAnalyticsView ────────────────────────────────────────────────
@@ -471,7 +617,12 @@ class AdminPlatformAnalyticsDriverOwedTests(SimpleTestCase):
              patch("accounts.models.RideRequest", Ride), \
              patch("accounts.models.WalletTransaction", WT), \
              patch("accounts.models.DriverPayout", DP):
-            resp = AdminPlatformAnalyticsView().get(MagicMock())
+            # A-15: the view reads request.query_params for period scoping; a bare
+            # MagicMock returns a mock for .get("period"), which fails validation
+            # (400). An empty dict = no params = historic all-time payload.
+            _req = MagicMock()
+            _req.query_params = {}
+            resp = AdminPlatformAnalyticsView().get(_req)
         return resp, Cust, WT, DP
 
     def test_driver_owed_is_direct_wallet_balance_sum(self):
@@ -616,7 +767,9 @@ class AdminPlatformAnalyticsCacheTests(SimpleTestCase):
              patch("accounts.models.RideRequest", Ride), \
              patch("accounts.models.WalletTransaction", WT), \
              patch("accounts.models.DriverPayout", DP):
-            return AdminPlatformAnalyticsView().get(MagicMock())
+            _req = MagicMock()
+            _req.query_params = {}
+            return AdminPlatformAnalyticsView().get(_req)
 
     def test_second_call_hits_cache_and_runs_aggregates_once(self):
         mocks = self._mocks(total_tenants=5)
@@ -815,3 +968,46 @@ class OwnerDeliveryRadiusUpdateViewTests(SimpleTestCase):
                 resp = self._patch({"delivery_radius_km": 0})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIsNone(resp.data["delivery_radius_km"])
+class AdminDeliveryJobListOrderStatusTests(SimpleTestCase):
+    """R7-07: the admin list ships each job's order status so the board can
+    gate redispatch on resolved orders."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = AdminDeliveryJobListView.as_view()
+
+    def _get(self, user=None, params=None):
+        req = self.factory.get("/api/admin/delivery-jobs/", params or {})
+        req.user = user or _admin()
+        return self.view(req)
+
+    def test_list_carries_order_status_per_job(self):
+        job = MagicMock()
+        job.tenant_id = 3
+        job.order_number = "1042"
+        job.driver_id = None
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("accounts.views._serialize_delivery_job",
+                      return_value={"id": 9001, "tenant_id": 3,
+                                    "order_number": "1042"}) as _ser, \
+                patch("accounts.views._batch_business_types",
+                      return_value={3: "restaurant"}), \
+                patch("accounts.views._batch_restaurant_phones",
+                      return_value={3: ""}), \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("menu.models.Order") as mock_order, \
+                patch("django_tenants.utils.schema_context",
+                      return_value=_sc_mock()):
+            qs = MagicMock()
+            mock_dj.objects.select_related.return_value.order_by.return_value = qs
+            qs.filter.return_value = qs
+            qs.count.return_value = 1
+            qs.__getitem__ = lambda s, k: [job]
+            # One values_list return serves both the tenant-name enrichment
+            # (id, name) and the schema lookup (id, schema_name).
+            mock_tenant.objects.filter.return_value.values_list.return_value = [(3, "resto3")]
+            mock_order.objects.filter.return_value.values_list.return_value = [("1042", "completed")]
+            resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["results"][0]["order_status"], "completed")
+        self.assertEqual(resp.data["results"][0]["tenant_name"], "resto3")

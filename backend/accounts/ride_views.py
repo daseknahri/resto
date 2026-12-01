@@ -207,14 +207,6 @@ def _get_driver(request):
         )
 
 
-def _parse_float(value, label):
-    """Return (float, None) or (None, error str)."""
-    try:
-        return float(value), None
-    except (TypeError, ValueError):
-        return None, f"{label} must be a number"
-
-
 # ── Rider views ───────────────────────────────────────────────────────────────────
 
 
@@ -1600,7 +1592,12 @@ class DriverRideHistoryView(APIView):
 
 
 class AdminRideListView(APIView):
-    """GET /api/admin/rides/ — IsPlatformAdmin; latest 50 rides, optional ?status= filter.
+    """GET /api/admin/rides/ — IsPlatformAdmin; paginated, optional ?status= filter.
+
+    Run 8 G3a A-08: the bare 50-row array hid the cap and made older rides
+    unreachable. The response is now the envelope
+    {results, total, page, page_size}; ?page= (1-based, default 1) and
+    ?page_size= (default 50, clamped to 1..200) page through the full set.
 
     Fields per ride: id, status, fare, payment_method, paid_with_wallet,
                      distance_km, pickup_address, dropoff_address, created_at,
@@ -1636,7 +1633,17 @@ class AdminRideListView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             qs = qs.filter(status=status_filter)
-        rides = qs[:50]
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.query_params.get("page_size", 50))
+        except (TypeError, ValueError):
+            page_size = 50
+        page_size = min(200, max(1, page_size))
+        total = qs.count()
+        rides = qs[(page - 1) * page_size: page * page_size]
 
         data = []
         for ride in rides:
@@ -1669,7 +1676,12 @@ class AdminRideListView(APIView):
                 "rider": rider_data,
                 "driver": driver_data,
             })
-        return Response(data)
+        return Response({
+            "results": data,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        })
 
 
 # ── Admin: car-document approval ──────────────────────────────────────────────────
@@ -1702,8 +1714,12 @@ class AdminCarApprovalView(APIView):
         update_fields = ["driver_car_approved", "updated_at"]
 
         # Accept optional expiry dates (ISO YYYY-MM-DD) when approving.
+        # Run 8 G3a A2-10: an approval must never bless expired docs — the
+        # EFFECTIVE expiry (the date just supplied, else the stored one) is
+        # rejected with 400 when it is in the past.
         if approve:
             import datetime
+            today = datetime.date.today()
             for field, key in (
                 ("driver_licence_expiry", "licence_expiry"),
                 ("driver_insurance_expiry", "insurance_expiry"),
@@ -1711,11 +1727,24 @@ class AdminCarApprovalView(APIView):
                 raw = (request.data.get(key) or "").strip()
                 if raw:
                     try:
-                        setattr(driver, field, datetime.date.fromisoformat(raw))
-                        update_fields.append(field)
+                        parsed = datetime.date.fromisoformat(raw)
                     except ValueError:
                         return Response(
                             {"detail": f"Invalid date for {key}: {raw!r}. Use YYYY-MM-DD."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    if parsed < today:
+                        return Response(
+                            {"detail": f"{key} is in the past — expired documents cannot be approved."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    setattr(driver, field, parsed)
+                    update_fields.append(field)
+                else:
+                    stored = getattr(driver, field)
+                    if stored is not None and stored < today:
+                        return Response(
+                            {"detail": f"The stored {key} has expired — upload a renewed document first."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
 
@@ -1856,5 +1885,24 @@ class AdminRideForceResolveView(APIView):
             target_repr=f"ride:{ride.id}:force_{resolved}",
             metadata={"action": action, "resolved": resolved, "reason": reason},
         )
+
+        # A-51 (RUN8 G3b): live-update the platform-admin board (ws/admin) so the
+        # AdminRides board can refresh without its 20 s poll. Best-effort — the
+        # broadcast helper never raises, and this guard keeps realtime from ever
+        # breaking the HTTP response. Payload is ids + statuses only (no PII).
+        try:
+            from realtime.broadcast import broadcast_admin_event
+
+            broadcast_admin_event(
+                "ride.updated",
+                {
+                    "ride_id": ride.id,
+                    "status": ride.status,
+                    "resolved": resolved,
+                    "action": action,
+                },
+            )
+        except Exception:
+            pass
 
         return Response({"id": ride.id, "status": ride.status, "resolved": resolved})

@@ -104,7 +104,7 @@
         </div>
 
         <!-- Name + slug + meta — the whole block drills into this group's categories (pencil edits) -->
-        <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left" :aria-label="t('stepSuperCategories.openCategories')" @click="drillIn(row)">
+        <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-start" :aria-label="t('stepSuperCategories.openCategories')" @click="drillIn(row)">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
               <span
@@ -113,6 +113,7 @@
                 aria-hidden="true"
               />
               <h3 class="truncate text-sm font-semibold text-white">{{ row.name || t("stepSuperCategories.namePlaceholder") }}</h3>
+              <span v-if="isRowDirty(row)" class="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">{{ t("stepSuperCategories.unsavedBadge") }}</span>
               <span class="ui-route-badge shrink-0">{{ row.slug || 'draft' }}</span>
             </div>
             <div class="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
@@ -127,7 +128,7 @@
           <AppIcon name="chevronRight" class="h-4 w-4 shrink-0 text-slate-500 rtl:scale-x-[-1]" aria-hidden="true" />
         </button>
 
-        <!-- Actions: edit · delete (delete blocked while it still holds categories) -->
+        <!-- Actions: edit · delete (delete asks first: the backend cascade-deletes the group's categories and dishes) -->
         <div class="flex shrink-0 items-center gap-1.5">
           <button
             class="ui-press flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 text-slate-300 transition hover:border-slate-500 hover:text-white"
@@ -138,9 +139,9 @@
           <button
             class="ui-press flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/25 text-red-300 transition hover:border-red-400/50 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-40"
             type="button"
-            :disabled="Number(row.category_count || 0) > 0"
-            :title="Number(row.category_count || 0) > 0 ? t('stepSuperCategories.deleteBlockedHasCategories') : t('common.remove')"
-            :aria-label="Number(row.category_count || 0) > 0 ? t('stepSuperCategories.deleteBlockedHasCategories') : t('common.remove')"
+            :disabled="deletingLocalId === row.local_id"
+            :title="t('common.remove')"
+            :aria-label="t('common.remove')"
             @click="removeByLocalId(row.local_id)"
           >
             <AppIcon name="trash" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -278,10 +279,11 @@
             </div>
           </div>
 
-          <div class="sticky bottom-0 z-10 flex justify-end border-t border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
-            <button type="button" class="ui-btn-primary gap-2 px-4 py-2 text-sm" @click="closeEditor">
+          <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
+            <p v-if="editingRow && isRowDirty(editingRow)" class="me-auto text-xs text-amber-300">{{ t("stepSuperCategories.unsavedHint") }}</p>
+            <button type="button" class="ui-btn-primary ms-auto gap-2 px-4 py-2 text-sm" @click="closeEditor">
               <AppIcon name="check" class="h-4 w-4" aria-hidden="true" />
-              {{ t("common.close") }}
+              {{ editingRow && isRowDirty(editingRow) ? t("stepSuperCategories.doneUnsaved") : t("common.close") }}
             </button>
           </div>
         </div>
@@ -410,7 +412,8 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
-import { superCategoryApi } from "../lib/onboardingApi";
+import { categoryApi, dishApi, superCategoryApi } from "../lib/onboardingApi";
+import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
 import { useFocusTrap } from "../composables/useFocusTrap";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
@@ -418,10 +421,13 @@ import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
 
 const rows = reactive([]);
-const removedIds = ref([]);
 const rowErrors = reactive({});
 const globalError = ref("");
 const saving = ref(false);
+// Local id of the group whose delete is in flight (count fetch / confirm / API
+// delete) — the delete button is disabled while set so a double-click cannot
+// queue the same destructive delete twice.
+const deletingLocalId = ref("");
 const status = ref("");
 const search = ref("");
 const quickModalOpen = ref(false);
@@ -435,16 +441,22 @@ useFocusTrap(quickDialogRef, quickModalOpen);
 const editorLocalId = ref("");
 const tenant = useTenantStore();
 const toast = useToastStore();
+const { confirm } = useConfirmModal();
 const { t } = useI18n();
 const router = useRouter();
 
 // Clicking a super-category row drills into its categories (the pencil edits it).
 // Unsaved drafts have no id yet — fall back to opening the editor.
-const drillIn = (row) => {
+const drillIn = async (row) => {
   if (!row?.id) {
     openEditor(row.local_id);
     return;
   }
+  // A3-26: the categories tab unmounts this step (OwnerMenuBuilder renders its
+  // tabs with NO KeepAlive), so drilling in with unsaved edits discards them.
+  // Ask first; a "no" keeps the owner on this step with their edits intact.
+  const ok = await confirmDiscardUnsaved();
+  if (!ok) return;
   router.push({ name: "owner-menu-builder", query: { tab: "categories", super: String(row.id) } });
 };
 
@@ -472,6 +484,59 @@ const enabledCount = computed(() => rows.filter((row) => row.is_published && !ro
 const disabledCount = computed(() => rows.filter((row) => row.is_temporarily_disabled).length);
 const categoriesTotal = computed(() => rows.reduce((sum, row) => sum + Number(row.category_count || 0), 0));
 const editingRow = computed(() => rows.find((row) => String(row.local_id) === String(editorLocalId.value)) || null);
+
+// ── Dirty tracking (A3-26 / A3-27) ───────────────────────────────────────────
+// Same snapshot discipline as StepDishes (savedSnapshots map): a row is dirty
+// when it has no backend id yet, or its saved-state fields differ from the last
+// loaded/saved snapshot. Rows loaded from the server are baselined by the
+// watcher below the first time their local_id appears. category_count and slug
+// are excluded — the server owns them, and they change without an owner edit.
+const savedSnapshots = new Map();
+const rowSnapshot = (row) =>
+  JSON.stringify({
+    id: row.id ?? null,
+    name: row.name ?? "",
+    name_i18n: row.name_i18n || {},
+    description: row.description ?? "",
+    description_i18n: row.description_i18n || {},
+    image_url: row.image_url ?? "",
+    position: Number(row.position) || 0,
+    is_published: row.is_published ?? true,
+    is_temporarily_disabled: row.is_temporarily_disabled === true,
+    disabled_note: row.disabled_note ?? "",
+  });
+const rememberSaved = (row) => {
+  savedSnapshots.set(row.local_id, rowSnapshot(row));
+};
+const forgetSaved = (localId) => {
+  savedSnapshots.delete(localId);
+};
+const isRowDirty = (row) => {
+  if (!row.id) return true;
+  const snap = savedSnapshots.get(row.local_id);
+  if (snap === undefined) return false;
+  return snap !== rowSnapshot(row);
+};
+const hasUnsavedChanges = computed(() => rows.some(isRowDirty));
+watch(
+  () => rows.map((row) => row.local_id).join(","),
+  () => {
+    rows.forEach((row) => {
+      if (!savedSnapshots.has(row.local_id)) rememberSaved(row);
+    });
+  }
+);
+// Ask before navigating away with unsaved edits; true = proceed (clean, or the
+// owner confirmed the discard). The confirm modal resolves a boolean.
+const confirmDiscardUnsaved = async () => {
+  if (!hasUnsavedChanges.value) return true;
+  return confirm({
+    title: t("stepSuperCategories.unsavedChangesTitle"),
+    body: t("stepSuperCategories.unsavedChangesBody"),
+    confirmLabel: t("stepSuperCategories.discardChanges"),
+    danger: true,
+  });
+};
 const filteredRows = computed(() => {
   const query = search.value.trim().toLowerCase();
   const source = [...rows].sort((a, b) => (Number(a.position || 0) - Number(b.position || 0)) || String(a.name || "").localeCompare(String(b.name || "")));
@@ -683,14 +748,72 @@ const quickAdd = () => {
   closeQuickModal();
 };
 
+// A3-05: delete is confirmed with LIVE counts and executed immediately — the old
+// code spliced the row with no confirm and only fired the DELETE later, inside
+// saveAll, while the only guard (load-time category_count) went stale the moment
+// a category was added elsewhere. The backend cascade-deletes the group's
+// categories AND their dishes, so a single unconfirmed click could wipe a whole
+// menu section. Live counts come from the category/dish lists (not the stale
+// row.category_count); a failed count fetch cancels the delete instead of
+// asking on stale numbers. Like StepCategories, the API delete runs BEFORE the
+// local splice so a protected-delete 409 (a combo still uses a dish in this
+// group) leaves the row in place.
 const removeByLocalId = async (localId) => {
   const index = rows.findIndex((row) => row.local_id === localId);
-  if (index < 0) return;
-  const [row] = rows.splice(index, 1);
-  if (row?.id) removedIds.value.push(row.id);
-  if (String(editorLocalId.value) === String(localId)) closeEditor();
-  delete rowErrors[localId];
-  renumberRows(orderedRows.value);
+  if (index < 0 || deletingLocalId.value) return;
+  deletingLocalId.value = String(localId);
+  try {
+    const row = rows[index];
+    const rowName = row?.name?.trim() || t("stepSuperCategories.cardLabel", { index: index + 1 });
+    let categoryCount = 0;
+    let dishCount = 0;
+    if (row?.id) {
+      try {
+        const [categories, dishes] = await Promise.all([categoryApi.list(), dishApi.list()]);
+        const ownedIds = new Set(
+          (Array.isArray(categories) ? categories : [])
+            .filter((cat) => Number(cat.super_category) === Number(row.id))
+            .map((cat) => Number(cat.id))
+        );
+        categoryCount = ownedIds.size;
+        dishCount = (Array.isArray(dishes) ? dishes : [])
+          .filter((dish) => ownedIds.has(Number(dish.category))).length;
+      } catch {
+        toast.show(t("stepSuperCategories.deleteCountsFailed"), "error");
+        return;
+      }
+    }
+    const body =
+      categoryCount > 0 || dishCount > 0
+        ? t("stepSuperCategories.removeConfirmBody", { categories: categoryCount, dishes: dishCount })
+        : t("stepSuperCategories.removeConfirmEmpty");
+    const ok = await confirm({
+      title: t("stepSuperCategories.removeConfirm", { name: rowName }),
+      body,
+      confirmLabel: t("common.remove"),
+      danger: true,
+    });
+    if (!ok) return;
+    if (row?.id) {
+      try {
+        await superCategoryApi.remove(row.id);
+      } catch (error) {
+        if (error?.status === 409 || error?.response?.status === 409) {
+          toast.show(t("stepSuperCategories.comboProtectedDelete"), "error");
+          return;
+        }
+        toast.show(error?.message || t("common.saveFailed"), "error");
+        return;
+      }
+    }
+    rows.splice(index, 1);
+    if (String(editorLocalId.value) === String(localId)) closeEditor();
+    delete rowErrors[localId];
+    forgetSaved(localId);
+    renumberRows(orderedRows.value);
+  } finally {
+    deletingLocalId.value = "";
+  }
 };
 
 const mapServerErrorsToRow = (localId, fieldErrors = {}) => {
@@ -703,7 +826,7 @@ const saveAll = async () => {
   if (!validateClient()) {
     status.value = t("stepSuperCategories.fixValidation");
     saving.value = false;
-    return;
+    return false;
   }
   try {
     const validRows = rows.filter((row) => row.name?.trim());
@@ -714,30 +837,45 @@ const saveAll = async () => {
           ...row,
           position: Number(row.position) || 0,
           name_i18n: pickI18nMap(row.name_i18n, allowedTranslationLocales),
+          // A3-04: description / description_i18n / image_url are editable in the
+          // editor and were silently dropped by superCategoryApi.upsert's
+          // whitelist — pass them explicitly (translations filtered to allowed
+          // locales, like name_i18n) so the save actually persists them.
+          description: String(row.description || "").trim(),
+          description_i18n: pickI18nMap(row.description_i18n, allowedTranslationLocales),
+          image_url: String(row.image_url || "").trim(),
           disabled_note: String(row.disabled_note || "").trim(),
         });
         row.id = saved.id;
         row.slug = saved.slug;
+        row.description = saved.description ?? row.description;
+        row.image_url = saved.image_url ?? row.image_url;
         row.category_count = Number(saved.category_count || row.category_count || 0);
+        rememberSaved(row);
       } catch (error) {
         mapServerErrorsToRow(row.local_id, error?.fieldErrors || {});
         throw error;
       }
     }
-    for (const id of removedIds.value) {
-      await superCategoryApi.remove(id);
-    }
-    removedIds.value = [];
+    // No deferred-delete loop: deletes are immediate (see removeByLocalId) —
+    // the old removedIds queue fired the DELETE inside saveAll, minutes after
+    // the click, with no confirm.
     status.value = t("common.saved");
     toast.show(t("stepSuperCategories.savedToast"), "success");
+    return true;
   } catch (error) {
     status.value = t("common.saveFailed");
     globalError.value = error?.message || t("stepSuperCategories.saveFailed");
     toast.show(globalError.value, "error");
+    return false;
   } finally {
     saving.value = false;
   }
 };
+
+// Exposed so a parent (e.g. the onboarding Wizard's "Save & exit") can persist
+// this step's edits before navigating away. Returns saveAll's boolean.
+defineExpose({ saveAll });
 
 const onModalEscape = (e) => {
   if (e.key !== "Escape") return;

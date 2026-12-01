@@ -239,3 +239,183 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
                 patch.object(wallet_service, "WalletTransaction", wt):
             ret_out, _ = transfer_between_customers(5, 8, "20", idempotency_key="legit-key")
         self.assertIs(ret_out, out)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# R7-10 — instant wallet charge: validate → debit → apply must not race.
+# The pre-debit validation reads the bill unlocked; a cash payment landing
+# between validation and the bill apply used to over-collect silently. The
+# instant path now re-validates under the order row lock and reverses the debit
+# (idempotent refund keyed on the tx) when the bill no longer has room.
+# ═════════════════════════════════════════════════════════════════════════════
+
+class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
+    """Race between the unlocked validation and the bill apply."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        from menu.views import OwnerWalletChargeView
+
+        self.view_cls = OwnerWalletChargeView
+        self.view = OwnerWalletChargeView.as_view()
+
+    def _owner(self, tenant_id=1):
+        from accounts.models import User
+
+        u = MagicMock()
+        u.is_authenticated = True
+        u.is_superuser = False
+        u.is_platform_admin = False
+        u.tenant_id = tenant_id
+        u.role = User.Roles.TENANT_OWNER
+        u.Roles = User.Roles
+        u.effective_perm_manage_orders.return_value = True
+        return u
+
+    def _token(self, cid=5):
+        from django.core import signing
+        from accounts.views import _WALLET_PAY_SALT
+
+        return signing.dumps({"cid": cid}, salt=_WALLET_PAY_SALT)
+
+    def _charge(self, token, amount, order_number, *, recheck, credit_side_effect=None):
+        """Fire one instant charge with order_number. The validator is stubbed:
+        pre-debit it passes (None); the locked re-check returns `recheck`
+        (None = bill still has room, a 409 Response = a payment landed first).
+        """
+        from django.core.cache import cache
+        from rest_framework.response import Response
+
+        cache.clear()
+        tx = SimpleNamespace(id=77, balance_after="40.00")
+        req = self.factory.post(
+            "/api/owner/wallet/charge/",
+            {"token": token, "amount": amount, "order_number": order_number},
+            format="json",
+        )
+        req.user = self._owner()
+        req.tenant = SimpleNamespace(id=1, schema_name="acme", name="Acme")
+        overpay_resp = Response(
+            {
+                "detail": "Amount exceeds the outstanding balance 40.00.",
+                "code": "overpay",
+                "outstanding": "40.00",
+                "total": "100.00",
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+        if recheck == "overpay":
+            recheck_value = overpay_resp
+        elif recheck == "unreadable":
+            recheck_value = Response(
+                {
+                    "detail": "Could not read the outstanding balance — try again.",
+                    "code": "order_unreadable",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        else:
+            recheck_value = None
+        with (
+            patch.object(self.view_cls, "throttle_classes", []),
+            patch("accounts.models.PlatformConfig.get_solo", side_effect=Exception("no DB")),
+            patch("django.conf.settings.WALLET_CHARGE_APPROVAL_THRESHOLD", "10000", create=True),  # create-true-ok: WALLET_CHARGE_APPROVAL_THRESHOLD is an OPTIONAL Django setting (env-fallback default in the view); not defined on settings by default, so create=True is required to patch it.
+            patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit,
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+            patch("menu.views._validate_wallet_charge_order", side_effect=[None, recheck_value]) as mock_validate,
+            patch("menu.views.transaction") as mock_tx,
+            patch("menu.views.Order"),
+            patch("menu.views.OrderPayment") as mock_op,
+            patch("menu.views._settle_order_if_wallet_covers") as mock_settle,
+        ):
+            mock_tx.atomic.return_value.__enter__ = MagicMock(return_value=None)
+            mock_tx.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            if credit_side_effect is not None:
+                mock_credit.side_effect = credit_side_effect
+            resp = self.view(req)
+        cache.clear()
+        return resp, mock_debit, mock_credit, mock_validate, mock_op, mock_settle
+
+    def test_race_reverses_debit_and_returns_409(self):
+        """Tab 100; charge 60 validated; a cash payment of 60 commits before the
+        apply — the locked re-check 409s, the debit is reversed, and nothing is
+        applied to the bill."""
+        resp, mock_debit, mock_credit, mock_validate, mock_op, mock_settle = self._charge(
+            self._token(), "60.00", "ORD-1", recheck="overpay"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay")
+        mock_debit.assert_called_once()
+        # Reversal: same amount back, REFUND, idempotent key on the tx, same order.
+        mock_credit.assert_called_once()
+        self.assertEqual(mock_credit.call_args.args, (5, Decimal("60.00")))
+        from accounts.models import WalletTransaction
+
+        self.assertEqual(
+            mock_credit.call_args.kwargs["tx_type"], WalletTransaction.Type.REFUND
+        )
+        self.assertEqual(
+            mock_credit.call_args.kwargs["idempotency_key"],
+            "ownercharge:acme:reversal:77",
+        )
+        self.assertEqual(mock_credit.call_args.kwargs["reference"], "ORD-1")
+        self.assertEqual(mock_credit.call_args.kwargs["tenant_id"], 1)
+        self.assertFalse(mock_credit.call_args.kwargs["require_verified"])
+        # Nothing applied to the bill.
+        mock_op.objects.create.assert_not_called()
+        mock_settle.assert_not_called()
+        # The validator ran twice: unlocked pre-debit, then locked re-check.
+        self.assertEqual(mock_validate.call_count, 2)
+        self.assertIn("order", mock_validate.call_args_list[1].kwargs)
+        self.assertIsNotNone(mock_validate.call_args_list[1].kwargs["order"])
+
+    def test_no_race_applies_charge_and_never_reverses(self):
+        """Happy path: the re-check passes, the ledger row + counter bump land,
+        and no reversal is issued."""
+        resp, mock_debit, mock_credit, mock_validate, mock_op, mock_settle = self._charge(
+            self._token(), "60.00", "ORD-1", recheck=None
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "charged")
+        mock_debit.assert_called_once()
+        mock_credit.assert_not_called()
+        mock_op.objects.create.assert_called_once()
+        mock_settle.assert_called_once_with("ORD-1", tenant_id=1)
+
+    def test_reversal_failure_still_returns_409(self):
+        """If the reversal itself fails, the 409 is still returned (the debit
+        stands and is logged for manual reconciliation — it must never be
+        silently applied to a bill with no room)."""
+        resp, _debit, mock_credit, _validate, mock_op, mock_settle = self._charge(
+            self._token(), "60.00", "ORD-1", recheck="overpay",
+            credit_side_effect=Exception("wallet down"),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay")
+        mock_credit.assert_called_once()
+        mock_op.objects.create.assert_not_called()
+        mock_settle.assert_not_called()
+
+    def test_recheck_unreadable_reverses_debit_and_returns_503(self):
+        """R9-13: the locked re-check cannot compute the outstanding (read
+        error) -> the debit is reversed (exactly one ownercharge reversal),
+        503 order_unreadable, nothing applied to the bill. The pre-debit
+        validation stays fail-open (strict is only set on the recheck)."""
+        resp, mock_debit, mock_credit, mock_validate, mock_op, mock_settle = self._charge(
+            self._token(), "60.00", "ORD-1", recheck="unreadable"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data["code"], "order_unreadable")
+        mock_debit.assert_called_once()
+        mock_credit.assert_called_once()
+        self.assertEqual(mock_credit.call_args.args, (5, Decimal("60.00")))
+        self.assertEqual(
+            mock_credit.call_args.kwargs["idempotency_key"],
+            "ownercharge:acme:reversal:77",
+        )
+        mock_op.objects.create.assert_not_called()
+        mock_settle.assert_not_called()
+        self.assertEqual(mock_validate.call_count, 2)
+        # Fail-open pre-debit, fail-closed recheck: strict only on the 2nd call.
+        self.assertFalse(mock_validate.call_args_list[0].kwargs.get("strict", False))
+        self.assertTrue(mock_validate.call_args_list[1].kwargs.get("strict", False))

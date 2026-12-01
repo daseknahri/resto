@@ -17,6 +17,8 @@ Tests:
  13. Suppressed send (returns 0) reclaims the WinbackNudge row
  14. winback_inactive_weeks=0 defaults to 4 with a warning
  15. winback_inactive_weeks=None defaults to 4 silently
+ 16. Missed 11:00 tick caught up at a later hour; per-day marker is the
+     once-per-day guard (R9-23)
 
 House style: SimpleTestCase + MagicMock, no local DB.
 """
@@ -386,7 +388,7 @@ class WinbackDisabledFlagTests(SimpleTestCase):
 
 class WinbackWrongHourTests(SimpleTestCase):
     def test_wrong_local_hour_skips(self):
-        """Command skips tenants not at local hour 11."""
+        """Command skips tenants before local hour 11 (R9-23: 11:00 is the earliest send hour, not the only one)."""
         tenant = _make_tenant()
         tenant.profile.winback_enabled = True
 
@@ -426,6 +428,60 @@ class WinbackWrongHourTests(SimpleTestCase):
 # ─────────────────────────────────────────────────────────────────────────────
 # 8. Daily cache marker prevents double-send
 # ─────────────────────────────────────────────────────────────────────────────
+
+class WinbackMissedTickTests(SimpleTestCase):
+    def test_missed_1100_tick_caught_up_at_noon(self):
+        """R9-23 (mirrors M-18): a missed 11:00 tick is caught by the 12:00 tick."""
+        tenant = _make_tenant()
+        tenant.profile.winback_enabled = True
+
+        mock_tenant_qs = MagicMock()
+        mock_tenant_qs.filter.return_value.exclude.return_value.select_related.return_value = [tenant]
+
+        cmd = _make_command()
+        with patch("menu.management.commands.send_winback_nudges.Tenant.objects", mock_tenant_qs), \
+             patch("menu.management.commands.send_winback_nudges._tenant_local_hour", return_value=(12, "2024-01-01")), \
+             patch("menu.management.commands.send_winback_nudges.cache") as mock_cache, \
+             patch("menu.management.commands.send_winback_nudges.schema_context") as mock_ctx, \
+             patch("menu.management.commands.send_winback_nudges._build_audience", return_value=([42], {}, {42})) as mock_audience, \
+             patch("menu.management.commands.send_winback_nudges._record_nudge") as mock_record, \
+             patch("menu.management.commands.send_winback_nudges._send_nudge", return_value=1) as mock_send:
+            mock_cache.add.return_value = True
+            mock_ctx.return_value.__enter__ = MagicMock(return_value=None)
+            mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
+            cmd.handle(dry_run=False)
+
+        mock_audience.assert_called_once()
+        mock_record.assert_called_once()
+        mock_send.assert_called_once()
+
+    def test_second_run_same_day_skipped_by_marker(self):
+        """R9-23: the per-day marker (not the clock) is the once-per-day guard."""
+        tenant = _make_tenant()
+        tenant.profile.winback_enabled = True
+
+        mock_tenant_qs = MagicMock()
+        mock_tenant_qs.filter.return_value.exclude.return_value.select_related.return_value = [tenant]
+
+        cmd = _make_command()
+        with patch("menu.management.commands.send_winback_nudges.Tenant.objects", mock_tenant_qs), \
+             patch("menu.management.commands.send_winback_nudges._tenant_local_hour", side_effect=[(12, "2024-01-01"), (13, "2024-01-01")]) as mock_hour, \
+             patch("menu.management.commands.send_winback_nudges.cache") as mock_cache, \
+             patch("menu.management.commands.send_winback_nudges.schema_context") as mock_ctx, \
+             patch("menu.management.commands.send_winback_nudges._build_audience", return_value=([42], {}, {42})) as mock_audience, \
+             patch("menu.management.commands.send_winback_nudges._record_nudge") as mock_record, \
+             patch("menu.management.commands.send_winback_nudges._send_nudge", return_value=1) as mock_send:
+            mock_cache.add.side_effect = [True, False]
+            mock_ctx.return_value.__enter__ = MagicMock(return_value=None)
+            mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
+            cmd.handle(dry_run=False)
+            cmd.handle(dry_run=False)
+
+        self.assertEqual(mock_hour.call_count, 2)
+        self.assertEqual(mock_audience.call_count, 2)
+        mock_record.assert_called_once()
+        mock_send.assert_called_once()
+
 
 class WinbackCacheMarkerTests(SimpleTestCase):
     def test_cache_marker_prevents_double_send(self):

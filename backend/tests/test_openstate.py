@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
-from tenancy.openstate import schedule_open_now, tenant_local_now
+from tenancy.openstate import is_closure_date, schedule_open_now, tenant_local_now, tenant_timezone
 
 
 _KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -95,28 +95,39 @@ class ScheduleOpenNowTests(SimpleTestCase):
 
 class ScheduleOpenNowOvernightTests(SimpleTestCase):
     """A late-night venue open 18:00–02:00 spans midnight: open from `open` to
-    end-of-day AND from start-of-day up to (but not incl.) `close`. Regression guard
-    for the old non-wraparound `open <= current < close` rule, which reported such a
-    window as closed all evening (because '18:00' <= '20:00' < '02:00' is false)."""
+    end-of-day AND from start-of-day up to (but not incl.) `close` — but under
+    R9-12 the start-of-day leg belongs to YESTERDAY's entry, not today's.
+    Regression guard for the old non-wraparound `open <= current < close` rule,
+    which reported such a window as closed all evening (because '18:00' <=
+    '20:00' < '02:00' is false)."""
 
-    # 2024-06-03 is a Monday; each instant below stays on Monday (only the hour
-    # changes) so it hits the same Monday overnight entry.
+    # 2024-06-03 is a Monday. Most instants stay on Monday (only the hour
+    # changes) so they hit the same Monday overnight entry; the after-midnight
+    # test uses Tuesday 01:00 — under R9-12 the tail belongs to YESTERDAY's
+    # entry, so Monday 01:00 (no Sunday entry) is closed and Tuesday 01:00
+    # (Monday's tail) is open.
     _OPEN = "18:00"
     _CLOSE = "02:00"
 
     def _sched(self):
         return {"mon": {"enabled": True, "open": self._OPEN, "close": self._CLOSE}}
 
-    def _at(self, hour, minute=0):
-        return dt_module.datetime(2024, 6, 3, hour, minute, tzinfo=timezone.utc)
+    def _at(self, hour, minute=0, day=3):
+        return dt_module.datetime(2024, 6, day, hour, minute, tzinfo=timezone.utc)
 
     def test_evening_before_midnight_is_open(self):
         # 20:00 is inside the evening leg [18:00, 24:00).
         self.assertTrue(schedule_open_now(self._sched(), self._at(20)))
 
     def test_after_midnight_before_close_is_open(self):
-        # 01:00 is inside the early-morning leg [00:00, 02:00).
-        self.assertTrue(schedule_open_now(self._sched(), self._at(1)))
+        # R9-12: Tuesday 01:00 is inside the tail of MONDAY's 18:00-02:00
+        # window (the after-midnight leg belongs to yesterday's entry).
+        self.assertTrue(schedule_open_now(self._sched(), self._at(1, day=4)))
+
+    def test_after_midnight_without_yesterday_entry_is_closed(self):
+        # R9-12: Monday 01:00 is NOT Monday's window (it starts at 18:00) —
+        # it would be Sunday's tail, and Sunday has no entry here.
+        self.assertFalse(schedule_open_now(self._sched(), self._at(1)))
 
     def test_just_after_close_is_closed(self):
         # 03:00 is past the 02:00 close and before the 18:00 re-open → closed.
@@ -152,6 +163,92 @@ class ScheduleOpenNowOvernightTests(SimpleTestCase):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# schedule_open_now — OVERNIGHT windows ACROSS days (R9-12): the tail belongs
+# to yesterday
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ScheduleOpenNowOvernightCrossDayTests(SimpleTestCase):
+    """The after-midnight leg of an overnight window belongs to YESTERDAY's
+    entry — the existing single-day overnight tests never cross midnight into a
+    differently-configured day, so a late-night venue was reported open when
+    closed (or closed when open) between midnight and close."""
+
+    # 2024-06-07 is a Friday; 2024-06-08 is the Saturday after it.
+    _SAT_01H = dt_module.datetime(2024, 6, 8, 1, 0, tzinfo=timezone.utc)
+
+    def test_friday_window_still_open_saturday_early(self):
+        # Friday 18:00-02:00, Saturday closed: Saturday 01:00 is still Friday's
+        # window (the tail), so the venue is open.
+        sched = {
+            "fri": {"enabled": True, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": False, "open": "18:00", "close": "02:00"},
+        }
+        self.assertTrue(schedule_open_now(sched, self._SAT_01H))
+
+    def test_saturday_window_not_yet_open_saturday_early(self):
+        # Friday closed, Saturday 18:00-02:00: Saturday 01:00 is NOT Saturday's
+        # window (it does not start until 18:00), so the venue is closed — the
+        # old code read today's entry and returned True here.
+        sched = {
+            "fri": {"enabled": False, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": True, "open": "18:00", "close": "02:00"},
+        }
+        self.assertFalse(schedule_open_now(sched, self._SAT_01H))
+
+    def _gate_and_serializer(self, sched, instant, closure_dates=frozenset()):
+        """(order-gate verdict, menu-serializer verdict) for one instant."""
+        from menu.views import _is_restaurant_currently_open
+        from tenancy.serializers import ProfileSerializer
+
+        prof = SimpleNamespace(
+            is_open=True,
+            is_menu_temporarily_disabled=False,
+            business_hours_schedule=sched,
+            timezone="UTC",
+        )
+        cls = _closure_cls_matching(closure_dates)
+        with patch("menu.models.ClosureDate", cls):
+            with patch("datetime.datetime", _tz_aware_mock_dt(instant)):
+                a = _is_restaurant_currently_open(prof)
+                b = ProfileSerializer.__new__(ProfileSerializer).get_is_open_now(prof)
+        return bool(a), bool(b)
+
+    def test_cross_day_pair_through_gate_and_serializer(self):
+        # Same pair as the unit tests, through the two closure-checking callers.
+        fri_open = {
+            "fri": {"enabled": True, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": False, "open": "18:00", "close": "02:00"},
+        }
+        sat_open = {
+            "fri": {"enabled": False, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": True, "open": "18:00", "close": "02:00"},
+        }
+        self.assertEqual(self._gate_and_serializer(fri_open, self._SAT_01H), (True, True))
+        self.assertEqual(self._gate_and_serializer(sat_open, self._SAT_01H), (False, False))
+
+    def test_closure_date_today_does_not_cut_in_flight_tail(self):
+        # R9-12 closure decision: Saturday is a closure date, but the window
+        # started Friday — the tail is NOT cut at midnight; the venue stays open
+        # at Saturday 01:00 (stranding a live overnight service otherwise).
+        sched = {
+            "fri": {"enabled": True, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": False, "open": "18:00", "close": "02:00"},
+        }
+        sat = dt_module.date(2024, 6, 8)
+        self.assertEqual(self._gate_and_serializer(sched, self._SAT_01H, {sat}), (True, True))
+
+    def test_closure_date_on_window_start_day_closes_tail(self):
+        # The same tail, but FRIDAY is the closure date — the window started on
+        # the closure date, so the venue is closed at Saturday 01:00.
+        sched = {
+            "fri": {"enabled": True, "open": "18:00", "close": "02:00"},
+            "sat": {"enabled": False, "open": "18:00", "close": "02:00"},
+        }
+        fri = dt_module.date(2024, 6, 7)
+        self.assertEqual(self._gate_and_serializer(sched, self._SAT_01H, {fri}), (False, False))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # tenant_local_now — timezone resolution / fallback chain
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -181,6 +278,92 @@ class TenantLocalNowTests(SimpleTestCase):
     def test_blank_settings_and_blank_profile_falls_back_to_utc(self):
         now = tenant_local_now(SimpleNamespace(timezone=""))
         self.assertEqual(now.utcoffset().total_seconds(), 0)  # UTC
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# tenant_timezone — the SHARED resolver so the reservation slot GRID
+# (menu.views.SlotAvailabilityView) and the capacity FLOORING
+# (sales.views._slot_would_oversell) can't drift (they did: grid was UTC, check
+# used the tenant tz — a non-UTC tenant's grid disagreed with accept/reject).
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TenantTimezoneTests(SimpleTestCase):
+
+    def test_returns_tzinfo_for_profile_timezone(self):
+        tz = tenant_timezone(SimpleNamespace(timezone="Africa/Casablanca"))
+        self.assertEqual(str(tz), "Africa/Casablanca")
+
+    @override_settings(TIME_ZONE="Africa/Casablanca")
+    def test_blank_profile_falls_back_to_settings(self):
+        self.assertEqual(str(tenant_timezone(SimpleNamespace(timezone=""))), "Africa/Casablanca")
+
+    def test_invalid_timezone_falls_back_to_utc(self):
+        import datetime as _d
+        tz = tenant_timezone(SimpleNamespace(timezone="Not/AZone"))
+        self.assertEqual(_d.datetime(2024, 6, 3, tzinfo=tz).utcoffset().total_seconds(), 0)
+
+    def test_slot_grid_and_capacity_flooring_use_the_same_tz(self):
+        # The whole point: both callers resolve the tenant tz through THIS function, so
+        # for the same profile they agree on the slot boundary. Verify the grid builder
+        # and the flooring math land on the identical slot start for a non-UTC tenant.
+        import datetime as _d
+        from menu.views import _build_day_slots
+        profile = SimpleNamespace(timezone="Africa/Casablanca")
+        tz = tenant_timezone(profile)
+        # 19:30 local booking → floors to the 19:00 slot with 60-min slots.
+        booked_local = _d.datetime(2024, 6, 3, 19, 30, tzinfo=tz)
+        slots = _build_day_slots(_d.date(2024, 6, 3), 60, tz)
+        floored = booked_local.replace(minute=0, second=0, microsecond=0)
+        self.assertIn(floored, slots)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# is_closure_date — the SHARED holiday/closure lookup (serializer is_open_now, the
+# cached /api/meta/ recompute, the direct order-acceptance gate, advance scheduling)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _closure_cls_matching(dates):
+    """Mock menu.models.ClosureDate whose .objects.filter(date=D).exists() is True
+    iff D is in `dates` — lets a test declare exactly which calendar days are
+    closure dates."""
+    cls = MagicMock()
+
+    def _filter(**kwargs):
+        q = MagicMock()
+        q.exists.return_value = kwargs.get("date") in dates
+        return q
+
+    cls.objects.filter.side_effect = _filter
+    return cls
+
+def _closure_cls(*, exists=False, error=None):
+    """Mock menu.models.ClosureDate whose .objects.filter(...).exists() is controlled."""
+    qs = MagicMock()
+    if error is not None:
+        qs.exists.side_effect = error
+    else:
+        qs.exists.return_value = exists
+    cls = MagicMock()
+    cls.objects.filter.return_value = qs
+    return cls
+
+
+class IsClosureDateTests(SimpleTestCase):
+
+    def test_true_when_a_closure_row_exists_for_the_date(self):
+        cls = _closure_cls(exists=True)
+        with patch("menu.models.ClosureDate", cls):
+            self.assertTrue(is_closure_date(dt_module.date(2025, 12, 25)))
+        cls.objects.filter.assert_called_once_with(date=dt_module.date(2025, 12, 25))
+
+    def test_false_when_no_closure_row(self):
+        with patch("menu.models.ClosureDate", _closure_cls(exists=False)):
+            self.assertFalse(is_closure_date(dt_module.date(2025, 12, 25)))
+
+    def test_lookup_failure_fails_open(self):
+        # A closure-table hiccup must never wedge ordering shut.
+        with patch("menu.models.ClosureDate", _closure_cls(error=Exception("DB offline"))):
+            self.assertFalse(is_closure_date(dt_module.date(2025, 12, 25)))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

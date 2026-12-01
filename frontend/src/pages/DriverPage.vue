@@ -389,10 +389,11 @@
                 >{{ t('driver.cashOutExpiresIn', { time: fmtCountdown(cashoutSecondsLeft) }) }}</p>
                 <button
                   class="ui-btn-outline ui-press px-5 py-2 text-sm"
+                  :class="cancelCashoutConfirming ? 'border-red-500/60 bg-red-500/18 text-red-200' : ''"
                   :disabled="busy"
                   @click="cancelCashout"
                 >
-                  {{ t('driver.cashOutCancel') }}
+                  {{ cancelCashoutConfirming ? t('ridePage.cancelConfirmCta') : t('driver.cashOutCancel') }}
                 </button>
               </div>
               <div v-if="cashoutErrorMessage" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
@@ -620,7 +621,7 @@
           <p class="text-[12px] text-slate-400">{{ t('driver.offlineHint') }}</p>
         </div>
         <!-- Quick checklist before going online -->
-        <ul class="mx-auto max-w-[240px] space-y-1.5 text-left text-[12px] text-slate-400">
+        <ul class="mx-auto max-w-[240px] space-y-1.5 text-start text-[12px] text-slate-400">
           <li class="flex items-center gap-2" :class="!geoError ? 'text-emerald-400' : 'text-amber-400'">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0" aria-hidden="true">
               <template v-if="!geoError"><path d="M3.5 8.5l3 3 6-6"/></template>
@@ -1069,6 +1070,9 @@
     v-model:code-input="codeInput"
     v-model:code-error="codeError"
     v-model:proof-photo-file="proofPhotoFile"
+    v-model:cash-collected="cashCollectedInput"
+    :collect-cash="Boolean(activeJob?.collect_cash)"
+    :order-total="activeJob?.order_total || ''"
     :open="codeModalOpen"
     :submitting="codeSubmitting"
     @close="closeCodeModal"
@@ -1105,7 +1109,8 @@ import { useCustomerStore } from '../stores/customer';
 import { useToastStore } from '../stores/toast';
 import { useCustomerPush } from '../composables/useCustomerPush';
 import { useFocusTrap } from '../composables/useFocusTrap';
-import api from '../lib/api';
+import api, { extractApiErrorMessage } from '../lib/api';
+import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
 
 const { t, currentLocale } = useI18n();
@@ -1213,11 +1218,19 @@ const VEHICLE_TYPES = [
   { value: 'bicycle', label: 'driverRides.vehicleBicycle' },
 ];
 
+// Ride statuses that aren't shown as a driver-facing CTA above reuse the canonical
+// translated ride-status set (adminRides.status*) so none leaks the raw enum token.
+const RIDE_STATUS_LABELS = {
+  scheduled: 'adminRides.statusScheduled',
+  accepted: 'adminRides.statusAccepted',
+  completed: 'adminRides.statusCompleted',
+  cancelled: 'adminRides.statusCancelled',
+};
 const rideStatusLabel = (s) => {
   if (s === 'searching') return t('driver.online'); // "on the way"
   if (s === 'arrived') return t('driverRides.arrivedCta');
   if (s === 'in_progress') return t('driverRides.startCta');
-  return s;
+  return RIDE_STATUS_LABELS[s] ? t(RIDE_STATUS_LABELS[s]) : s;
 };
 
 // ── Install-first PWA — drivers work from the installed app ──────────────────────
@@ -1269,7 +1282,7 @@ const offerSecondsLeft = (isoExpiry) => {
 // live deadline (offered_to_me + a future offer_expires_at). Open-pool offers keep
 // using the inline list (the fallback). Typical exclusive offer window in seconds —
 // sizes the countdown ring's "full" state at the start.
-const OFFER_WINDOW_SECONDS = 30;
+const OFFER_WINDOW_SECONDS = 60; // Gap-hunt 2026-11-22 (D G14): match server offer TTL (dispatch.py:36)
 const exclusiveOffer = computed(() => {
   if (activeJob.value) return null; // never take over while a job is in progress
   return (
@@ -1303,14 +1316,8 @@ const handleGoOnlineCta = async () => {
   await toggleOnline();
 };
 
-const fmtMoney = (v) => {
-  try {
-    return new Intl.NumberFormat(currentLocale.value, { style: 'currency', currency: 'MAD', maximumFractionDigits: 2 })
-      .format(parseFloat(v || 0));
-  } catch {
-    return `${parseFloat(v || 0).toFixed(2)}`;
-  }
-};
+const fmtMoney = (v) =>
+  formatCurrencyString(currentLocale.value, v, 'MAD', { maximumFractionDigits: 2 });
 
 const fmtDate = (iso) => {
   if (!iso) return '';
@@ -1486,6 +1493,7 @@ const codeSubmitting = ref(false);
 // DriverDeliveryCodeModal; the parent keeps the code / error / selected-file state
 // (read by submitDeliveryCode) and the open / return-focus handling.
 const proofPhotoFile = ref(null);   // File object selected by the camera (set by the modal)
+const cashCollectedInput = ref(''); // R6-10: cash actually collected on handover (prefilled with the order total)
 let _codeReturnFocus = null;
 
 const closeCodeModal = () => {
@@ -1512,7 +1520,11 @@ const _syncOnlineAfterTerminal = async () => {
 const _afterDelivered = async (data, job) => {
   closeCodeModal();
   if (data.is_terminal) {
-    if (job?.collect_cash && job?.order_total) lastCollectedCash.value = job.order_total;
+    if (job?.collect_cash && job?.order_total) {
+      // R6-10: show what the driver actually collected, not the order total —
+      // a short payment must stay visible (the order stays UNPAID).
+      lastCollectedCash.value = cashCollectedInput.value.trim() || job.order_total;
+    }
     activeJob.value = null;
     await _syncOnlineAfterTerminal();
     toast.show(t('driver.deliveredToast'), 'success');
@@ -1540,6 +1552,10 @@ const submitDeliveryCode = async () => {
   codeError.value = '';
   codeSubmitting.value = true;
   const job = activeJob.value;
+  // R6-10: the cash actually collected (empty = the backend defaults to the full
+  // outstanding, today's behaviour — a cleared field is more likely accidental
+  // than a deliberate 0, which the driver types explicitly).
+  const _cash = cashCollectedInput.value.trim();
   try {
     let data;
     if (proofPhotoFile.value) {
@@ -1547,18 +1563,21 @@ const submitDeliveryCode = async () => {
       const fd = new FormData();
       fd.append('status', 'delivered');
       fd.append('proof_photo', proofPhotoFile.value);
+      if (_cash) fd.append('cash_collected', _cash);
       ({ data } = await api.patch(`/driver/jobs/${job.id}/status/`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       }));
     } else {
-      ({ data } = await api.patch(`/driver/jobs/${job.id}/status/`, { status: 'delivered', code }));
+      const _body = { status: 'delivered', code };
+      if (_cash) _body.cash_collected = _cash;
+      ({ data } = await api.patch(`/driver/jobs/${job.id}/status/`, _body));
     }
     await _afterDelivered(data, job);
   } catch (err) {
     const errCode = err?.response?.data?.code;
     codeError.value = errCode === 'bad_delivery_code'
       ? t('driver.badDeliveryCode')
-      : (err?.response?.data?.detail || t('driver.errorGeneric'));
+      : extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     codeSubmitting.value = false;
   }
@@ -1579,7 +1598,10 @@ const cashoutErrorMessageFor = (err) => {
   const retryAfter = err?.response?.data?.retry_after;
   if (code === 'locked' && retryAfter) return t('driver.cashOutErrorLockedRetry', { seconds: retryAfter });
   if (code && CASHOUT_ERROR_KEYS[code]) return t(CASHOUT_ERROR_KEYS[code]);
-  return err?.response?.data?.detail || t('driver.errorGeneric');
+  // C-06: never surface raw backend `detail` — a known `code` maps to its
+  // localized apiClient message via the shared extractor; anything else shows
+  // the localized generic fallback.
+  return extractApiErrorMessage(err, t('driver.errorGeneric'));
 };
 
 // ── Cash-out modal (replaces window.prompt) ───────────────────────────────────────
@@ -1599,7 +1621,7 @@ const closeCashoutModal = () => {
 const submitCashout = async () => {
   const amount = Number(String(cashoutInput.value).replace(',', '.'));
   if (!Number.isFinite(amount) || amount <= 0) {
-    cashoutModalError.value = t('driver.errorGeneric');
+    cashoutModalError.value = t('driver.cashoutInvalidAmount');
     return;
   }
   cashoutModalError.value = '';
@@ -1645,7 +1667,11 @@ const fetchCashout = async () => {
     }
     cashout.value = nowPending;
   } catch {
-    cashout.value = null;
+    // C-17: keep the last-good pending cash-out on a poll failure — a
+    // transient network blip must not make the driver think the code
+    // vanished. Only a successful response with no pending request
+    // clears it (above).
+    /* keep last */
   }
 };
 const requestCashout = () => {
@@ -1657,8 +1683,29 @@ const requestCashout = () => {
   cashoutModalOpen.value = true;
   // (DriverCashoutModal's focus trap moves focus to the amount input on open.)
 };
+// C-14: two-tap guard on cash-out cancel — a mis-tap must not cancel a money
+// code with no undo. Mirrors RidePage's armCancelGuard (same 3s expiry), but
+// the armed state is VISIBLE: the button text swaps to
+// ridePage.cancelConfirmCta and its styling intensifies while armed, and on
+// expiry the button visibly reverts to "Cancel" (no silent expiry).
+const cancelCashoutConfirming = ref(false);
+let _cancelCashoutGuardTimer = null;
+const armCashoutCancelGuard = () => {
+  cancelCashoutConfirming.value = true;
+  clearTimeout(_cancelCashoutGuardTimer);
+  _cancelCashoutGuardTimer = setTimeout(() => { cancelCashoutConfirming.value = false; }, 3000);
+};
+const clearCashoutCancelGuard = () => {
+  cancelCashoutConfirming.value = false;
+  clearTimeout(_cancelCashoutGuardTimer);
+};
 const cancelCashout = async () => {
   if (!cashout.value) return;
+  if (!cancelCashoutConfirming.value) {
+    armCashoutCancelGuard();
+    return;
+  }
+  clearCashoutCancelGuard();
   busy.value = true;
   cashoutErrorMessage.value = '';
   try {
@@ -1780,7 +1827,7 @@ const becomeDriver = async () => {
       ensurePoll();
     }
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -1819,7 +1866,7 @@ const toggleOnline = async () => {
       activeRide.value = null;
     }
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -1833,7 +1880,7 @@ const accept = async (jobId) => {
     activeJob.value = data;
     pendingJobs.value = [];
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
     await fetchJobs(); // someone else may have taken it
   } finally {
     busy.value = false;
@@ -1897,7 +1944,7 @@ const setVehicleType = async (vt) => {
     if (vt === 'car') fetchRides();
     else { rideOffers.value = []; activeRide.value = null; }
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -1914,7 +1961,7 @@ const acceptRide = async (rideId) => {
     if (err?.response?.status === 409) {
       toast.show(t('driver.errorGeneric'), 'error');
     } else {
-      errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+      errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
     }
     await fetchRides();
   } finally {
@@ -1936,7 +1983,7 @@ const advanceRide = async (rideId, status) => {
       activeRide.value = data;
     }
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -1966,7 +2013,7 @@ const submitPackageCode = async (rideId) => {
     } else if (errCode === 'code_locked') {
       packageCodeError.value = t('driverRides.codeLocked');
     } else {
-      packageCodeError.value = err?.response?.data?.detail || t('driver.errorGeneric');
+      packageCodeError.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
     }
   } finally {
     busy.value = false;
@@ -1986,7 +2033,7 @@ const releaseRide = async () => {
     releaseRideConfirmOpen.value = false;
     await fetchRides();
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -2041,6 +2088,11 @@ const advance = async (toStatus, extra = {}) => {
     _codeReturnFocus = document.activeElement;
     codeInput.value = '';
     codeError.value = '';
+    // R6-10: prefill the cash field with the order total (COD only); the driver
+    // lowers it when the customer short-pays.
+    cashCollectedInput.value = activeJob.value?.collect_cash && activeJob.value?.order_total
+      ? String(activeJob.value.order_total)
+      : '';
     codeModalOpen.value = true;
     return;
   }
@@ -2073,7 +2125,7 @@ const advance = async (toStatus, extra = {}) => {
       activeJob.value = data;
     }
   } catch (err) {
-    errorMsg.value = err?.response?.data?.detail || t('driver.errorGeneric');
+    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
   } finally {
     busy.value = false;
   }
@@ -2284,6 +2336,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  clearCashoutCancelGuard();
   if (pollTimer) clearInterval(pollTimer);
   if (offerCountdownTimer) clearInterval(offerCountdownTimer); // Item B cleanup
   stopGeo();

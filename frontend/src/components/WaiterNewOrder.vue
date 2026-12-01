@@ -154,7 +154,7 @@
             >
               <!-- Left: name + hint — tappable to add/customize -->
               <button
-                class="min-w-0 flex-1 text-left disabled:pointer-events-none"
+                class="min-w-0 flex-1 text-start disabled:pointer-events-none"
                 :disabled="!dish.is_available"
                 @click="addDish(dish)"
               >
@@ -200,8 +200,21 @@
           </div>
         </div>
 
+        <!-- Mobile mini-bar: total + review-cart jump (POS-UX-4). The right
+             panel's total + submit can sit below the fold on phones; this bar
+             stays visible at the bottom of the dish list and jumps to submit. -->
+        <div v-if="cartItems.length" class="flex shrink-0 items-center justify-between gap-2 border-t border-slate-800 px-3 py-2.5 md:hidden">
+          <span class="text-sm font-semibold text-slate-200">
+            {{ t('waiterPage.newOrderTotal') }} · <span class="tabular-nums text-[var(--color-secondary)]">{{ fmtPrice(cartTotal) }}</span>
+            <span class="ms-1 text-xs font-normal text-slate-400">({{ cartItems.length }})</span>
+          </span>
+          <button type="button" class="ui-btn-outline ui-press shrink-0 px-3 py-1.5 text-sm" @click="submitBtnRef?.focus()">
+            {{ t('waiterPage.newOrderReviewCart') }}
+          </button>
+        </div>
+
         <!-- ── Right panel: cart + submit ────────────────────────────── -->
-        <div class="flex w-full flex-col md:w-72 shrink-0">
+        <div class="flex w-full flex-col md:w-72 shrink-0 max-h-[46vh] md:max-h-none min-h-0">
           <p class="border-b border-slate-800 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             {{ t('waiterPage.newOrderCart') }}
             <span v-if="cartItems.length" class="ms-1 tabular-nums font-bold text-slate-200">({{ cartItems.length }})</span>
@@ -334,6 +347,7 @@
               <p class="flex-1 text-sm text-red-300">{{ submitError }}</p>
             </div>
             <button
+              ref="submitBtnRef"
               class="ui-btn-primary w-full rounded-xl py-2.5 text-sm disabled:pointer-events-none disabled:opacity-50"
               :disabled="submitting || !cartItems.length"
               @click="submit"
@@ -397,7 +411,7 @@
                     :name="`wg-${group.id}`"
                     class="h-4 w-4 accent-[var(--color-secondary)]"
                     :checked="isGroupOptSelected(group.id, opt.id)"
-                    @change="toggleGroupOpt(group, opt.id)"
+                    @change="toggleGroupOpt(group, opt.id, $event)"
                   />
                   {{ opt.name }}
                 </span>
@@ -469,9 +483,9 @@ import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useMenuStore } from '../stores/menu';
-import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
+import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
 
 const props = defineProps({
@@ -489,7 +503,6 @@ const emit = defineEmits(['close', 'placed', 'appended']);
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 const menu = useMenuStore();
-const tenant = useTenantStore();
 const toast = useToastStore();
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -592,11 +605,11 @@ const recentDishes = computed(() => {
 
 // ── Derived ───────────────────────────────────────────────────────────────────
 const categories = computed(() => menu.categories || []);
-const currency = computed(() =>
-  (menu.categories || []).length
-    ? (tenant.resolvedMeta?.plan?.currency || 'MAD')
-    : 'MAD'
-);
+// B-16: plan.currency is the SUBSCRIPTION-plan price currency, not the
+// restaurant's operating currency, and no tenant-level currency setting exists —
+// new-order money uses the MAD tenant default. Per-order amounts use the order's
+// own currency once saved.
+const currency = computed(() => "MAD");
 
 const isSearching = computed(() => search.value.trim().length > 0);
 
@@ -672,17 +685,8 @@ const cartTotal = computed(() =>
 );
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-const fmtPrice = (amount) => {
-  try {
-    return new Intl.NumberFormat(currentLocale.value, {
-      style: 'currency',
-      currency: currency.value,
-      maximumFractionDigits: 2,
-    }).format(amount || 0);
-  } catch {
-    return `${Number(amount || 0).toFixed(2)}`;
-  }
-};
+const fmtPrice = (amount) =>
+  formatCurrencyString(currentLocale.value, amount, currency.value, { maximumFractionDigits: 2 });
 
 // Total qty of a dish across all its cart lines (a dish can appear with
 // different option combinations).
@@ -692,8 +696,29 @@ const cartQty = (slug) =>
 const dishHasOptions = (dish) =>
   Boolean(dish?.option_groups?.length || dish?.options?.length);
 
-const lineKey = (slug, optionIds) =>
-  optionIds.length ? `${slug}::${[...optionIds].sort((a, b) => a - b).join('-')}` : slug;
+// Merge identity for a cart line (B-11): dish + options + seat + course + note.
+// Two lines merge ONLY when every part matches, so the same dish can be split
+// across seats (or courses, or notes) as separate lines. The merge lookup in
+// addLine compares each existing line's CURRENT seat/course/note -- a line whose
+// seat was edited after adding no longer matches a fresh add, so the new add
+// starts its own line instead of collapsing into the edited one (and the
+// second add's note is no longer dropped). JSON keeps the tuple unambiguous
+// (a free-text note may itself contain separators).
+const lineKey = (slug, optionIds, seat = 0, course = 0, note = '') =>
+  JSON.stringify([
+    slug,
+    [...optionIds].sort((a, b) => a - b),
+    Number(seat) || 0,
+    Number(course) || 0,
+    note || '',
+  ]);
+
+// Monotonic suffix for the stored line_key: the merge identity above is NOT
+// the row identity -- a line's seat/course/note are edited after adding, so the
+// stored key must stay stable and unique for its whole life (template :key,
+// increment/decrement/removeItem). Two lines can never share a merge identity
+// (they would have merged), so slug + sequence is enough.
+let lineSeq = 0;
 
 // ── Customization derived state ──────────────────────────────────────────────
 const groupCount = (groupId) => {
@@ -749,16 +774,24 @@ const selectCat = (slug) => {
   }
 };
 
-// Add a fully-specified line to the cart (merging same dish + same options).
-const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, qty, note }) => {
+// Add a fully-specified line to the cart, merging ONLY with a line that matches
+// on dish + options + seat + course + note (B-11). A repeat add of the same dish
+// with the same options still merges (today's behaviour); a repeat add after the
+// first line's seat/course/note was edited starts a new line, so the same dish
+// can be split across seats. seat/course default as before (0 / category
+// snapshot); callers may pass them explicitly.
+const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, qty, note, seat = 0, course = null }) => {
   bumpFreq(dish_slug);
-  const key = lineKey(dish_slug, option_ids);
-  const existing = cartItems.value.find((i) => i.line_key === key);
+  const lineCourse = course ?? dishCourse(dish_slug);
+  const key = lineKey(dish_slug, option_ids, seat, lineCourse, note || '');
+  const existing = cartItems.value.find((i) =>
+    lineKey(i.dish_slug, i.option_ids, i.seat || 0, i.course || 0, i.note || '') === key
+  );
   if (existing) {
     existing.qty = Math.min(99, existing.qty + qty);
   } else {
     cartItems.value.push({
-      line_key: key,
+      line_key: `${dish_slug}#${++lineSeq}`,
       dish_slug,
       dish_name,
       unit_price,
@@ -768,11 +801,11 @@ const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, 
       note: note || '',
       // Default course = the dish's category snapshot (0 = no course). The waiter
       // can override per line via the picker. Stays 0 for non-coursing menus.
-      course: dishCourse(dish_slug),
+      course: lineCourse,
       // Default seat = 0 (unassigned). The waiter can override per line via the
       // seat picker (only shown for dine-in/table context). Seat 0 = one bill,
       // today's behavior — preserved for any tenant not using seat-level ordering.
-      seat: 0,
+      seat: seat || 0,
     });
   }
 };
@@ -801,7 +834,7 @@ const openCustomize = (dish) => {
 };
 const closeCustomize = () => { customizingDish.value = null; };
 
-const toggleGroupOpt = (group, optId) => {
+const toggleGroupOpt = (group, optId, event = null) => {
   if (group.max_select === 1) {
     groupSel.value = { ...groupSel.value, [group.id]: optId };
     return;
@@ -810,6 +843,22 @@ const toggleGroupOpt = (group, optId) => {
   const idx = cur.indexOf(optId);
   if (idx >= 0) cur.splice(idx, 1);
   else if (cur.length < group.max_select) cur.push(optId);
+  else {
+    // Multi-select group at capacity: block the new pick and say so -- never
+    // silently ignore the tap (B-46; same pattern as DishPage C-11). The
+    // max_select > 1 guard keeps malformed groups (no max) on the old silent
+    // path instead of toasting an undefined cap.
+    if (group.max_select > 1) {
+      toast.show(t('dishPage.maxSelectReached', { n: group.max_select }), 'error');
+    }
+    // Reset the just-clicked box to the true selection state: the browser
+    // already toggled it before firing change, and the block changes no
+    // state, so the next render produces identical vnodes and Vue never
+    // re-patches :checked -- without this the box stays visually checked
+    // although the pick was refused (C-11 pattern).
+    if (event?.target) event.target.checked = isGroupOptSelected(group.id, optId);
+    return;
+  }
   groupSel.value = { ...groupSel.value, [group.id]: cur };
 };
 const toggleAddon = (optId) => {
@@ -904,9 +953,9 @@ const _appendErrorMsg = (err) => {
   const code = data.code || '';
   const detail = data.detail || data.error || '';
   if (code === 'out_of_stock') return detail || t('waiterPage.addFailed');
-  if (code === 'not_table')    return t('waiterPage.addFailed');
-  if (code === 'bad_status')   return t('waiterPage.addFailed');
-  if (code === 'already_paid') return t('waiterPage.addFailed');
+  if (code === 'not_table')    return t('waiterPage.addFailedNotTable');
+  if (code === 'bad_status')   return t('waiterPage.addFailedBadStatus');
+  if (code === 'already_paid') return t('waiterPage.addFailedAlreadyPaid');
   return detail || t('waiterPage.addFailed');
 };
 
@@ -1016,6 +1065,7 @@ const submit = async () => {
 
 // ── Focus trap ────────────────────────────────────────────────────────────────
 const dialogRef = ref(null);
+const submitBtnRef = ref(null);
 const FOCUSABLE_SEL = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled])',
   'select:not([disabled])', 'textarea:not([disabled])',

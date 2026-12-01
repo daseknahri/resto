@@ -83,7 +83,7 @@
 import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "../composables/useI18n";
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -108,13 +108,10 @@ const submit = async () => {
   message.value = "";
   error.value = "";
   try {
-    const { data } = await api.post("/password-reset/request/", { identifier: identifier.value });
-    message.value = data?.detail || t("forgotPassword.successFallback");
-    if (data?.debug_reset_url) {
-      message.value += ` (${t("forgotPassword.debugUrlPrefix")}: ${data.debug_reset_url})`;
-    }
+    await api.post("/password-reset/request/", { identifier: identifier.value });
+    message.value = t("forgotPassword.successFallback");
   } catch (err) {
-    error.value = err?.response?.data?.detail || t("forgotPassword.requestFailed");
+    error.value = extractApiErrorMessage(err, t("forgotPassword.requestFailed"));
   } finally {
     submitting.value = false;
   }

@@ -1,9 +1,12 @@
 """
 Regression tests for the menu/views.py hardening sweep — one focused test per finding.
 
-All tests are mock-based SimpleTestCase (no real DB), following the house style of the
+Most tests are mock-based SimpleTestCase (no real DB), following the house style of the
 sibling suites (test_order_self_cancel.py, test_staff_dine_in_items.py,
 test_customer_order_status_view.py, test_sweep_auto_refund.py).
+
+One R8-04 class is DB-backed (TransactionTestCase): the refund-key scoping must run
+against real WalletTransaction rows, which a mocked queryset cannot discriminate.
 
 Findings covered:
   1. OwnerCustomerLoyaltyGrantView — ordered-here gate blocks the cross-tenant global
@@ -19,22 +22,25 @@ Findings covered:
      without restocking.
   9. Best-effort restock/loyalty side-effects log instead of swallowing silently.
 """
+import itertools
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TransactionTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from accounts.models import Customer, User
-from menu.models import Order
+from menu.models import Order, OrderPayment
 from menu.views import (
     CustomerOrderCancelView,
     CustomerOrderStatusView,
     OwnerCustomerLoyaltyGrantView,
     OwnerCustomerNotesView,
+    StaffCompOrderItemView,
     StaffVoidOrderItemView,
+    _prior_wallet_refunds,
     _restock_cancelled_order,
 )
 
@@ -112,10 +118,12 @@ class LoyaltyGrantOrderedHereGateTests(SimpleTestCase):
         cust = MagicMock()
         cust.loyalty_points = 100
         with patch("accounts.models.Customer") as MockCust, \
-                patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+                patch("django.db.transaction.atomic", return_value=_noop_atomic()), \
+                patch("menu.models.LoyaltyTransaction") as MockLT:
             MockCust.DoesNotExist = Exception
             MockCust.objects.select_for_update.return_value.get.return_value = cust
             resp = OwnerCustomerLoyaltyGrantView.as_view()(self._req({"delta": 50}), customer_id=5)
+            MockLT.objects.create.assert_called_once()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["loyalty_points"], 150)
 
@@ -303,6 +311,11 @@ class CustomerSelfCancelRaceTests(SimpleTestCase):
             # PERF: the cancel email now goes through the async queue, not an inline send.
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
+            # R8-07: the cancel now re-checks under the job lock via
+            # is_job_picked_up_locked — pin it False so the first-cancel test
+            # never hits the real DeliveryJob table.
+            "picked_up_locked": patch(
+                "accounts.delivery_service.is_job_picked_up_locked", return_value=False),
         }
         self.m = {k: p.start() for k, p in self._patchers.items()}
         for p in self._patchers.values():
@@ -392,6 +405,11 @@ class VoidItemCompareAndSetTests(SimpleTestCase):
             p = patch(tgt, return_value=True)
             p.start()
             self.addCleanup(p.stop)
+        # R P1-2: the staff user is clocked in by default (an open Shift exists).
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _post(self, item_id=901):
         req = self.factory.post(f"/api/staff/orders/10/items/{item_id}/void/", {}, format="json")
@@ -450,3 +468,375 @@ class BestEffortLoggingTests(SimpleTestCase):
         src = inspect.getsource(StaffVoidOrderItemView.post)
         self.assertIn("Loyalty clawback failed", src)
         self.assertNotIn("pass  # Loyalty clawback is best-effort", src)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R7-09 — void/comp must net off refunds already issued for the order.
+# The OrderPayment ledger rows are never reversed by a void/comp refund, so the
+# gross "collected" figure double-counts refunded money on the SECOND void/comp
+# and overstates overpay_cash. Pack sketch (UNPAID variant — a PAID order whose
+# wallet was fully refunded by the first void is rejected by the
+# cannot_void_paid gate before the computation, so the two-void sequence runs
+# through Case B where the SAME shared netting line applies):
+#   UNPAID 100 (30W row + 70C row); void 50 → overpay_cash "20.00";
+#   void 20 → overpay_cash "40.00" (not 70.00).
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class PriorWalletRefundsHelperTests(SimpleTestCase):
+    """_prior_wallet_refunds sums REFUND WalletTransaction rows for the order,
+    scoped by tenant; any read failure degrades to 0 (never blocks the void)."""
+
+    def _wt_class(self, aggregate_side_effect=None, aggregate_return=None):
+        mock_wt = MagicMock()
+        mock_wt.Type.REFUND = "REFUND"
+        wt_qs = MagicMock()
+        if aggregate_side_effect is not None:
+            wt_qs.aggregate.side_effect = aggregate_side_effect
+        else:
+            wt_qs.aggregate.return_value = aggregate_return
+        mock_wt.objects.filter.return_value = wt_qs
+        return mock_wt, wt_qs
+
+    def test_sums_refund_rows_scoped_by_order_and_tenant(self):
+        mock_wt, _ = self._wt_class(aggregate_return={"_s": Decimal("30.00")})
+        with patch("accounts.models.WalletTransaction", mock_wt):
+            total = _prior_wallet_refunds("ORD-V", 1)
+        self.assertEqual(total, Decimal("30.00"))
+        kwargs = mock_wt.objects.filter.call_args.kwargs
+        self.assertEqual(
+            kwargs, {"type": "REFUND", "reference": "ORD-V", "tenant_id": 1}
+        )
+        # R8-04: the filter also scopes to void/comp refund keys only -- a
+        # single OR of two idempotency_key startswith lookups.
+        _q = str(mock_wt.objects.filter.call_args.args[0])
+        self.assertIn("voiditem:", _q)
+        self.assertIn("compitem:", _q)
+        self.assertIn("idempotency_key__startswith", _q)
+        self.assertNotIn("chargeorphan:", _q)
+        self.assertNotIn("correct:", _q)
+
+    def test_no_tenant_means_no_tenant_filter(self):
+        mock_wt, _ = self._wt_class(aggregate_return={"_s": Decimal("5.00")})
+        with patch("accounts.models.WalletTransaction", mock_wt):
+            self.assertEqual(_prior_wallet_refunds("ORD-V", None), Decimal("5.00"))
+        self.assertNotIn("tenant_id", mock_wt.objects.filter.call_args.kwargs)
+
+    def test_null_aggregate_is_zero(self):
+        mock_wt, _ = self._wt_class(aggregate_return={"_s": None})
+        with patch("accounts.models.WalletTransaction", mock_wt):
+            self.assertEqual(_prior_wallet_refunds("ORD-V", 1), Decimal("0"))
+
+    def test_read_failure_returns_zero(self):
+        mock_wt, _ = self._wt_class(
+            aggregate_side_effect=RuntimeError("wallet DB down")
+        )
+        with patch("accounts.models.WalletTransaction", mock_wt):
+            self.assertEqual(_prior_wallet_refunds("ORD-V", 1), Decimal("0"))
+
+    def test_empty_order_number_returns_zero_without_query(self):
+        mock_wt, _ = self._wt_class(aggregate_return={"_s": Decimal("99.00")})
+        with patch("accounts.models.WalletTransaction", mock_wt):
+            self.assertEqual(_prior_wallet_refunds("", 1), Decimal("0"))
+        mock_wt.objects.filter.assert_not_called()
+
+
+def _r7_ledger_rows():
+    """PAID/UNPAID 100 collected as 30 wallet + 70 cash ledger rows."""
+    return [
+        SimpleNamespace(amount=Decimal("30.00"), method=OrderPayment.Method.WALLET),
+        SimpleNamespace(amount=Decimal("70.00"), method=OrderPayment.Method.CASH),
+    ]
+
+
+def _r7_order(items):
+    order = MagicMock()
+    order.id = 10
+    order.pk = 10
+    order.order_number = "ORD-V"
+    order.status = Order.Status.PENDING
+    order.payment_status = Order.PaymentStatus.UNPAID
+    order.wallet_amount_paid = Decimal("30.00")
+    order.customer_id = 7
+    order.total = Decimal("50.00")
+    order.points_earned = 0
+    order.items.filter.return_value.first.side_effect = items
+    order.payments.all.return_value = _r7_ledger_rows()
+    return order
+
+
+class VoidPriorRefundNettingTests(SimpleTestCase):
+    """Two voids on one UNPAID order: the second void must net off the first
+    void's wallet refund instead of reporting the gross overpay (70.00)."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffVoidOrderItemView.as_view()
+        for tgt in ("menu.views._can_access_order", "menu.views._can_void_order_item"):
+            p = patch(tgt, return_value=True)
+            p.start()
+            self.addCleanup(p.stop)
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order, item_id):
+        req = self.factory.post(
+            f"/api/staff/orders/10/items/{item_id}/void/",
+            {"reason": "test"},
+            format="json",
+        )
+        force_authenticate(req, user=_staff())
+        req.tenant = _tenant()
+        return self.view(req, order_id=10, item_id=item_id)
+
+    def test_second_void_nets_off_first_void_refund(self):
+        item901 = _void_item(item_id=901, subtotal="50.00")
+        item902 = _void_item(item_id=902, subtotal="20.00")
+        order = _r7_order([item901, item902])
+        mock_wt = MagicMock()
+        mock_wt.Type.REFUND = "REFUND"
+        wt_qs = MagicMock()
+        # First void sees no prior refund; second sees the 30.00 the first refunded.
+        wt_qs.aggregate.side_effect = [{"_s": Decimal("0")}, {"_s": Decimal("30.00")}]
+        mock_wt.objects.filter.return_value = wt_qs
+        with (
+            patch("menu.views.transaction") as tx_mock,
+            patch("menu.views.Order.objects") as order_om,
+            patch("menu.views.OrderItem") as oi_mock,
+            patch("menu.views.Dish.objects") as dish_om,
+            patch("menu.views._recompute_order_totals"),
+            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._broadcast_order_change"),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+            patch("accounts.models.WalletTransaction", mock_wt),
+        ):
+            tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+            order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = order
+            oi_mock.objects.filter.return_value.update.return_value = 1
+            dish_om.select_for_update.return_value.filter.return_value = []
+
+            resp1 = self._post(order, 901)
+            self.assertEqual(resp1.status_code, status.HTTP_200_OK)
+            self.assertEqual(resp1.data.get("overpay_cash"), "20.00")
+
+            # Second void: new total 30 (100 − 50 − 20); wallet already refunded to 0.
+            order.total = Decimal("30.00")
+            resp2 = self._post(order, 902)
+            self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+            self.assertEqual(resp2.data.get("overpay_cash"), "40.00")
+
+        # Only the first void refunded (30.00); the second had no wallet left.
+        mock_credit.assert_called_once()
+        self.assertEqual(mock_credit.call_args.args[1], Decimal("30.00"))
+        # Both prior-refund reads were tenant-scoped to this order.
+        for call in mock_wt.objects.filter.call_args_list:
+            self.assertEqual(
+                call.kwargs, {"type": "REFUND", "reference": "ORD-V", "tenant_id": 1}
+            )
+
+
+class CompPriorRefundNettingTests(SimpleTestCase):
+    """One comp on an order with a 30.00 prior refund: the refund nets to 20.00
+    (not 30.00) and no cash overpay is surfaced (not 20.00)."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffCompOrderItemView.as_view()
+        for tgt in ("menu.views._can_access_order", "menu.views._can_void_order_item"):
+            p = patch(tgt, return_value=True)
+            p.start()
+            self.addCleanup(p.stop)
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def test_comp_nets_off_prior_refund(self):
+        item = MagicMock()
+        item.id = 901
+        item.dish_slug = "burger"
+        item.dish_name = "Burger"
+        item.qty = 1
+        item.subtotal = Decimal("50.00")
+        item.combo_components = []
+        item.is_comped = False
+        item.is_voided = False
+        item.save = MagicMock()
+        order = _r7_order([item])
+        order.total = Decimal("50.00")
+        mock_wt = MagicMock()
+        mock_wt.Type.REFUND = "REFUND"
+        wt_qs = MagicMock()
+        wt_qs.aggregate.return_value = {"_s": Decimal("30.00")}
+        mock_wt.objects.filter.return_value = wt_qs
+        req = self.factory.post(
+            "/api/staff/orders/10/items/901/comp/",
+            {"reason": "test"},
+            format="json",
+        )
+        force_authenticate(req, user=_staff())
+        req.tenant = _tenant()
+        with (
+            patch("menu.views.transaction") as tx_mock,
+            patch("menu.views.Order.objects") as order_om,
+            patch("menu.views.OrderItem") as oi_mock,
+            patch("menu.views._recompute_order_totals"),
+            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._broadcast_order_change"),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+            patch("accounts.models.WalletTransaction", mock_wt),
+        ):
+            tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+            order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = order
+            oi_mock.objects.filter.return_value.update.return_value = 1
+            resp = self.view(req, order_id=10, item_id=901)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertNotIn("overpay_cash", resp.data)
+        mock_credit.assert_called_once()
+        self.assertEqual(mock_credit.call_args.args[1], Decimal("20.00"))
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-04 — void/comp must ignore REFUND rows that never entered "collected":
+# a payment-correction reversal (correct:...:wallet-reversal) credited the
+# wallet back while the ledger row flipped to CASH, so the money is still
+# collected (as cash) -- netting it off understated overpay_cash by 50.
+# Integration: tab 100 (50W row + 60C row), correct the wallet row to cash,
+# void 20 -> overpay_cash "30.00" (not 0). The corrected _prior_wallet_refunds
+# returns 0 for this order (no voiditem:/compitem: rows yet), so the void's
+# netted figure is the true 110 collected vs the 80 total.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
+    """R8-04 correction variant through the real void view (mocked ledger)."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = StaffVoidOrderItemView.as_view()
+        for tgt in ("menu.views._can_access_order", "menu.views._can_void_order_item"):
+            p = patch(tgt, return_value=True)
+            p.start()
+            self.addCleanup(p.stop)
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _post(self, order, item_id):
+        req = self.factory.post(
+            f"/api/staff/orders/10/items/{item_id}/void/",
+            {"reason": "test"},
+            format="json",
+        )
+        force_authenticate(req, user=_staff())
+        req.tenant = _tenant()
+        return self.view(req, order_id=10, item_id=item_id)
+
+    def test_void_after_wallet_row_corrected_to_cash_reports_true_overpay(self):
+        item = _void_item(item_id=901, subtotal="20.00")
+        order = MagicMock()
+        order.id = 10
+        order.pk = 10
+        order.order_number = "ORD-V"
+        order.status = Order.Status.PENDING
+        order.payment_status = Order.PaymentStatus.UNPAID
+        # After the correction: wallet counter back to 0, BOTH ledger rows cash.
+        order.wallet_amount_paid = Decimal("0")
+        order.customer_id = 7
+        order.total = Decimal("80.00")  # post-void total (100 - 20), recompute mocked
+        order.points_earned = 0
+        order.items.filter.return_value.first.return_value = item
+        order.payments.all.return_value = [
+            SimpleNamespace(amount=Decimal("50.00"), method=OrderPayment.Method.CASH),
+            SimpleNamespace(amount=Decimal("60.00"), method=OrderPayment.Method.CASH),
+        ]
+        with (
+            patch("menu.views.transaction") as tx_mock,
+            patch("menu.views.Order.objects") as order_om,
+            patch("menu.views.OrderItem") as oi_mock,
+            patch("menu.views.Dish.objects") as dish_om,
+            patch("menu.views._recompute_order_totals"),
+            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._broadcast_order_change"),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+            # The corrected function nets 0 here: the only REFUND row for this
+            # order is the correction reversal, which is not a void/comp refund.
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal("0")),
+        ):
+            tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+            order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = order
+            oi_mock.objects.filter.return_value.update.return_value = 1
+            dish_om.select_for_update.return_value.filter.return_value = []
+
+            resp = self._post(order, 901)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data.get("overpay_cash"), "30.00")
+        mock_credit.assert_not_called()  # no wallet money left to refund
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-04 — DB-backed scoping: the real _prior_wallet_refunds against real rows.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_r8a_phone_seq = itertools.count(600000100)
+
+
+def _r8a_phone():
+    return "+212" + str(next(_r8a_phone_seq))
+
+
+class PriorWalletRefundsScopingDBTests(TransactionTestCase):
+    """R8-04: only voiditem:/compitem: REFUND rows net off.
+
+    Mocked-WT helper tests assert the query construction; this runs the real
+    function against real rows so a correction reversal, an orphan refund and
+    an instant-charge reversal provably do NOT net off, a same-reference row
+    for another tenant does NOT net off, and a non-REFUND row does NOT count.
+    """
+
+    def setUp(self):
+        from accounts.models import Customer
+
+        self.customer = Customer.objects.create(
+            name="R8-04 Test",
+            wallet_balance=Decimal("0"),
+            phone=_r8a_phone(),
+            phone_verified=True,
+        )
+
+    def _refund_row(self, key, amount, tenant_id=1, tx_type=None):
+        from accounts.models import WalletTransaction
+
+        return WalletTransaction.objects.create(
+            customer=self.customer,
+            type=tx_type or WalletTransaction.Type.REFUND,
+            amount=Decimal(amount),
+            reference="ORD-R8A",
+            tenant_id=tenant_id,
+            note="R8-04 scoping fixture",
+            idempotency_key=key,
+        )
+
+    def test_only_void_and_comp_refunds_count(self):
+        from accounts.models import WalletTransaction
+
+        self._refund_row("voiditem:test:901", "30.00")  # counts
+        self._refund_row("compitem:test:902", "10.00")  # counts
+        self._refund_row("correct:test:5:wallet-reversal", "50.00")  # correction: no
+        self._refund_row("chargeorphan:test:7", "60.00")  # orphan refund: no
+        self._refund_row("ownercharge:test:reversal:9", "60.00")  # R7-10 reversal: no
+        self._refund_row("voiditem:test:903", "5.00", tenant_id=2)  # other tenant: no
+        self._refund_row(
+            "voiditem:test:904", "99.00", tx_type=WalletTransaction.Type.PAYMENT
+        )  # not a REFUND: no
+
+        self.assertEqual(_prior_wallet_refunds("ORD-R8A", 1), Decimal("40.00"))
+        self.assertEqual(_prior_wallet_refunds("ORD-R8A", 2), Decimal("5.00"))
+        self.assertEqual(_prior_wallet_refunds("ORD-R8A", None), Decimal("45.00"))

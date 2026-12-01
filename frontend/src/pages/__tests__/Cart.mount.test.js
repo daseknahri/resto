@@ -49,10 +49,11 @@ vi.mock("../../composables/useI18n", () => ({
   }),
 }));
 
-// URL-routed api mock: onMounted fires GETs (/customer/session/, and for a
-// signed-in customer /customer/addresses/, /customer/loyalty/config/,
-// /order-eligibility/) + an analytics POST. Default: everything resolves empty so
-// the guest path renders. _routes is here for parity with the sibling smoke tests.
+// URL-routed api mock: onMounted fires GETs (/customer/session/,
+// /promo-code-check/?auto=1, and for a signed-in customer /customer/addresses/,
+// /customer/loyalty/config/, /order-eligibility/) + an analytics POST. Default:
+// everything resolves empty so the guest path renders. _routes is here for parity
+// with the sibling smoke tests.
 let _routes = {};
 const _match = (url) => {
   const hit = Object.keys(_routes).find((frag) => url.includes(frag));
@@ -83,11 +84,15 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
+import api from "../../lib/api";
 import { useCartStore } from "../../stores/cart";
+import { useCustomerStore } from "../../stores/customer";
 import { useTenantStore } from "../../stores/tenant";
+import { useToastStore } from "../../stores/toast";
 import Cart from "../Cart.vue";
 import CartEmptyState from "../../components/CartEmptyState.vue";
 import CartLineItem from "../../components/CartLineItem.vue";
+import CartOrderSummary from "../../components/CartOrderSummary.vue";
 
 const mountCart = () =>
   shallowMount(Cart, {
@@ -175,5 +180,617 @@ describe("Cart — mount smoke", () => {
     // Own-template heading: the guest sign-in wall renders inside the order panel
     // (proves the non-empty, non-browse-only main branch rendered).
     expect(wrapper.text()).toContain("cartPage.orderAuthRequired");
+  });
+});
+
+// ── H3: a rejected cart line must be actionable ─────────────────────────────
+// The place-order endpoints reject unorderable lines as
+// { code: "items_unavailable", slugs: [...] } (the WhatsApp / checkout-intent endpoints use
+// `unavailable_slugs`). Cart.vue used to read only the latter, so the red "Unavailable items…
+// Remove" block was unreachable and the customer got a generic error.
+describe("Cart — items_unavailable rejection (H3)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountWithBurger = async () => {
+    seedOrderableTenant();
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+  };
+
+  const rejection = (data) => ({ response: { status: 400, data } });
+
+  it("reads the place-order `slugs` field, names the line (not the slug) and shows the Remove block", async () => {
+    await mountWithBurger();
+
+    const msg = wrapper.vm.mapOrderApiError(rejection({ code: "items_unavailable", slugs: ["burger"] }));
+    await flushPromises();
+
+    // The error text names the cart line, never the raw slug.
+    expect(msg).toBe('cartPage.itemsUnavailable({"items":"Burger"})');
+    expect(wrapper.vm.unavailableSlugs).toEqual(["burger"]);
+    // The (previously unreachable) red block renders with the line name + a Remove button.
+    expect(wrapper.text()).toContain('cartPage.unavailableItemsDetected({"items":"Burger"})');
+    expect(wrapper.text()).toContain("cartPage.removeUnavailableItems");
+  });
+
+  it("still honours the legacy `unavailable_slugs` field (WhatsApp / checkout-intent)", async () => {
+    await mountWithBurger();
+    wrapper.vm.mapOrderApiError(rejection({ code: "items_unavailable", unavailable_slugs: ["burger"] }));
+    expect(wrapper.vm.unavailableSlugs).toEqual(["burger"]);
+  });
+
+  it("Remove drops exactly the rejected line from the cart and clears the block", async () => {
+    await mountWithBurger();
+    const cart = useCartStore();
+    cart.add({ slug: "fries", name: "Fries", price: 20, qty: 1, currency: "MAD" });
+    await flushPromises();
+    wrapper.vm.mapOrderApiError(rejection({ code: "items_unavailable", slugs: ["burger"] }));
+    await flushPromises();
+
+    const removeBtn = wrapper.findAll("button").find((b) => b.text().includes("cartPage.removeUnavailableItems"));
+    expect(removeBtn).toBeTruthy();
+    await removeBtn.trigger("click");
+    await flushPromises();
+
+    expect(cart.items.map((i) => i.slug)).toEqual(["fries"]);
+    expect(wrapper.vm.unavailableSlugs).toEqual([]);
+  });
+
+  it("lowering a quantity lapses a stale rejection so the customer can retry", async () => {
+    await mountWithBurger();
+    const cart = useCartStore();
+    cart.increment(cart.items[0].key); // 2 → so a decrement below is a real edit
+    await flushPromises();
+    wrapper.vm.mapOrderApiError(rejection({ code: "items_unavailable", slugs: ["burger"] }));
+    expect(wrapper.vm.unavailableSlugs).toEqual(["burger"]);
+
+    cart.decrement(cart.items[0].key);
+    await flushPromises();
+    expect(wrapper.vm.unavailableSlugs).toEqual([]);
+  });
+
+  it("re-syncs the stale wallet balance on a 402 wallet_insufficient", async () => {
+    await mountWithBurger();
+    const customerStore = useCustomerStore();
+    const spy = vi.spyOn(customerStore, "fetchCustomer");
+    const msg = wrapper.vm.mapOrderApiError(rejection({ code: "wallet_insufficient" }));
+    expect(msg).toBe("cartPage.walletInsufficientError");
+    expect(spy).toHaveBeenCalledWith(true);
+  });
+});
+
+// ── M1: "Cash on handover" + "Schedule for later" ────────────────────────────
+// The server honours cash only for IMMEDIATE orders; a scheduled order silently falls back
+// to the wallet. The cart must not promise cash while scheduling.
+describe("Cart — cash on handover vs scheduled order (M1)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("hides the cash option, explains why, and pays from the wallet while scheduling", async () => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    _routes["/order-eligibility/"] = { data: { cod_eligible: true } };
+    wrapper = mountCart();
+    await flushPromises();
+
+    wrapper.vm.fulfillmentType = "pickup";
+    wrapper.vm.paymentMethod = "cash";
+    await flushPromises();
+
+    // Immediate order: cash is offered and chosen.
+    expect(wrapper.vm.codChosen).toBe(true);
+    expect(wrapper.text()).toContain("cartPage.payMethodCash");
+    expect(wrapper.vm.buildPayload().payment_method).toBe("cash");
+
+    // Schedule for later: cash is neither offered nor chosen; the wallet is charged.
+    wrapper.vm.scheduleEnabled = true;
+    await flushPromises();
+    expect(wrapper.vm.codChosen).toBe(false);
+    expect(wrapper.text()).not.toContain("cartPage.payMethodCash");
+    expect(wrapper.text()).not.toContain("cartPage.payCashOnHandoverTitle");
+    expect(wrapper.text()).toContain("cartPage.cashNotForScheduled");
+    const payload = wrapper.vm.buildPayload();
+    expect(payload.payment_method).toBeUndefined();
+    expect(payload.use_wallet).toBe(true);
+
+    // Back to ASAP: the customer's cash choice is restored.
+    wrapper.vm.scheduleEnabled = false;
+    await flushPromises();
+    expect(wrapper.vm.codChosen).toBe(true);
+  });
+});
+
+// ── M8 / L6 / L14: the cart must quote what checkout charges and credits ─────
+describe("Cart — checkout preview parity (auto promo, points, replay)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    api.post.mockImplementation(() => Promise.resolve({ data: {} }));
+  });
+
+  const LUNCH_10 = { name: "Lunch 10%", promo_type: "percentage", discount_value: "10.00", min_order_amount: "50.00" };
+
+  // A signed-in pickup customer with a 100 MAD cart. The default 10% tip adds 10, so the
+  // charge is 100 - promo + 10.
+  const mountPickup = async ({ wallet = "105.00", price = 100, customer = {} } = {}) => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: wallet, ...customer });
+    useCartStore().add({ slug: "burger", name: "Burger", price, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    wrapper.vm.fulfillmentType = "pickup";
+    await flushPromises();
+  };
+
+  it("previews the auto-applied promo and wallet-gates on the discounted total (M8)", async () => {
+    _routes["/promo-code-check/?auto=1"] = { data: { auto_promos: [LUNCH_10] } };
+    await mountPickup({ wallet: "105.00" });
+
+    expect(api.get).toHaveBeenCalledWith("/promo-code-check/?auto=1");
+    const summary = wrapper.findComponent(CartOrderSummary);
+    expect(summary.props("promoDiscount")).toBe(10);
+    expect(summary.props("promoLabel")).toBe("Lunch 10%");
+    expect(wrapper.vm.orderGrandTotal).toBe(100);
+    // 105 covers the real 100 charge — the old 110 preview wrongly demanded a top-up.
+    expect(wrapper.vm.prepayShortfall).toBe(false);
+    expect(wrapper.vm.validateForm()).toBe(true);
+    // No code entered → no promo_code sent; the server auto-applies the same promo.
+    expect(wrapper.vm.buildPayload().promo_code).toBeUndefined();
+  });
+
+  it("skips an auto promo whose minimum the cart doesn't reach", async () => {
+    _routes["/promo-code-check/?auto=1"] = { data: { auto_promos: [LUNCH_10] } };
+    await mountPickup({ price: 40 });
+    expect(wrapper.vm.promoDiscount).toBe(0);
+    expect(wrapper.findComponent(CartOrderSummary).props("promoLabel")).toBe("");
+  });
+
+  it("a typed code REPLACES the auto promo (server rule) and says when that costs more", async () => {
+    _routes["/promo-code-check/?auto=1"] = { data: { auto_promos: [LUNCH_10] } };
+    await mountPickup({ wallet: "500.00" });
+
+    wrapper.vm.promoCode = "SAVE5";
+    wrapper.vm.promoApplied = { name: "Save 5", promo_type: "fixed", discount_value: "5.00", min_order_amount: "0.00" };
+    await flushPromises();
+
+    expect(wrapper.vm.promoDiscount).toBe(5); // the code's, not max(code, auto)
+    expect(wrapper.findComponent(CartOrderSummary).props("promoLabel")).toBe("Save 5");
+    expect(wrapper.vm.orderGrandTotal).toBe(105);
+    expect(wrapper.text()).toContain('cartPage.promoReplacesAuto({"name":"Lunch 10%"})');
+    expect(wrapper.vm.buildPayload().promo_code).toBe("SAVE5");
+  });
+
+  it("projects points with the tier multiplier and the first-order bonus (L6)", async () => {
+    _routes["/customer/loyalty/config/"] = {
+      data: {
+        enabled: true, points_per_unit: 10, redeem_threshold: 100, points_value: "0.0100",
+        tier_enabled: true, tier_silver_threshold: 500, tier_gold_threshold: 2000,
+        tier_silver_multiplier: "1.50", tier_gold_multiplier: "2.00",
+        first_order_bonus_points: 50, first_order_bonus_eligible: true,
+      },
+    };
+    await mountPickup({ customer: { lifetime_loyalty_points: 600, loyalty_points: 0 } });
+
+    // floor(100 × 10 × 1.5) + 50 — not the old floor(100 × 10).
+    expect(wrapper.vm.loyaltyEarnProjection).toBe(1550);
+    expect(wrapper.text()).toContain('cartPage.loyaltyEarnProjection({"points":1550})');
+  });
+
+  it("announces a replayed order as already placed, not as a new one (L14)", async () => {
+    await mountPickup({ wallet: "500.00" });
+    const toast = useToastStore();
+    const show = vi.spyOn(toast, "show");
+    api.post.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("/place-order/")
+          ? { data: { order_number: "ORD-AAA111", total: "110.00", idempotent_replay: true } }
+          : { data: {} },
+      ),
+    );
+
+    await wrapper.vm.placeInAppOrder();
+    await flushPromises();
+
+    expect(show).toHaveBeenCalledWith("cartPage_order.orderAlreadyPlaced", "info");
+    expect(show).not.toHaveBeenCalledWith("cartPage_order.placeOrderSuccess", "success");
+    // Same cart as the key was minted for, so the replayed order IS this cart's — it's done.
+    expect(useCartStore().items).toHaveLength(0);
+  });
+
+  it("lost response, then an edit: replays the EARLIER order, says the edits weren't added, keeps the cart (L14)", async () => {
+    await mountPickup({ wallet: "500.00" });
+    const cart = useCartStore();
+    const show = vi.spyOn(useToastStore(), "show");
+    const placeCalls = () => api.post.mock.calls.filter(([url]) => String(url).includes("/place-order/"));
+    let attempt = 0;
+    api.post.mockImplementation((url) => {
+      if (!String(url).includes("/place-order/")) return Promise.resolve({ data: {} });
+      attempt += 1;
+      // 1st: the order IS placed server-side but the response is lost. 2nd: the server replays it.
+      return attempt === 1
+        ? Promise.reject(new Error("Network Error"))
+        : Promise.resolve({ data: { order_number: "ORD-OLD111", total: "110.00", idempotent_replay: true } });
+    });
+
+    await wrapper.vm.placeInAppOrder();
+    await flushPromises();
+    cart.increment(cart.items[0].key); // the customer edits the cart before retrying
+    await flushPromises();
+    await wrapper.vm.placeInAppOrder();
+    await flushPromises();
+
+    // Same key → no second order / charge.
+    expect(placeCalls()).toHaveLength(2);
+    expect(placeCalls()[1][1].idempotency_key).toBe(placeCalls()[0][1].idempotency_key);
+    expect(show).toHaveBeenCalledWith("cartPage_order.orderAlreadyPlacedEditsKept", "warning", 9000);
+    expect(show).not.toHaveBeenCalledWith("cartPage_order.placeOrderSuccess", "success");
+    // The edited cart is kept (not cleared, not recorded as that order).
+    expect(cart.items).toHaveLength(1);
+    expect(cart.items[0].qty).toBe(2);
+  });
+});
+
+// ── Run 8 S2-C: C-03, C-06, C-07, C-13, C-21 ──────────────────────────────
+// Cart.vue fixes for the Run 8 Lane C gap list (cart slice only):
+//  - C-03: RTL toggle knobs carry `rtl:-translate-x-4` (express + wallet).
+//  - C-06: startCheckout never surfaces raw backend `detail` (Cart.vue:2303
+//    was `data.detail || t('cartPage.checkoutNotConfigured')`).
+//  - C-07: mapOrderApiError(err, fallback) — the contextual fallback now wins
+//    over the internal generic on unmapped errors.
+//  - C-13: every `aria-describedby` is conditional on its error being present.
+//  - C-21: disclosure chevrons carry `rtl:scale-x-[-1]`.
+describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    api.post.mockImplementation(() => Promise.resolve({ data: {} }));
+  });
+
+  const rejection = (data) => ({ response: { status: 400, data } });
+
+  const mountWithBurger = async () => {
+    seedOrderableTenant();
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+  };
+
+  // Signed-in pickup customer with a 100 MAD cart and a 500 MAD wallet, so
+  // validateForm() passes (same shape as the M8 mountPickup helper above).
+  // `whatsapp: true` additionally seeds the WhatsApp-ordering entitlement the
+  // cart store's `canWhatsapp` gate reads (the codebase pattern — OwnerHome /
+  // StepBrand / StepPublish all use `tenant.entitlements?.can_whatsapp_order`).
+  const mountCheckout = async ({ wallet = "500.00", whatsapp = false } = {}) => {
+    if (whatsapp) {
+      useTenantStore().meta = {
+        plan: { can_checkout: true, currency: "MAD" },
+        profile: { whatsapp_number: "+212600000000" },
+        entitlements: { can_whatsapp_order: true },
+      };
+    } else {
+      seedOrderableTenant();
+    }
+    // Production sets the cart gates in fetchMeta -> syncCartEntitlements();
+    // a direct meta assignment never fires it, so sync explicitly here.
+    useTenantStore().syncCartEntitlements();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: wallet });
+    useCartStore().add({ slug: "burger", name: "Burger", price: 100, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    wrapper.vm.fulfillmentType = "pickup";
+    await flushPromises();
+  };
+
+  // Signed-in customer on the delivery form (no wallet — the wallet switch is
+  // not under test here).
+  const mountDelivery = async () => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "0.00" });
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    wrapper.vm.fulfillmentType = "delivery";
+    await flushPromises();
+  };
+
+  // ── C-07: contextual fallback ───────────────────────────────────────────
+  it("returns the passed contextual fallback for an unmapped error (checkout call site)", async () => {
+    await mountWithBurger();
+    expect(
+      wrapper.vm.mapOrderApiError(rejection({ code: "bogus_code_xyz" }), "cartPage.unableToStartCheckout")
+    ).toBe("cartPage.unableToStartCheckout");
+  });
+
+  it("returns the passed contextual fallback for an unmapped error (WhatsApp call site)", async () => {
+    await mountWithBurger();
+    expect(
+      wrapper.vm.mapOrderApiError(rejection({ code: "bogus_code_xyz" }), "cartPage.unableToPrepareWhatsAppOrder")
+    ).toBe("cartPage.unableToPrepareWhatsAppOrder");
+  });
+
+  it("returns the passed contextual fallback for an unmapped error (place-order call site)", async () => {
+    await mountWithBurger();
+    expect(
+      wrapper.vm.mapOrderApiError(rejection({ code: "bogus_code_xyz" }), "cartPage_order.placeOrderError")
+    ).toBe("cartPage_order.placeOrderError");
+  });
+
+  it("still returns the internal generic when no fallback is passed", async () => {
+    await mountWithBurger();
+    expect(wrapper.vm.mapOrderApiError(rejection({ code: "bogus_code_xyz" }))).toBe(
+      "cartPage.genericCheckoutError"
+    );
+  });
+
+  it("a mapped code still wins over the passed fallback", async () => {
+    await mountWithBurger();
+    expect(
+      wrapper.vm.mapOrderApiError(rejection({ code: "restaurant_closed" }), "cartPage.unableToStartCheckout")
+    ).toBe("cartPage.restaurantCurrentlyClosed");
+  });
+
+  it("startCheckout surfaces its contextual fallback on an unmapped rejection", async () => {
+    await mountCheckout();
+    expect(useCartStore().canCheckout).toBe(true); // precondition: the CTA gate
+    const show = vi.spyOn(useToastStore(), "show");
+    api.post.mockImplementation((url) =>
+      String(url).includes("/checkout-intent/")
+        ? Promise.reject(rejection({ code: "bogus_code_xyz" }))
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.startCheckout();
+    await flushPromises();
+
+    expect(wrapper.vm.checkoutError).toBe("cartPage.unableToStartCheckout");
+    expect(show).toHaveBeenCalledWith("cartPage.unableToStartCheckout", "error");
+  });
+
+  it("openWhatsApp surfaces its contextual fallback on an unmapped rejection", async () => {
+    await mountCheckout({ whatsapp: true });
+    expect(useCartStore().canWhatsapp).toBe(true); // precondition: the handoff gate
+    const show = vi.spyOn(useToastStore(), "show");
+    api.post.mockImplementation((url) =>
+      String(url).includes("/order-handoff/")
+        ? Promise.reject(rejection({ code: "bogus_code_xyz" }))
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.openWhatsApp();
+    await flushPromises();
+
+    expect(wrapper.vm.handoffError).toBe("cartPage.unableToPrepareWhatsAppOrder");
+    expect(show).toHaveBeenCalledWith("cartPage.unableToPrepareWhatsAppOrder", "error");
+  });
+
+  it("placeInAppOrder surfaces its contextual fallback on an unmapped rejection", async () => {
+    await mountCheckout();
+    const show = vi.spyOn(useToastStore(), "show");
+    api.post.mockImplementation((url) =>
+      String(url).includes("/place-order/")
+        ? Promise.reject(rejection({ code: "bogus_code_xyz" }))
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.placeInAppOrder();
+    await flushPromises();
+
+    expect(wrapper.vm.placeOrderError).toBe("cartPage_order.placeOrderError");
+    expect(show).toHaveBeenCalledWith("cartPage_order.placeOrderError", "error");
+  });
+
+  // ── C-06: raw backend detail never reaches the customer ────────────────
+  it("startCheckout shows the localized generic, never raw detail, for an unmapped code", async () => {
+    await mountCheckout();
+    const show = vi.spyOn(useToastStore(), "show");
+    const RAW = "Stripe account not connected for this tenant";
+    api.post.mockImplementation((url) =>
+      String(url).includes("/checkout-intent/")
+        ? Promise.resolve({ data: { code: "bogus_code_xyz", detail: RAW } })
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.startCheckout();
+    await flushPromises();
+
+    expect(wrapper.vm.checkoutError).toBe("cartPage.checkoutNotConfigured");
+    expect(show).toHaveBeenCalledWith("cartPage.checkoutNotConfigured", "info");
+    expect(wrapper.vm.checkoutError).not.toContain("Stripe");
+    expect(wrapper.text()).not.toContain(RAW);
+  });
+
+  it("startCheckout maps a known backend code to its localized message", async () => {
+    await mountCheckout();
+    api.post.mockImplementation((url) =>
+      String(url).includes("/checkout-intent/")
+        ? Promise.resolve({ data: { code: "restaurant_closed", detail: "Restaurant is closed right now" } })
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.startCheckout();
+    await flushPromises();
+
+    expect(wrapper.vm.checkoutError).toBe("cartPage.restaurantCurrentlyClosed");
+    expect(wrapper.text()).not.toContain("Restaurant is closed right now");
+  });
+
+  it("startCheckout falls back to the localized generic when there is no code at all", async () => {
+    await mountCheckout();
+    api.post.mockImplementation((url) =>
+      String(url).includes("/checkout-intent/")
+        ? Promise.resolve({ data: { detail: "Something backend-y" } })
+        : Promise.resolve({ data: {} })
+    );
+
+    await wrapper.vm.startCheckout();
+    await flushPromises();
+
+    expect(wrapper.vm.checkoutError).toBe("cartPage.checkoutNotConfigured");
+    expect(wrapper.text()).not.toContain("Something backend-y");
+  });
+
+  // ── C-13: no dangling aria-describedby ──────────────────────────────────
+  it("location button has no dangling aria-describedby until the GPS error exists", async () => {
+    await mountDelivery();
+    const locationButton = () =>
+      wrapper.findAll("button").find((b) => b.text().includes("cartPage.useCurrentLocation"));
+    expect(locationButton().exists()).toBe(true);
+    expect(locationButton().attributes("aria-describedby")).toBeUndefined();
+    expect(wrapper.find("#cart-location-error").exists()).toBe(false);
+
+    wrapper.vm.locationError = "cartPage.unableToReadGps";
+    await flushPromises();
+
+    expect(locationButton().attributes("aria-describedby")).toBe("cart-location-error");
+    expect(wrapper.find("#cart-location-error").exists()).toBe(true);
+  });
+
+  it("address textarea has no dangling aria-describedby until its field error exists", async () => {
+    await mountDelivery();
+    const addressArea = () =>
+      wrapper.find('textarea[placeholder="cartPage.deliveryAddressPlaceholder"]');
+    expect(addressArea().exists()).toBe(true);
+    expect(addressArea().attributes("aria-describedby")).toBeUndefined();
+    expect(wrapper.find("#cart-address-error").exists()).toBe(false);
+
+    wrapper.vm.fieldErrors = { delivery_address: "cartPage.deliveryAddressRequiredError" };
+    await flushPromises();
+
+    expect(addressArea().attributes("aria-describedby")).toBe("cart-address-error");
+    expect(wrapper.find("#cart-address-error").exists()).toBe(true);
+  });
+
+  it("map-URL, latitude and longitude inputs link their errors only when present", async () => {
+    await mountDelivery();
+    const mapInput = () => wrapper.find('input[placeholder="https://maps.google.com/..."]');
+    expect(mapInput().exists()).toBe(true);
+    expect(mapInput().attributes("aria-describedby")).toBeUndefined();
+
+    wrapper.vm.fieldErrors = { delivery_location_url: "cartPage.provideMapLinkOrCurrentLocation" };
+    await flushPromises();
+    expect(mapInput().attributes("aria-describedby")).toBe("cart-map-url-error");
+    expect(wrapper.find("#cart-map-url-error").exists()).toBe(true);
+
+    // Lat/lng live behind the collapsed advanced toggle.
+    wrapper.vm.locationAdvancedOpen = true;
+    await flushPromises();
+    const latInput = () => wrapper.find('input[placeholder="33.5731"]');
+    const lngInput = () => wrapper.find('input[placeholder="-7.5898"]');
+    expect(latInput().exists()).toBe(true);
+    expect(lngInput().exists()).toBe(true);
+    expect(latInput().attributes("aria-describedby")).toBeUndefined();
+    expect(lngInput().attributes("aria-describedby")).toBeUndefined();
+
+    wrapper.vm.fieldErrors = { delivery_lat: "x", delivery_lng: "y" };
+    await flushPromises();
+    expect(latInput().attributes("aria-describedby")).toBe("cart-lat-error");
+    expect(lngInput().attributes("aria-describedby")).toBe("cart-lng-error");
+  });
+
+  // ── C-21: RTL-mirrored disclosure chevrons ──────────────────────────────
+  it("location-options and advanced-location chevrons carry the RTL mirror class", async () => {
+    await mountDelivery();
+    // The advanced toggle is always rendered inside the delivery form.
+    const advancedButton = () =>
+      wrapper.findAll("button").find((b) => b.text().includes("cartPage.latitudeOptional"));
+    expect(advancedButton().exists()).toBe(true);
+    expect(advancedButton().find("span").classes()).toContain("rtl:scale-x-[-1]");
+
+    // The "more location options" toggle appears once a pin/URL is set.
+    wrapper.vm.deliveryLocationUrl = "https://maps.google.com/?q=33.5,-7.5";
+    await flushPromises();
+    const moreButton = () =>
+      wrapper.findAll("button").find((b) => b.text().includes("cartPage.moreLocationOptions"));
+    expect(moreButton().exists()).toBe(true);
+    expect(moreButton().find("span").classes()).toContain("rtl:scale-x-[-1]");
+  });
+
+  // ── C-03: RTL toggle knobs ───────────────────────────────────────────────
+  it("express-checkout knob mirrors its slide in RTL", async () => {
+    await mountDelivery();
+    const knob = () =>
+      wrapper.find('button[aria-label="cartPage.expressCheckoutTitle"]').find("span");
+    expect(knob().exists()).toBe(true);
+
+    wrapper.vm.expressCheckout = false;
+    await flushPromises();
+    expect(knob().classes()).toContain("translate-x-0.5");
+    expect(knob().classes()).toContain("rtl:-translate-x-0.5");
+
+    wrapper.vm.expressCheckout = true;
+    await flushPromises();
+    expect(knob().classes()).toContain("translate-x-4");
+    expect(knob().classes()).toContain("rtl:-translate-x-4");
+  });
+
+  it("wallet knob mirrors its slide in RTL", async () => {
+    // No fulfillment chosen yet, so requiresPrepay is false and the wallet
+    // opt-in block (with the switch) renders for a customer with credits.
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+
+    const knob = () =>
+      wrapper.find('button[aria-label="cartPage.payWithCredits"]').find("span");
+    expect(knob().exists()).toBe(true);
+
+    wrapper.vm.useWallet = false;
+    await flushPromises();
+    expect(knob().classes()).toContain("translate-x-0.5");
+    expect(knob().classes()).toContain("rtl:-translate-x-0.5");
+
+    wrapper.vm.useWallet = true;
+    await flushPromises();
+    expect(knob().classes()).toContain("translate-x-4");
+    expect(knob().classes()).toContain("rtl:-translate-x-4");
   });
 });

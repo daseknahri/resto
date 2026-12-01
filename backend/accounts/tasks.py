@@ -306,6 +306,16 @@ def charge_request(customer_id, restaurant_name, amount):
     _send_charge_request_sync(customer_id, restaurant_name, amount)
 
 
+@shared_task(name="accounts.tasks.reservation_confirmed_email", **_RETRY)
+def reservation_confirmed_email(lead_id, tenant_id):
+    """Send a reservation-confirmed email for the BULK owner-confirm path. Wraps the
+    synchronous id-based sender so confirming a batch of reservations dispatches through
+    enqueue/Celery instead of blocking the request on sequential SMTP sends (the
+    single-item confirm sends inline)."""
+    from sales.messaging import send_reservation_confirmed_email_by_ids
+    send_reservation_confirmed_email_by_ids(lead_id, tenant_id)
+
+
 @shared_task(name="accounts.tasks.driver_dispatch", **_RETRY)
 def driver_dispatch(restaurant_name=None):
     from accounts.push import notify_online_drivers_new_job_sync
@@ -352,6 +362,22 @@ def write_beat_heartbeat():
     from django.core.cache import cache
     from django.utils.timezone import now as _now
     cache.set("celery_beat_heartbeat", _now().isoformat(), timeout=300)
+
+
+@shared_task(name="cron.write_worker_heartbeat", acks_late=True, **_CRON_RETRY)
+def write_worker_heartbeat():
+    """Wave M M-19: prove a WORKER consumes the cron queue, not just that Beat
+    runs. Beat dispatches this task every 60s; the worker executes it and stamps
+    ``celery_worker_heartbeat``. /api/health/ requires the stamp fresh (<120s):
+    a dead worker (Beat alive, queue backing up) used to be invisible because
+    the beat heartbeat alone said ok. Same cache + timeout as the beat
+    heartbeat (300s, well above the 60s cadence and the 120s staleness
+    threshold). Routes to the cron queue via the CELERY_TASK_ROUTES cron.*
+    rule, like every other cron.* task.
+    """
+    from django.core.cache import cache
+    from django.utils.timezone import now as _now
+    cache.set("celery_worker_heartbeat", _now().isoformat(), timeout=300)
 
 
 # ── Scheduled cron / sweep tasks (RISK ASYNC-2) ──────────────────────────────────
@@ -416,6 +442,14 @@ def expire_charge_requests():
     _run_command("expire_charge_requests")
 
 
+@shared_task(name="cron.sync_charged_request_bills", acks_late=True, **_CRON_RETRY)
+def sync_charged_request_bills():
+    # R8-05: hourly sweep of CHARGED + bill_synced=False requests (including
+    # cancelled orders) so the R7-03 orphan refund lands without owner action.
+    # Idempotent: _sync_charged_request_bills claims each request atomically.
+    _run_command("sync_charged_request_bills")
+
+
 @shared_task(name="cron.sweep_delivery_jobs", acks_late=True, **_CRON_RETRY)
 def sweep_delivery_jobs():
     _run_command("sweep_delivery_jobs")
@@ -426,9 +460,32 @@ def reconcile_driver_earnings():
     _run_command("reconcile_driver_earnings")
 
 
+@shared_task(name="cron.reconcile_profile_denorms", acks_late=True, **_CRON_RETRY)
+def reconcile_profile_denorms():
+    # Wave M M-17: hourly recompute of the denormalized Profile mirrors
+    # (rating badge, promo badge, closure dates — RISK DATA-5). Fix-only by
+    # design: the recomputes are idempotent, so re-running is the safe check.
+    _run_command("reconcile_profile_denorms")
+
+
 @shared_task(name="cron.reconcile_wallet_balances", acks_late=True, **_CRON_RETRY)
 def reconcile_wallet_balances():
     _run_command("reconcile_wallet_balances")
+
+
+@shared_task(name="cron.check_commission_statement_drift", acks_late=True, **_CRON_RETRY)
+def check_commission_statement_drift():
+    # R8-17: weekly drift check (flags only -- reissue stays manual). The
+    # command logs drift on the payments channel for triage.
+    _run_command("check_commission_statement_drift")
+
+
+@shared_task(name="cron.reconcile_topups", acks_late=True, **_CRON_RETRY)
+def reconcile_topups():
+    # R6-19: hourly — credit paid Stripe sessions whose webhook never landed.
+    # The command credits from Stripe's own record (double-credit guards
+    # untouched) and alerts on the payments channel per credit.
+    _run_command("reconcile_topups", reconcile_all=True)
 
 
 @shared_task(name="cron.reconcile_order_refs", acks_late=True, **_CRON_RETRY)
@@ -623,11 +680,14 @@ def customer_otp_sms(phone, code):
     from accounts.views import _send_otp_sms
     sent = _send_otp_sms(phone, code)
     if not sent:
+        # _send_otp_sms already logged the specific reason (missing setting / Twilio error).
         logger.warning(
-            "OTP delivery failed: TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / "
-            "TWILIO_FROM_NUMBER not configured. Phone ...%s did not receive a code.",
+            "OTP delivery failed: phone ...%s did not receive a code (reason logged above).",
             phone[-4:] if len(phone) >= 4 else "****",
         )
+    else:
+        logger.info("OTP SMS accepted by Twilio for phone ...%s",
+                    phone[-4:] if len(phone) >= 4 else "****")
 
 
 @shared_task(name="accounts.tasks.send_transactional_email", **_RETRY)

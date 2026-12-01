@@ -172,4 +172,402 @@ describe("OwnerHome — mount smoke", () => {
     // Published profile → published chip (not draft).
     expect(wrapper.text()).toContain("ownerHome.published");
   });
+
+  // ── (3) Today's realized KPIs come from the /owner/dashboard/ aggregate ────
+  // Regression guard: OwnerHome used to derive today's revenue / order count /
+  // avg ticket by summing order.orders — the ACTIVE-only store, which drops
+  // COMPLETED orders (they fall out ~30s after completion) and over-counts
+  // still-PENDING ones — so the headline numbers decayed toward zero through
+  // service and disagreed with OwnerAnalytics. The realized figures must instead
+  // read revenue_summary.daily from GET /owner/dashboard/ (billable statuses
+  // incl. COMPLETED, tenant-tz bucketed). formatNumber is mocked to String(v),
+  // so the raw daily figures render verbatim and are asserted directly.
+  it("sources today's revenue + order count from the dashboard aggregate, not the active order store", async () => {
+    const tz = "Africa/Casablanca";
+    const dayStr = (d) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    const now = new Date();
+    const yst = new Date();
+    yst.setDate(yst.getDate() - 1);
+
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true, timezone: tz } } },
+      // Active store holds only a live pending order — summing it could never
+      // produce the aggregate's 98765 / 42, so the assertions below prove the
+      // realized figures are NOT store-derived.
+      "/owner/orders/": {
+        data: { results: [order({ id: 9, order_number: "A900", status: "pending", total: "77.00" })], total: 1 },
+      },
+      // Authoritative realized aggregate for today + yesterday.
+      "/owner/dashboard/": {
+        data: {
+          revenue_summary: {
+            currency: "MAD",
+            daily: [
+              { date: dayStr(yst), revenue: 50000, orders: 40 },
+              { date: dayStr(now), revenue: 98765, orders: 42 },
+            ],
+          },
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountHome();
+    }).not.toThrow();
+
+    await flushPromises();
+    await flushPromises(); // drain the nextTick-deferred batch (incl. /owner/dashboard/)
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("98765"); // today's revenue from revenue_summary.daily
+    expect(text).toContain("42");    // today's order count from revenue_summary.daily
+    // The live-queue pending tile still reflects the store's pending order.
+    expect(text).toContain("ownerOrders.todayPending");
+  });
+
+  // ── (4) marketplace commission card (D-10) ─────────────────────────────────
+  // The dashboard aggregate already ships revenue_summary.marketplace /
+  // .statement; the card must render them (7-day window, days=7 fetch) instead
+  // of throwing them away. formatNumber is mocked to String(v), so the raw
+  // figures render verbatim: revenue 1234.56, commission 123.45, net 1111.11.
+  it("renders the marketplace commission card from the dashboard aggregate", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/dashboard/": {
+        data: {
+          revenue_summary: {
+            currency: "MAD",
+            marketplace: { order_count: 13, revenue: "1234.56", commission_total: "123.45" },
+            statement: {
+              gross: "1234.56",
+              promo_discounts: "0.00",
+              loyalty_discounts: "0.00",
+              tips: "0.00",
+              commission: "123.45",
+              net: "1111.11",
+              refunds_issued: "0.00",
+            },
+          },
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountHome();
+    }).not.toThrow();
+
+    await flushPromises();
+    await flushPromises(); // drain the nextTick-deferred batch (incl. /owner/dashboard/)
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("ownerHome.marketplaceTitle");
+    expect(text).toContain("ownerHome.marketplacePeriod");
+    expect(text).toContain("13"); // marketplace order count
+    expect(text).toContain("1234.56"); // marketplace revenue
+    expect(text).toContain("123.45"); // marketplace commission
+    expect(text).toContain("1111.11"); // marketplace net (revenue − commission)
+  });
+});
+
+// ── S1-B (Run 8 G4a): B-02 drawer float input + B-03 revenue error tile ─────
+// Appended — the four tests above are untouched. Imports below are hoisted by
+// ESM, so `api` (the mocked lib/api) is usable here despite sitting at the
+// end of the file.
+import api from "../../lib/api";
+
+describe("OwnerHome — S1-B: drawer float (B-02) + revenue error (B-03)", () => {
+  let wrapper;
+
+  // Closed-session drawer state: /current/ returns a session object (so the
+  // card renders: drawerLoaded requires open || session) with the drawer
+  // closed, plus a history whose newest session opened with a 120.00 float.
+  const drawerRoutes = () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/drawer/current/": {
+        data: { open: false, session: { id: 7, status: "closed", opening_float: "120.00" } },
+      },
+      "/owner/drawer/history/": {
+        data: { sessions: [{ id: 7, status: "closed", opening_float: "120.00" }] },
+      },
+    };
+  };
+
+  const openDrawerButton = () =>
+    wrapper.findAll("button").find((b) => b.text().includes("cashDrawer.openDrawer"));
+
+  const errorTileButton = () =>
+    wrapper.findAll("button").find((b) => b.text().includes("ownerHome.tileError"));
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+    // Restore the URL-routed default get (a B-03 test below overrides it).
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+  });
+
+  // ── B-02 ─────────────────────────────────────────────────────────────────
+  it("prefills the opening-float input with the last float + shows the recommended-float hint", async () => {
+    drawerRoutes();
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises(); // drain the nextTick-deferred drawer/history batch
+    await flushPromises();
+
+    const input = wrapper.find("#drawer-opening-float");
+    expect(input.exists()).toBe(true);
+    // Number() — a type="number" input may normalise "120.00" to "120".
+    expect(Number(input.element.value)).toBe(120);
+    // t() is mocked to echo the key (+ params), so assert the key + the
+    // formatted recommended amount render together.
+    expect(wrapper.text()).toContain("cashDrawer.recommendedFloatHint");
+    expect(wrapper.text()).toContain("120");
+  });
+
+  it("posts the entered float when opening the drawer (not hardcoded 0.00)", async () => {
+    drawerRoutes();
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    // setValue on the input (awaits a tick) — never set wrapper.vm state and
+    // click a :disabled-bound button in the same tick (G3b lesson).
+    await wrapper.find("#drawer-opening-float").setValue("75.50");
+    await openDrawerButton().trigger("click");
+    await flushPromises();
+
+    const openCall = api.post.mock.calls.find(([url]) => url.includes("/owner/drawer/open/"));
+    expect(openCall).toBeDefined();
+    expect(openCall[1]).toEqual({ opening_float: "75.50" });
+  });
+
+  it("refuses a negative float client-side and posts nothing", async () => {
+    drawerRoutes();
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.find("#drawer-opening-float").setValue("-5");
+    await openDrawerButton().trigger("click");
+    await flushPromises();
+
+    expect(api.post.mock.calls.filter(([url]) => url.includes("/owner/drawer/open/"))).toHaveLength(0);
+  });
+
+  // ── B-03 ─────────────────────────────────────────────────────────────────
+  it("shows the Retry tile (not a false 0 / MAD 0 strip) when /owner/dashboard/ fails", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+    };
+    api.get.mockImplementation((url) =>
+      url.includes("/owner/dashboard/")
+        ? Promise.reject(new Error("dashboard down"))
+        : Promise.resolve(_match(url)),
+    );
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises(); // drain the nextTick-deferred dashboard batch
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("ownerHome.tileError");
+    expect(errorTileButton().exists()).toBe(true);
+    // The snapshot strip is replaced by the error tile — no revenue tile.
+    expect(text).not.toContain("ownerHome.todayRevenue");
+  });
+
+  it("retries the dashboard from the error tile and renders the strip on success", async () => {
+    const tz = "Africa/Casablanca";
+    const dayStr = (d) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    const now = new Date();
+    const yst = new Date();
+    yst.setDate(yst.getDate() - 1);
+
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true, timezone: tz } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+    };
+    api.get.mockImplementation((url) =>
+      url.includes("/owner/dashboard/")
+        ? Promise.reject(new Error("dashboard down"))
+        : Promise.resolve(_match(url)),
+    );
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerHome.tileError");
+
+    // Retry with the dashboard healthy again.
+    _routes["/owner/dashboard/"] = {
+      data: {
+        revenue_summary: {
+          currency: "MAD",
+          daily: [
+            { date: dayStr(yst), revenue: 50000, orders: 40 },
+            { date: dayStr(now), revenue: 98765, orders: 42 },
+          ],
+        },
+      },
+    };
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+    await errorTileButton().trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).not.toContain("ownerHome.tileError");
+    expect(text).toContain("ownerHome.todayRevenue");
+    expect(text).toContain("98765");
+    expect(text).toContain("42");
+  });
+
+  it("renders the strip (no error tile) when the dashboard succeeds with no figures", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/dashboard/": { data: {} },
+    };
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("ownerHome.todayRevenue");
+    expect(text).not.toContain("ownerHome.tileError");
+  });
+});
+
+describe("OwnerHome — G4b-E (B-31 tenant-tz today, B-35 translated time-ago)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+    // Defensive: the B-03 describe leaves a dashboard-rejecting mockImplementation
+    // behind if it ever exits early — restore the default URL routing (the
+    // file's own pattern, cf. the S1-B beforeEach).
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+    // Freeze ONLY Date (timers/promises stay real, so flushPromises keeps
+    // working): 2026-11-15T23:30:00Z is 2026-11-16 12:30 in Pacific/Auckland,
+    // i.e. UTC "today" and tenant-tz "today" differ by design. (Africa/Casablanca
+    // cannot be the example: Morocco is UTC in Nov 2026 per current tzdata —
+    // DST ended 20 Sep 2026 — so its date equals the UTC date at this hour.)
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-15T23:30:00Z"));
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    vi.useRealTimers();
+  });
+
+  // B-31: fetchTodayReservations must ask for the TENANT-tz date (2026-11-16),
+  // not the UTC date (2026-11-15) — the old toISOString() call was off by one
+  // near midnight local time.
+  it("fetches today's reservations for the tenant-tz date, not the UTC date (B-31)", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true, timezone: "Pacific/Auckland" } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+    };
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises(); // drain the nextTick-deferred ratings/reservations/drawer batch
+    await flushPromises();
+
+    const resvCalls = api.get.mock.calls.filter(([url]) => url.includes("/owner/reservations/"));
+    expect(resvCalls.length).toBeGreaterThan(0);
+    expect(resvCalls[0][1].params.booked_for_date).toBe("2026-11-16");
+  });
+
+  // B-35: formatTimeAgo must render translated units via the ownerOrders keys,
+  // never the raw "5m" / "2h" suffixes. The mocked t() returns the key verbatim
+  // (params appended), so the assertions read the raw key path.
+  it("renders recent-order ages with translated units, not raw m/h suffixes (B-35)", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true, timezone: "Africa/Casablanca" } } },
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "confirmed", created_at: "2026-11-15T23:25:00.000Z" }),
+            order({ id: 2, order_number: "A101", status: "confirmed", created_at: "2026-11-15T21:25:00.000Z" }),
+          ],
+          total: 2,
+        },
+      },
+    };
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("ownerOrders.minutesAgo");
+    expect(text).toContain("ownerOrders.hoursAgo");
+    expect(text).not.toContain("5m");
+    expect(text).not.toContain("2h");
+  });
+
+  // R6-26: a blank-timezone tenant buckets in UTC on the backend (Contract E),
+  // so _tenantDayStr must look up the UTC date, not the owner's device-local
+  // date. Frozen at 2026-11-16T02:30:00Z: the UTC date is 2026-11-16, but the
+  // device (America/Chicago, the dev laptop's zone) still reads 2026-11-15
+  // 20:30 — the old toDateString() fallback looked up 2026-11-15 and rendered
+  // the wrong day's figures. (On a UTC host the two agree and the test passes
+  // either way; it discriminates on the dev laptop's zone.)
+  it("looks up today's figures by the UTC date when the tenant timezone is blank (R6-26)", async () => {
+    vi.setSystemTime(new Date("2026-11-16T02:30:00Z"));
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true, timezone: "" } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/dashboard/": {
+        data: {
+          revenue_summary: {
+            currency: "MAD",
+            daily: [
+              { date: "2026-11-15", revenue: 11111, orders: 11 },
+              { date: "2026-11-16", revenue: 98765, orders: 42 },
+            ],
+          },
+        },
+      },
+    };
+
+    wrapper = mountHome();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("98765"); // today's revenue, UTC date
+    expect(text).toContain("42"); // today's order count, UTC date
+    expect(text).not.toContain("11111"); // yesterday's (device-date) figures
+  });
 });

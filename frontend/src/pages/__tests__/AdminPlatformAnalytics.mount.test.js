@@ -227,3 +227,301 @@ describe("AdminPlatformAnalytics — mount smoke", () => {
     expect(text).toContain("8842");
   });
 });
+
+/**
+ * R8 G3b W2 (A-14…A-18) — appended, base tests above untouched.
+ *
+ * A-14: every StatCard icon is an AppIcon name (no emoji literal).
+ * A-15: period presets; the default mount still GETs with no params.
+ * A-16: the "last refreshed" stamp shows the server generated_at.
+ * A-17: every StatCard drills down to its admin list (a `to` route).
+ * A-18: avg driver rating is formatted to 1 decimal with no hardcoded star.
+ *
+ * StatCard is auto-stubbed by shallowMount (see file header), so these tests
+ * assert on the stubbed cards' props — icon / to / value / label — never on
+ * StatCard internals (AppIcon / RouterLink render inside the stubbed child).
+ * The page template itself renders no <router-link>, so no RouterLink stub is
+ * needed here (unlike AdminConsole.mount.test.js).
+ */
+import api from "../../lib/api";
+
+describe("AdminPlatformAnalytics — R8 G3b W2 (A-14…A-18)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // Full-shape payload incl. the optional sections + server generated_at.
+  // avg_driver_rating 4.72 (unrounded) proves the FE formats to 1 decimal
+  // itself rather than echoing the backend's already-rounded value.
+  const richPayload = () => ({
+    ...skeleton(),
+    tenants: { total: 42, active: 40, suspended: 1, canceled: 1 },
+    customers: { total: 5000, drivers_total: 120, drivers_online: 33 },
+    deliveries: {
+      total_jobs: 9000,
+      delivered: 8500,
+      active: 50,
+      searching: 10,
+      failed: 40,
+      avg_driver_rating: 4.72,
+      total_fees: 123456.5,
+      total_driver_payouts: 98765.25,
+    },
+    financials: {
+      customer_wallet_liability: 25000,
+      restaurant_float_outstanding: 8000,
+      driver_owed: 3200,
+    },
+    rides: {
+      total: 300,
+      completed: 280,
+      active: 5,
+      cancelled: 15,
+      fare_gmv: 15000,
+      wallet_paid: 30,
+      cash_paid: 12,
+    },
+    revenue_by_vertical: [{ vertical: "food", total: 500000, count: 8842 }],
+    generated_at: "2026-11-02T08:15:00.000Z",
+  });
+
+  const statCards = () => wrapper.findAllComponents({ name: "StatCard" });
+
+  const cardByLabel = (label) => {
+    const cards = statCards();
+    for (let i = 0; i < cards.length; i++) {
+      if (cards.at(i).props("label") === label) return cards.at(i);
+    }
+    return null;
+  };
+
+  const periodButton = (key) => {
+    const buttons = wrapper.findAll("button");
+    for (let i = 0; i < buttons.length; i++) {
+      if (buttons.at(i).text().includes(key)) return buttons.at(i);
+    }
+    return null;
+  };
+
+  // W5 (A-50): refresh() also GETs /api/health/, so total api.get counts no
+  // longer describe the analytics fetch — filter to the analytics URL.
+  const analyticsCalls = () =>
+    api.get.mock.calls.filter(([url]) => url.includes("/admin/platform-analytics/"));
+
+  // ── A-15: default mount still GETs with no params ────────────────────────
+  it("default mount GETs /admin/platform-analytics/ with no params (all-time default unchanged)", async () => {
+    _routes = { "/admin/platform-analytics/": { data: skeleton() } };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(analyticsCalls().length).toBe(1);
+    expect(analyticsCalls()[0][0]).toContain("/admin/platform-analytics/");
+    expect(analyticsCalls()[0].length).toBe(1); // no params object
+  });
+
+  // ── A-15: period selector sends the preset ───────────────────────────────
+  it("period selector re-fetches with ?period=7d on click", async () => {
+    _routes = { "/admin/platform-analytics/": { data: skeleton() } };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    const btn = periodButton("adminAnalytics.period7d");
+    expect(btn).not.toBeNull();
+    await btn.trigger("click");
+    await flushPromises();
+
+    expect(analyticsCalls().length).toBe(2);
+    expect(analyticsCalls()[1][1]).toEqual({ params: { period: "7d" } });
+    // The selector itself renders all three presets.
+    expect(wrapper.text()).toContain("adminAnalytics.periodAll");
+    expect(wrapper.text()).toContain("adminAnalytics.period30d");
+  });
+
+  // ── A-16: server generated_at is displayed ───────────────────────────────
+  it("displays the server generated_at, not the client fetch clock", async () => {
+    _routes = { "/admin/platform-analytics/": { data: richPayload() } };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    // Same Intl call the page makes (mocked locale "en"); the fixed past stamp
+    // can never coincide with the client clock at test time.
+    const expected = new Intl.DateTimeFormat("en", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(new Date("2026-11-02T08:15:00.000Z"));
+    expect(wrapper.text()).toContain("adminAnalytics.lastRefreshed");
+    expect(wrapper.text()).toContain(expected);
+  });
+
+  // ── A-14 + A-17: AppIcon names + drill-down on every card ────────────────
+  it("every StatCard uses an AppIcon name (no emoji) and drills down to an admin list", async () => {
+    _routes = { "/admin/platform-analytics/": { data: richPayload() } };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    const cards = statCards();
+    expect(cards.length).toBe(32);
+    const knownRoutes = new Set([
+      "admin-console",
+      "admin-wallets",
+      "admin-customers",
+      "admin-drivers",
+      "admin-delivery-jobs",
+      "admin-rides",
+      "admin-delivery-zones",
+      "admin-flash-sales",
+    ]);
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards.at(i);
+      // AppIcon names are plain ASCII identifiers — never an emoji literal.
+      expect(card.props("icon")).toMatch(/^[a-z][a-zA-Z-]*$/);
+      expect(card.props("to")).toBeTruthy();
+      expect(knownRoutes.has(card.props("to").name)).toBe(true);
+    }
+    // Spot checks: suspended tenants → console, failed jobs → delivery jobs,
+    // driver-owed money → wallets.
+    expect(cardByLabel("adminAnalytics.suspendedTenants").props("to")).toEqual({
+      name: "admin-console",
+    });
+    expect(cardByLabel("adminAnalytics.failedJobs").props("to")).toEqual({
+      name: "admin-delivery-jobs",
+    });
+    expect(cardByLabel("adminAnalytics.driverOwed").props("to")).toEqual({
+      name: "admin-wallets",
+    });
+  });
+
+  // ── A-18: rating formatted to 1 decimal, no star ─────────────────────────
+  it("formats avg driver rating to 1 decimal with no hardcoded star", async () => {
+    _routes = { "/admin/platform-analytics/": { data: richPayload() } };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    const rating = cardByLabel("adminAnalytics.avgDriverRating");
+    expect(rating).not.toBeNull();
+    expect(rating.props("value")).toBe("4.7");
+    expect(String(rating.props("value"))).not.toContain("★");
+    // No card value anywhere carries a star character.
+    const cards = statCards();
+    for (let i = 0; i < cards.length; i++) {
+      expect(String(cards.at(i).props("value"))).not.toContain("★");
+    }
+  });
+});
+
+// ── A-50 (RUN8 G3b) — platform health section ───────────────────────────────
+// The health section is page-own DOM (heading + overall-status line + inline
+// error); the per-check StatCards are stubbed by shallowMount, so assertions
+// target the page-own text, never a stubbed StatCard value. The health GET
+// (/api/health/) runs after the analytics GET inside refresh(), so the same
+// URL-routed _routes matcher serves both. Base tests above are untouched;
+// a missing/invalid health payload renders the inline health error, never
+// the page-level error — test (3) proves the dashboard stays visible.
+
+describe("AdminPlatformAnalytics — platform health section (A-50)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const healthOk = () => ({
+    status: "ok",
+    checks: {
+      db: { ok: true, latency_ms: 3 },
+      cache: { ok: true, latency_ms: 1 },
+      celery: { ok: true, detail: "beat_ok: last_heartbeat=2026-11-15T16:00:00+00:00" },
+      channel_layer: { ok: true, detail: "ok" },
+      media: { ok: true, detail: true },
+    },
+    time: "2026-11-15T16:00:00+00:00",
+  });
+
+  const mountWithHealth = async (healthPayload) => {
+    _routes = {
+      "/admin/platform-analytics/": { data: skeleton() },
+      "/api/health/": { data: healthPayload },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    return wrapper;
+  };
+
+  const healthCalls = () =>
+    api.get.mock.calls.filter(([url]) => url.includes("/api/health/")).length;
+
+  // ── (1) all checks green → section + overall OK ──────────────────────────
+  it("shows the health section with overall OK when every check passes", async () => {
+    await mountWithHealth(healthOk());
+
+    const text = wrapper.text();
+    expect(text).toContain("adminAnalytics.sectionHealth");
+    expect(text).toContain("adminAnalytics.healthOverall");
+    expect(text).toContain("adminAnalytics.healthOk");
+  });
+
+  // ── (2) a non-critical check fails → overall Degraded ────────────────────
+  it("shows Degraded overall when a non-critical check fails", async () => {
+    const degraded = healthOk();
+    degraded.status = "degraded";
+    degraded.checks.celery = { ok: false, detail: "beat_stale: last_heartbeat=2026-11-15T15:00:00+00:00 age=3600s (beat/worker down?)" };
+
+    await mountWithHealth(degraded);
+
+    const text = wrapper.text();
+    expect(text).toContain("adminAnalytics.sectionHealth");
+    expect(text).toContain("adminAnalytics.healthDegraded");
+  });
+
+  // ── (3) health payload invalid → inline error, dashboard stays visible ───
+  it("shows an inline health error (not the page error) when the health payload is unusable", async () => {
+    await mountWithHealth(null);
+
+    const text = wrapper.text();
+    expect(text).toContain("adminAnalytics.healthError");
+    // The analytics dashboard itself still renders — a health failure never
+    // flips the page-level fetchError.
+    expect(text).toContain("adminAnalytics.sectionTenants");
+    expect(text).not.toContain("adminAnalytics.fetchError");
+  });
+
+  // ── (4) health refresh button refetches /api/health/ ─────────────────────
+  it("refetches /api/health/ when the health refresh button is clicked", async () => {
+    await mountWithHealth(healthOk());
+    expect(healthCalls()).toBe(1);
+
+    const btn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("adminAnalytics.healthRefresh"));
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+
+    expect(healthCalls()).toBe(2);
+  });
+});

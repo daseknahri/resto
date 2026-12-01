@@ -1,6 +1,22 @@
 #!/bin/sh
 set -eu
 
+# R7-11 (corrected R8-15): point Python's zoneinfo at the tzdata PyPI package
+# (fresher IANA data than the base image's OS tzdata). The package alone is
+# only a fallback for zones MISSING from the system DB, so without this the
+# stale system file wins for Africa/Casablanca. Morocco is permanent UTC+0
+# since 2026-09-20 (Decree 2.26.530, IANA tzdata 2026c) — UTC+0 in Nov 2026
+# is correct, not stale. Best-effort: if the package is absent, keep the
+# system database and let /api/health/ warn. Never block boot. Honour an
+# explicitly-set PYTHONTZPATH (deploy override).
+if [ -z "${PYTHONTZPATH:-}" ]; then
+  _tzdata_dir="$(python -c 'import os, tzdata; print(os.path.join(os.path.dirname(tzdata.__file__), "zoneinfo"))' 2>/dev/null || true)"
+  if [ -n "$_tzdata_dir" ] && [ -d "$_tzdata_dir" ]; then
+    export PYTHONTZPATH="$_tzdata_dir"
+    echo "[entrypoint] PYTHONTZPATH=$_tzdata_dir (tzdata PyPI package)"
+  fi
+fi
+
 echo "[entrypoint] migrate_schemas --shared"
 python manage.py migrate_schemas --shared --noinput
 echo "[entrypoint] migrate_schemas --tenant"
@@ -43,6 +59,8 @@ fi
 # prefers the PLATFORM_ADMIN_PASSWORD env var, so export it (mapping from the
 # existing DJANGO_SUPERADMIN_PASSWORD secret for backward compatibility) and call
 # the command WITHOUT --password.
+# R6-15: the exported password is the INITIAL password only — an existing
+# account keeps its current password; rotation in Django admin survives redeploys.
 if [ -n "${DJANGO_SUPERADMIN_EMAIL:-}" ] && [ -n "${DJANGO_SUPERADMIN_PASSWORD:-}" ]; then
   export PLATFORM_ADMIN_PASSWORD="${PLATFORM_ADMIN_PASSWORD:-$DJANGO_SUPERADMIN_PASSWORD}"
   python manage.py ensure_platform_admin \

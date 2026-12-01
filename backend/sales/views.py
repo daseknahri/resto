@@ -3,7 +3,7 @@ import logging
 import re
 
 # Import shared CSV-injection sanitiser (see menu/views.py for the rationale).
-from menu.views import _csv_safe
+from menu.views import _csv_safe, get_or_create_default_super_category
 from datetime import date, timedelta
 from math import ceil
 from urllib.parse import quote_plus
@@ -27,7 +27,7 @@ from rest_framework.views import APIView
 from .throttles import PublicLeadThrottle, UserLeadsThrottle
 
 from menu.commission import COMMISSIONABLE_STATUSES
-from menu.models import AnalyticsEvent, Category, Dish, DishOption, Order, OrderItem, TableLink
+from menu.models import AnalyticsEvent, Category, ComboComponent, Dish, DishOption, Order, OrderItem, SuperCategory, TableLink
 from tenancy.models import Domain, FeatureFlag, Plan, Profile, Tenant
 from tenancy.serializers import ProfileSerializer
 from tenancy.tiering import (
@@ -38,6 +38,7 @@ from tenancy.tiering import (
     plan_tier_order,
     is_plan_upgrade,
 )
+from accounts.phone import normalize_e164
 from .messaging import build_onboarding_url, build_owner_checklist, build_public_menu_url
 
 from .audit import log_admin_action
@@ -73,7 +74,9 @@ from .sla import (
     reservation_overdue_cutoff,
     reservation_sla_minutes,
 )
+from .redaction import mask_token_in
 from .services import (
+    OwnerAlreadyActivatedError,
     create_tier_upgrade_request,
     decide_tier_upgrade_request,
     onboarding_package_for_lead,
@@ -119,7 +122,7 @@ def _parse_iso_date(value: str):
         return None
 
 
-def _owner_reservations_queryset(tenant_id, *, status_filter="", reminder_filter="", search="", from_date=None, to_date=None, booked_for_date=None):
+def _owner_reservations_queryset(tenant_id, *, status_filter="", reminder_filter="", search="", from_date=None, to_date=None, booked_for_date=None, booked_for_from=None, booked_for_to=None):
     queryset = _with_reservation_reminder_metrics(
         Lead.objects.filter(
             tenant_id=tenant_id,
@@ -149,6 +152,12 @@ def _owner_reservations_queryset(tenant_id, *, status_filter="", reminder_filter
         queryset = queryset.filter(created_at__date__lte=to_date)
     if booked_for_date:
         queryset = queryset.filter(booked_for__date=booked_for_date)
+    # booked_for RANGE (the reservation calendar filters by the date a table is booked FOR,
+    # not created_at — an advance booking must appear on the week it's for).
+    if booked_for_from:
+        queryset = queryset.filter(booked_for__date__gte=booked_for_from)
+    if booked_for_to:
+        queryset = queryset.filter(booked_for__date__lte=booked_for_to)
     return queryset
 
 
@@ -170,7 +179,7 @@ def _with_reservation_reminder_metrics(queryset):
     )
 
 
-def _owner_reservations_base_queryset(tenant_id, *, status_filter="", reminder_filter="", search="", from_date=None, to_date=None, booked_for_date=None):
+def _owner_reservations_base_queryset(tenant_id, *, status_filter="", reminder_filter="", search="", from_date=None, to_date=None, booked_for_date=None, booked_for_from=None, booked_for_to=None):
     """Lean twin of ``_owner_reservations_queryset`` with the SAME tenant scoping and
     filters but WITHOUT the heavy reminder-metrics annotation (a JOIN + GROUP BY + 3
     subqueries). Use it for ``.count()``-only call sites and the CSV export, where the
@@ -210,6 +219,12 @@ def _owner_reservations_base_queryset(tenant_id, *, status_filter="", reminder_f
         queryset = queryset.filter(created_at__date__lte=to_date)
     if booked_for_date:
         queryset = queryset.filter(booked_for__date=booked_for_date)
+    # booked_for RANGE (the reservation calendar filters by the date a table is booked FOR,
+    # not created_at — an advance booking must appear on the week it's for).
+    if booked_for_from:
+        queryset = queryset.filter(booked_for__date__gte=booked_for_from)
+    if booked_for_to:
+        queryset = queryset.filter(booked_for__date__lte=booked_for_to)
     return queryset
 
 
@@ -257,7 +272,8 @@ def _build_tenant_settings_export_payload(tenant):
         # the old explicit .order_by() applied — so iterating the prefetch cache directly
         # preserves output order while collapsing 1+N+M queries into ~3.
         categories = (
-            Category.objects.order_by("position", "name")
+            Category.objects.select_related("super_category")
+            .order_by("position", "name")
             .prefetch_related(
                 Prefetch("dishes__options", queryset=DishOption.objects.order_by("id"))
             )
@@ -293,6 +309,9 @@ def _build_tenant_settings_export_payload(tenant):
 
             categories_payload.append(
                 {
+                    # Lets an import back into this tenant keep each category under
+                    # its own super category (unknown slugs fall back to the default).
+                    "super_category": category.super_category.slug,
                     "name": category.name,
                     "name_i18n": category.name_i18n or {},
                     "slug": category.slug,
@@ -389,15 +408,42 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     with schema_context(getattr(tenant, "schema_name", get_public_schema_name())):
         with transaction.atomic():
             if categories_payload is not None:
+                # Run 8 G3a A2-13: the review modal must show the wipe — count the
+                # existing menu BEFORE deleting it (inside this transaction, so the
+                # dry-run counts are exact and the replace-mode counts are the
+                # pre-import state).
+                summary["replaces_menu"] = True
+                summary["existing_menu"] = {
+                    "categories": Category.objects.count(),
+                    "dishes": Dish.objects.count(),
+                    "options": DishOption.objects.count(),
+                    "combos": ComboComponent.objects.count(),
+                }
+                # The import REPLACES the whole menu. Combo links go first: their component FK
+                # is on_delete=PROTECT, so deleting the dishes while any combo exists raised
+                # ProtectedError (surfaced as a misleading "duplicate slug" 409). The export
+                # carries no combo structure, so imported dishes come back as plain dishes.
+                ComboComponent.objects.all().delete()
                 DishOption.objects.all().delete()
                 Dish.objects.all().delete()
                 Category.objects.all().delete()
 
                 category_slugs: set[str] = set()
                 dish_slugs: set[str] = set()
+                # Category.super_category is NOT NULL (the old import omitted it, so every
+                # categories import died on an IntegrityError reported as "duplicate slug").
+                # Super categories are kept; a category goes under the one its payload names
+                # (by slug) when this tenant has it, else under the shared default.
+                super_categories = {sc.slug: sc for sc in SuperCategory.objects.all()}
+                default_super_category = None
                 for index, raw_category in enumerate(categories_payload, start=1):
                     if not isinstance(raw_category, dict):
                         raise ValueError(f"categories[{index - 1}] must be an object.")
+                    super_category = super_categories.get(str(raw_category.get("super_category") or "").strip())
+                    if super_category is None:
+                        if default_super_category is None:
+                            default_super_category = get_or_create_default_super_category()
+                        super_category = default_super_category
                     category_name = str(raw_category.get("name", "")).strip() or f"Category {index}"
                     category_slug = _next_unique_slug(
                         raw_category.get("slug") or category_name,
@@ -406,6 +452,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                         used=category_slugs,
                     )
                     category = Category.objects.create(
+                        super_category=super_category,
                         name=category_name[:150],
                         name_i18n=_coerce_i18n_dict(
                             raw_category.get("name_i18n"),
@@ -495,6 +542,9 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                             summary["options"] += 1
 
             if table_links_payload is not None:
+                # Run 8 G3a A2-13: same wipe disclosure for table links.
+                summary["replaces_tables"] = True
+                summary["existing_table_links"] = TableLink.objects.count()
                 TableLink.objects.all().delete()
                 table_slugs: set[str] = set()
                 for index, raw_table in enumerate(table_links_payload, start=1):
@@ -594,14 +644,25 @@ def _log_reservation_timeline_event(
     )
 
 
+# Kept as the tested digit-strip utility (backend/tests/test_sales_view_helpers.py
+# pins it: "+33 6-00 00 00 01" -> "33600000001", "0600000001" unchanged).
+# The reminder builder below no longer uses it (B-15: normalize_e164 instead —
+# a raw-digits "06…" link is dead on wa.me), but deleting it broke the full BE
+# gate at collection (ImportError), which the targeted S1-I run never saw.
 def _reservation_phone_digits(phone_value: str) -> str:
     return "".join(ch for ch in str(phone_value or "") if ch.isdigit())
 
 
 def _build_whatsapp_reservation_reminder(*, lead, tenant):
-    phone_digits = _reservation_phone_digits(getattr(lead, "phone", "") or "")
-    if not phone_digits:
+    # B-15: normalize via accounts.phone.normalize_e164 (same rule as the wallet
+    # transfers) instead of stripping to raw digits — a national "06…" lead used
+    # to produce a dead wa.me/0612345678 link. Tenant default dial code is 212
+    # (MAD); no per-tenant dial-code setting exists. Bare digits with no leading
+    # 0 / + / 00 are refused (None) rather than guessed at.
+    e164 = normalize_e164(getattr(lead, "phone", "") or "", "212")
+    if not e164:
         return None
+    phone_digits = e164[1:]  # wa.me takes digits without the leading "+"
     guest_name = (str(getattr(lead, "name", "") or "").strip() or "there")
     restaurant_name = (str(getattr(tenant, "name", "") or "").strip() or "our restaurant")
     message = (
@@ -795,23 +856,20 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         """
         try:
             from django.db.models import Sum as _Sum
-            from django.utils import timezone as _tz
             from django_tenants.utils import schema_context as _schema_ctx
 
             with _schema_ctx(tenant_for_lead.schema_name):
                 from tenancy.models import Profile as _Profile
                 _profile = _Profile.objects.filter(tenant=tenant_for_lead).first()
-                _tzname = (getattr(_profile, "timezone", "") or "").strip()
                 _max_covers = int(getattr(_profile, "max_covers_per_slot", 0) or 0)
                 _slot_minutes = int(getattr(_profile, "slot_duration_minutes", 60) or 60) or 60
             if _max_covers <= 0:
                 return None
 
-            try:
-                import zoneinfo
-                _local = zoneinfo.ZoneInfo(_tzname) if _tzname else _tz.get_default_timezone()
-            except Exception:  # noqa: BLE001
-                _local = _tz.get_default_timezone()
+            # Same tenant-timezone resolver SlotAvailabilityView uses to build the grid —
+            # shared so the displayed slots and this capacity flooring can't drift.
+            from tenancy.openstate import tenant_timezone
+            _local = tenant_timezone(_profile)
 
             _bf = booked_for.astimezone(_local)
             _mins = _bf.hour * 60 + _bf.minute
@@ -927,9 +985,15 @@ class ProvisioningJobViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
             min_value=1,
             max_value=500,
         )
+        # A2-47: the list is capped at `limit` and the console metric showed the
+        # capped length as the total. Keep the bare-array shape, but expose the
+        # true total in a header so the console can say "showing 100 of N".
+        total = self.get_queryset().count()
         queryset = self.get_queryset()[:limit]
         data = self.get_serializer(queryset, many=True).data
-        return Response(data)
+        response = Response(data)
+        response["X-Total-Count"] = str(total)
+        return response
 
 
 class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
@@ -1218,6 +1282,22 @@ class AdminTenantDeliveryView(APIView):
         "delivery_free_over", "delivery_minimum_order",
     )
 
+    # Fields whose old -> new values go into the audit row. All numeric/boolean
+    # (no PII). delivery_zone_description is free text, so only its NAME is
+    # recorded (via changed_fields), never its value.
+    _AUDITED_VALUE_FIELDS = _DECIMAL_FIELDS + (
+        "delivery_radius_km", "delivery_commission_pct",
+        "marketplace_commission_pct", "platform_delivery_enabled",
+    )
+
+    @staticmethod
+    def _audit_value(v):
+        # Decimal isn't JSON-serializable — an unserializable value would make
+        # log_admin_action swallow the error and silently drop the audit row.
+        if v is None or isinstance(v, (bool, int, float)):
+            return v
+        return str(v)
+
     @staticmethod
     def _serialize(profile):
         def _s(v):
@@ -1266,6 +1346,9 @@ class AdminTenantDeliveryView(APIView):
             profile = Profile.objects.filter(tenant=tenant).first()
             if profile is None:
                 return Response({"detail": "Profile not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            # Snapshot before mutating so the audit row can record old -> new.
+            before = {f: getattr(profile, f, None) for f in self._AUDITED_VALUE_FIELDS}
 
             update_fields = []
             for f in self._DECIMAL_FIELDS:
@@ -1344,6 +1427,29 @@ class AdminTenantDeliveryView(APIView):
                 except Exception:
                     pass
             data = self._serialize(profile)
+
+        if update_fields:
+            # This endpoint is the ONLY writer of the platform's own revenue share
+            # (delivery_commission_pct / marketplace_commission_pct) and of what the
+            # tenant's customers are charged for delivery — audit who changed what.
+            # `changes` holds old -> new only for values that actually differ (the
+            # admin form PATCHes every field on each save). AdminAuditLog is a
+            # shared (public-schema) model, so write it there, like the sibling
+            # lifecycle/settings views.
+            changes = {
+                f: {"old": self._audit_value(before[f]), "new": self._audit_value(getattr(profile, f, None))}
+                for f in update_fields
+                if f in before and before[f] != getattr(profile, f, None)
+            }
+            with schema_context(get_public_schema_name()):
+                log_admin_action(
+                    action=AdminAuditLog.Actions.TENANT_DELIVERY_PRICING_UPDATED,
+                    request=request,
+                    actor=request.user,
+                    tenant=tenant,
+                    target_repr=f"tenant:{tenant.slug}",
+                    metadata={"changed_fields": update_fields, "changes": changes},
+                )
 
         return Response({"detail": "Delivery settings updated.", "delivery": data})
 
@@ -1568,6 +1674,8 @@ class LeadResendActivationView(APIView):
         lead = get_object_or_404(Lead, pk=lead_id)
         try:
             result = resend_activation_for_lead(lead)
+        except OwnerAlreadyActivatedError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
@@ -1582,7 +1690,8 @@ class LeadResendActivationView(APIView):
             tenant=result.tenant,
             lead=lead,
             target_repr=f"tenant:{result.tenant.slug}",
-            metadata={"activation_url": result.activation_url},
+            # Audit rows are persisted + listed in the console: never the raw token.
+            metadata={"activation_url": mask_token_in(result.activation_url, result.activation_token.token)},
         )
         onboarding_url = build_onboarding_url(result.tenant)
         public_menu_url = build_public_menu_url(result.tenant)
@@ -1622,8 +1731,13 @@ class SelfServiceResendActivationView(APIView):
     Security:
       - ALWAYS returns the same generic 200, whether or not the email matches
         a real, not-yet-activated account — prevents account enumeration.
-      - Rate-limited (reuses PublicLeadThrottle / "public_leads" scope, the
-        same throttle the public lead-capture endpoint uses).
+      - Rate-limited per IP (reuses PublicLeadThrottle / "public_leads" scope,
+        the same throttle the public lead-capture endpoint uses) AND per email
+        address (sales.services.activation_resend_allowed — 3/hour; over the cap
+        nothing is sent but the response stays the same generic 200).
+      - Only a never-activated, active tenant OWNER gets a link — an account
+        that has signed in or enrolled MFA is never re-activatable (that would
+        be an MFA-less password reset); see sales.models.account_is_activated.
     """
 
     permission_classes = [AllowAny]
@@ -1652,6 +1766,8 @@ class LeadOnboardingPackageView(APIView):
         refresh_token = request.query_params.get("refresh_token") in {"1", "true", "yes"}
         try:
             result = onboarding_package_for_lead(lead, refresh_token=refresh_token)
+        except OwnerAlreadyActivatedError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
@@ -1669,7 +1785,10 @@ class LeadOnboardingPackageView(APIView):
             tenant=result.tenant,
             lead=lead,
             target_repr=f"tenant:{result.tenant.slug}",
-            metadata={"refresh_token": refresh_token, "activation_url": result.activation_url},
+            metadata={
+                "refresh_token": refresh_token,
+                "activation_url": mask_token_in(result.activation_url, result.activation_token.token),
+            },
         )
         onboarding_url = build_onboarding_url(result.tenant)
         public_menu_url = build_public_menu_url(result.tenant)
@@ -1792,17 +1911,27 @@ class OwnerReservationListView(APIView):
         from_date_raw = request.query_params.get("from")
         to_date_raw = request.query_params.get("to")
         booked_for_date_raw = request.query_params.get("booked_for_date")
+        booked_for_from_raw = request.query_params.get("booked_for_from")
+        booked_for_to_raw = request.query_params.get("booked_for_to")
         from_date = _parse_iso_date(from_date_raw or "")
         to_date = _parse_iso_date(to_date_raw or "")
         booked_for_date = _parse_iso_date(booked_for_date_raw or "")
+        booked_for_from = _parse_iso_date(booked_for_from_raw or "")
+        booked_for_to = _parse_iso_date(booked_for_to_raw or "")
         if from_date_raw and from_date is None:
             return Response({"detail": "Invalid 'from' date. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
         if to_date_raw and to_date is None:
             return Response({"detail": "Invalid 'to' date. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
         if booked_for_date_raw and booked_for_date is None:
             return Response({"detail": "Invalid 'booked_for_date'. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        if booked_for_from_raw and booked_for_from is None:
+            return Response({"detail": "Invalid 'booked_for_from'. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        if booked_for_to_raw and booked_for_to is None:
+            return Response({"detail": "Invalid 'booked_for_to'. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
         if from_date and to_date and from_date > to_date:
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
+        if booked_for_from and booked_for_to and booked_for_from > booked_for_to:
+            return Response({"detail": "'booked_for_from' cannot be after 'booked_for_to'."}, status=status.HTTP_400_BAD_REQUEST)
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -1827,6 +1956,8 @@ class OwnerReservationListView(APIView):
                 from_date=from_date,
                 to_date=to_date,
                 booked_for_date=booked_for_date,
+                booked_for_from=booked_for_from,
+                booked_for_to=booked_for_to,
             )
             total = _owner_reservations_base_queryset(
                 tenant.id,
@@ -1836,6 +1967,8 @@ class OwnerReservationListView(APIView):
                 from_date=from_date,
                 to_date=to_date,
                 booked_for_date=booked_for_date,
+                booked_for_from=booked_for_from,
+                booked_for_to=booked_for_to,
             ).count()
             pages = max(1, ceil(total / page_size)) if total else 1
             page = min(page, pages)
@@ -1934,6 +2067,13 @@ class OwnerReservationDetailView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(tenant, "reservations"):
+            return Response(
+                {"detail": "Reservations are not available for this business.",
+                 "code": "reservations_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         serializer = OwnerReservationRescheduleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1946,8 +2086,17 @@ class OwnerReservationDetailView(APIView):
                 source__in=RESERVATION_SOURCES,
                 archived_at__isnull=True,
             )
+            previous_booked_for = lead.booked_for
             lead.booked_for = serializer.validated_data["booked_for"]
             lead.save(update_fields=["booked_for", "updated_at"])
+            if lead.booked_for != previous_booked_for:
+                _log_reservation_timeline_event(
+                    lead=lead,
+                    tenant=tenant,
+                    actor=request.user,
+                    action=ReservationTimelineEvent.Actions.NOTE,
+                    note=f"Reservation time changed from {previous_booked_for} to {lead.booked_for}.",
+                )
             payload = OwnerReservationSerializer(lead).data
 
         return Response(payload)
@@ -1973,7 +2122,7 @@ class OwnerReservationBulkStatusView(APIView):
                 source__in=RESERVATION_SOURCES,
                 archived_at__isnull=True,
             )
-            leads = list(queryset.only("id", "status"))
+            leads = list(queryset.only("id", "status", "email", "cancel_token"))
             found_ids = [lead.id for lead in leads]
             found_set = set(found_ids)
             missing_ids = sorted([item for item in ids if item not in found_set])
@@ -1998,6 +2147,18 @@ class OwnerReservationBulkStatusView(APIView):
                         )
                     )
                 ReservationTimelineEvent.objects.bulk_create(events)
+
+        # Bulk parity with the single-item confirm (OwnerReservationDetailView.put): email
+        # each customer whose reservation transitioned TO "won" (confirmed). Dispatched
+        # async via enqueue so confirming a big batch doesn't block the request on
+        # sequential SMTP sends. changed_ids (with status_value==WON) is exactly the
+        # not-yet-won → won transition set.
+        if status_value == Lead.Status.WON and changed_ids:
+            from accounts.tasks import enqueue, reservation_confirmed_email
+            changed_set = set(changed_ids)
+            for lead in leads:
+                if lead.id in changed_set and (getattr(lead, "email", "") or "").strip() and lead.cancel_token:
+                    enqueue(reservation_confirmed_email, lead.id, tenant.id)
 
         return Response(
             {
@@ -2050,6 +2211,10 @@ class OwnerReservationBulkReminderView(APIView):
                     skipped_no_phone_ids.append(lead.id)
                     continue
 
+                # B-06 (Run 8 S1-D): SENT is the *prepared* state — the wa.me
+                # link was generated and handed to the owner. It is NOT proof the
+                # guest received anything; the outcome is only recorded when the
+                # owner reconciles it (reminder-result / bulk-reminder-result).
                 reminder = ReservationReminder.objects.create(
                     lead_id=lead.id,
                     tenant_id=getattr(tenant, "id", None),
@@ -2065,12 +2230,13 @@ class OwnerReservationBulkReminderView(APIView):
                     tenant=tenant,
                     actor=request.user,
                     action=ReservationTimelineEvent.Actions.NOTE,
-                    note=f"Bulk WhatsApp reminder sent (tracking id: {reminder.id}).",
+                    note=f"Bulk WhatsApp reminder prepared (tracking id: {reminder.id}). Outcome unknown until the owner marks it sent or failed.",
                 )
                 results.append(
                     {
                         "lead_id": lead.id,
                         "reminder_id": reminder.id,
+                        "status": ReservationReminder.Statuses.SENT,
                         "phone": payload["phone"],
                         "whatsapp_link": payload["whatsapp_link"],
                     }
@@ -2172,6 +2338,9 @@ class OwnerReservationReminderView(APIView):
                     {"detail": "Reservation has no valid phone number for WhatsApp reminder."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # B-06 (Run 8 S1-D): SENT is the *prepared* state — see the bulk
+            # prepare above. The returned whatsapp_link is the server-generated
+            # wa.me URL; nothing is marked opened/failed here.
             reminder = ReservationReminder.objects.create(
                 lead_id=lead.id,
                 tenant_id=getattr(tenant, "id", None),
@@ -2188,7 +2357,7 @@ class OwnerReservationReminderView(APIView):
                 tenant=tenant,
                 actor=request.user,
                 action=ReservationTimelineEvent.Actions.NOTE,
-                note=f"WhatsApp reminder sent (tracking id: {reminder.id}).",
+                note=f"WhatsApp reminder prepared (tracking id: {reminder.id}). Outcome unknown until the owner marks it sent or failed.",
             )
 
         return Response(ReservationReminderSerializer(reminder).data, status=status.HTTP_201_CREATED)
@@ -2222,6 +2391,22 @@ class OwnerReservationReminderResultView(APIView):
                 lead_id=lead.id,
                 tenant_id=tenant.id,
             )
+            if reminder.status in (
+                ReservationReminder.Statuses.OPENED,
+                ReservationReminder.Statuses.FAILED,
+            ):
+                # B-06/B-07 (Run 8 S1-D): a reconciled reminder is terminal. A
+                # stale list (or a double-tap) must not overwrite the outcome
+                # the owner already recorded.
+                return Response(
+                    {
+                        "detail": "Reminder already reconciled.",
+                        "code": "already_reconciled",
+                        "status": reminder.status,
+                        "reminder": ReservationReminderSerializer(reminder).data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             reminder.status = result_status
             if result_status == ReservationReminder.Statuses.FAILED and result_error:
                 reminder.failure_reason = result_error[:255]
@@ -2257,6 +2442,7 @@ class OwnerReservationBulkReminderResultView(APIView):
 
         updated = []
         missing = []
+        already_reconciled = []
         with schema_context(get_public_schema_name()):
             for item in items:
                 lead_id = item["lead_id"]
@@ -2282,6 +2468,23 @@ class OwnerReservationBulkReminderResultView(APIView):
                         {
                             "lead_id": lead_id,
                             "reminder_id": reminder_id,
+                            "reason": "not_found",
+                        }
+                    )
+                    continue
+
+                if reminder.status in (
+                    ReservationReminder.Statuses.OPENED,
+                    ReservationReminder.Statuses.FAILED,
+                ):
+                    # B-07 (Run 8 S1-D): terminal outcome already recorded —
+                    # report it so the caller drops the row from its retry
+                    # list, but do not overwrite it.
+                    already_reconciled.append(
+                        {
+                            "lead_id": lead.id,
+                            "reminder_id": reminder.id,
+                            "status": reminder.status,
                         }
                     )
                     continue
@@ -2315,8 +2518,10 @@ class OwnerReservationBulkReminderResultView(APIView):
             {
                 "updated_count": len(updated),
                 "missing_count": len(missing),
+                "already_reconciled_count": len(already_reconciled),
                 "updated": updated,
                 "missing": missing,
+                "already_reconciled": already_reconciled,
             }
         )
 
@@ -2356,6 +2561,11 @@ class OwnerReservationExportView(APIView):
         if from_date and to_date and from_date > to_date:
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # R9-20 (Contract E): render timestamps in the TENANT-local tz, not
+        # server UTC. Resolved here (tenant schema) — the Profile row lives in
+        # the tenant schema, not the public schema the Lead rows are read from.
+        from tenancy.openstate import tenant_timezone as _tenant_tz_fn
+        _tenant_tz = _tenant_tz_fn(getattr(tenant, "profile", None))
         with schema_context(get_public_schema_name()):
             # The CSV never emits reminder-metric columns, so use the lean queryset
             # (same filters, no reminder-metrics annotation).
@@ -2382,7 +2592,7 @@ class OwnerReservationExportView(APIView):
                 writer.writerow(
                     [
                         getattr(lead, "id", ""),            # system id — safe
-                        timezone.localtime(getattr(lead, "created_at", timezone.now())).isoformat()
+                        getattr(lead, "created_at", None).astimezone(_tenant_tz).isoformat()
                         if getattr(lead, "created_at", None)
                         else "",
                         getattr(lead, "status", ""),        # enum — safe
@@ -2521,14 +2731,25 @@ class OwnerDashboardView(APIView):
         # schema where Lead lives.  Query Lead directly (not the metric-annotated
         # _owner_reservations_queryset) since we only need counts, not the
         # per-row reminder subqueries.
-        from datetime import date as _date
-        _today = _date.today()
+        # R9-20 (Contract E): "today" is the TENANT-local date, not the server
+        # date — a reservation made at 00:30 local (23:30 UTC the day before)
+        # belongs to the local today. Count over the aware local-midnight
+        # window [today 00:00, tomorrow 00:00), built from date components
+        # (DST-safe); a UTC __date filter would miss the early local hours.
+        from datetime import datetime as _dt, timedelta as _td
+        from tenancy.openstate import tenant_timezone as _tz_fn
+        _tenant_tz = _tz_fn(getattr(tenant, "profile", None))
+        _today = _dt.now(_tenant_tz).date()
+        _today_start = _dt(_today.year, _today.month, _today.day, 0, 0, tzinfo=_tenant_tz)
+        _tomorrow = _today + _td(days=1)
+        _today_end = _dt(_tomorrow.year, _tomorrow.month, _tomorrow.day, 0, 0, tzinfo=_tenant_tz)
         with schema_context(get_public_schema_name()):
             _today_base = Lead.objects.filter(
                 tenant_id=tenant.id,
                 source__in=RESERVATION_SOURCES,
                 archived_at__isnull=True,
-                created_at__date=_today,
+                created_at__gte=_today_start,
+                created_at__lt=_today_end,
             )
             today_reservations = _today_base.count()
             today_new_reservations = _today_base.filter(status=Lead.Status.NEW).count()
@@ -2933,6 +3154,29 @@ class OwnerDashboardView(APIView):
             "cash": str(_split["cash"]),
         }
 
+        # —─ Today payment split (POS-UX-11, Wave C) —─
+        # Cash/wallet collected TODAY for the Home snapshot. Same PAID-only
+        # Contract C rule as payment_split above (unpaid orders would inflate
+        # cash via the legacy path), bucketed by paid_at on the tenant's
+        # current calendar day — the same "today" the daily entries use.
+        if _tenant_tz is not None:
+            _today = timezone.now().astimezone(_tenant_tz).date()
+        else:
+            _today = timezone.now().date()
+        # R7-01: CANCELLED orders excluded — a cancelled prepaid order keeps
+        # its PAID + paid_at and must never count as today's collected cash.
+        _today_paid_qs = Order.objects.annotate(
+            _paid_day=TruncDate("paid_at", tzinfo=_tenant_tz)
+        ).filter(
+            _paid_day=_today,
+            payment_status=_OrderForSplit.PaymentStatus.PAID,
+        ).exclude(status=_OrderForSplit.Status.CANCELLED)
+        _today_split = _split_revenue(_today_paid_qs)
+        today_payment_split = {
+            "wallet": str(_today_split["wallet"]),
+            "cash": str(_today_split["cash"]),
+        }
+
         # ── Top 5 items by revenue (non-voided OrderItem subtotals) ───────────
         _top_item_rows = (
             OrderItem.objects.filter(order__in=revenue_qs, is_voided=False)
@@ -3104,6 +3348,7 @@ class OwnerDashboardView(APIView):
                     "fulfillment_breakdown": fulfillment_breakdown,
                     "loyalty_promo": loyalty_promo,
                     "payment_split": payment_split,
+                    "today_payment_split": today_payment_split,
                     "top_items_by_revenue": top_items_by_revenue,
                     "food_cost": food_cost,
                     "statement": statement,
@@ -3166,6 +3411,9 @@ class AdminTenantLiveOrdersView(APIView):
         with transaction.atomic():
             with schema_context(tenant.schema_name):
                 from menu.models import Order as _Order
+                # A2-46: active_order_count was len(results), so past the 200 cap
+                # the count underreported too. One cheap COUNT gives the true total.
+                total_active = _Order.objects.filter(status__in=self._ACTIVE_STATUSES).count()
                 orders = list(
                     _Order.objects.filter(status__in=self._ACTIVE_STATUSES)
                     .select_related("customer")
@@ -3175,7 +3423,12 @@ class AdminTenantLiveOrdersView(APIView):
                     {
                         "order_number": o.order_number,
                         "status": o.status,
-                        "order_type": getattr(o, "order_type", ""),
+                        # The Order field is `fulfillment_type` (pickup/delivery/table); there is
+                        # no `order_type` attribute, so `getattr(o, "order_type", "")` always fell
+                        # back to "" and the admin live-orders modal showed a blank type. Keep the
+                        # response KEY `order_type` (the frontend reads that), source it from the
+                        # real field.
+                        "order_type": getattr(o, "fulfillment_type", ""),
                         "total": str(o.total),
                         "currency": o.currency,
                         "created_at": o.created_at.isoformat() if o.created_at else None,
@@ -3202,7 +3455,9 @@ class AdminTenantLiveOrdersView(APIView):
             {
                 "tenant_id": tenant.id,
                 "tenant_slug": tenant.slug,
-                "active_order_count": len(results),
+                "active_order_count": total_active,
+                "capped": total_active > len(results),
+                "limit": 200,
                 "results": results,
             }
         )

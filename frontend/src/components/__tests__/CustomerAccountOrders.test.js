@@ -128,6 +128,27 @@ describe("CustomerAccountOrders", () => {
     expect(highlighted).toBeGreaterThan(0);
   });
 
+  it("M6: a scheduled order is badged 'Scheduled' (not 'Pending') and shows when it's due", () => {
+    const due = "2026-07-02T19:30:00Z";
+    const o = tenantOrder({ status: "scheduled", scheduled_for: due });
+    const m = marketplaceOrder({ order_number: "2002", status: "scheduled", scheduled_for: due });
+    const w = mountComp({ apiOrders: [o], marketplaceOrders: [m], filteredMarketplaceOrders: [m] });
+    const text = w.text();
+    const time = new Intl.DateTimeFormat("en", {
+      weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+    }).format(new Date(due));
+    expect(text).toContain("orderStatus.statusScheduled");
+    expect(text).not.toContain("orderStatus.statusPending");
+    // Due time on BOTH lists (this restaurant + all restaurants).
+    const dueLabel = `customerAccount.scheduledDue:${JSON.stringify({ time })}`;
+    expect(text.split(dueLabel).length - 1).toBe(2);
+  });
+
+  it("M6: an ASAP order shows no due-time line", () => {
+    const w = mountComp({ apiOrders: [tenantOrder({ status: "pending", scheduled_for: null })] });
+    expect(w.text()).not.toContain("customerAccount.scheduledDue");
+  });
+
   it("mini-timeline: a ready DINE-IN order reads 'Served', not 'Ready for pickup'", () => {
     const o = tenantOrder({ status: "ready", fulfillment_type: "table" });
     const w = mountComp({ apiOrders: [o] });
@@ -222,6 +243,18 @@ describe("CustomerAccountOrders", () => {
     const btn = w.findAll("button").find((b) => b.text().includes("customerAccount.loadMoreOrders"));
     await btn.trigger("click");
     expect(w.emitted("load-more-marketplace-orders")).toBeTruthy();
+  });
+
+  it("shows a retryable error (not a false 'no orders yet') on marketplaceOrdersError and emits retry-marketplace", async () => {
+    // Regression: a transient cross-restaurant fetch failure previously blanked the list
+    // with no error ref, so the empty state told an active customer they had never
+    // ordered. It now shows the same red error + Retry the tenant list uses.
+    const w = mountComp({ marketplaceOrdersError: true });
+    expect(w.text()).toContain("customerAccount.fetchError");
+    expect(w.text()).not.toContain("customerAccount.noOrdersYet");
+    const retryBtn = w.findAll("button").find((b) => b.text() === "common.retry");
+    await retryBtn.trigger("click");
+    expect(w.emitted("retry-marketplace")).toBeTruthy();
   });
 
   it("emits select-vertical with the option id when a filter chip is clicked", async () => {

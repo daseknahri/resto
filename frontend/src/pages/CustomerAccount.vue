@@ -227,6 +227,9 @@
                 {{ t('customerAccount.orderNumber', { number: order.order_number }) }}
               </p>
               <p class="text-[11px] text-slate-400">{{ statusLabel(order.status) }}</p>
+              <p v-if="scheduledDueLabel(order)" class="mt-0.5 text-[10px] font-semibold text-violet-300/90">
+                {{ scheduledDueLabel(order) }}
+              </p>
               <p v-if="order.estimated_ready_minutes && ['confirmed','preparing'].includes(order.status)" class="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-emerald-300/80">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3 w-3 shrink-0" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 2"/></svg>
                 {{ t('customerAccount.etaMin', { min: order.estimated_ready_minutes }) }}
@@ -581,6 +584,7 @@
             :loading-marketplace-orders="loadingMarketplaceOrders"
             :loading-more-marketplace-orders="loadingMoreMarketplaceOrders"
             :marketplace-orders-has-more="marketplaceOrdersHasMore"
+            :marketplace-orders-error="marketplaceOrdersError"
             :is-authenticated="customerStore.isAuthenticated"
             :tenant-name="tenantName"
             :api-orders="apiOrders"
@@ -598,6 +602,7 @@
             @reorder-marketplace="reorderMarketplace"
             @cancel-marketplace-order="cancelMarketplaceOrder"
             @load-more-marketplace-orders="loadMoreMarketplaceOrders"
+            @retry-marketplace="retryMarketplaceOrders"
             @retry="fetchOrders"
             @switch-tab="activeTab = $event"
             @cancel-order="cancelOrder"
@@ -622,6 +627,22 @@
 
         <!-- ════════════ WALLET TAB ════════════ -->
         <template v-else-if="activeTab === 'wallet'">
+          <!-- Wave K F-06: the return banner lives at Wallet-tab level, gated
+          only on the return itself — NOT inside the PSP-gated panel below, so
+          it is visible even when the flag is off or the phone is unverified. -->
+          <p
+            v-if="topUpQueryMsg"
+            class="rounded-lg px-3 py-2 text-xs font-medium"
+            :class="topUpFailed ? 'bg-red-500/10 text-red-400' : (route.query.topup === 'success' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400')"
+            role="status"
+          >{{ topUpQueryMsg }}</p>
+          <button
+            v-if="route.query.topup === 'success' && !topUpConfirmed"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-400 transition hover:bg-emerald-500/10 disabled:opacity-50"
+            :disabled="loadingWallet"
+            @click="checkTopUpNow"
+          >{{ t('customerAccount.topUpCheckNow') }}</button>
 
           <!-- Verify-phone gate: no verified phone → no usable wallet -->
           <div v-if="!walletVerified" class="ui-panel flex items-start gap-3 border-amber-500/30 bg-amber-500/8 p-4" role="status">
@@ -659,18 +680,26 @@
             </button>
           </div>
 
+          <!-- Wave K F-08: recent top-ups (intent-time attempt rows) — Wallet-tab
+          level, NOT inside the PSP panel: history must show even when the flag
+          is off or the phone is unverified. -->
+          <div v-if="topUpAttempts.length" class="ui-panel space-y-2 p-4">
+            <p class="text-sm font-semibold text-slate-200">{{ t('customerAccount.topUpRecentTitle') }}</p>
+            <ul class="space-y-1.5">
+              <li v-for="attempt in topUpAttempts" :key="attempt.session_id" class="flex items-center justify-between gap-3 text-xs">
+                <span class="font-semibold text-slate-200">{{ formatPrice(attempt.amount) }}</span>
+                <span class="text-slate-500">{{ formatDateTime(attempt.created_at) }}</span>
+                <span class="font-semibold" :class="attempt.status === 'failed' ? 'text-red-400' : (attempt.status === 'credited' ? 'text-emerald-400' : 'text-amber-400')">{{ topUpAttemptStatusLabel(attempt.status) }}</span>
+              </li>
+            </ul>
+          </div>
+
           <!-- PSP top-up (Stripe Checkout, visible only when platform flag is on) -->
           <div
             v-if="walletVerified && customerStore.platform?.psp_topup_enabled"
             class="ui-panel space-y-3 p-4"
           >
             <p class="text-sm font-semibold text-slate-200">{{ t('customerAccount.topUpTitle') }}</p>
-            <p
-              v-if="topUpQueryMsg"
-              class="rounded-lg px-3 py-2 text-xs font-medium"
-              :class="route.query.topup === 'success' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'"
-              role="status"
-            >{{ topUpQueryMsg }}</p>
             <!-- Quick preset amounts -->
             <div class="flex flex-wrap gap-1.5">
               <button
@@ -701,7 +730,7 @@
             <p v-if="topUpError" class="text-xs text-red-400" role="alert">{{ topUpError }}</p>
             <button
               class="w-full rounded-xl border border-[var(--color-secondary)]/30 bg-[var(--color-secondary)]/8 py-2.5 text-sm font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/15 disabled:opacity-50"
-              :disabled="topUpLoading || !topUpAmount"
+              :disabled="topUpLoading || !topUpAmount || topUpCoolingDown"
               @click="initTopUp"
             >
               <span v-if="topUpLoading">{{ t('customerAccount.topUpLoading') }}</span>
@@ -747,6 +776,10 @@
             <p class="text-sm font-semibold text-slate-200">{{ t('customerAccount.payCodeTitle') }}</p>
             <div class="rounded-2xl bg-white p-3">
               <img v-if="payCodeImg" :src="payCodeImg" :alt="t('customerAccount.payCodeTitle')" class="h-44 w-44" />
+              <div v-else-if="payCodeError" class="flex h-44 w-44 flex-col items-center justify-center gap-2 px-3 text-center" role="alert">
+                <p class="text-xs font-medium text-red-600">{{ t('customerAccount.payCodeError') }}</p>
+                <button class="text-xs font-semibold text-[var(--color-secondary)] hover:underline" @click="refreshPayCode">{{ t('customerAccount.payCodeRefresh') }}</button>
+              </div>
               <div v-else class="flex h-44 w-44 items-center justify-center" role="status" :aria-label="t('common.loading')">
                 <div class="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600" aria-hidden="true" />
               </div>
@@ -780,6 +813,7 @@
                 autocomplete="off"
                 class="ui-input flex-1 text-sm uppercase tracking-wider"
                 :placeholder="t('customerAccount.voucherPlaceholder')"
+                :aria-label="t('customerAccount.voucherTitle')"
                 :disabled="voucherLoading"
                 @keyup.enter="redeemVoucher"
               />
@@ -1277,6 +1311,7 @@
           v-if="receiptOrder"
           class="fixed inset-0 z-[200] flex items-end justify-center bg-slate-950/80 backdrop-blur-sm sm:items-center print:bg-white print:backdrop-blur-none"
           role="dialog"
+          aria-modal="true"
           :aria-label="t('customerAccount.viewReceipt')"
           @click.self="receiptOrder = null"
         >
@@ -1341,7 +1376,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { RouterLink, useRouter, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import CustomerAccountOrders from '../components/CustomerAccountOrders.vue';
@@ -1355,13 +1390,15 @@ import { useCustomerStore } from '../stores/customer';
 import { useCurrencyStore } from '../stores/currency';
 import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
-import api from '../lib/api';
+import api, { extractApiErrorMessage } from '../lib/api';
+import { safeExternalUrl } from '../lib/escape';
 import { newIdempotencyKey } from '../lib/idempotency';
 import { useCustomerPush } from '../composables/useCustomerPush';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useReorder } from '../composables/useReorder';
 import { FOOD, SHOPS, PHARMACY, RIDES, COURIER } from '../lib/verticals';
 import { groupWalletTransactionsByDate } from '../lib/walletHistory';
+import { CUSTOMER_ACTIVE_STATUSES, customerStatusKey, formatScheduledDue } from '../lib/orderStatusMeta';
 
 const { t, formatPrice, formatCurrency, currentLocale } = useI18n();
 const customerStore = useCustomerStore();
@@ -1374,10 +1411,28 @@ const { reorderFromOrder } = useReorder();
 const router = useRouter();
 const route = useRoute();
 
-// Show a one-time banner when Stripe redirects back with ?topup=success|cancelled
+// Wave I (WALLET-2 follow-up): set when the status poll confirms the credit
+// from the wallet ledger — the banner then shows the confirmed copy.
+const topUpConfirmed = ref(false);
+const topUpConfirmedAmount = ref('');
+// Wave K: poll outcome state — failed payment (F-09), fast polls exhausted
+// and still waiting (F-04), pending-but-unpaid (F-05).
+const topUpFailed = ref(false);
+const topUpStillConfirming = ref(false);
+const topUpAwaitingPayment = ref(false);
+
+// Show a one-time banner when Stripe redirects back with ?topup=success|cancelled.
+// Wave K: the copy tracks the poll state — failed (F-09), exhausted/slow
+// (F-04), awaiting-payment (F-05, paid-but-uncredited vs unpaid), confirmed.
 const topUpQueryMsg = computed(() => {
   const q = route.query.topup;
-  if (q === 'success') return t('customerAccount.topUpSuccessMsg');
+  if (q === 'success') {
+    if (topUpConfirmed.value) return t('customerAccount.topUpConfirmedMsg', { amount: topUpConfirmedAmount.value });
+    if (topUpFailed.value) return t('customerAccount.topUpFailedMsg');
+    if (topUpStillConfirming.value) return t('customerAccount.topUpStillConfirmingMsg');
+    if (topUpAwaitingPayment.value) return t('customerAccount.topUpAwaitingPaymentMsg');
+    return t('customerAccount.topUpSuccessMsg');
+  }
   if (q === 'cancelled') return t('customerAccount.topUpCancelledMsg');
   return '';
 });
@@ -1389,7 +1444,11 @@ const VALID_TABS = ['overview', 'orders', 'reservations', 'wallet', 'reviews', '
 // rather than 404-ing a bookmarked/shared link into a blank pane.
 const LEGACY_TAB_REDIRECTS = { loyalty: 'wallet', referral: 'overview' };
 const _requestedTab = LEGACY_TAB_REDIRECTS[route.query.tab] || route.query.tab;
-const activeTab = ref(VALID_TABS.includes(_requestedTab) ? _requestedTab : 'overview');
+// WALLET-1: Stripe returns to /account?topup=success|cancelled with no tab= —
+// land on the Wallet tab so the return banner (which only renders inside the
+// wallet panel) is actually seen. An explicit ?tab= still wins.
+const _topupTab = (route.query.topup === 'success' || route.query.topup === 'cancelled') ? 'wallet' : null;
+const activeTab = ref(VALID_TABS.includes(_requestedTab) ? _requestedTab : (_topupTab || 'overview'));
 const TABS = computed(() => [
   { id: 'overview',      icon: 'home',     label: t('customerAccount.tabOverview')      },
   { id: 'orders',        icon: 'calendar', label: t('customerAccount.tabOrders')        },
@@ -1445,7 +1504,10 @@ const handleAuthExpired = (err) => {
     (code === 'not_owner' || code === 'not_order_owner') &&
     customerStore.isAuthenticated;
   if (status !== 401 && !ownershipExpired) return false;
-  toast.show(t('customerAccount.sessionExpired'), 'error');
+  // Idempotent toast: the read fan-out (orders + wallet + marketplace) can all 401 at
+  // once on a lapsed session — only surface the notice when the modal isn't already open
+  // so a single expiry doesn't stack duplicate toasts.
+  if (!showAuthModal.value) toast.show(t('customerAccount.sessionExpired'), 'error');
   showAuthModal.value = true;
   return true;
 };
@@ -1528,7 +1590,7 @@ const saveEmail = async () => {
     showEmailInput.value = false;
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    emailError.value = err?.response?.data?.detail || t('customerAccount.emailSaveFailed');
+    emailError.value = extractApiErrorMessage(err, t('customerAccount.emailSaveFailed'));
   } finally {
     savingEmail.value = false;
   }
@@ -1582,8 +1644,15 @@ const loadingReservations = ref(false);
 const reservationsError = ref(false);
 const apiReservations = ref([]);
 
-const ACTIVE_STATUSES = new Set(['pending', 'confirmed', 'preparing', 'ready', 'out_for_delivery']);
+// Includes `scheduled` — a prepaid advance order gets the live-order banner too.
+const ACTIVE_STATUSES = CUSTOMER_ACTIVE_STATUSES;
 const activeOrders = computed(() => apiOrders.value.filter(o => ACTIVE_STATUSES.has(o.status)));
+// "Scheduled for Tue 7 Oct, 19:30" for a scheduled order ('' otherwise / no time).
+const scheduledDueLabel = (order) => {
+  if (order?.status !== 'scheduled') return '';
+  const time = formatScheduledDue(currentLocale.value, order.scheduled_for);
+  return time ? t('customerAccount.scheduledDue', { time }) : '';
+};
 
 // ── Reviews ───────────────────────────────────────────────────────────────────
 const reviewDrafts     = reactive({});   // { [orderNumber]: { score: 0, comment: '' } }
@@ -1642,7 +1711,7 @@ const submitReview = async (order) => {
     toast.show(t('customerAccount.reviewsSuccess'), 'success');
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    toast.show(err?.response?.data?.detail || t('customerAccount.reviewsError'), 'error');
+    toast.show(extractApiErrorMessage(err, t('customerAccount.reviewsError')), 'error');
   } finally {
     const s2 = new Set(submittingReview.value); s2.delete(num); submittingReview.value = s2;
   }
@@ -1981,7 +2050,7 @@ const redeemPoints = async () => {
     redeemAmount.value = loyaltyConfig.value?.redeem_threshold || 100;
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    redeemError.value = err?.response?.data?.detail || t('customerAccount.loyaltyRedeemFailed');
+    redeemError.value = extractApiErrorMessage(err, t('customerAccount.loyaltyRedeemFailed'));
   } finally {
     redeeming.value = false;
   }
@@ -2012,7 +2081,7 @@ const redeemVoucher = async () => {
     voucherSuccess.value = t('customerAccount.voucherSuccess', { amount: res.data.credited });
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    voucherError.value = err?.response?.data?.detail || t('customerAccount.voucherError');
+    voucherError.value = extractApiErrorMessage(err, t('customerAccount.voucherError'));
   } finally {
     voucherLoading.value = false;
   }
@@ -2025,16 +2094,7 @@ const formatDate = (iso) => {
   } catch { return iso; }
 };
 
-const STATUS_I18N = {
-  pending: 'orderStatus.statusPending',
-  confirmed: 'orderStatus.statusConfirmed',
-  preparing: 'orderStatus.statusPreparing',
-  ready: 'orderStatus.statusReady',
-  out_for_delivery: 'orderStatus.stepOutForDelivery',
-  completed: 'orderStatus.statusCompleted',
-  cancelled: 'orderStatus.statusCancelled',
-};
-const statusLabel = (s) => s ? t(STATUS_I18N[s] || 'orderStatus.statusPending') : '';
+const statusLabel = (s) => s ? t(customerStatusKey(s)) : '';
 
 const TX_LABEL_MAP = {
   topup:   'customerAccount.walletTxTopup',
@@ -2058,24 +2118,166 @@ const walletVerified = computed(() => !!customerStore.customer?.phone_verified);
 // ── Pay code (QR) — a restaurant scans this to top up the wallet ───────────────
 const showPayCode = ref(false);
 const payCodeImg = ref('');
+const payCodeError = ref(false);
 
 // ── PSP top-up (Stripe Checkout, shown only when platform flag is on) ─────────
 const topUpAmount = ref(100);
 const topUpLoading = ref(false);
+// Wave K F-07: 60s submit cooldown after a 429 on the intent.
+const TOP_UP_COOLDOWN_MS = 60000;
+const topUpCoolingDown = ref(false);
+let topUpCooldownTimer = null;
+// WALLET-2: delayed balance re-check after a Stripe success return.
+const TOP_UP_RECHECK_MS = 6000;
+let topUpRecheckTimer = null;
+
+// Wave I (WALLET-2 follow-up) + Wave K: poll the server-side top-up-status
+// endpoint while the return carries a session_id. The endpoint answers from
+// the wallet ledger, so "confirmed" here means the money is really in the
+// wallet — the banner can say so instead of the "confirming" copy.
+// Wave K F-02: a transient poll failure no longer kills the loop — it backs
+// off and retries, giving up only after TOP_UP_STATUS_MAX_ERRORS consecutive
+// failures (429 gets the long backoff). F-03: a terminal "unknown"
+// (retryable === false) stops the loop. F-04: after 12 fast polls the loop
+// keeps a slow 30s background poll until the customer leaves.
+const TOP_UP_STATUS_POLL_MS = 5000;
+const TOP_UP_STATUS_MAX_POLLS = 12;
+const TOP_UP_STATUS_MAX_ERRORS = 3;
+const TOP_UP_STATUS_SLOW_POLL_MS = 30000;
+const TOP_UP_STATUS_ERROR_BACKOFF_MS = 5000;
+const TOP_UP_STATUS_429_BACKOFF_MS = 30000;
+let topUpStatusTimer = null;
+let topUpStatusPolls = 0;
+let topUpStatusErrors = 0;
+let topUpStatusAbort = null;
+
+const clearTopUpStatusTimer = () => {
+  if (topUpStatusTimer) { clearTimeout(topUpStatusTimer); topUpStatusTimer = null; }
+};
+
+const scheduleTopUpStatus = (ms) => {
+  clearTopUpStatusTimer();
+  topUpStatusTimer = setTimeout(() => checkTopUpStatus(), ms);
+};
+
+const checkTopUpStatus = async () => {
+  const sessionId = route.query.session_id;
+  if (!sessionId || topUpConfirmed.value) return;
+  // N-01: cancel any in-flight poll before starting a new one (a manual
+  // re-check while a poll is in flight, or a slow poll overlapping a fast
+  // one) — the cancelled request never counts as a failure.
+  if (topUpStatusAbort) topUpStatusAbort.abort();
+  topUpStatusAbort = new AbortController();
+  try {
+    const { data } = await api.get(
+      `/customer/topup/status/?session_id=${encodeURIComponent(sessionId)}`,
+      { signal: topUpStatusAbort.signal },
+    );
+    topUpStatusErrors = 0;
+    if (data.status === 'confirmed') {
+      topUpConfirmed.value = true;
+      topUpConfirmedAmount.value = data.amount || '';
+      topUpStillConfirming.value = false;
+      topUpAwaitingPayment.value = false;
+      // N-01: the poll already re-fetches the wallet — cancel the redundant
+      // 6s re-check timer.
+      if (topUpRecheckTimer) { clearTimeout(topUpRecheckTimer); topUpRecheckTimer = null; }
+      await fetchWallet();
+      return;
+    }
+    if (data.status === 'failed') {
+      topUpFailed.value = true;
+      topUpStillConfirming.value = false;
+      return;
+    }
+    if (data.status === 'unknown' && data.retryable === false) {
+      // F-03: terminal unknown (no such session / foreign session / PSP off)
+      // — the answer will never change, so stop polling and show the
+      // manual-check (exhausted) state.
+      topUpStillConfirming.value = true;
+      return;
+    }
+    // Pending or retryable unknown: keep waiting. F-05: surface the
+    // payment_status — unpaid means the money hasn't landed yet.
+    topUpAwaitingPayment.value = data.status === 'pending' && data.payment_status === 'unpaid';
+    topUpStatusPolls += 1;
+    if (topUpStatusPolls < TOP_UP_STATUS_MAX_POLLS) {
+      scheduleTopUpStatus(TOP_UP_STATUS_POLL_MS);
+    } else {
+      // F-04: fast polls exhausted — distinct banner state + a slow
+      // background poll until the customer leaves, so a slow webhook that
+      // lands at 90s still flips the banner.
+      topUpStillConfirming.value = true;
+      scheduleTopUpStatus(TOP_UP_STATUS_SLOW_POLL_MS);
+    }
+  } catch (err) {
+    if (handleAuthExpired(err)) return;
+    // N-01: a cancelled in-flight poll is not a failure — never reschedule.
+    if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') return;
+    // F-02: transient failure — back off and retry; give up only after N
+    // consecutive failures. A 429 gets the long backoff: after F-01 a
+    // ledger-confirmed answer is never throttled, so a later retry can
+    // still confirm if the webhook landed meanwhile.
+    topUpStatusErrors += 1;
+    if (topUpStatusErrors >= TOP_UP_STATUS_MAX_ERRORS) {
+      topUpStillConfirming.value = true;
+      return;
+    }
+    const backoff = err?.response?.status === 429
+      ? TOP_UP_STATUS_429_BACKOFF_MS
+      : TOP_UP_STATUS_ERROR_BACKOFF_MS;
+    scheduleTopUpStatus(backoff);
+  }
+};
+
+// Wave K F-10: the banner's manual re-check now asks the status endpoint
+// (not just the wallet GET), so a slow webhook that landed after the poll
+// stopped still flips the banner to confirmed. Without a session id it is
+// just a balance re-fetch.
+const checkTopUpNow = async () => {
+  if (route.query.session_id && !topUpConfirmed.value) {
+    await checkTopUpStatus();
+  }
+  await fetchWallet();
+};
 const topUpError = ref('');
 
+// Server gate is 10-2000 (CustomerTopUpIntentView); mirror it here so an
+// out-of-range amount fails inline instead of after a round-trip.
+const TOP_UP_MIN = 10;
+const TOP_UP_MAX = 2000;
+const isValidTopUpAmount = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= TOP_UP_MIN && amount <= TOP_UP_MAX;
+};
+
 const initTopUp = async () => {
+  if (topUpCoolingDown.value) return;
+  if (!isValidTopUpAmount(topUpAmount.value)) {
+    topUpError.value = t('customerAccount.topUpAmountError', { min: TOP_UP_MIN, max: TOP_UP_MAX });
+    return;
+  }
   topUpError.value = '';
   topUpLoading.value = true;
   try {
     const { data } = await api.post('/customer/topup/intent/', { amount: String(topUpAmount.value) });
-    if (data.enabled && data.url) {
-      window.location.href = data.url;
+    const url = safeExternalUrl(data.url);
+    if (data.enabled && url) {
+      window.location.href = url;
     } else {
       topUpError.value = t('customerAccount.topUpError');
     }
   } catch (err) {
     if (handleAuthExpired(err)) return;
+    if (err?.response?.status === 429) {
+      // F-07: the 20/hour intent cap — distinct copy + a 60s cooldown so
+      // mashing the button just re-429s.
+      topUpError.value = t('customerAccount.topUpTooManyAttemptsMsg');
+      topUpCoolingDown.value = true;
+      if (topUpCooldownTimer) clearTimeout(topUpCooldownTimer);
+      topUpCooldownTimer = setTimeout(() => { topUpCoolingDown.value = false; }, TOP_UP_COOLDOWN_MS);
+      return;
+    }
     topUpError.value = t('customerAccount.topUpError');
   } finally {
     topUpLoading.value = false;
@@ -2084,12 +2286,14 @@ const initTopUp = async () => {
 
 const refreshPayCode = async () => {
   payCodeImg.value = '';
+  payCodeError.value = false;
   try {
     const { data } = await api.get('/customer/wallet/pay-token/');
     const QRCode = (await import('qrcode')).default;  // lazy — keeps ~60KB out of the page chunk
     payCodeImg.value = await QRCode.toDataURL(data.token, { width: 320, margin: 1 });
   } catch {
     payCodeImg.value = '';
+    payCodeError.value = true;
   }
 };
 
@@ -2161,7 +2365,7 @@ const sendCredit = async () => {
     await fetchWallet();
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    sendError.value = err?.response?.data?.detail || t('customerAccount.sendFailed');
+    sendError.value = extractApiErrorMessage(err, t('customerAccount.sendFailed'));
   } finally {
     sending.value = false;
   }
@@ -2198,7 +2402,11 @@ const fetchWallet = async (page = 1) => {
     if (res.data.balance !== undefined && customerStore.customer) {
       customerStore.setCustomer({ ...customerStore.customer, wallet_balance: res.data.balance });
     }
-  } catch {
+  } catch (err) {
+    // The wallet is an IsCustomer endpoint that 401s once the session lapses. Detect
+    // that here (as the write handlers already do) and re-open sign-in — otherwise the
+    // Retry button just re-fires and 401s forever while the header still shows signed-in.
+    if (handleAuthExpired(err)) return;
     if (isFirstPage) walletError.value = true;
   } finally {
     loadingWallet.value = false;
@@ -2207,6 +2415,25 @@ const fetchWallet = async (page = 1) => {
 };
 
 const loadMoreWallet = () => fetchWallet(walletCurrentPage.value + 1);
+
+// Wave K F-08: recent top-ups — the intent-time attempt rows, so a customer
+// who closed the tab mid-payment can still see the top-up on a later visit.
+const topUpAttempts = ref([]);
+const topUpAttemptStatusLabel = (status) => {
+  if (status === 'credited') return t('customerAccount.topUpStatusCredited');
+  if (status === 'failed') return t('customerAccount.topUpStatusFailed');
+  return t('customerAccount.topUpStatusCreated');
+};
+const fetchTopUpAttempts = async () => {
+  if (!customerStore.isAuthenticated) return;
+  try {
+    const { data } = await api.get('/customer/topup/attempts/');
+    topUpAttempts.value = Array.isArray(data.attempts) ? data.attempts : [];
+  } catch {
+    // History is a nicety — a failed fetch must never break the wallet tab.
+    topUpAttempts.value = [];
+  }
+};
 
 const fetchOrders = async (page = 1) => {
   if (!customerStore.isAuthenticated) return;
@@ -2228,7 +2455,11 @@ const fetchOrders = async (page = 1) => {
     }
     ordersHasMore.value = Boolean(res.data.has_more);
     ordersCurrentPage.value = page;
-  } catch {
+  } catch (err) {
+    // IsCustomer endpoint — a 401 means the session lapsed; re-open sign-in rather than
+    // showing a fetch error whose Retry would just 401 again (a non-401 falls through to
+    // the normal retryable error state).
+    if (handleAuthExpired(err)) return;
     if (isFirstPage) ordersError.value = true;
   } finally {
     loadingOrders.value = false;
@@ -2244,8 +2475,32 @@ const loadingMarketplaceOrders = ref(false);
 const loadingMoreMarketplaceOrders = ref(false);
 const marketplaceOrdersHasMore = ref(false);
 const marketplaceOrdersCurrentPage = ref(1);
+// Distinguishes a genuine "no orders" from a failed fetch, so a transient blip shows
+// a retryable error (like the tenant list) instead of a false "no orders yet" empty.
+const marketplaceOrdersError = ref(false);
 
 // ── Order self-cancel ──────────────────────────────────────────────────────────
+// The server's "past the self-cancel window" codes (409): the tenant cancel view sends
+// not_cancellable, the marketplace one cancel_too_late. (The old check for a
+// 'cannot_cancel' code matched neither, so customers got a generic "try again".)
+const CANCEL_TOO_LATE_CODES = new Set(['not_cancellable', 'cancel_too_late']);
+
+// After a too-late refusal: hide that row's Cancel button now (the server just said
+// no), then re-read just that order so its status badge catches up — without
+// reloading the paginated list. Best-effort; the next list load re-syncs anyway.
+const refreshCancelledRow = async (list, orderNumber, url, config) => {
+  const row = () => list.value.find((o) => o.order_number === orderNumber);
+  if (row()) row().can_cancel = false;
+  try {
+    const { data } = await api.get(url, config);
+    const target = row();
+    if (target && data?.status) {
+      target.status = data.status;
+      target.can_cancel = Boolean(data.can_cancel);
+    }
+  } catch { /* keep the optimistic can_cancel=false */ }
+};
+
 const cancellingOrderNumber = ref(null);
 const cancelOrder = async (order) => {
   if (cancellingOrderNumber.value) return;
@@ -2260,14 +2515,17 @@ const cancelOrder = async (order) => {
   try {
     await api.post(`/order-status/${order.order_number}/cancel/`);
     toast.show(t('customerAccount.orderCancelled'), 'success');
+    // The cancel auto-refunds the wallet (and returns redeemed loyalty points) server-side —
+    // force-refresh so the balance/points shown on this page aren't the stale pre-cancel ones.
+    customerStore.fetchCustomer(true);
     // Optimistically mark as cancelled in the list; full refetch will sync.
     const target = apiOrders.value.find((o) => o.order_number === order.order_number);
     if (target) { target.status = 'cancelled'; target.can_cancel = false; }
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    const code = err?.response?.data?.code;
-    if (code === 'cannot_cancel') {
+    if (CANCEL_TOO_LATE_CODES.has(err?.response?.data?.code)) {
       toast.show(t('customerAccount.orderCannotCancel'), 'error');
+      refreshCancelledRow(apiOrders, order.order_number, `/order-status/${order.order_number}/`);
     } else {
       toast.show(t('customerAccount.orderCancelFailed'), 'error');
     }
@@ -2289,11 +2547,22 @@ const cancelMarketplaceOrder = async (order) => {
   try {
     await api.post(`/marketplace/order/${order.order_number}/cancel/`, { restaurant: order.restaurant_slug });
     toast.show(t('customerAccount.orderCancelled'), 'success');
+    customerStore.fetchCustomer(true); // wallet refund — see cancelOrder above
     const target = marketplaceOrders.value.find((o) => o.order_number === order.order_number);
     if (target) { target.status = 'cancelled'; target.can_cancel = false; }
   } catch (err) {
     if (handleAuthExpired(err)) return;
-    toast.show(t('customerAccount.orderCancelFailed'), 'error');
+    if (CANCEL_TOO_LATE_CODES.has(err?.response?.data?.code)) {
+      toast.show(t('customerAccount.orderCannotCancel'), 'error');
+      refreshCancelledRow(
+        marketplaceOrders,
+        order.order_number,
+        `/marketplace/order/${order.order_number}/`,
+        { params: { restaurant: order.restaurant_slug } },
+      );
+    } else {
+      toast.show(t('customerAccount.orderCancelFailed'), 'error');
+    }
   } finally {
     cancellingOrderNumber.value = null;
   }
@@ -2335,6 +2604,7 @@ const fetchMarketplaceOrders = async (vertical = '', page = 1) => {
   const isFirstPage = page === 1;
   if (isFirstPage) {
     loadingMarketplaceOrders.value = true;
+    marketplaceOrdersError.value = false;
     marketplaceOrdersCurrentPage.value = 1;
   } else {
     loadingMoreMarketplaceOrders.value = true;
@@ -2353,8 +2623,16 @@ const fetchMarketplaceOrders = async (vertical = '', page = 1) => {
     }
     marketplaceOrdersHasMore.value = Boolean(res.data.has_more);
     marketplaceOrdersCurrentPage.value = page;
-  } catch {
-    if (isFirstPage) marketplaceOrders.value = [];
+  } catch (err) {
+    // A 401 (IsCustomer endpoint) means the session lapsed — re-open sign-in instead
+    // of showing a fetch error whose Retry would just 401 again.
+    if (handleAuthExpired(err)) return;
+    // Otherwise a transient failure: flag it so the tab shows a retryable error rather
+    // than a false "no orders yet" (an active customer being told they never ordered).
+    if (isFirstPage) {
+      marketplaceOrders.value = [];
+      marketplaceOrdersError.value = true;
+    }
   } finally {
     loadingMarketplaceOrders.value = false;
     loadingMoreMarketplaceOrders.value = false;
@@ -2363,6 +2641,10 @@ const fetchMarketplaceOrders = async (vertical = '', page = 1) => {
 
 const loadMoreMarketplaceOrders = () =>
   fetchMarketplaceOrders(selectedVertical.value, marketplaceOrdersCurrentPage.value + 1);
+
+// Retry handler for the cross-restaurant list — re-fetches the currently selected
+// vertical (page 1), mirroring the tenant list's @retry="fetchOrders".
+const retryMarketplaceOrders = () => fetchMarketplaceOrders(selectedVertical.value);
 
 const selectVertical = (v) => {
   selectedVertical.value = v;
@@ -2562,6 +2844,17 @@ const handleLogout = async () => {
   for (const k in reviewDrafts) delete reviewDrafts[k];
   for (const k in reviewHover)  delete reviewHover[k];
   walletTransactions.value = [];
+  // Reset every per-customer dataset so a logout→login on a shared device (family
+  // phone / restaurant tablet) can't show the previous customer's data. These were
+  // NOT cleared before, and fetchLoyaltyHistory's `if (loyaltyHistory.value) return`
+  // guard made the history sticky, so customer B saw A's saved addresses + loyalty.
+  savedAddresses.value = [];
+  loyaltyHistory.value = null;
+  loyaltyConfig.value = null;
+  marketplaceOrders.value = [];
+  serviceProfiles.value = {};
+  walletSpendByVertical.value = {};
+  p2pEnabled.value = false;
   editableName.value = '';
   selectedLocale.value = 'en';
   localeConfigured.value = false;
@@ -2610,8 +2903,10 @@ const requestErasure = async () => {
   } catch (err) {
     if (handleAuthExpired(err)) return;
     if (err?.response?.status === 409) {
-      const errors = err.response.data?.errors || [];
-      erasureBlockedMsg.value = errors.join(' · ') || t('customerAccount.privacyDeleteBlocked');
+      // C-06: the 409 guard-rail `errors` are raw backend English strings -- never
+      // join them into the UI. The extractor maps a known backend `code` (none is
+      // sent here yet) and otherwise shows the localized blocked message.
+      erasureBlockedMsg.value = extractApiErrorMessage(err, t('customerAccount.privacyDeleteBlocked'));
       erasureConfirmVisible.value = false;
     } else {
       toast.show(t('customerAccount.privacyDeleteFailed'), 'error');
@@ -2633,6 +2928,11 @@ const onAuthenticated = (customer) => {
   fetchWallet();
   fetchLastRide();
   fetchServiceProfiles();
+  // Also (re)load the freshly signed-in customer's addresses + loyalty config —
+  // omitting these left them showing the previous session's data (or empty, so the
+  // redeem card falsely read "loyalty not active" for the new customer).
+  fetchAddresses();
+  fetchLoyaltyConfig();
 };
 
 const onPhoneAdded = (customer) => {
@@ -2653,6 +2953,11 @@ watch(
   { immediate: true }
 );
 
+// Wave K F-08: load the recent-top-ups list when the Wallet tab becomes active.
+watch(activeTab, (tab) => {
+  if (tab === 'wallet') fetchTopUpAttempts();
+});
+
 onMounted(async () => {
   await customerStore.fetchCustomer();
   if (customerStore.isAuthenticated) {
@@ -2660,12 +2965,31 @@ onMounted(async () => {
     fetchMarketplaceOrders();
     fetchReservations();
     fetchWallet();
+    if (activeTab.value === 'wallet') fetchTopUpAttempts();
     fetchLoyaltyConfig();
     fetchAddresses();
     pushCheckEnabled();
     fetchLastRide();
     fetchServiceProfiles();
   }
+  // WALLET-2: Stripe's webhook can land after the first balance fetch — re-check
+  // once a few seconds after a success return so a slow webhook still shows up
+  // without the customer having to tap anything.
+  if (route.query.topup === 'success') {
+    topUpRecheckTimer = setTimeout(() => fetchWallet(), TOP_UP_RECHECK_MS);
+    // Wave I: when Stripe carried the session id back, poll the status
+    // endpoint so the banner can confirm the credit from the ledger.
+    if (route.query.session_id) checkTopUpStatus();
+  }
+});
+
+onUnmounted(() => {
+  if (topUpRecheckTimer) clearTimeout(topUpRecheckTimer);
+  if (topUpStatusTimer) clearTimeout(topUpStatusTimer);
+  if (topUpCooldownTimer) clearTimeout(topUpCooldownTimer);
+  // N-01: cancel an in-flight status poll so it cannot call fetchWallet()
+  // on an unmounted component.
+  if (topUpStatusAbort) topUpStatusAbort.abort();
 });
 </script>
 

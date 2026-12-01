@@ -27,6 +27,18 @@
           >
             <span aria-hidden="true">{{ soundEnabled ? "🔔" : "🔕" }}</span>
           </button>
+          <!-- B-43: the notification ask lives here (and on the new-order banner),
+               not on mount — the owner taps it knowing it enables new-order alerts. -->
+          <button
+            v-if="notificationPermission === 'default'"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
+            :aria-label="t('ownerOrders.enableNotifications')"
+            @click="requestNotificationPermission"
+          >
+            <span aria-hidden="true">🔔</span>
+            {{ t('ownerOrders.enableNotifications') }}
+          </button>
+          <p v-else-if="notificationPermission === 'denied'" class="max-w-56 text-[11px] leading-snug text-slate-500">{{ t('ownerOrders.notificationsDeniedHint') }}</p>
           <button
             class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
             :disabled="exporting || !order.orders.length"
@@ -34,7 +46,7 @@
             @click="exportCsv"
           >
             <AppIcon name="download" class="h-3.5 w-3.5" aria-hidden="true" />
-            {{ exporting ? t("ownerOrders.exporting") : t("ownerOrders.exportCsv") }}
+            <span class="hidden sm:inline">{{ exporting ? t("ownerOrders.exporting") : t("ownerOrders.exportCsv") }}</span>
           </button>
           <button
             class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
@@ -43,7 +55,7 @@
             @click="refresh"
           >
             <AppIcon name="refresh" class="h-3.5 w-3.5" aria-hidden="true" />
-            {{ t("ownerOrders.refreshOrders") }}
+            <span class="hidden sm:inline">{{ t("ownerOrders.refreshOrders") }}</span>
           </button>
           <span v-if="polling && order.orders.length" class="text-[11px] text-slate-500 tabular-nums" role="status" aria-live="polite">{{ t('adminAnalytics.updating') }}</span>
         </div>
@@ -124,6 +136,7 @@
             : 'border-slate-700 text-slate-400 hover:text-slate-200'"
           :aria-expanded="filterSheetOpen"
           :aria-label="t('ownerOrders.filterBtn')"
+          aria-haspopup="dialog"
           @click="filterSheetOpen = true"
         >
           <AppIcon name="filter" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -145,6 +158,26 @@
       <!-- Status filter tabs: horizontal scroll on mobile (keeps the order list in view),
            wraps on larger screens where there's room. -->
       <div class="ui-scroll-row gap-1.5 sm:flex-wrap sm:overflow-x-visible sm:pb-0">
+        <!-- POS-UX-22: Active/Past lives in the same filter row as the status
+             chips (one filter band, not two stacked tab systems) — the two
+             scope buttons sit first, separated from the status chips. -->
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'active'"
+          class="ui-state-chip ui-press shrink-0 whitespace-nowrap"
+          :data-active="activeTab === 'active' || undefined"
+          @click="activeTab = 'active'"
+        >{{ t("ownerOrders.tabActive") }}</button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'history'"
+          class="ui-state-chip ui-press shrink-0 whitespace-nowrap"
+          :data-active="activeTab === 'history' || undefined"
+          @click="switchToHistory"
+        >{{ t("ownerOrders.tabHistory") }}</button>
+        <span aria-hidden="true" class="mx-0.5 hidden w-px shrink-0 self-stretch bg-slate-700/70 sm:block"></span>
         <button
           v-for="tab in statusTabs"
           :key="tab.value"
@@ -165,16 +198,28 @@
 
       <!-- New-order sticky banner — appears when new orders arrive while owner is on the page -->
       <Transition name="ui-fade">
-        <button
+        <div
           v-if="newOrderBannerCount > 0"
-          type="button"
-          class="ui-press flex w-full items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-sm font-semibold text-amber-300"
-          @click="activeTab = 'active'; activeStatus = 'pending'; newOrderBannerCount = 0"
+          class="flex w-full flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-300"
         >
-          <span class="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
-          {{ t('ownerOrders.newOrderBanner', { count: newOrderBannerCount }) }}
-          <span class="ms-auto text-xs font-normal text-amber-400/70">{{ t('ownerOrders.newOrderBannerTap') }}</span>
-        </button>
+          <button
+            type="button"
+            class="ui-press flex min-w-0 flex-1 items-center gap-2 text-start"
+            @click="activeTab = 'active'; activeStatus = 'pending'; newOrderBannerCount = 0"
+          >
+            <span class="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
+            {{ t('ownerOrders.newOrderBanner', { count: newOrderBannerCount }) }}
+            <span class="ms-auto text-xs font-normal text-amber-400/70">{{ t('ownerOrders.newOrderBannerTap') }}</span>
+          </button>
+          <!-- B-43: the permission ask, in context — a new order just arrived, so
+               the value of browser notifications is visible right here. -->
+          <button
+            v-if="notificationPermission === 'default'"
+            type="button"
+            class="ui-press shrink-0 rounded-full border border-amber-500/50 px-2.5 py-1 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/10"
+            @click="requestNotificationPermission"
+          >{{ t('ownerOrders.enableNotifications') }}</button>
+        </div>
       </Transition>
 
       <!-- Active filter summary -->
@@ -182,25 +227,6 @@
         {{ t("ownerOrders.showingFiltered", { shown: filteredOrders.length, total: order.orders.length }) }}
       </p>
 
-      <!-- Tab bar: Active | Past orders -->
-      <div class="flex gap-1 rounded-xl border border-slate-800 bg-slate-950/50 p-1" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'active'"
-          class="flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
-          :class="activeTab === 'active' ? 'bg-[var(--color-secondary)] text-slate-950' : 'text-slate-400 hover:text-slate-200'"
-          @click="activeTab = 'active'"
-        >{{ t("ownerOrders.tabActive") }}</button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'history'"
-          class="flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
-          :class="activeTab === 'history' ? 'bg-[var(--color-secondary)] text-slate-950' : 'text-slate-400 hover:text-slate-200'"
-          @click="switchToHistory"
-        >{{ t("ownerOrders.tabHistory") }}</button>
-      </div>
 
       <!-- Batch action: confirm all pending (always visible while 2+ pending orders exist) -->
       <div v-if="pendingOrdersList.length > 1" class="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5" role="status">
@@ -364,6 +390,7 @@
           v-model="historyFrom"
           type="date"
           class="ui-input py-1 text-xs"
+          :aria-label="t('ownerOrders.dateFrom')"
           :max="historyTo || undefined"
           @change="reloadHistory"
         />
@@ -372,6 +399,7 @@
           v-model="historyTo"
           type="date"
           class="ui-input py-1 text-xs"
+          :aria-label="t('ownerOrders.dateTo')"
           :min="historyFrom || undefined"
           @change="reloadHistory"
         />
@@ -390,7 +418,7 @@
         :aria-label="t('ownerOrders.periodSummaryLabel')"
       >
         <span>
-          <span class="font-semibold text-slate-200 tabular-nums">{{ order.historyOrders.length }}</span>
+          <span class="font-semibold text-slate-200 tabular-nums">{{ historyPeriodCount }}</span>
           {{ t('ownerOrders.periodOrderCount') }}
         </span>
         <span class="h-3 w-px bg-slate-700 shrink-0" aria-hidden="true" />
@@ -442,11 +470,8 @@
                 <span class="font-mono text-base font-bold tracking-tight text-white">{{ o.order_number }}</span>
                 <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="statusClass(o.status)">{{ statusLabel(o.status) }}</span>
                 <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
-                <span v-if="o.source === 'marketplace'" class="rounded-full bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
-                  <span aria-hidden="true">🛒</span> {{ t("ownerOrders.sourceMarketplace") }}
-                </span>
               </div>
-              <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}</p>
+              <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}<span v-if="o.source === 'marketplace'" class="text-slate-500"> · {{ t('ownerOrders.sourceMarketplace') }}</span></p>
             </div>
             <div class="shrink-0 text-end">
               <p class="text-xl font-bold tabular-nums text-[var(--color-secondary)] leading-none">{{ formatCurrency(o.total, o.currency) }}</p>
@@ -558,19 +583,17 @@
                 {{ statusLabel(o.status) }}
               </span>
               <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
-              <!-- Scheduled-for badge (advance orders) -->
+              <!-- Scheduled-for badge (advance orders) — POS-UX-18: turns amber
+                   and carries the due-soon text when the fire time is near/past,
+                   instead of a second badge stacking beside it. -->
               <span
                 v-if="o.scheduled_for"
-                class="rounded-full bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 text-[10px] font-semibold text-violet-300"
+                class="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                :class="o.status !== 'completed' && o.status !== 'cancelled' && orderIsDueSoon(o)
+                  ? 'bg-amber-500/20 border-amber-500/40 font-bold text-amber-300'
+                  : 'bg-violet-500/15 border-violet-500/30 text-violet-300'"
               >
-                <span aria-hidden="true">🗓️</span> {{ formatScheduledFor(o.scheduled_for) }}
-              </span>
-              <!-- Due-soon badge — near/past fire time while still in a live status -->
-              <span
-                v-if="o.scheduled_for && o.status !== 'completed' && o.status !== 'cancelled' && orderIsDueSoon(o)"
-                class="rounded-full bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-300"
-              >
-                <span aria-hidden="true">⏱</span> {{ t('ownerOrders.dueSoonBadge') }}
+                <span aria-hidden="true">🗓️</span> {{ formatScheduledFor(o.scheduled_for) }}<span v-if="o.status !== 'completed' && o.status !== 'cancelled' && orderIsDueSoon(o)"> · {{ t('ownerOrders.dueSoonBadge') }}</span>
               </span>
               <!-- Payment badge -->
               <span
@@ -580,12 +603,13 @@
               >
                 {{ o.payment_status === 'paid' ? t('ownerOrders.paid') : t('ownerOrders.unpaid') }}
               </span>
-              <!-- Marketplace source badge -->
+              <!-- POS-UX-20: payment method from the list payload (no extra fetch) -->
               <span
-                v-if="o.source === 'marketplace'"
-                class="rounded-full bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 text-[10px] font-semibold text-violet-300"
+                v-if="o.payment_methods && o.payment_methods.length"
+                class="rounded-full bg-slate-800/70 px-2 py-0.5 text-[10px] font-semibold text-slate-300"
+                :title="t('ownerOrders.paymentsLedger')"
               >
-                <span aria-hidden="true">🛒</span> {{ t('ownerOrders.sourceMarketplace') }}
+                {{ paymentMethodsLabel(o) }}
               </span>
               <!-- Awaiting driver badge — ready delivery, no driver assigned yet -->
               <span
@@ -625,7 +649,7 @@
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}</p>
+              <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}<span v-if="o.source === 'marketplace'" class="text-slate-500"> · {{ t('ownerOrders.sourceMarketplace') }}</span></p>
               <!-- Customer note indicator — visible on collapsed card so owner knows to check -->
               <span
                 v-if="o.customer_note"
@@ -728,17 +752,9 @@
             <span class="text-slate-500">{{ t("ownerOrders.deliveryFee") }}</span>
             <span class="ms-1.5 font-medium text-slate-200">{{ formatCurrency(o.delivery_fee, o.currency) }}</span>
           </div>
-          <div v-if="o.tip_amount && Number(o.tip_amount) > 0" class="sm:col-span-2">
-            <span class="text-slate-500">{{ t("ownerOrders.tip") }}</span>
-            <span class="ms-1.5 font-medium text-emerald-300">{{ formatCurrency(o.tip_amount, o.currency) }}</span>
-          </div>
-          <div v-if="o.wallet_amount_paid && Number(o.wallet_amount_paid) > 0" class="sm:col-span-2">
-            <span class="text-slate-500">💰 {{ t("ownerOrders.walletPaid") }}</span>
-            <span class="ms-1.5 font-medium text-emerald-300">{{ formatCurrency(o.wallet_amount_paid, o.currency) }}</span>
-          </div>
-          <div v-if="Number(o.amount_paid) > 0 && o.payment_status !== 'paid'" class="sm:col-span-2">
-            <span class="text-slate-500">{{ t('waiterPage.paidSoFar', { paid: formatCurrency(o.amount_paid, o.currency), left: formatCurrency(o.outstanding, o.currency) }) }}</span>
-          </div>
+          <!-- POS-UX-19: tip / wallet-paid / paid-so-far are shown once, in the
+               header totals above — not repeated here. Only the delivery fee
+               (which has no header line) stays in this grid. -->
           <div v-if="o.delivery_address" class="sm:col-span-2">
             <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
               <span class="shrink-0 text-slate-500">{{ t("ownerOrders.delivery") }}</span>
@@ -782,6 +798,7 @@
                 }"
               >{{ t(`ownerOrders.djStatus_${o.delivery_job.status}`) }}</span>
             </div>
+            <p v-if="o.delivery_job.driver_silent" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200">{{ t('ownerOrders.djDriverSilent') }}</p>
             <div v-if="o.delivery_job.driver" class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <span>{{ o.delivery_job.driver.name || t('ownerOrders.djDriverUnnamed') }}</span>
@@ -937,7 +954,7 @@
               </p>
               <p v-if="item.note" class="italic text-slate-400">{{ item.note }}</p>
               <!-- Contract F: void reason surfaced -->
-              <p v-if="item.is_voided && item.void_reason" class="text-[10px] text-red-400/80 italic">{{ t("ownerOrders.voidReason") }}: {{ item.void_reason }}</p>
+              <p v-if="item.is_voided && item.void_reason" class="text-[10px] text-red-400/80 italic">{{ t("ownerOrders.voidReason") }}: {{ voidReasonLabel(item.void_reason) }}</p>
               <!-- Combo sub-lines -->
               <ul v-if="item.combo_components?.length" class="mt-0.5 space-y-0">
                 <li
@@ -1070,6 +1087,7 @@
                 min="1"
                 max="180"
                 class="ui-input w-20 text-sm"
+                :aria-label="t('ownerOrders.setEstimate')"
                 :placeholder="t('ownerOrders.minutesPlaceholder')"
               />
             </div>
@@ -1173,13 +1191,13 @@
           >
             <span v-if="settlingOrderId === o.id" class="inline-block animate-spin h-3 w-3 border border-emerald-300 border-t-transparent rounded-full" aria-hidden="true" />
             <span v-else aria-hidden="true">💵</span>
-            {{ settlingOrderId === o.id ? t("common.saving") : (o.status === 'ready' ? t("ownerOrders.settleAndClose") : t("ownerOrders.markPaid")) }}
+            {{ settlingOrderId === o.id ? t("common.saving") : t("ownerOrders.markPaid") }}
           </button>
         </div>
 
         <!-- Destructive actions row — separated visually to prevent fat-finger cancels -->
         <div
-          v-if="['scheduled','pending','confirmed'].includes(o.status)"
+          v-if="['scheduled','pending','confirmed','preparing','ready','out_for_delivery'].includes(o.status)"
           class="flex items-center gap-2 border-t border-slate-700/40 pt-2 mt-1"
         >
           <button
@@ -1308,7 +1326,6 @@
           :aria-label="t('ownerOrders.eightySixBoardBtn')"
           @click="open86BoardFromOrders"
         >
-          <span aria-hidden="true" class="text-base font-black leading-none">86</span>
           {{ t('ownerOrders.eightySixBoardBtn') }}
           <span
             v-if="orders86SoldOutCount > 0"
@@ -1350,6 +1367,7 @@ import { useOwnerRealtime } from "../composables/useOwnerRealtime";
 import { chipClass as _statusChipClass } from "../lib/orderStatusMeta";
 import { isAutoAcceptOn } from "../lib/orderHandling";
 import { bustCache } from "../lib/staleCache";
+import { toWaPhone } from "../lib/phone";
 
 // Explicit name so <KeepAlive :exclude> in OwnerLayout reliably skips this page
 // (live orders — polls and must mount & unmount normally).
@@ -1456,10 +1474,30 @@ const orders86Toggle = async (dish) => {
 
 const orders86ResetAll = async () => {
   if (orders86Resetting.value) return;
+  // Count pre-check: only the sold-out dishes actually loaded in this board are
+  // in scope — nothing to do (and nothing to confirm) when the count is zero.
+  const affected = orders86Dishes.value.filter((d) => d.is_published && !d.is_available);
+  if (!affected.length) return;
+  // Bulk, customer-visible action — gate behind a confirm with the count in the
+  // title, like the sibling mark-all-unavailable. B-04: this used to call the bare
+  // reset-availability endpoint (whole menu, no scope) with no confirmation.
+  const ok = await confirm({
+    title: t("ownerHome.resetAvailabilityConfirm", { count: affected.length }),
+    body: t("ownerHome.resetAvailabilityConfirmBody"),
+    confirmLabel: t("ownerHome.alertResetAll"),
+    danger: false,
+  });
+  if (!ok) return;
   orders86Resetting.value = true;
   try {
-    const { data } = await api.post("/owner/dishes/reset-availability/");
+    // Scoped reset: send the explicit ids of the visible sold-out dishes to the
+    // dedicated bulk endpoint instead of the bare whole-menu endpoint.
+    const { data } = await api.post("/owner/dishes/bulk-reset-availability/", {
+      dish_ids: affected.map((d) => d.id),
+    });
+    const restoredIds = new Set(affected.map((d) => d.id));
     orders86Dishes.value.forEach((d) => {
+      if (!restoredIds.has(d.id)) return;
       if (d.is_published && !d.is_available) d.is_available = true;
       if (d.stock_qty === 0) d.stock_qty = null;
     });
@@ -1534,10 +1572,22 @@ const historyTo = ref("");
 const historyPeriodRevenue = computed(() => {
   const orders = order.historyOrders;
   if (!orders.length) return '';
-  const currency = orders[0]?.currency ?? 'USD';
-  const total = orders.reduce((sum, o) => sum + (parseFloat(o.total) || 0), 0);
+  // B-16: MAD is the tenant default — 'USD' here was the only USD fallback in the lane.
+  const currency = orders[0]?.currency ?? 'MAD';
+  // Exclude CANCELLED orders — their food revenue was refunded / never collected, so
+  // summing their full `total` inflated the reported period revenue (the history list
+  // returns COMPLETED *and* CANCELLED, and cancelling never zeroes `total`).
+  const total = orders.reduce(
+    (sum, o) => (o.status === 'cancelled' ? sum : sum + (parseFloat(o.total) || 0)),
+    0,
+  );
   return formatCurrency(total, currency);
 });
+
+// Match the revenue: count non-cancelled orders so "N orders" and "Total" agree.
+const historyPeriodCount = computed(
+  () => order.historyOrders.filter((o) => o.status !== 'cancelled').length,
+);
 
 const switchToHistory = () => {
   activeTab.value = "history";
@@ -1647,6 +1697,13 @@ const _PAYMENT_LABELS = { unpaid: "ownerOrders.paymentUnpaid", paid: "ownerOrder
 const fulfillmentFilterLabel = (v) => (_FULFILLMENT_LABELS[v] ? t(_FULFILLMENT_LABELS[v]) : v);
 const paymentLabel = (v) => (_PAYMENT_LABELS[v] ? t(_PAYMENT_LABELS[v]) : v);
 
+// POS-UX-20: method summary shipped in the list payload (cash/wallet labels,
+// joined with " + " when an order was split across methods). The full ledger
+// stays lazy-loaded behind "Load payment details".
+const paymentMethodsLabel = (o) => (o.payment_methods || [])
+  .map((m) => (m === "cash" ? t("ownerOrders.methodCash") : m === "wallet" ? t("ownerOrders.methodWallet") : m))
+  .join(" + ");
+
 // ── Status tabs ───────────────────────────────────────────────────────────────
 const statusTabs = computed(() => {
   const counts = {};
@@ -1666,16 +1723,55 @@ const statusTabs = computed(() => {
   ];
 });
 
+// ── Today's realized figures — from the /owner/dashboard/ aggregate ───────────
+// The active-order store only holds NON-terminal orders — a COMPLETED order drops
+// out within ~30s — so count/revenue derived from it decay through service (B-01).
+// The authoritative source is revenue_summary.daily from GET /owner/dashboard/
+// (tenant-tz-bucketed, billable statuses incl. COMPLETED), the same aggregate
+// OwnerHome/OwnerAnalytics read. The client calc stays as the fallback for when
+// the dashboard is unavailable or has no entry for today yet; `pending` — which
+// the billable aggregate excludes — always comes from the live order list.
+const revenueSummary = ref(null);
+
+const fetchTodaySummary = async () => {
+  try {
+    const { data } = await api.get("/owner/dashboard/", { params: { days: 7 }, timeout: 8000 });
+    if (data?.revenue_summary) revenueSummary.value = data.revenue_summary;
+  } catch { /* keep the previous figures — todayStats falls back to the client calc */ }
+};
+
+// R6-26: UTC day key — toISOString() is UTC by definition. The NaN guard
+// keeps the old toDateString() no-throw property for unparseable input.
+const _utcDayStr = (d) => {
+  const dt = new Date(d);
+  return Number.isNaN(dt.getTime()) ? "" : dt.toISOString().slice(0, 10);
+};
+
+// YYYY-MM-DD for a date in the tenant timezone (UTC when unset — R6-26) — the
+// same day key the backend emits in revenue_summary.daily (Contract E).
+const _tenantDayIso = (d) => {
+  const tz = tenant.resolvedMeta?.profile?.timezone;
+  if (!tz) return _utcDayStr(d);
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(d));
+  } catch {
+    return _utcDayStr(d);
+  }
+};
+
+const _dailyEntry = (dateStr) => (revenueSummary.value?.daily || []).find((d) => d.date === dateStr);
+
 // ── Today's stats ─────────────────────────────────────────────────────────────
 // Use tenant timezone so "today" is bucketed in the restaurant's local time,
 // not the owner's device timezone (Contract E: timezone "today" fix).
 const _tenantDateStr = (isoStr) => {
   const tz = tenant.resolvedMeta?.profile?.timezone;
-  if (!tz) return new Date(isoStr).toDateString(); // fallback to device tz
+  // R6-26: UTC fallback — the backend buckets a blank-timezone tenant in UTC.
+  if (!tz) return _utcDayStr(isoStr);
   try {
     return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(isoStr));
   } catch {
-    return new Date(isoStr).toDateString();
+    return _utcDayStr(isoStr);
   }
 };
 
@@ -1683,11 +1779,23 @@ const todayStats = computed(() => {
   const tz = tenant.resolvedMeta?.profile?.timezone;
   const todayStr = tz
     ? new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
-    : new Date().toDateString();
+    : _utcDayStr(new Date());
   const todayOrders = order.orders.filter((o) => _tenantDateStr(o.created_at) === todayStr);
   const pending = todayOrders.filter((o) => o.status === "pending").length;
+  const currency = order.orders[0]?.currency || revenueSummary.value?.currency || "MAD";
+  // Dashboard first: realized count/revenue for today (incl. completed orders
+  // that already left the active list). Falls back to the client calc when the
+  // dashboard has no entry for today (fetch failed, or nothing billable yet).
+  const entry = _dailyEntry(_tenantDayIso(new Date()));
+  if (entry) {
+    return {
+      count: Number(entry.orders) || 0,
+      revenue: Number(entry.revenue) || 0,
+      pending,
+      currency,
+    };
+  }
   const revenue = todayOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-  const currency = todayOrders.find((o) => o.currency)?.currency || "MAD";
   return { count: todayOrders.length, revenue, pending, currency };
 });
 
@@ -1697,10 +1805,10 @@ const STATUS_SORT = { scheduled: -1, pending: 0, confirmed: 1, preparing: 2, rea
 const filteredOrders = computed(() => {
   const tz = tenant.resolvedMeta?.profile?.timezone;
   const _fmt = (d) => {
-    if (!tz) return d.toDateString();
+    if (!tz) return _utcDayStr(d);
     try {
       return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-    } catch { return d.toDateString(); }
+    } catch { return _utcDayStr(d); }
   };
   const now = new Date();
   const todayStr = _fmt(now);
@@ -1764,7 +1872,10 @@ const filteredOrders = computed(() => {
 });
 
 const setFilter = (val) => { activeStatus.value = val; };
-const refresh = () => order.fetchOrders();
+const refresh = () => {
+  order.fetchOrders();
+  void fetchTodaySummary();
+};
 
 // Copy delivery address to clipboard
 const copiedOrderId = ref(null);
@@ -1798,6 +1909,15 @@ const confirmAllPending = async () => {
   if (confirmingAll.value) return;
   const toConfirm = pendingOrdersList.value.slice();
   if (!toConfirm.length) return;
+  // Bulk, customer-visible action — gate behind a confirm with the count in the
+  // title, like the sibling bulk actions (bulkMarkPreparingReady, deliveryAction
+  // no-show). B-04: this used to fire on a single tap with no confirmation.
+  const ok = await confirm({
+    title: t("ownerOrders.confirmAllConfirmTitle", { count: toConfirm.length }),
+    body: t("ownerOrders.confirmAllConfirmBody"),
+    confirmLabel: t("ownerOrders.confirmAllPending", { n: toConfirm.length }),
+  });
+  if (!ok) return;
   confirmingAll.value = true;
   try {
     const res = await api.post("/owner/orders/bulk-status/", {
@@ -1879,8 +1999,8 @@ const formatTime = (iso) => {
   const now = new Date();
   const diffMin = Math.floor((now - d) / 60000);
   if (diffMin < 1) return t("ownerOrders.justNow");
-  if (diffMin < 60) return `${diffMin}m`;
-  if (diffMin < 1440) return `${Math.floor(diffMin / 60)}h ${diffMin % 60}m`;
+  if (diffMin < 60) return t("ownerOrders.minutesShort", { n: diffMin });
+  if (diffMin < 1440) return t("ownerOrders.hoursMinutes", { h: Math.floor(diffMin / 60), m: diffMin % 60 });
   return new Intl.DateTimeFormat(currentLocale.value, { dateStyle: "short" }).format(d);
 };
 
@@ -1895,10 +2015,14 @@ const orderMapUrl = (o) => {
   return null;
 };
 
+// B-15: national-format numbers ("06…") must get the 212 country code — a raw
+// wa.me/06… link is dead. toWaPhone() (lib/phone.js, mirrors
+// backend/accounts/phone.py normalize_e164) refuses bare digits it cannot
+// resolve, so an unresolvable number falls back instead of a dead link.
 const orderWhatsappUrl = (phone) => {
   if (!phone) return "#";
-  const digits = String(phone).replace(/\D/g, "");
-  return `https://wa.me/${digits}`;
+  const digits = toWaPhone(phone);
+  return digits ? `https://wa.me/${digits}` : "#";
 };
 
 // ── Order age ─────────────────────────────────────────────────────────────────
@@ -1967,6 +2091,18 @@ const CANCEL_REASON_CODES = [
 ];
 
 const cancelReasonLabel = (code) => t(`ownerOrders.cancelReason_${code}`);
+
+// S3-B follow-up: void reasons are stored as codes now (B-13); localize at
+// display. Unknown strings (old localized rows, "Other" free text) render verbatim.
+const VOID_REASON_CODES = [
+  "voidReasonWrongItem",
+  "voidReasonChangedMind",
+  "voidReasonKitchenError",
+  "voidReasonComp",
+];
+
+const voidReasonLabel = (code) =>
+  VOID_REASON_CODES.includes(code) ? t(`waiterPage.${code}`) : code;
 
 // cancelReasonPanel: { orderId, code, note }
 const cancelReasonPanel = ref(null);
@@ -2101,7 +2237,12 @@ const settleOrder = async (o) => {
     // surface the actual numbers instead of a generic error so the owner knows how much
     // is still owed.
     const d = err?.response?.data;
-    if (d?.code === "payment_short") {
+    // R7-02: Mark Paid refuses an over-collected order with the excess figure.
+    if (d?.code === "overpay_cash") {
+      toast.show(t("ownerOrders.overpayCash", {
+        amount: formatCurrency(d.overpay_cash, o.currency),
+      }), "error");
+    } else if (d?.code === "payment_short") {
       toast.show(t("ownerOrders.paymentShort", {
         collected: formatCurrency(d.collected, o.currency),
         total: formatCurrency(d.total, o.currency),
@@ -2141,6 +2282,17 @@ const submitJobRating = async (o) => {
 };
 
 // ── Failed-delivery resolution ──────────────────────────────────────────────────
+// B-42: the toast key must never be built from an unchecked backend value — a
+// resolution with no matching key would render the raw key. Verified against
+// menu/views.py OwnerDeliveryJobActionView + DeliveryJob.Resolution: the owner
+// endpoint returns exactly three resolutions (redispatched, refunded_cancelled,
+// noshow_paid), each with a djAction_* key in EN/FR/AR. Anything else falls
+// back to the generic done toast.
+const DJ_ACTION_TOASTS = {
+  redispatched: "ownerOrders.djAction_redispatched",
+  refunded_cancelled: "ownerOrders.djAction_refunded_cancelled",
+  noshow_paid: "ownerOrders.djAction_noshow_paid",
+};
 const deliveryActing = ref(null);  // order id currently being resolved
 const djConfirmId = ref(null);     // order id awaiting refund_cancel inline confirm
 const deliveryAction = async (o, action) => {
@@ -2162,7 +2314,7 @@ const deliveryAction = async (o, action) => {
   deliveryActing.value = o.id;
   try {
     const { data } = await api.post(`/owner/orders/${o.id}/delivery-action/`, { action });
-    toast.show(t(`ownerOrders.djAction_${data.resolution || action}`), 'success');
+    toast.show(t(DJ_ACTION_TOASTS[data.resolution] || "ownerOrders.djActionDone"), 'success');
     djConfirmId.value = null;
     await order.fetchOrders();
   } catch (err) {
@@ -2174,7 +2326,8 @@ const deliveryAction = async (o, action) => {
 };
 
 // ── Payment ledger lazy-load ──────────────────────────────────────────────────
-// The list endpoint only returns totals; payments are fetched on demand from detail.
+// The list endpoint returns totals + a payment-method summary (POS-UX-20);
+// the full payment rows are still fetched on demand from detail.
 const paymentsMap = ref({}); // orderId → OrderPayment[]
 
 const loadPayments = async (orderId) => {
@@ -2289,6 +2442,8 @@ const exportCsv = async () => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    // B-42: success was silent, unlike every other export in the lane.
+    toast.show(t("ownerOrders.exportSuccess"), "success");
   } catch {
     toast.show(t("ownerOrders.exportFailed"), "error");
   } finally {
@@ -2362,9 +2517,32 @@ const checkForNewOrders = (freshOrders) => {
   }
 };
 
+// ── Browser notifications (B-43) ──────────────────────────────────────────────
+// The permission prompt is NEVER fired on mount: a bare prompt on first visit
+// is likely denied, and a denial leaves no re-ask path. The permission is only
+// READ here (no prompt); the owner asks for it from the new-order banner or
+// the header bell, where the reason (new-order alerts) is visible. When it is
+// denied, a hint explains how to re-enable it in the browser's site settings.
+const notificationPermission = ref(
+  typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
+);
+const refreshNotificationPermission = () => {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    notificationPermission.value = "unsupported";
+    return;
+  }
+  notificationPermission.value = Notification.permission;
+};
+
 const requestNotificationPermission = async () => {
   if (typeof window === "undefined" || !("Notification" in window)) return;
-  if (Notification.permission === "default") await Notification.requestPermission();
+  if (Notification.permission === "default") {
+    await Notification.requestPermission();
+    refreshNotificationPermission();
+    if (Notification.permission === "granted") {
+      toast.show(t("ownerOrders.notificationsEnabled"), "success");
+    }
+  }
 };
 
 // ── Polling (visibility-aware) ────────────────────────────────────────────────
@@ -2374,6 +2552,9 @@ const polling = ref(false);
 const doPoll = async () => {
   polling.value = true;
   try {
+    // Keep the header's today figures live too — completed orders leave the active
+    // list between polls, so the dashboard aggregate (B-01) needs its own refresh.
+    void fetchTodaySummary();
     // Always fetch all orders (no status filter) — filtering is client-side only.
     // Passing activeStatus to the API would replace the full list with a subset,
     // making other status groups disappear until the next manual refresh.
@@ -2429,13 +2610,19 @@ onMounted(async () => {
   // Pre-populate search from ?q= query param (e.g. deep-linked from Ratings page)
   if (route.query.q) searchQuery.value = String(route.query.q);
 
-  await requestNotificationPermission();
+  // B-43: mount only READS the permission (no prompt) — the ask lives on the
+  // new-order banner / header bell instead.
+  refreshNotificationPermission();
   const initial = await order.fetchOrders();
   checkForNewOrders(Array.isArray(initial) ? initial : order.orders);
 
   // Seed the 86 board dish list so the floating button shows the correct sold-out count.
   // Non-blocking: runs after initial order fetch so it never delays the order list.
   void seed86Count();
+
+  // Today's realized figures from the dashboard aggregate (B-01) — non-blocking,
+  // same as seed86Count: the header falls back to the client calc until it lands.
+  void fetchTodaySummary();
 
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onPageVisible);

@@ -86,10 +86,29 @@ VALID_PAYLOAD = {
 }
 
 
+def _fixed_dt_cls(fixed_utc):
+    """datetime subclass whose now(tz) projects a FIXED UTC instant into the
+    asked tz — lets _profile_now return a deterministic tenant-local now."""
+    import datetime as _dm
+
+    class _FixedDt(_dm.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed_utc.replace(tzinfo=None)
+            return fixed_utc.astimezone(tz)
+
+    return _FixedDt
+
+
 class PlaceOrderViewTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = PlaceOrderView.as_view()
+        # Hold the ClosureDate lookup neutral (no DB) — default "not a closure date".
+        _closure = patch("menu.views.is_closure_date", return_value=False)
+        self.closure_mock = _closure.start()
+        self.addCleanup(_closure.stop)
 
     def _post(self, data=None, tenant=None, profile=None, principal=None):
         """`principal` is the request.user under test: a real Customer (customer order),
@@ -145,6 +164,40 @@ class PlaceOrderViewTests(SimpleTestCase):
         resp = self.view(req)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "restaurant_closed")
+
+    @patch("menu.views.Profile.objects")
+    def test_rejects_asap_order_on_a_closure_date(self, profile_mock):
+        """An open restaurant (is_open, no schedule) whose tenant-local today is an
+        owner-declared closure date must 409 restaurant_closed — the customer UI already
+        shows "closed", so a stale tab / direct API call can't place an ASAP order."""
+        profile_mock.filter.return_value.first.return_value = _profile(is_open=True)
+        self.closure_mock.return_value = True
+        resp = self.view(self._post())
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "restaurant_closed")
+
+    @patch("menu.views.DishOption.objects")
+    @patch("menu.views.Dish.objects")
+    @patch("menu.views.Profile.objects")
+    def test_rejects_scheduled_order_on_a_closure_date(self, profile_mock, dish_mock, opt_mock):
+        """A scheduled (advance) order skips the live open gate by design, so
+        _validate_scheduled_for must refuse a requested time that falls on a closure date
+        — otherwise it'd be prepaid and released to the kitchen on the holiday."""
+        from datetime import timedelta
+        from django.utils import timezone
+
+        profile_mock.filter.return_value.first.return_value = _profile(is_open=True)
+        dish_mock.filter.return_value.select_related.return_value.prefetch_related.return_value = [_dish()]
+        opt_mock.filter.return_value = []
+        self.closure_mock.return_value = True
+        payload = {
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "pickup",
+            "scheduled_for": (timezone.now() + timedelta(days=2)).isoformat(),
+        }
+        resp = self.view(self._post(data=payload))
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "schedule_closed")
 
     @patch("menu.views.Profile.objects")
     def test_preview_user_bypasses_closed_check(self, profile_mock):
@@ -683,3 +736,105 @@ class PlaceOrderViewTests(SimpleTestCase):
         self.assertEqual(resp.data["code"], "stale_options")
         self.assertIn("Burger", resp.data["detail"])
         self.assertEqual(resp.data["invalid_option_ids"], [77])
+
+    # ── Birthday bonus uses the tenant-local date (R9-20) ───────────────────
+
+    def _run_birthday_order(self, birthday, profile_mock, dish_mock, promo_mock, cod_mock):
+        """Drive a COD cash pickup for a customer whose birthday is `birthday`.
+
+        Returns (resp, order_mock, cust_mock). The loyalty config grants a
+        50-point birthday bonus; the Customer row is mocked with
+        loyalty_birthday_rewarded_year unset (None)."""
+        from datetime import date as _date, datetime as _dt, timezone as _utc
+
+        profile = _profile()
+        profile.timezone = "Europe/Paris"
+        profile_mock.filter.return_value.first.return_value = profile
+        dish_mock.filter.return_value.select_related.return_value.prefetch_related.return_value = [_dish()]
+        promo_mock.filter.return_value = []
+        cod_mock.return_value = True
+
+        principal = _customer(pk=7, wallet_balance="0")
+        principal.birthday = birthday
+        principal.loyalty_points = 0
+        principal.lifetime_loyalty_points = 0
+
+        payload = {"items": [{"slug": "burger", "qty": 1}], "fulfillment_type": "pickup", "payment_method": "cash"}
+        req = self._post(data=payload, principal=principal)
+
+        cfg = SimpleNamespace(
+            enabled=True, points_per_unit=0, tier_enabled=False,
+            first_order_bonus_points=0, birthday_bonus_points=50,
+        )
+        fixed = _dt(2026, 11, 29, 23, 30, tzinfo=_utc.utc)  # = Nov 30 00:30 Paris
+        with patch("menu.views.LoyaltyConfig") as cfg_mock:
+            cfg_mock.objects.filter.return_value.first.return_value = cfg
+            with patch("accounts.models.Customer") as cust_mock:
+                cust_mock.objects.filter.return_value.values_list.return_value.first.return_value = None
+                with patch("datetime.datetime", _fixed_dt_cls(fixed)):
+                    with patch("menu.views.DishOption.objects") as opt_mock:
+                        opt_mock.filter.return_value = []
+                        with patch("menu.views.Order.objects") as order_mock:
+                            mock_order = MagicMock()
+                            mock_order.order_number = "BDAY01"
+                            mock_order.status = "pending"
+                            mock_order.total = Decimal("10.00")
+                            mock_order.delivery_fee = Decimal("0")
+                            mock_order.currency = "MAD"
+                            mock_order.estimated_ready_minutes = None
+                            order_mock.create.return_value = mock_order
+                            with patch("menu.views.OrderItem.objects"), \
+                                 patch("menu.views._generate_order_number", return_value="BDAY01"), \
+                                 patch("menu.views.transaction") as tx_mock:
+                                cm = MagicMock()
+                                cm.__enter__ = MagicMock(return_value=None)
+                                cm.__exit__ = MagicMock(return_value=False)
+                                tx_mock.atomic.return_value = cm
+                                resp = self.view(req)
+        return resp, order_mock, cust_mock
+
+    def _birthday_granted(self, order_mock):
+        """True iff the order was stamped with the birthday bonus grant.
+
+        `order_mock` is the patched `menu.views.Order.objects` manager mock,
+        so the grant update lands on its own `.filter(...).update(...)`."""
+        for call in order_mock.filter.return_value.update.call_args_list:
+            if call.kwargs.get("birthday_bonus_points_granted") == 50:
+                return True
+        return False
+
+    @patch("menu.views._cod_eligible")
+    @patch("menu.views.Promotion.objects")
+    @patch("menu.views.Dish.objects")
+    @patch("menu.views.Profile.objects")
+    def test_birthday_bonus_grants_on_tenant_local_birthday(self, profile_mock, dish_mock, promo_mock, cod_mock):
+        """R9-20: at 23:30 UTC the UTC date is Nov 29 but the Paris local date
+        is Nov 30 — a customer born Nov 30 must get the birthday bonus."""
+        from datetime import date as _date
+
+        resp, order_mock, _cust = self._run_birthday_order(
+            _date(1990, 11, 30), profile_mock, dish_mock, promo_mock, cod_mock,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            self._birthday_granted(order_mock),
+            "birthday bonus must grant on the tenant-local birthday",
+        )
+
+    @patch("menu.views._cod_eligible")
+    @patch("menu.views.Promotion.objects")
+    @patch("menu.views.Dish.objects")
+    @patch("menu.views.Profile.objects")
+    def test_birthday_bonus_does_not_grant_on_utc_date_only(self, profile_mock, dish_mock, promo_mock, cod_mock):
+        """R9-20 control: a customer born Nov 29 (the UTC date, not the local
+        one) must NOT get the bonus at 23:30 UTC on Nov 29."""
+        from datetime import date as _date
+
+        resp, order_mock, _cust = self._run_birthday_order(
+            _date(1990, 11, 29), profile_mock, dish_mock, promo_mock, cod_mock,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(
+            self._birthday_granted(order_mock),
+            "birthday bonus must not grant on the UTC date alone",
+        )

@@ -4,6 +4,7 @@ import logging
 import math
 import secrets
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,17 +18,17 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
 from rest_framework.negotiation import BaseContentNegotiation
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, AllowAny, IsAuthenticated
 from rest_framework.renderers import StaticHTMLRenderer
 
 from sales.audit import log_admin_action
-from sales.models import AdminAuditLog
+from sales.models import AdminAuditLog, user_has_confirmed_mfa
 from sales.permissions import IsPlatformAdmin, IsTenantOwner, IsTenantOwnerStaffForbidden
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from tenancy.cache_utils import get_or_build_single_flight
-from tenancy.openstate import schedule_open_now, tenant_local_now
+from tenancy.openstate import closure_check_date, schedule_open_now, tenant_local_now
 
 from django.core.management import call_command
 
@@ -47,6 +48,8 @@ from .throttles import (
     CustomerOtpVerifyThrottle,
     CustomerProfileUpdateThrottle,
     CustomerReservationsThrottle,
+    CustomerTopUpIntentThrottle,
+    CustomerTopUpStatusThrottle,
     DeliveryRatingThrottle,
     DeliveryTrackingThrottle,
     EmailUnsubscribeThrottle,
@@ -209,6 +212,15 @@ class ActivationView(APIView):
         serializer = ActivationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+        # The MFA gate lives in LoginView only. An account with a confirmed TOTP
+        # device is already rejected by the serializer (account_is_activated), so
+        # this is defence in depth: never mint a session past a second factor —
+        # the password is set, the user signs in through LoginView (→ MFA).
+        if user_has_confirmed_mfa(user):
+            return Response(
+                {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
+                status=status.HTTP_200_OK,
+            )
         login(request, user)
         return Response({"detail": "Account activated", "user": serialize_user_session(user)}, status=status.HTTP_200_OK)
 
@@ -512,19 +524,38 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     return data
 
 
+def _mask_phone(phone: str) -> str:
+    return f"...{phone[-4:]}" if phone and len(phone) >= 4 else "****"
+
+
 def _send_otp_sms(phone: str, code: str) -> bool:
-    """Send OTP via Twilio SMS. Returns True on success, False if not configured."""
+    """Send OTP via Twilio SMS. Returns True on success, False otherwise.
+
+    Every failure logs its REAL reason (missing settings by name, or Twilio's HTTP status +
+    error code + message) so a silent "no SMS arrived" is diagnosable from the worker log —
+    it used to swallow everything and report "not configured" even when Twilio rejected the
+    message (trial account / geo-permission / bad sender). Never logs the code, the token or
+    the full phone number (Twilio's message can echo the 'To' number — it is masked).
+    """
+    import base64
+    import urllib.error as _urlerr
+    import urllib.request as _urlreq
+    import urllib.parse as _urlparse
+
+    sid = getattr(settings, "TWILIO_ACCOUNT_SID", "")
+    token = getattr(settings, "TWILIO_AUTH_TOKEN", "")
+    from_number = getattr(settings, "TWILIO_FROM_NUMBER", "")
+    missing = [
+        name for name, value in (
+            ("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token), ("TWILIO_FROM_NUMBER", from_number),
+        ) if not value
+    ]
+    if missing:
+        logger.warning("OTP SMS not sent to %s: Twilio not configured (empty: %s)",
+                       _mask_phone(phone), ", ".join(missing))
+        return False
+
     try:
-        import base64
-        import urllib.request as _urlreq
-        import urllib.parse as _urlparse
-
-        sid = getattr(settings, "TWILIO_ACCOUNT_SID", "")
-        token = getattr(settings, "TWILIO_AUTH_TOKEN", "")
-        from_number = getattr(settings, "TWILIO_FROM_NUMBER", "")
-        if not sid or not token or not from_number:
-            return False
-
         url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
         body = f"Your verification code is {code}. Valid for 5 minutes. Do not share it."
         data = _urlparse.urlencode({"To": phone, "From": from_number, "Body": body}).encode()
@@ -535,7 +566,24 @@ def _send_otp_sms(phone: str, code: str) -> bool:
         with _urlreq.urlopen(req, timeout=10):
             pass
         return True
-    except Exception:  # noqa: BLE001
+    except _urlerr.HTTPError as exc:
+        twilio_code, message = None, ""
+        try:
+            payload = json.loads(exc.read().decode("utf-8", "replace") or "{}")
+            twilio_code, message = payload.get("code"), str(payload.get("message") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if phone:
+            message = message.replace(phone, _mask_phone(phone))
+        logger.warning(
+            "OTP SMS rejected by Twilio for %s: HTTP %s, Twilio error %s: %s "
+            "(see https://www.twilio.com/docs/api/errors/%s)",
+            _mask_phone(phone), exc.code, twilio_code, message[:300], twilio_code,
+        )
+        return False
+    except Exception as exc:  # noqa: BLE001 — network / timeout / unexpected
+        logger.warning("OTP SMS to %s failed before Twilio answered: %s: %s",
+                       _mask_phone(phone), type(exc).__name__, str(exc)[:200])
         return False
 
 
@@ -741,8 +789,9 @@ class CustomerActiveItemsView(APIView):
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
 
-    # Order statuses that are still in-flight (mirror of the FE ACTIVE_STATUSES set).
-    _ACTIVE_ORDER_STATUSES = ("pending", "confirmed", "preparing", "ready", "out_for_delivery")
+    # Order statuses that are still in-flight — mirror of the FE CUSTOMER_ACTIVE_STATUSES
+    # (lib/orderStatusMeta.js), which includes a prepaid advance ("scheduled") order.
+    _ACTIVE_ORDER_STATUSES = ("scheduled", "pending", "confirmed", "preparing", "ready", "out_for_delivery")
 
     def get(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -762,6 +811,7 @@ class CustomerActiveItemsView(APIView):
                 "currency": r.currency,
                 "vertical": r.vertical or "",
                 "created_at": r.order_created_at.isoformat() if r.order_created_at else None,
+                "scheduled_for": r.scheduled_for.isoformat() if r.scheduled_for else None,
             }
             for r in (
                 CustomerOrderRef.objects.filter(
@@ -1253,6 +1303,9 @@ class CustomerOrdersView(APIView):
                 "total": str(order.total),
                 "currency": order.currency,
                 "created_at": order.created_at,
+                # Advance-order due time (null for ASAP) so the account can show when a
+                # scheduled order is due, not just when it was placed.
+                "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
                 "customer_name": order.customer_name,
                 "has_rating": rating is not None,
                 "rating_score": rating.score if rating else None,
@@ -1327,6 +1380,7 @@ class CustomerMarketplaceOrdersView(APIView):
                     "currency": r.currency,
                     "vertical": r.vertical or "",
                     "created_at": r.order_created_at.isoformat() if r.order_created_at else None,
+                    "scheduled_for": r.scheduled_for.isoformat() if r.scheduled_for else None,
                     "items_snapshot": r.items_snapshot or [],
                     "can_cancel": (
                         r.status in ("scheduled", "pending", "confirmed")
@@ -2251,6 +2305,72 @@ class CustomerWalletChargeRequestsView(APIView):
         ]})
 
 
+def _validate_charge_request_order(cr):
+    """R6-03: order guard for an above-threshold wallet-charge approval.
+
+    Runs in the PUBLIC schema (the approve view) — enters the tenant's schema
+    via tenant_context to read the order, mirroring CustomerClaimOrderView.
+    Returns a 4xx Response when the charge must not proceed, else None:
+      * unknown order_number → 404; CANCELLED / COMPLETED → 409;
+        already-PAID → 409; amount above the outstanding → 409 overpay
+        (surfacing the outstanding in the approve response).
+    Fail-open (None) when the tenant/order cannot be read at all: the
+    bill-sync guard (_sync_charged_request_bills) re-checks before applying,
+    and a read failure must not wedge the approval flow — the debit itself
+    needs the same stores, so a real outage fails there anyway.
+    """
+    if not cr.order_number:
+        return None
+    try:
+        from tenancy.models import Tenant
+        from django_tenants.utils import tenant_context as _tc
+        from menu.models import Order
+        from menu.views import _order_collected as _collected
+        from decimal import Decimal as _Dec
+        tenant = Tenant.objects.get(pk=cr.tenant_id)
+    except Exception:
+        return None
+    try:
+        with _tc(tenant):
+            order = Order.objects.filter(order_number=cr.order_number).only(
+                "id", "total", "wallet_amount_paid", "payment_status", "status"
+            ).first()
+            if order is None:
+                return Response(
+                    {"detail": "Order not found.", "code": "order_not_found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if order.status == Order.Status.CANCELLED:
+                return Response(
+                    {"detail": "This order was cancelled.", "code": "order_cancelled"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if order.status == Order.Status.COMPLETED:
+                return Response(
+                    {"detail": "This order is already completed.", "code": "order_completed"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if order.payment_status == Order.PaymentStatus.PAID:
+                return Response(
+                    {"detail": "This order is already paid.", "code": "already_paid"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            _outstanding = _Dec(str(order.total or "0")) - _collected(order)
+            if _Dec(str(cr.amount)) > _outstanding:
+                return Response(
+                    {
+                        "detail": f"Amount exceeds the outstanding balance {_outstanding}.",
+                        "code": "overpay",
+                        "outstanding": str(_outstanding),
+                        "total": str(order.total),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+    except Exception:
+        return None
+    return None
+
+
 class CustomerWalletChargeApproveView(APIView):
     """POST /api/customer/wallet/charge-requests/<id>/approve/ — approve a pending charge,
     debiting the wallet. Idempotent: the request carries the debit key, and a re-approve
@@ -2269,6 +2389,28 @@ class CustomerWalletChargeApproveView(APIView):
         from .wallet_service import debit_wallet, InsufficientFunds, WalletError
         from django.db import transaction as _dbtx
         from django.utils import timezone as _tz
+
+        # R6-03: resolve the order BEFORE any debit. The customer approves a
+        # waiter-typed amount; by approve time the order may be unknown (typo),
+        # cancelled, completed, or already settled — debiting first and syncing
+        # later leaves the money taken with nowhere to land. Only PENDING
+        # requests are validated (a CHARGED replay must keep replaying); the
+        # sync guard is the backstop for the race between this check and the
+        # debit. A pre-load miss fails open the same way (mock/legacy rows).
+        try:
+            _pre = WalletChargeRequest.objects.filter(
+                pk=request_id, customer_id=customer_id
+            ).first()
+        except Exception:
+            _pre = None
+        if (
+            _pre is not None
+            and _pre.status == WalletChargeRequest.Status.PENDING
+            and _pre.order_number
+        ):
+            _order_err = _validate_charge_request_order(_pre)
+            if _order_err is not None:
+                return _order_err
 
         try:
             with _dbtx.atomic():
@@ -2327,13 +2469,19 @@ class CustomerWalletChargeDeclineView(APIView):
         customer_id = request.user.id
         from .models import WalletChargeRequest
         from django.utils import timezone as _tz
+        # GUARDED compare-and-set, NOT read-then-blind-save (mirrors the lazy-expire at
+        # CustomerWalletChargeRequestsView / DriverCashoutCancelView). A concurrent approve
+        # takes select_for_update and debits the wallet before committing CHARGED; a blind
+        # `UPDATE ... WHERE id=x` here would queue behind that lock and overwrite CHARGED
+        # with DECLINED after the money already moved — the request would then never sync to
+        # the order bill (that path is gated on status==CHARGED). The status-guarded UPDATE
+        # re-checks WHERE status='pending' under the row lock, so it can't clobber a charge.
+        WalletChargeRequest.objects.filter(
+            pk=request_id, customer_id=customer_id, status=WalletChargeRequest.Status.PENDING
+        ).update(status=WalletChargeRequest.Status.DECLINED, resolved_at=_tz.now())
         cr = WalletChargeRequest.objects.filter(pk=request_id, customer_id=customer_id).first()
         if cr is None:
             return Response({"detail": "Charge request not found."}, status=status.HTTP_404_NOT_FOUND)
-        if cr.status == WalletChargeRequest.Status.PENDING:
-            cr.status = WalletChargeRequest.Status.DECLINED
-            cr.resolved_at = _tz.now()
-            cr.save(update_fields=["status", "resolved_at"])
         return Response({"status": cr.status})
 
 
@@ -2616,68 +2764,81 @@ class AdminWalletBonusView(APIView):
             )
 
         from django.db import transaction as _dbtx
-        with _dbtx.atomic():
-            ids = list(qs.values_list("id", flat=True))
-            if not ids:
-                return Response({"detail": "No matching customers found."}, status=status.HTTP_400_BAD_REQUEST)
-            # Self-defending idempotency: bonus credits are REAL money, so a retry
-            # (double-click, network retry, proxy replay) must never double-credit —
-            # even from a client that sends no idempotency_key. Prefer the client key
-            # when present, but ALWAYS fall back to a deterministic server-side
-            # fingerprint of the actor + amount + the normalized target set, so the same
-            # logical bonus maps to the same idempotency namespace regardless of client.
-            # (Fail closed so the endpoint is self-defending — mirrors record_driver_payout
-            # in accounts/driver_service.py.) The fingerprint is short (46 chars) so the
-            # per-customer key f"{bonus_idem}:{cid}" stays well within DB max_length=120.
-            # NOTE: to intentionally issue a SECOND identical bonus (same actor+amount+
-            # targets), the caller must supply a distinct idempotency_key.
-            if bonus_idem is None:
-                _actor_id = getattr(getattr(request, "user", None), "id", None)
-                _fp_src = f"{_actor_id}|{amount}|{','.join(str(i) for i in sorted(ids))}"
-                _fp = hashlib.sha256(_fp_src.encode("utf-8")).hexdigest()[:32]
-                bonus_idem = f"adminbonus:fp:{_fp}"
-            # Concurrency mutex (mirrors the campaign-cap lock in menu/views.py): the
-            # exists() pre-check + balance UPDATE(F+1) are not atomic against each other,
-            # so two concurrent POSTs with the same key could both clear exists() and both
-            # inflate balances (the unique WalletTransaction.idempotency_key only blocks the
-            # 2nd ledger INSERT). cache.add() is atomic — only the first concurrent caller
-            # wins. Acquired AFTER the empty-batch check (OPS-5d review) so a no-op 400 never
-            # holds the lock and a corrected retry isn't falsely deduped; NOT released on
-            # success — it expires, and the DB unique key is the permanent durable guard.
-            _lock_key = f"walletbonus:{bonus_idem}"
-            if not cache.add(_lock_key, "1", 60):
-                return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
-            # Idempotency: a repeated submit with the same key (double-click, retry) must
-            # not credit real money twice. Per-customer keys are derived from the batch key.
-            if WalletTransaction.objects.filter(
-                idempotency_key__startswith=f"{bonus_idem}:"
-            ).exists():
-                return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
-            # OPS-5b: populate balance_after for ledger reconcilability.
-            # Bulk-update the balances first (single SQL UPDATE — fast), then read the
-            # new per-customer balances back to record in the transaction log.
-            # The idempotency key format {idempotency_key}:{cid} is preserved.
-            Customer.objects.filter(pk__in=ids).update(
-                wallet_balance=F("wallet_balance") + amount
-            )
-            # Read new balances in a single query keyed by customer id.
-            new_balances = dict(
-                Customer.objects.filter(pk__in=ids).values_list("id", "wallet_balance")
-            )
-            WalletTransaction.objects.bulk_create([
-                WalletTransaction(
-                    customer_id=cid,
-                    type=WalletTransaction.Type.BONUS,
-                    amount=amount,
-                    balance_after=new_balances.get(cid),
-                    note=note,
-                    # bonus_idem is always set now (client key or server fingerprint),
-                    # so every ledger row is durably deduped on this per-customer key.
-                    idempotency_key=f"{bonus_idem}:{cid}",
+        # P2-11: a failed attempt must release the 60s mutex — the atomic
+        # block rolled everything back, so nothing was issued, and a retry
+        # within 60s would otherwise be misreported as a duplicate. The
+        # duplicate returns inside the block are NOT exceptions, so they
+        # keep the lock (deliberately — it expires, and the DB unique key
+        # is the permanent durable guard).
+        _lock_holder = {}
+        try:
+            with _dbtx.atomic():
+                ids = list(qs.values_list("id", flat=True))
+                if not ids:
+                    return Response({"detail": "No matching customers found."}, status=status.HTTP_400_BAD_REQUEST)
+                # Self-defending idempotency: bonus credits are REAL money, so a retry
+                # (double-click, network retry, proxy replay) must never double-credit —
+                # even from a client that sends no idempotency_key. Prefer the client key
+                # when present, but ALWAYS fall back to a deterministic server-side
+                # fingerprint of the actor + amount + the normalized target set, so the same
+                # logical bonus maps to the same idempotency namespace regardless of client.
+                # (Fail closed so the endpoint is self-defending — mirrors record_driver_payout
+                # in accounts/driver_service.py.) The fingerprint is short (46 chars) so the
+                # per-customer key f"{bonus_idem}:{cid}" stays well within DB max_length=120.
+                # NOTE: to intentionally issue a SECOND identical bonus (same actor+amount+
+                # targets), the caller must supply a distinct idempotency_key.
+                if bonus_idem is None:
+                    _actor_id = getattr(getattr(request, "user", None), "id", None)
+                    _fp_src = f"{_actor_id}|{amount}|{','.join(str(i) for i in sorted(ids))}"
+                    _fp = hashlib.sha256(_fp_src.encode("utf-8")).hexdigest()[:32]
+                    bonus_idem = f"adminbonus:fp:{_fp}"
+                # Concurrency mutex (mirrors the campaign-cap lock in menu/views.py): the
+                # exists() pre-check + balance UPDATE(F+1) are not atomic against each other,
+                # so two concurrent POSTs with the same key could both clear exists() and both
+                # inflate balances (the unique WalletTransaction.idempotency_key only blocks the
+                # 2nd ledger INSERT). cache.add() is atomic — only the first concurrent caller
+                # wins. Acquired AFTER the empty-batch check (OPS-5d review) so a no-op 400 never
+                # holds the lock and a corrected retry isn't falsely deduped; NOT released on
+                # success — it expires, and the DB unique key is the permanent durable guard.
+                _lock_key = f"walletbonus:{bonus_idem}"
+                _lock_holder["key"] = _lock_key
+                if not cache.add(_lock_key, "1", 60):
+                    return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                # Idempotency: a repeated submit with the same key (double-click, retry) must
+                # not credit real money twice. Per-customer keys are derived from the batch key.
+                if WalletTransaction.objects.filter(
+                    idempotency_key__startswith=f"{bonus_idem}:"
+                ).exists():
+                    return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                # OPS-5b: populate balance_after for ledger reconcilability.
+                # Bulk-update the balances first (single SQL UPDATE — fast), then read the
+                # new per-customer balances back to record in the transaction log.
+                # The idempotency key format {idempotency_key}:{cid} is preserved.
+                Customer.objects.filter(pk__in=ids).update(
+                    wallet_balance=F("wallet_balance") + amount
                 )
-                for cid in ids
-            ])
+                # Read new balances in a single query keyed by customer id.
+                new_balances = dict(
+                    Customer.objects.filter(pk__in=ids).values_list("id", "wallet_balance")
+                )
+                WalletTransaction.objects.bulk_create([
+                    WalletTransaction(
+                        customer_id=cid,
+                        type=WalletTransaction.Type.BONUS,
+                        amount=amount,
+                        balance_after=new_balances.get(cid),
+                        note=note,
+                        # bonus_idem is always set now (client key or server fingerprint),
+                        # so every ledger row is durably deduped on this per-customer key.
+                        idempotency_key=f"{bonus_idem}:{cid}",
+                    )
+                    for cid in ids
+                ])
 
+        except Exception:
+            if _lock_holder.get("key"):
+                cache.delete(_lock_holder["key"])
+            raise
         log_admin_action(
             action=AdminAuditLog.Actions.WALLET_BONUS_ISSUED,
             request=request,
@@ -2879,6 +3040,7 @@ class AdminCustomerListView(APIView):
                 "wallet_balance": str(c.wallet_balance),
                 "loyalty_points": c.loyalty_points or 0,
                 "is_driver": c.is_driver,
+                "is_suspended": bool(c.is_suspended),
                 "created_at": c.created_at.isoformat(),
             }
             for c in rows
@@ -2892,12 +3054,34 @@ class AdminCustomerListView(APIView):
         return Response({"total": total, "page": page, "page_size": page_size, "results": results})
 
 
+def _audit_customer_action(action_name, request, customer_id, metadata):
+    """Log a customer admin action — but only if the enum member exists.
+
+    AdminAuditLog.Actions lives in sales/models.py, which is outside the G3b
+    customers pull: CUSTOMER_SUSPENDED / CUSTOMER_PROFILE_UPDATED do not exist
+    there yet. Referencing a missing member would raise AttributeError and 500
+    an otherwise-saved PATCH, so the call is getattr-guarded: the coordinator
+    adds the two members to sales/models.py and the audit rows start flowing
+    with no further code change. Never let auditing break the write itself.
+    """
+    action = getattr(AdminAuditLog.Actions, action_name, None)
+    if action is None:
+        return
+    log_admin_action(
+        action=action,
+        request=request,
+        target_repr=f"customer:{customer_id}",
+        metadata=metadata,
+    )
+
+
 class AdminCustomerDetailView(APIView):
     """GET/PATCH /api/admin/customers/<id>/ — a single platform customer.
 
     GET returns the full profile + cross-restaurant wallet ledger (each payment shows
     which restaurant it was at), trust score, loyalty and driver status. PATCH toggles
-    is_driver (admin can register/unregister a delivery driver).
+    is_driver (admin can register/unregister a delivery driver), sets is_suspended
+    (Run 8 G3b A2-31), and edits name / phone / email (A2-31).
 
     OPS-5b: IsPlatformAdmin gate (drops is_staff), per-admin throttle, PII read + write audits.
     """
@@ -2943,12 +3127,16 @@ class AdminCustomerDetailView(APIView):
             "loyalty_points": c.loyalty_points or 0,
             "is_driver": c.is_driver,
             "is_driver_online": c.is_driver_online,
+            "is_suspended": bool(c.is_suspended),
             "created_at": c.created_at.isoformat(),
             "trust": {
                 "avg_score": round(float(ratings["avg"]), 2) if ratings["avg"] is not None else None,
                 "count": ratings["count"] or 0,
             },
             "delivery_jobs": delivery_jobs,
+            # Run 8 G3a A2-03: the ledger is capped at 50 rows — surface the total
+            # so the UI can say "latest 50 of N" instead of silently truncating.
+            "transactions_total": WalletTransaction.objects.filter(customer=c).count(),
             "transactions": [
                 {
                     "id": t.id,
@@ -2971,21 +3159,87 @@ class AdminCustomerDetailView(APIView):
             c = Customer.objects.get(pk=customer_id)
         except Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        reopened_deliveries = 0
+        # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
+        # already toggles is_driver — no new URL. Suspending an online driver also
+        # takes them offline (mirrors the remove-driver path). NOTE: suspension is
+        # an admin flag only; login / ordering do NOT yet enforce is_suspended.
+        if "is_suspended" in request.data:
+            new_value = bool(request.data["is_suspended"])
+            c.is_suspended = new_value
+            _fields = ["is_suspended", "updated_at"]
+            if new_value and c.is_driver_online:
+                c.is_driver_online = False
+                _fields.append("is_driver_online")
+            c.save(update_fields=_fields)
+            _audit_customer_action(
+                "CUSTOMER_SUSPENDED", request, customer_id,
+                {"customer_id": customer_id, "is_suspended": new_value},
+            )
+        if any(k in request.data for k in ("name", "phone", "email")):
+            _profile = {}
+            if "name" in request.data:
+                _name = str(request.data["name"] or "").strip()
+                if len(_name) > 80:
+                    return Response({"detail": "Name must be 80 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
+                _profile["name"] = _name
+            if "phone" in request.data:
+                _phone = str(request.data["phone"] or "").strip()
+                if len(_phone) > 30:
+                    return Response({"detail": "Phone must be 30 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
+                if _phone and Customer.objects.filter(phone=_phone).exclude(pk=c.pk).exists():
+                    return Response({"detail": "Phone is already used by another customer."}, status=status.HTTP_400_BAD_REQUEST)
+                _profile["phone"] = _phone
+            if "email" in request.data:
+                _email = str(request.data["email"] or "").strip()
+                if len(_email) > 254 or (_email and "@" not in _email):
+                    return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+                _profile["email"] = _email
+            for _k, _v in _profile.items():
+                setattr(c, _k, _v)
+            # save() recomputes phone_digits from phone — include it or the
+            # digits index goes stale under update_fields.
+            _pfields = list(_profile.keys()) + ["updated_at"]
+            if "phone" in _profile:
+                _pfields.append("phone_digits")
+            c.save(update_fields=_pfields)
+            _audit_customer_action(
+                "CUSTOMER_PROFILE_UPDATED", request, customer_id,
+                {"customer_id": customer_id, "fields": sorted(_profile.keys())},
+            )
         if "is_driver" in request.data:
             new_value = bool(request.data["is_driver"])
+            was_driver = c.is_driver
             c.is_driver = new_value
             fields = ["is_driver", "updated_at"]
             if not c.is_driver and c.is_driver_online:
                 c.is_driver_online = False
                 fields.append("is_driver_online")
             c.save(update_fields=fields)
+            # Run 8 G3a A2-01: removing a driver must not strand their in-flight
+            # jobs — run the same OWNER-8 re-open cascade as the reject path.
+            if was_driver and not new_value:
+                reopened_deliveries = len(_reopen_driver_delivery_jobs(c))
             log_admin_action(
                 action=AdminAuditLog.Actions.CUSTOMER_DRIVER_TOGGLED,
                 request=request,
                 target_repr=f"customer:{customer_id}",
-                metadata={"customer_id": customer_id, "is_driver": new_value},
+                metadata={
+                    "customer_id": customer_id,
+                    "is_driver": new_value,
+                    "reopened_deliveries": reopened_deliveries,
+                },
             )
-        return Response({"id": c.id, "is_driver": c.is_driver, "is_driver_online": c.is_driver_online})
+        return Response({
+            "id": c.id,
+            "name": c.name or "",
+            "phone": c.phone or "",
+            "email": c.email or "",
+            "is_driver": c.is_driver,
+            "is_driver_online": c.is_driver_online,
+            "is_suspended": bool(c.is_suspended),
+            "reopened_deliveries": reopened_deliveries,
+        })
 
 
 class AdminCustomerCreditView(APIView):
@@ -3113,6 +3367,7 @@ class AdminWalletVoucherView(APIView):
                 "amount": str(v.amount),
                 "note": v.note,
                 "is_used": v.is_used,
+                "is_revoked": v.is_revoked,
                 "used_by_name": str(v.used_by) if v.used_by else None,
                 "used_at": v.used_at.isoformat() if v.used_at else None,
                 "expires_at": v.expires_at.isoformat() if v.expires_at else None,
@@ -3148,6 +3403,8 @@ class AdminWalletVoucherView(APIView):
         # Accept either an ISO datetime string (expires_at) or a day count (expires_days)
         expires_at_raw = request.data.get("expires_at")
         expires_days = request.data.get("expires_days")
+        # Run 8 G3a A-21: a voucher expiring in the past is useless — reject it
+        # instead of minting a dead voucher (previously accepted silently).
         if expires_at_raw:
             from django.utils.dateparse import parse_datetime
             expires_at = parse_datetime(str(expires_at_raw))
@@ -3159,11 +3416,23 @@ class AdminWalletVoucherView(APIView):
                 )
             if _tz.is_naive(expires_at):
                 expires_at = _tz.make_aware(expires_at)
-        elif expires_days:
+            if expires_at <= _tz.now():
+                return Response(
+                    {"detail": "expires_at must be in the future."}, status=status.HTTP_400_BAD_REQUEST
+                )
+        elif expires_days is not None and str(expires_days) != "":
             try:
-                expires_at = _tz.now() + datetime.timedelta(days=int(expires_days))
+                days = int(expires_days)
             except (ValueError, TypeError):
-                pass
+                return Response(
+                    {"detail": "expires_days must be a whole number of days."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if days <= 0:
+                return Response(
+                    {"detail": "expires_days must be at least 1."}, status=status.HTTP_400_BAD_REQUEST
+                )
+            expires_at = _tz.now() + datetime.timedelta(days=days)
 
         # OPS / OWNER-9: voucher batches are real platform money. A flaky network retry
         # or a double-submit must not mint duplicate batches. Dedup has two layers:
@@ -3249,6 +3518,52 @@ class AdminWalletVoucherView(APIView):
             # Warm the cache so an exact replay returns the same codes without a DB hit.
             _idem_cache.set(idem_result_key, payload, ADMIN_VOUCHER_IDEM_TTL)
         return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class AdminWalletVoucherRevokeView(APIView):
+    """POST /api/admin/wallet/vouchers/<int:voucher_id>/revoke/ — IsPlatformAdmin.
+
+    Run 8 G3a A-20: revoke an unused voucher so it can never be redeemed (e.g.
+    a leaked batch). 404 when missing; 409 when already used or already revoked
+    (a used voucher is spent money — revoking it changes nothing; a revoked one
+    needs no second revoke). Audit-logged with VOUCHER_REVOKED.
+    """
+
+    permission_classes = [IsPlatformAdmin]
+
+    def post(self, request, voucher_id, *args, **kwargs):
+        from sales.audit import log_admin_action
+        from sales.models import AdminAuditLog
+        from .models import WalletVoucher
+
+        try:
+            voucher = WalletVoucher.objects.get(pk=voucher_id)
+        except WalletVoucher.DoesNotExist:
+            return Response({"detail": "Voucher not found.", "code": "not_found"}, status=404)
+        if voucher.is_used:
+            return Response(
+                {"detail": "Voucher has already been used and cannot be revoked.", "code": "already_used"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if voucher.is_revoked:
+            return Response(
+                {"detail": "Voucher has already been revoked.", "code": "already_revoked"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        voucher.is_revoked = True
+        voucher.save(update_fields=["is_revoked"])
+        log_admin_action(
+            action=AdminAuditLog.Actions.VOUCHER_REVOKED,
+            request=request,
+            target_repr=f"voucher:{voucher.code}",
+            metadata={"amount": str(voucher.amount)},
+        )
+        return Response({
+            "id": voucher.id,
+            "code": voucher.code,
+            "amount": str(voucher.amount),
+            "is_revoked": True,
+        })
 
 
 # OPS-5g: per-actor failed-attempt lockout for voucher redemption. A voucher code is a
@@ -3342,6 +3657,10 @@ class CustomerWalletRedeemVoucherView(APIView):
                 _record_failure()
                 return Response({"detail": "Invalid voucher code."}, status=status.HTTP_400_BAD_REQUEST)
 
+            # Run 8 G3a A-20: a revoked voucher is dead even if never used.
+            if voucher.is_revoked:
+                return Response({"detail": "This voucher has been revoked."}, status=status.HTTP_400_BAD_REQUEST)
+
             if voucher.is_used:
                 # Idempotent replay: if THIS customer already redeemed it (e.g. a
                 # lost-response retry), return success with their current balance
@@ -3408,17 +3727,21 @@ def _compute_is_open_now(profile) -> bool:
         return False
     if getattr(profile, "is_menu_temporarily_disabled", False):
         return False
-    # Denormalized holiday closures: check tenant-local today against the date list.
+    # Denormalized holiday closures (R9-12): check the date the current window
+    # STARTED on — yesterday when now sits in the after-midnight tail of an
+    # overnight window, else today — so a closure date does not cut an in-flight
+    # window at midnight. Compute "now" once so the closure check and the
+    # window rule agree.
     _closure_dates = getattr(profile, "closure_dates", None) or []
+    _now_local = tenant_local_now(profile)
+    schedule = getattr(profile, "business_hours_schedule", None)
     if _closure_dates:
-        _today_str = tenant_local_now(profile).date().isoformat()
-        if _today_str in set(_closure_dates):
+        if closure_check_date(schedule, _now_local).isoformat() in set(_closure_dates):
             return False
     # The window rule (tenant-local weekday + [open, close) HH:MM) is the SINGLE source of
     # truth in tenancy.openstate.schedule_open_now — shared with the menu-page serializer and
     # the order-acceptance gate. None means "no schedule configured" → fall back to is_open.
-    schedule = getattr(profile, "business_hours_schedule", None)
-    result = schedule_open_now(schedule, tenant_local_now(profile))
+    result = schedule_open_now(schedule, _now_local)
     return bool(profile.is_open) if result is None else result
 
 
@@ -3551,12 +3874,14 @@ def _is_open_now_from_row(row) -> bool:
     if row.get("_raw_menu_disabled"):
         return False
     _closure_dates = row.get("_raw_closure_dates") or []
-    if _closure_dates:
-        _today_str = _row_local_now(row).date().isoformat()
-        if _today_str in set(_closure_dates):
-            return False
+    _row_now = _row_local_now(row)
     schedule = row.get("_raw_schedule") or None
-    result = schedule_open_now(schedule, _row_local_now(row))
+    if _closure_dates:
+        # R9-12 (mirror of _compute_is_open_now): the closure that can close the
+        # current window is the one on the date the window started on.
+        if closure_check_date(schedule, _row_now).isoformat() in set(_closure_dates):
+            return False
+    result = schedule_open_now(schedule, _row_now)
     return bool(row.get("_raw_is_open")) if result is None else result
 
 
@@ -4028,6 +4353,13 @@ class MarketplaceView(APIView):
                     "is_open": is_currently_open,
                     "delivery_enabled": bool(profile.delivery_enabled),
                     "delivery_fee": str(profile.delivery_fee) if profile.delivery_fee else "0",
+                    # M12: the distance-pricing inputs (tenancy.delivery_pricing). delivery_fee is
+                    # only the FLAT fallback, so on its own a base + per-km restaurant read as
+                    # "Free delivery" on the card and was then charged at checkout. Static owner
+                    # config → safe in the cached payload.
+                    "delivery_base_fee": str(profile.delivery_base_fee or "0"),
+                    "delivery_per_km": str(profile.delivery_per_km or "0"),
+                    "delivery_free_over": str(profile.delivery_free_over or "0"),
                     "delivery_minimum_order": str(profile.delivery_minimum_order) if profile.delivery_minimum_order else "0",
                     "price_tier": profile.price_tier,
                     "tags": profile.tags or [],
@@ -4117,7 +4449,7 @@ class MarketplaceView(APIView):
 # endpoint emits RAW name + full name_i18n dicts and resolves locale CLIENT-side (no
 # server-side locale resolution of the payload), unlike /api/meta/.
 #
-# THREE fields must NOT be cached under {slug}; they are recomputed per-request on a COPY
+# SIX fields must NOT be cached under {slug}; they are recomputed per-request on a COPY
 # of the cached body (mirrors tenancy.api._refresh_meta_is_open_now and
 # accounts.views._refresh_marketplace_live_fields):
 #   • cod_eligible — PER-CUSTOMER (trusted-repeat-customer status, derived from the
@@ -4126,6 +4458,19 @@ class MarketplaceView(APIView):
 #   • is_open      — TIME-SENSITIVE open/closed verdict; recomputed live so it never
 #     freezes for the TTL.
 #   • flash_sale   — TIME-SENSITIVE sale window; recomputed live from the opted-in ids.
+#   • auto_promos  — TIME-SENSITIVE: the restaurant's live code-less promos (window + usage
+#     cap), read per request inside the tenant schema at the tenant-local now (M8).
+#   • is_schedule_available (per dish) — TIME-SENSITIVE: a time-limited dish's availability
+#     window (tenant-local clock) opens/closes mid-TTL. The cached body carries only the raw
+#     schedule as a private `_availability_schedule`; the live verdict is stamped per request.
+#   • combo_unavailable (per dish) — a combo is unmakeable when a component is 86'd or sold
+#     out. The cached body carries only the component ids (`_combo_component_ids`); the
+#     component state is read live (one indexed query, only when the menu has combos) so a
+#     component selling out mid-TTL shows the combo as unavailable at once, not up to 60s late.
+#   (both per-dish flags mirror menu.serializers.DishSerializer, which the direct storefront
+#   menu emits — see _mkt_apply_live_dish_flags.)
+#   • loyalty.first_order_bonus_eligible — PER-CUSTOMER (whether the signed-in customer has
+#     any non-cancelled order here yet); same trap as cod_eligible.
 # The publish gate (profile.is_menu_published) is ALSO checked live per request (parity
 # with the twin, which enforces its public-menu policy BEFORE its cache), so an
 # unpublished menu 404s immediately, never served from a warm body.
@@ -4134,6 +4479,79 @@ _MKT_MENU_CACHE_TTL = 60  # seconds — parity with menu.views._MENU_CACHE_TTL
 
 def _mkt_menu_cache_key(slug: str) -> str:
     return f"mkt_menu:v1:{slug}"
+
+
+def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
+    """Stamp the per-request, per-dish ``is_schedule_available`` / ``combo_unavailable`` onto a
+    COPY of the cached marketplace-menu body, and strip the private cache-only carriers.
+
+    Mirrors ``menu.serializers.DishSerializer`` (what the direct storefront menu emits and
+    ``DishCard.vue`` renders), so the marketplace page can grey a dish out the same way:
+
+    * ``is_schedule_available`` — ``None`` when the dish has no schedule, else ``True``/``False``
+      from the shared ``schedule_window.day_time_window_open`` rule evaluated at the restaurant's
+      LOCAL "now" (the same instant the order path uses to reject it). A malformed schedule / tz
+      degrades to ``True`` (never hides a dish over bad data), exactly like the serializer.
+    * ``combo_unavailable`` — ``True`` when ANY component is ``is_available=False`` or has finite
+      ``stock_qty <= 0`` (the order-path predicate ``order_service._combo_component_unavailable``),
+      read LIVE with ONE query (only when the menu has at least one combo). A failed read degrades
+      to "available", never to a hidden dish.
+
+    Must be called inside the tenant ``schema_context`` (it reads ``menu.Dish``). Mutates ``body``
+    in place — callers pass the per-request deepcopy, never the shared cached object.
+    """
+    from menu.schedule_window import day_time_window_open
+
+    dishes = [
+        dish
+        for sc in body.get("super_categories") or []
+        for cat in sc.get("categories") or []
+        for dish in cat.get("dishes") or []
+    ]
+
+    now_local = None
+    if any(d.get("_availability_schedule") for d in dishes):
+        from menu.views import _profile_now
+        now_local = _profile_now(profile)
+
+    component_ids = {cid for d in dishes for cid in (d.get("_combo_component_ids") or ())}
+    component_state = {}
+    if component_ids:
+        try:
+            from menu.models import Dish as _Dish
+
+            component_state = {
+                cid: (is_available, stock_qty)
+                for cid, is_available, stock_qty in _Dish.objects.filter(id__in=component_ids).values_list(
+                    "id", "is_available", "stock_qty"
+                )
+            }
+        except Exception:
+            logger.exception("MarketplaceMenuView: combo component state read failed; degrading to available")
+            component_state = {}
+
+    for dish in dishes:
+        schedule = dish.pop("_availability_schedule", None)
+        comp_ids = dish.pop("_combo_component_ids", None) or ()
+
+        if not schedule or not isinstance(schedule, dict):
+            dish["is_schedule_available"] = None
+        else:
+            try:
+                dish["is_schedule_available"] = day_time_window_open(
+                    schedule.get("days"),
+                    schedule.get("time_start"),
+                    schedule.get("time_end"),
+                    now_local=now_local,
+                )
+            except Exception:
+                dish["is_schedule_available"] = True
+
+        dish["combo_unavailable"] = any(
+            cid in component_state
+            and (not component_state[cid][0] or (component_state[cid][1] is not None and component_state[cid][1] <= 0))
+            for cid in comp_ids
+        )
 
 
 def _bust_marketplace_menu_cache(slug: str) -> None:
@@ -4200,8 +4618,9 @@ class MarketplaceMenuView(APIView):
                 def _build():
                     # ==== ANONYMOUS, non-per-customer, cacheable body (the heavy work) ====
                     # Every field here is identical to the pre-cache inline payload EXCEPT the
-                    # three per-request fields (cod_eligible / is_open / flash_sale), which get
-                    # SAFE defaults here and are overwritten with LIVE values per request below.
+                    # per-request fields (cod_eligible / is_open / flash_sale + the per-dish
+                    # is_schedule_available / combo_unavailable), which get SAFE defaults here
+                    # and are overwritten with LIVE values per request below.
                     from menu.models import Dish as _Dish
 
                     # Loyalty config (so the marketplace checkout can offer points redemption).
@@ -4212,17 +4631,31 @@ class MarketplaceMenuView(APIView):
                         "points_value": str(_lc.points_value),
                         "redeem_threshold": _lc.redeem_threshold,
                         "points_per_unit": _lc.points_per_unit,
+                        # The rest of the earn formula (L6) so the checkout projects exactly what
+                        # MarketplacePlaceOrderView grants: tier multiplier + first-order bonus.
+                        # Owner config, same for every shopper → cacheable (mirrors
+                        # menu.views.CustomerLoyaltyConfigView's fields/defaults).
+                        "tier_enabled": bool(getattr(_lc, "tier_enabled", False)),
+                        "tier_silver_threshold": int(getattr(_lc, "tier_silver_threshold", 500) or 500),
+                        "tier_gold_threshold": int(getattr(_lc, "tier_gold_threshold", 2000) or 2000),
+                        "tier_silver_multiplier": str(getattr(_lc, "tier_silver_multiplier", "1.50") or "1.50"),
+                        "tier_gold_multiplier": str(getattr(_lc, "tier_gold_multiplier", "2.00") or "2.00"),
+                        "first_order_bonus_points": int(getattr(_lc, "first_order_bonus_points", 0) or 0),
+                        # PER-CUSTOMER → anonymous default here, set live per request below.
+                        "first_order_bonus_eligible": False,
                     } if _lc else None
 
+                    # The public menu's own customer-visibility predicate (menu.visibility) — this
+                    # used to skip `category__super_category__is_published`, so a dish under an
+                    # UNPUBLISHED section was listed here while the direct storefront hid it.
+                    from menu.visibility import CUSTOMER_VISIBLE_DISH_FILTER as _mkt_visible_dish
+
                     dishes_qs = (
-                        _Dish.objects.filter(
-                            is_published=True,
-                            category__is_published=True,
-                            category__is_temporarily_disabled=False,
-                            category__super_category__is_temporarily_disabled=False,
-                        )
+                        _Dish.objects.filter(**_mkt_visible_dish)
                         .select_related("category__super_category")
-                        .prefetch_related("option_groups__options")
+                        # combo_components (ids only — no `__component` join): the cached body keeps
+                        # just the component ids; their LIVE state is read per request.
+                        .prefetch_related("option_groups__options", "combo_components")
                         .order_by("position", "name")
                     )
 
@@ -4303,6 +4736,13 @@ class MarketplaceMenuView(APIView):
                             "tags": dish.tags or [],
                             "allergens": dish.allergens or [],
                             "is_available": dish.is_available,
+                            # Per-request fields — SAFE defaults; the private `_`-carriers are
+                            # consumed (and stripped) by _mkt_apply_live_dish_flags on every
+                            # request, which stamps the LIVE verdicts. Never serve these cached.
+                            "is_schedule_available": None,
+                            "combo_unavailable": False,
+                            "_availability_schedule": dish.availability_schedule or None,
+                            "_combo_component_ids": [cc.component_id for cc in dish.combo_components.all()],
                             "option_groups": option_groups,
                         })
 
@@ -4381,6 +4821,9 @@ class MarketplaceMenuView(APIView):
                         "loyalty": loyalty_cfg_data,
                         # flash_sale: recomputed live per request below.
                         "flash_sale": None,
+                        # auto_promos: the live code-less restaurant promos — recomputed per
+                        # request below (time-sensitive); never cached.
+                        "auto_promos": [],
                         "rating_average": rating_average,
                         "rating_count": rating_count,
                         "recent_reviews": recent_reviews,
@@ -4405,6 +4848,39 @@ class MarketplaceMenuView(APIView):
                 _mkt_menu_customer = customer_or_none(request)
                 _mkt_menu_cust_id = _mkt_menu_customer.id if _mkt_menu_customer else None
                 out["cod_eligible"] = bool(_mkt_menu_cod_eligible(profile, _mkt_menu_cust_id))
+                # ── PER-CUSTOMER: loyalty first-order-bonus eligibility (L6) — same trap as
+                # cod_eligible (derived from THIS customer's order history here), so it is set on
+                # the per-request copy, never in the {slug}-keyed body.
+                if isinstance(out.get("loyalty"), dict):
+                    from menu.views import _first_order_bonus_eligible as _mkt_first_bonus_eligible
+                    out["loyalty"]["first_order_bonus_eligible"] = bool(_mkt_first_bonus_eligible(
+                        _mkt_menu_cust_id, out["loyalty"].get("first_order_bonus_points", 0),
+                    ))
+
+                # ── PER-REQUEST per-dish flags (is_schedule_available / combo_unavailable) ──
+                # Stamped on the same per-request copy, inside the tenant schema (the combo
+                # component state is a live read) — never baked into the cached body.
+                _mkt_apply_live_dish_flags(out, profile)
+
+                # ── LIVE auto promos (M8) — the restaurant's code-less promotions that
+                # MarketplacePlaceOrderView would auto-apply right now, so the checkout previews
+                # (and wallet-gates on) the real charge, not the pre-promo one. TIME-SENSITIVE
+                # (promo window / usage cap) → computed per request on the copy, inside the tenant
+                # schema, at the tenant-local now; never baked into the {slug}-keyed body. Same
+                # queryset + ordering as the placement loop, so the client's strict-">" pick lands
+                # on the same promo. code="" → a code-protected promo is never exposed (#455).
+                # A failed read degrades to [] (no preview; placement still applies the promo).
+                try:
+                    from menu.views import (
+                        _live_auto_promos as _mkt_live_auto_promos,
+                        _profile_now as _mkt_promo_now,
+                    )
+                    out["auto_promos"] = _mkt_live_auto_promos(
+                        _mkt_promo_now(profile), order_by=("-discount_value",),
+                    )
+                except Exception:
+                    logger.exception("MarketplaceMenuView: auto-promo read failed for slug=%s; no preview", slug)
+                    out["auto_promos"] = []
 
         except Exception as exc:
             logger.exception("MarketplaceMenuView error for slug=%s: %s", slug, exc)
@@ -4642,8 +5118,13 @@ class MarketplacePlaceOrderView(APIView):
                     slugs.append(str(it["slug"]))
 
                 # RISK STRUCT-1: item resolution shared with PlaceOrderView via menu.order_service.
+                # M7: pass the tenant-local now so a dish outside its availability_schedule window
+                # is dropped here (→ items_unavailable), not just hidden in the marketplace menu.
+                # (profile is non-None here — guarded above.) Reused below for the happy-hour lock.
                 from menu import order_service as _order_service
-                dishes_map = _order_service.resolve_available_dishes(slugs)
+                from menu.views import _profile_now as _pnow
+                _mkt_now_local = _pnow(profile)
+                dishes_map = _order_service.resolve_available_dishes(slugs, now_local=_mkt_now_local)
                 missing = [s for s in slugs if s not in dishes_map]
                 if missing:
                     return Response({"detail": "Some items are unavailable.", "code": "items_unavailable", "slugs": missing}, status=status.HTTP_400_BAD_REQUEST)
@@ -4660,8 +5141,7 @@ class MarketplacePlaceOrderView(APIView):
                     get_active_happy_hours as _get_hh,
                     effective_unit_price as _eff_price,
                 )
-                from menu.views import _profile_now as _pnow
-                _mkt_now_local = _pnow(profile)
+                # _mkt_now_local was computed above (reused for the availability-window gate).
                 _mkt_active_hh = _get_hh(_mkt_now_local)
 
                 order_items_data = []
@@ -4773,7 +5253,11 @@ class MarketplacePlaceOrderView(APIView):
                     _promo_now_local = _promo_dt.now(_PromoZI("UTC"))
                 _best_promo = None
                 _promo_discount = Decimal("0")
-                for _p in _Promo.objects.filter(is_active=True).order_by("-discount_value"):
+                # code="": the marketplace has no promo-code entry, so it may only AUTO-apply
+                # code-less promotions — exactly like the direct checkout. Without this, a
+                # private code (e.g. "VIP50") was silently applied to EVERY marketplace order
+                # and burned its use_count.
+                for _p in _Promo.objects.filter(is_active=True, code="").order_by("-discount_value"):
                     if _p.max_uses is not None and _p.use_count >= _p.max_uses:
                         continue
                     if Decimal(str(_p.min_order_amount or "0")) > food_subtotal:
@@ -4794,6 +5278,7 @@ class MarketplacePlaceOrderView(APIView):
                 # Check for opted-in platform flash sales
                 _flash_sale_used = None
                 _flash_discount = Decimal("0")
+                _flash_applied = False  # True only when the flash sale is the WINNING discount
                 try:
                     from .models import PlatformFlashSale as _PFS, PlatformFlashSaleOptIn as _PFSOI
                     _opted_sale_ids = set(
@@ -4818,6 +5303,7 @@ class MarketplacePlaceOrderView(APIView):
                 if _flash_discount > _promo_discount:
                     _promo_discount = _flash_discount
                     _best_promo = None
+                    _flash_applied = True
                     _applied_promo_name = f"Flash Sale: {_flash_sale_used.name}" if _flash_sale_used else "Flash Sale"
 
                 total = max(Decimal("0"), food_subtotal + _delivery_fee - _promo_discount)
@@ -4860,16 +5346,15 @@ class MarketplacePlaceOrderView(APIView):
                     )
                 except (InvalidOperation, ValueError, TypeError):
                     commission_rate = Decimal("0.10")
-                # BASIS: the POST-discount food total the restaurant actually keeps —
-                # food_subtotal minus both discounts, floored at zero (delivery fee + tip
-                # stay OUT of the base). Charging commission on the pre-discount subtotal
-                # billed the restaurant for revenue a promo/loyalty redemption gave away.
-                # The base definition is shared with the owner statement + analytics via
-                # menu.commission so the three can never drift. The rate snapshot
-                # (commission_rate_applied) is unchanged.
-                from menu.commission import commissionable_food_base as _commissionable_base
-                _commission_base = _commissionable_base(food_subtotal, _promo_discount, _loyalty_discount)
-                commission_amount = (_commission_base * commission_rate).quantize(Decimal("0.01"))
+                # BASIS: commission bills the POST-discount food total the restaurant
+                # actually keeps — food_subtotal minus both discounts, floored at zero
+                # (delivery fee + tip stay OUT). The rate snapshot is fixed here, but the
+                # AMOUNT is computed further down, INSIDE the atomic block AFTER the bounded
+                # promo/flash counters run: a concurrent cap-hit strips the discount, so
+                # commission must bill the corrected (post-strip) base — computing it here
+                # (pre-strip) under-charged the platform on a stripped order. The base
+                # definition is shared with the owner statement + analytics via
+                # menu.commission so the three can never drift.
 
                 # Marketplace pickup & delivery are pay-now: the bill must be settled in
                 # full from the customer's wallet at checkout (mirrors the restaurant
@@ -4993,11 +5478,32 @@ class MarketplacePlaceOrderView(APIView):
                         # menu.order_service (RISK STRUCT-1 slice 3b). Runs inside this atomic block.
                         _order_service.deplete_ingredients(order_items_data, dishes_map)
 
-                        # OPS-4 F: Atomic bounded promo counter — must run BEFORE Order.create().
-                        # Marketplace only auto-applies promos (no customer code input), so a
-                        # concurrent cap hit strips the discount and the order places at full price.
-                        # max_uses=None → unlimited → no cap to enforce, safe to increment.
+                        # OPS-4 F + flash race: atomic bounded discount counters — MUST run
+                        # BEFORE Order.create() AND before commission is computed. Marketplace
+                        # only auto-applies the single best discount (no customer code input), so
+                        # a concurrent cap hit strips it and the order places (and bills commission)
+                        # at full price. A restaurant promo and a platform flash sale are mutually
+                        # exclusive here (no stacking — the winner nulls the other above), so this
+                        # is if/elif. max cap None → unlimited → no cap to enforce, safe to bump.
                         from django.db.models import F as _F
+
+                        def _strip_discount_full_price():
+                            # Shared strip: the winning discount was capped concurrently. Drop it,
+                            # place at full price. The loyalty redemption STAYS (points already
+                            # debited — dropping it would burn the customer's points AND overcharge).
+                            # Mirrors the direct-checkout strip (menu/views.py ~L3288).
+                            nonlocal total, _promo_discount, _wallet_deduction
+                            total = max(Decimal("0"), food_subtotal + _delivery_fee - _loyalty_discount)
+                            _promo_discount = Decimal("0")
+                            # Re-check wallet balance for pay-now orders on the corrected total.
+                            if use_wallet and _linked_customer and _requires_prepay:
+                                _wallet_avail_now = Decimal(str(_linked_customer.wallet_balance or "0"))
+                                if _wallet_avail_now < total:
+                                    raise _PrepayUnpaid()
+                            if use_wallet and _linked_customer:
+                                _available_now = Decimal(str(_linked_customer.wallet_balance or "0"))
+                                _wallet_deduction = min(_available_now, total)
+
                         if _best_promo is not None:
                             if _best_promo.max_uses is not None:
                                 _mkt_promo_rows = _Promo.objects.filter(
@@ -5005,29 +5511,53 @@ class MarketplacePlaceOrderView(APIView):
                                     use_count__lt=_best_promo.max_uses,
                                 ).update(use_count=_F("use_count") + 1)
                                 if not _mkt_promo_rows:
-                                    # Cap reached concurrently — strip ONLY the now-invalid promo,
-                                    # place at full price. The loyalty redemption is still valid
-                                    # (points were already debited), so it MUST stay in the total —
-                                    # dropping it would both burn the customer's points AND overcharge
-                                    # them. Mirrors the direct-checkout add-back-only-the-promo path
-                                    # (menu/views.py ~L3230). The wallet re-check/deduction below then
-                                    # operates on the correct loyalty-adjusted total.
-                                    total = max(Decimal("0"), food_subtotal + _delivery_fee - _loyalty_discount)
-                                    _promo_discount = Decimal("0")
+                                    _strip_discount_full_price()
                                     _best_promo = None
                                     _applied_promo_name = ""
-                                    # Re-check wallet balance for pay-now orders
-                                    if use_wallet and _linked_customer and _requires_prepay:
-                                        _wallet_avail_now = Decimal(str(_linked_customer.wallet_balance or "0"))
-                                        if _wallet_avail_now < total:
-                                            raise _PrepayUnpaid()
-                                    # Recalculate wallet deduction cap
-                                    if use_wallet and _linked_customer:
-                                        _available_now = Decimal(str(_linked_customer.wallet_balance or "0"))
-                                        _wallet_deduction = min(_available_now, total)
                             else:
                                 # max_uses is None → unlimited → no cap to enforce
                                 _Promo.objects.filter(pk=_best_promo.pk).update(use_count=_F("use_count") + 1)
+                        elif _flash_applied and _flash_sale_used is not None:
+                            # Flash sale was the winning discount — claim a redemption slot
+                            # atomically here (was previously incremented AFTER Order.create,
+                            # which left a race window where a concurrent order over-gave the
+                            # discount past a capped flash sale). The bounded compare-and-set is
+                            # the authoritative gate; is_live()'s in-memory count can be stale-low.
+                            from .models import PlatformFlashSale as _PFS2
+                            if _flash_sale_used.max_redemptions is not None:
+                                _flash_rows = _PFS2.objects.filter(
+                                    pk=_flash_sale_used.pk,
+                                    redemption_count__lt=_flash_sale_used.max_redemptions,
+                                ).update(redemption_count=_F("redemption_count") + 1)
+                                if not _flash_rows:
+                                    # Cap reached concurrently — strip the flash discount.
+                                    _strip_discount_full_price()
+                                    _flash_applied = False
+                                    _flash_sale_used = None
+                                    _applied_promo_name = ""
+                            else:
+                                # max_redemptions None → unlimited → no cap to enforce
+                                _PFS2.objects.filter(pk=_flash_sale_used.pk).update(
+                                    redemption_count=_F("redemption_count") + 1
+                                )
+
+                        # Commission (the platform's cut) — computed HERE, after the bounded
+                        # discount counters have settled _promo_discount, so a cap-strip bills
+                        # the corrected full-price base rather than the stale discounted one.
+                        from menu.commission import commissionable_food_base as _commissionable_base
+                        # A free_delivery promo waives the DELIVERY fee, not food revenue — but it is
+                        # modeled as `_promo_discount = _delivery_fee`. Subtracting it from the food
+                        # base would under-bill the platform's cut by delivery_fee×rate on every such
+                        # order (the restaurant still keeps the full food revenue). Exclude it here;
+                        # percentage/fixed promos and flash sales DO reduce food, so they still net
+                        # out, and a cap-stripped promo already zeroed _promo_discount above.
+                        _food_promo_discount = (
+                            Decimal("0")
+                            if (_best_promo is not None and getattr(_best_promo, "promo_type", "") == "free_delivery")
+                            else _promo_discount
+                        )
+                        _commission_base = _commissionable_base(food_subtotal, _food_promo_discount, _loyalty_discount)
+                        commission_amount = (_commission_base * commission_rate).quantize(Decimal("0.01"))
 
                         # RISK DATA-1: 48-bit entropy (token_hex(6)) — keep in lockstep
                         # with menu.views._generate_order_number (same format/entropy). The
@@ -5077,6 +5607,24 @@ class MarketplacePlaceOrderView(APIView):
                         else:
                             _mkt_status = _Order.Status.PENDING
 
+                        # Multi-branch (Phase 3): stamp the restaurant's
+                        # branch — payload slug (hub picker) or its default.
+                        # Failure must never block checkout: unstamped —
+                        # except an explicit slug naming no active branch
+                        # (R6-17), which is a 400 like the storefront path.
+                        try:
+                            from menu.order_service import resolve_order_branch as _mkt_resolve_branch
+                            from menu.order_service import BranchUnavailableError as _MktBranchUnavailable
+                            _mkt_order_branch = _mkt_resolve_branch(
+                                branch_slug=(request.data.get("branch") or "")
+                            )
+                        except _MktBranchUnavailable:
+                            return Response(
+                                {"detail": "The selected branch is unavailable.", "code": "branch_unavailable"},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        except Exception:
+                            _mkt_order_branch = None
                         order = _Order.objects.create(
                             order_number=order_number,
                             status=_mkt_status,
@@ -5095,6 +5643,7 @@ class MarketplacePlaceOrderView(APIView):
                             delivery_fee=_delivery_fee,
                             currency=currency,
                             source=_Order.Source.MARKETPLACE,
+                            branch=_mkt_order_branch,
                             commission_amount=commission_amount,
                             commission_rate_applied=commission_rate,
                             promotion_discount=_promo_discount,
@@ -5128,11 +5677,12 @@ class MarketplacePlaceOrderView(APIView):
 
                         # (Restaurant promo use_count was incremented before Order.create() — see OPS-4 F.)
 
-                        # Increment platform flash sale redemption_count atomically
-                        if _flash_sale_used is not None:
-                            from .models import PlatformFlashSale as _PFS2
-                            from django.db.models import F as _F2
-                            _PFS2.objects.filter(pk=_flash_sale_used.pk).update(redemption_count=_F2("redemption_count") + 1)
+                        # (Platform flash-sale redemption_count was claimed with a bounded
+                        # compare-and-set BEFORE Order.create() — see OPS-4 F above. Claiming
+                        # it pre-create closes the concurrency-window over-give: a cap hit
+                        # there strips the discount and re-prices the order, whereas an
+                        # after-create bump could only keep the counter accurate, not undo a
+                        # discount already given away.)
 
                         # Wallet deduction
                         _paid_by_wallet = Decimal("0")
@@ -5212,6 +5762,7 @@ class MarketplacePlaceOrderView(APIView):
                             if _earn_cfg and _linked_customer is not None:
                                 from decimal import Decimal as _DloyMkt
                                 from django.db.models import F as _Fearn
+                                from menu.views import _loyalty_points_earned
                                 # Serialize milestone grants for this customer. On COD /
                                 # zero-total orders nothing else locks the Customer row (no
                                 # debit_wallet), so two concurrent orders could both pass the
@@ -5234,7 +5785,7 @@ class MarketplacePlaceOrderView(APIView):
                                         _mkt_mul = _DloyMkt("1")
                                 else:
                                     _mkt_mul = _DloyMkt("1")
-                                _pts = int(float(food_subtotal) * int(_earn_cfg.points_per_unit) * float(_mkt_mul))
+                                _pts = _loyalty_points_earned(food_subtotal, _earn_cfg.points_per_unit, _mkt_mul)
                                 if _pts > 0:
                                     Customer.objects.filter(pk=_linked_customer.pk).update(
                                         loyalty_points=_Fearn("loyalty_points") + _pts,
@@ -5258,11 +5809,18 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_first_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_first_bonus,
                                         )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            first_order_bonus_points_granted=_mkt_first_bonus
+                                        )
                                 # C3: birthday bonus
                                 _mkt_bday_bonus = int(getattr(_earn_cfg, "birthday_bonus_points", 0) or 0)
                                 if _mkt_bday_bonus > 0:
-                                    from django.utils import timezone as _tzMkt
-                                    _mkt_today = _tzMkt.localtime(_tzMkt.now()).date()
+                                    # R9-20: "today" is the TENANT-local date, not
+                                    # the server-UTC date — a customer ordering at
+                                    # 00:30 local on their birthday (23:30 UTC the
+                                    # day before) must still get the bonus.
+                                    _mkt_today = tenant_local_now(profile).date()
                                     _mkt_bday = getattr(_linked_customer, "birthday", None)
                                     # Fresh-read the rewarded-year under the row lock above
                                     # (NOT the stale _linked_customer snapshot) so a concurrent
@@ -5280,6 +5838,10 @@ class MarketplacePlaceOrderView(APIView):
                                             loyalty_points=_Fearn("loyalty_points") + _mkt_bday_bonus,
                                             lifetime_loyalty_points=_Fearn("lifetime_loyalty_points") + _mkt_bday_bonus,
                                             loyalty_birthday_rewarded_year=_mkt_today.year,
+                                        )
+                                        # R7-04: record the grant on the order for the cancel reversal.
+                                        _Order.objects.filter(pk=order.pk).update(
+                                            birthday_bonus_points_granted=_mkt_bday_bonus
                                         )
                         except Exception:
                             pass  # never fail the order over loyalty accounting
@@ -5374,8 +5936,27 @@ class MarketplacePlaceOrderView(APIView):
                         # then fall back to the open pool.
                         from accounts.dispatch import start_dispatch
                         start_dispatch(_job)
+                        # Wave M M-04: stamp the food-ready time at job creation
+                        # (same reason as the storefront checkout — the owner
+                        # status-view mirror never runs for an auto-accepted
+                        # order, so without this the driver gets no ready time).
+                        try:
+                            from accounts.delivery_service import set_delivery_job_food_ready
+                            from menu.views import _delivery_job_ready_minutes as _djrm
+                            set_delivery_job_food_ready(
+                                tenant.id, order.order_number,
+                                _djrm(order, tenant),
+                            )
+                        except Exception:
+                            pass
                     except Exception:
-                        pass
+                        # D G3: log, don't swallow — a silent failure strands the order
+                        # (see _backfill_missing_jobs in sweep_delivery_jobs, which
+                        # recreates the job from this log's evidence).
+                        logger.exception(
+                            "Marketplace delivery job creation failed tenant=%s order=%s",
+                            getattr(tenant, "id", "?"), getattr(order, "order_number", "?"),
+                        )
 
         except Exception as exc:
             logger.exception("MarketplacePlaceOrderView error for tenant=%s: %s", restaurant_slug, exc)
@@ -5478,6 +6059,11 @@ class MarketplaceOrderStatusView(APIView):
                             "options": item.options,
                             "note": item.note,
                             "is_voided": item.is_voided,
+                            # R P2-1: expose comp state like the direct payload does
+                            # (menu/views.py) so the receipt can render a comped line
+                            # as contributing 0 — otherwise a comped item shows at
+                            # full price while being excluded from the total.
+                            "is_comped": item.is_comped,
                             "combo_components": item.combo_components,
                         }
                         for item in order.items.all()
@@ -5625,11 +6211,37 @@ class MarketplaceOrderCancelView(APIView):
                     # CANCELLED and skips them. Mirrors refund_and_cancel_delivery_order
                     # (menu/views.py). Falls back to the pre-lock copy if the row vanished.
                     locked = _Order.objects.select_for_update().filter(pk=order.pk).first() or order
+                    # Re-check cancellability UNDER the lock: the _ccc gate above ran on the
+                    # UNLOCKED row, so an owner advancing the order to PREPARING (food already
+                    # being made) in the window before this lock would otherwise still be
+                    # self-cancelled + refunded. A peer-CANCELLED row is not a failure — it
+                    # falls through to the idempotent replay below. Nothing is written yet, so
+                    # the rollback is a no-op safety net. Same TOCTOU class as #442 / the
+                    # direct CustomerOrderCancelView.
+                    if locked.status != _Order.Status.CANCELLED and not _ccc(locked):
+                        _dbtx.set_rollback(True)
+                        return Response({"detail": "This order can no longer be cancelled.", "code": "cancel_too_late"},
+                                        status=status.HTTP_409_CONFLICT)
+                    # R7-06 / R8-07: food already picked up — the customer
+                    # can't cancel + refund an order the driver is carrying.
+                    # Locked re-check: the order row is already locked in this
+                    # atomic block, so lock the job row here too (an unlocked
+                    # read would miss a pickup landing between the guard and
+                    # the save, and an unreadable job row fails CLOSED).
+                    if locked.status != _Order.Status.CANCELLED:
+                        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                        if _picked_up_locked(tenant.id, order.order_number):
+                            _dbtx.set_rollback(True)
+                            return Response({"detail": "This order was already picked up — please contact the restaurant.", "code": "already_picked_up"},
+                                            status=status.HTTP_409_CONFLICT)
                     newly_cancelled = locked.status != _Order.Status.CANCELLED
                     if newly_cancelled:
                         locked.status = _Order.Status.CANCELLED
                         locked.status_updated_at = _tz.now()
-                        locked.save(update_fields=["status", "status_updated_at", "updated_at"])
+                        # R7-01: a cancelled order holds no payment (see menu/views.py).
+                        locked.payment_status = _Order.PaymentStatus.UNPAID
+                        locked.paid_at = None
+                        locked.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
                     order = locked
                     # tenant_id tags the refund WalletTransaction (shared/public schema)
                     # to this tenant so it shows up in the tenant's per-tenant refund
@@ -5665,12 +6277,23 @@ class MarketplaceOrderCancelView(APIView):
 
 # ── Platform Flash Sales ───────────────────────────────────────────────────────
 
+def _format_flash_sale_discount(value):
+    """Render a discount Decimal without trailing zeros ("15.00" -> "15",
+    "12.50" -> "12.5"). Keeps the serializer's string type; plain str() would
+    show the raw Decimal scale in the admin discount chip (A-04)."""
+    from decimal import Decimal
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except Exception:
+        return str(value)
+
+
 def _serialize_flash_sale(fs, opted_in: bool = False):
     return {
         "id": fs.id,
         "name": fs.name,
         "description": fs.description,
-        "discount_value": str(fs.discount_value),
+        "discount_value": _format_flash_sale_discount(fs.discount_value),
         "active_from": fs.active_from.isoformat(),
         "active_until": fs.active_until.isoformat(),
         "is_active": fs.is_active,
@@ -5680,6 +6303,52 @@ def _serialize_flash_sale(fs, opted_in: bool = False):
         "created_at": fs.created_at.isoformat(),
         "opted_in": opted_in,
     }
+
+
+_FLASH_SALE_DISCOUNT_ERROR = "discount_value must be a number between 0 and 100."
+_FLASH_SALE_MAX_REDEMPTIONS_ERROR = (
+    "max_redemptions must be a positive integer, or omitted for unlimited."
+)
+# Sentinel: "present but not a positive integer" (distinct from None = unlimited).
+_FLASH_SALE_MAX_REDEMPTIONS_INVALID = object()
+
+
+def _parse_flash_sale_max_redemptions(raw):
+    """Parse max_redemptions: omitted/empty → None (unlimited); a positive integer
+    → int; anything else (0, negative, fractional, non-numeric, bool) → the
+    _INVALID sentinel. Shared by POST and PATCH so both reject the values that
+    used to hit the PositiveIntegerField DB constraint (500) or silently become
+    unlimited (0 is falsy → None)."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+        raw = int(raw)
+    try:
+        value = int(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+
+
+def _parse_flash_sale_discount(raw):
+    """Return ``raw`` as a Decimal percentage in (0, 100], or ``None`` if it is not a number
+    or out of range. Shared by the flash-sale create (POST) and edit (PATCH) so both enforce
+    the same bound — a bad value would otherwise render a nonsense discount badge."""
+    from decimal import Decimal
+    try:
+        discount = Decimal(str(raw))
+        if 0 < discount <= 100:
+            return discount
+    except Exception:
+        # Not a number (or NaN, whose comparison raises InvalidOperation) → rejected below.
+        pass
+    return None
 
 
 class AdminFlashSaleListCreateView(APIView):
@@ -5704,7 +6373,6 @@ class AdminFlashSaleListCreateView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformFlashSale
         from django_tenants.utils import schema_context
-        from decimal import Decimal
 
         data = request.data
         required = ("name", "discount_value", "active_from", "active_until")
@@ -5712,12 +6380,9 @@ class AdminFlashSaleListCreateView(APIView):
             if not data.get(field):
                 return Response({"detail": f"{field} is required."}, status=400)
 
-        try:
-            discount = Decimal(str(data["discount_value"]))
-            if not (0 < discount <= 100):
-                raise ValueError
-        except (ValueError, Exception):
-            return Response({"detail": "discount_value must be a number between 0 and 100."}, status=400)
+        discount = _parse_flash_sale_discount(data["discount_value"])
+        if discount is None:
+            return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
 
         from django.utils.dateparse import parse_datetime
         active_from = parse_datetime(data["active_from"])
@@ -5727,6 +6392,10 @@ class AdminFlashSaleListCreateView(APIView):
         if active_from >= active_until:
             return Response({"detail": "active_from must be before active_until."}, status=400)
 
+        max_redemptions = _parse_flash_sale_max_redemptions(data.get("max_redemptions"))
+        if max_redemptions is _FLASH_SALE_MAX_REDEMPTIONS_INVALID:
+            return Response({"detail": _FLASH_SALE_MAX_REDEMPTIONS_ERROR}, status=400)
+
         with schema_context("public"):
             fs = PlatformFlashSale.objects.create(
                 name=data["name"],
@@ -5735,8 +6404,21 @@ class AdminFlashSaleListCreateView(APIView):
                 active_from=active_from,
                 active_until=active_until,
                 is_active=bool(data.get("is_active", True)),
-                max_redemptions=data.get("max_redemptions") or None,
+                max_redemptions=max_redemptions,
             )
+        # A flash sale sets a platform-wide discount % — audit who created it.
+        log_admin_action(
+            action=AdminAuditLog.Actions.FLASH_SALE_CREATED,
+            request=request,
+            target_repr=f"flash_sale:{fs.id}",
+            metadata={
+                "name": fs.name,
+                "discount_value": str(fs.discount_value),
+                "active_from": fs.active_from.isoformat(),
+                "active_until": fs.active_until.isoformat(),
+                "is_active": fs.is_active,
+            },
+        )
         # A flash-sale write changes flash_sale_active in the public listing; bust the
         # list cache so it shows immediately instead of waiting out the TTL. Best-effort.
         try:
@@ -5781,7 +6463,6 @@ class AdminFlashSaleDetailView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformFlashSale
         from django_tenants.utils import schema_context
-        from decimal import Decimal
         from django.utils.dateparse import parse_datetime
 
         with schema_context("public"):
@@ -5800,32 +6481,65 @@ class AdminFlashSaleDetailView(APIView):
                 fs.description = data["description"]
                 update_fields.append("description")
             if "discount_value" in data:
-                try:
-                    fs.discount_value = Decimal(str(data["discount_value"]))
-                    update_fields.append("discount_value")
-                except Exception:
-                    return Response({"detail": "Invalid discount_value."}, status=400)
+                # Same 0 < value <= 100 bound as the create path (POST).
+                discount = _parse_flash_sale_discount(data["discount_value"])
+                if discount is None:
+                    return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
+                fs.discount_value = discount
+                update_fields.append("discount_value")
+            # A-06: PATCH must enforce the same window ordering as POST — an edit
+            # could otherwise invert the window (from >= until) and silently kill
+            # the sale (is_live() is then never true). Validate the *effective*
+            # window (patched values over the stored ones) before saving; a
+            # TypeError (e.g. naive vs aware datetimes) is a bad window, not a 500.
+            new_from = fs.active_from
+            new_until = fs.active_until
             if "active_from" in data:
                 dt = parse_datetime(data["active_from"])
                 if not dt:
                     return Response({"detail": "Invalid active_from."}, status=400)
-                fs.active_from = dt
-                update_fields.append("active_from")
+                new_from = dt
             if "active_until" in data:
                 dt = parse_datetime(data["active_until"])
                 if not dt:
                     return Response({"detail": "Invalid active_until."}, status=400)
-                fs.active_until = dt
+                new_until = dt
+            if "active_from" in data or "active_until" in data:
+                try:
+                    window_ok = new_from < new_until
+                except TypeError:
+                    window_ok = False
+                if not window_ok:
+                    return Response({"detail": "active_from must be before active_until."}, status=400)
+            if "active_from" in data:
+                fs.active_from = new_from
+                update_fields.append("active_from")
+            if "active_until" in data:
+                fs.active_until = new_until
                 update_fields.append("active_until")
             if "is_active" in data:
                 fs.is_active = bool(data["is_active"])
                 update_fields.append("is_active")
             if "max_redemptions" in data:
-                fs.max_redemptions = data["max_redemptions"] or None
+                parsed_max = _parse_flash_sale_max_redemptions(data["max_redemptions"])
+                if parsed_max is _FLASH_SALE_MAX_REDEMPTIONS_INVALID:
+                    return Response({"detail": _FLASH_SALE_MAX_REDEMPTIONS_ERROR}, status=400)
+                fs.max_redemptions = parsed_max
                 update_fields.append("max_redemptions")
 
             if update_fields:
                 fs.save(update_fields=update_fields)
+                # A flash sale sets a platform-wide discount % — audit the change.
+                log_admin_action(
+                    action=AdminAuditLog.Actions.FLASH_SALE_UPDATED,
+                    request=request,
+                    target_repr=f"flash_sale:{fs.id}",
+                    metadata={
+                        "changed_fields": update_fields,
+                        "discount_value": str(fs.discount_value),
+                        "is_active": fs.is_active,
+                    },
+                )
 
         # A flash-sale edit changes flash_sale_active in the public listing; bust the
         # list cache so it shows immediately instead of waiting out the TTL. Best-effort.
@@ -5841,9 +6555,23 @@ class AdminFlashSaleDetailView(APIView):
         from django_tenants.utils import schema_context
         with schema_context("public"):
             try:
-                PlatformFlashSale.objects.get(pk=fs_id).delete()
+                fs = PlatformFlashSale.objects.get(pk=fs_id)
             except PlatformFlashSale.DoesNotExist:
                 return Response({"detail": "Not found."}, status=404)
+            # Snapshot the money-affecting fields before deletion so the audit trail
+            # records what discount was removed (the row itself is gone afterwards).
+            fs_meta = {
+                "name": fs.name,
+                "discount_value": str(fs.discount_value),
+                "is_active": fs.is_active,
+            }
+            fs.delete()
+        log_admin_action(
+            action=AdminAuditLog.Actions.FLASH_SALE_DELETED,
+            request=request,
+            target_repr=f"flash_sale:{fs_id}",
+            metadata=fs_meta,
+        )
         # Ending a flash sale changes flash_sale_active in the public listing; bust the
         # list cache so it disappears immediately instead of waiting out the TTL.
         try:
@@ -6011,6 +6739,10 @@ def _order_summary_dict(o, include_contact: bool = False) -> dict:
     # COD: the driver collects the order total in cash unless it's prepaid.
     out["collect_cash"] = _pay != "paid"
     out["fulfillment_type"] = getattr(o, "fulfillment_type", "") or ""
+    # R9-07: the order status rides along so DriverJobListView can hide
+    # SCHEDULED jobs (an advance order occupies nothing yet) from the
+    # pending list without a per-job schema read.
+    out["status"] = str(getattr(o, "status", "") or "")
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -6181,6 +6913,7 @@ def _serialize_delivery_job(
         "delivery_commission_rate_applied": str(job.delivery_commission_rate_applied),
         "assigned_at": job.assigned_at.isoformat() if job.assigned_at else None,
         "picked_up_at": job.picked_up_at.isoformat() if job.picked_up_at else None,
+        "food_picked_up": job.picked_up_at is not None,
         "delivered_at": job.delivered_at.isoformat() if job.delivered_at else None,
         "failed_at": job.failed_at.isoformat() if job.failed_at else None,
         # Owner-entered prep ETA (when the food is ready for pickup), so the driver
@@ -6306,17 +7039,98 @@ def _serialize_driver_active_job(job, business_type: str = "restaurant") -> dict
     return d
 
 
+def _validate_fee_tiers(tiers):
+    """Validate a fee_tiers payload — shared by zone POST + PATCH (Run 8 G3a A2-11).
+
+    Each tier must be a dict; `km_up_to` absent/null or a number > 0 (null = the
+    catch-all tier); `fee` is REQUIRED and must be a number >= 0. Numeric strings
+    ("10") are coerced — the audit tests and the frontend both send them. Extra
+    keys (e.g. legacy `min_km`) are ignored. Bools are not numbers.
+
+    Returns (cleaned_tiers, None) or (None, error_detail).
+    A missing fee used to silently become a 0.00 charge; a non-numeric fee raised
+    a 500 in compute_fee at admin job creation. Both are 400s now.
+    """
+    if not isinstance(tiers, list):
+        return None, "fee_tiers must be a list of {km_up_to, fee} tiers."
+
+    def _num(value):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value.strip())
+            except ValueError:
+                return None
+        return None
+
+    cleaned = []
+    for i, tier in enumerate(tiers):
+        if not isinstance(tier, dict):
+            return None, f"fee_tiers[{i}] must be an object with km_up_to and fee."
+        km_up_to = tier.get("km_up_to")
+        if km_up_to is not None:
+            km_up_to = _num(km_up_to)
+            if km_up_to is None:
+                return None, f"fee_tiers[{i}].km_up_to must be a number or null."
+            if km_up_to <= 0:
+                return None, f"fee_tiers[{i}].km_up_to must be greater than 0."
+        if "fee" not in tier or tier.get("fee") is None or str(tier.get("fee")).strip() == "":
+            return None, f"fee_tiers[{i}].fee is required."
+        fee = _num(tier["fee"])
+        if fee is None:
+            return None, f"fee_tiers[{i}].fee must be a number."
+        if fee < 0:
+            return None, f"fee_tiers[{i}].fee must be 0 or more."
+        cleaned.append({"km_up_to": km_up_to, "fee": fee})
+    return cleaned, None
+
+
+# Run 8 G3b A2-34: approx_radius_km must be > 0 and at most 100 km — a zone
+# wider than that is a data error, not a delivery zone.
+MAX_ZONE_RADIUS_KM = 100.0
+
+
+def _validate_radius(value):
+    """Validate an approx_radius_km payload — shared by zone POST + PATCH.
+
+    Returns (radius_km, None) or (None, error_detail). Bools are not numbers;
+    NaN/inf fail the range check (0 < radius <= MAX_ZONE_RADIUS_KM).
+    """
+    if isinstance(value, bool):
+        return None, "approx_radius_km must be a number."
+    try:
+        radius = float(value)
+    except (TypeError, ValueError):
+        return None, "approx_radius_km must be a number."
+    if not 0 < radius <= MAX_ZONE_RADIUS_KM:
+        return (
+            None,
+            "approx_radius_km must be greater than 0 and no more than 100 km.",
+        )
+    return radius, None
+
+
 def _valid_polygon(polygon) -> bool:
-    """Each polygon point must be a {lat, lng} dict with numeric coordinates."""
+    """Each polygon point must be a {lat, lng} dict with numeric coordinates
+    in range: lat -90..90, lng -180..180 (Run 8 G3b A2-35). Bools are not
+    numbers; NaN/inf fail the range check."""
     if not isinstance(polygon, list) or len(polygon) < 3:
         return False
     for pt in polygon:
         if not isinstance(pt, dict):
             return False
+        lat, lng = pt.get("lat"), pt.get("lng")
+        if isinstance(lat, bool) or isinstance(lng, bool):
+            return False
         try:
-            float(pt.get("lat"))
-            float(pt.get("lng"))
+            lat = float(lat)
+            lng = float(lng)
         except (TypeError, ValueError):
+            return False
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
             return False
     return True
 
@@ -6523,15 +7337,34 @@ class DriverStatusView(APIView):
 # without being so tight the one-time push might be missed between position polls.
 ARRIVAL_PROXIMITY_KM = 0.5
 
+# R8-23: the radius within which a GPS fix counts as the driver actually being
+# at the restaurant. 0.5 km in a dense medina is a different street — a driver
+# parked 400 m away used to auto-flip the job to AT_RESTAURANT and re-anchor
+# the (c2) pickup-SLA clock. Only fixes inside 100 m count toward an arrival,
+# and only two of them (see _maybe_notify_restaurant_arrival).
+ARRIVAL_CONFIRM_KM = 0.1
+
 
 def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
     """Best-effort one-time "driver arriving" web-push to the restaurant.
 
-    Fires once per delivery job when the assigned driver comes within
-    ARRIVAL_PROXIMITY_KM of the pickup while still en route (pre-pickup), so the
-    kitchen can have the order ready for handoff. Fully guarded: any failure is
-    logged and swallowed so it can never affect the high-frequency
-    /driver/position/ endpoint that calls it.
+    Fires once per delivery job when the assigned driver is CONFIRMED at the
+    pickup while still en route (pre-pickup), so the kitchen can have the order
+    ready for handoff. Fully guarded: any failure is logged and swallowed so it
+    can never affect the high-frequency /driver/position/ endpoint that calls it.
+
+    R8-23 (sustained proximity): a single heartbeat inside the 0.5 km radius
+    no longer counts as an arrival — 400 m away in a dense medina is a
+    different street, and the old single-fix auto-transition re-anchored the
+    (c2) pickup-SLA clock. An arrival needs TWO fixes inside ARRIVAL_CONFIRM_KM
+    (100 m): the first only stamps at_restaurant_at (the sighting); the second
+    fires the push and moves the job to AT_RESTAURANT. Fixes in the 100-500 m
+    band do nothing at all. A driver's tap on "Arrived" stamps the same field,
+    so a tap-confirmed job notifies on its first in-radius fix.
+    R8-22 (atomic claim): the one-time flag is claimed with a single
+    UPDATE ... WHERE pickup_arrival_notified=False, and the push fires only
+    when the update claims exactly one row — concurrent position updates can
+    no longer double-fire the push.
     """
     try:
         from .models import DeliveryJob
@@ -6542,21 +7375,85 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
         ).first()
         if job is None:
             return
-        dist = _pickup_distance_km(driver_lat, driver_lng, job)
-        if dist is None or dist > ARRIVAL_PROXIMITY_KM:
+        # Raw (unrounded) distance: _pickup_distance_km rounds to 0.1 km,
+        # which would blur the 100 m confirm radius (a 140 m fix rounds to 0.1).
+        if (
+            driver_lat is None or driver_lng is None
+            or job.pickup_lat is None or job.pickup_lng is None
+        ):
+            return
+        try:
+            dist = _haversine_km(driver_lat, driver_lng, job.pickup_lat, job.pickup_lng)
+        except Exception:
+            return
+        if dist > ARRIVAL_PROXIMITY_KM:
+            return
+        if dist > ARRIVAL_CONFIRM_KM:
+            # Near but not arrived — a 400 m heartbeat leaves no trace, so a
+            # stationary driver can never accumulate toward a transition and
+            # the (c2) release clock is untouched.
+            return
+        from django.utils import timezone as _tz30
+        _now = _tz30.now()
+        # R8-23: is there already a sighting from THIS assignment cycle? A
+        # stamp older than assigned_at is a stale cycle's leftover (release
+        # paths do not clear at_restaurant_at) and counts as no sighting.
+        _sighting = getattr(job, "at_restaurant_at", None)
+        _assigned_at = getattr(job, "assigned_at", None)
+        _sighting_current = (
+            _sighting is not None
+            and (_assigned_at is None or _sighting >= _assigned_at)
+        )
+        if not _sighting_current:
+            job.at_restaurant_at = _now
+            job.save(update_fields=["at_restaurant_at"])
+            logger.info(
+                "R8-23: proximity sighting for job %s (%.2f km) — awaiting a "
+                "confirming fix before notifying the restaurant",
+                job.id, dist,
+            )
             return
         from tenancy.models import Tenant as _T
         tnt = _T.objects.filter(pk=job.tenant_id).first()
-        if tnt:
-            from accounts.tasks import enqueue, web_push_tenant
-            enqueue(
-                web_push_tenant, tnt.schema_name,
-                "Driver arriving",
-                f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
-                "/owner/orders",
-            )
-            job.pickup_arrival_notified = True
-            job.save(update_fields=["pickup_arrival_notified"])
+        if not tnt:
+            return  # tenant unreadable — do not claim the flag; retry next fix
+        # R8-22: claim the flag atomically (same pattern the sweep's re-alerts
+        # use for owner_alerted_at). Only the caller that flips it pushes.
+        # R9-15: the status transition is folded INTO the claim — one
+        # conditional UPDATE sets the flag AND moves ASSIGNED -> AT_RESTAURANT
+        # (or only the flag where already AT_RESTAURANT). The old trailing
+        # in-memory job.save() could overwrite a PICKED_UP / FAILED commit
+        # landing between the claim and the save, resurrecting the job as
+        # AT_RESTAURANT with a pickup stamp. There is no save after the claim.
+        # (R7-30, kept: the proximity event already proves the driver is at
+        # the restaurant, so the (c2) pickup-SLA wait is measured from
+        # arrival, not assignment. The first-sighting stamp above is untouched.)
+        from django.db.models import Case, CharField, F, Value, When
+
+        claimed = DeliveryJob.objects.filter(
+            pk=job.id,
+            pickup_arrival_notified=False,
+            status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT],
+        ).update(
+            pickup_arrival_notified=True,
+            status=Case(
+                When(
+                    status=DeliveryJob.Status.ASSIGNED,
+                    then=Value(DeliveryJob.Status.AT_RESTAURANT),
+                ),
+                default=F("status"),
+                output_field=CharField(),
+            ),
+        )
+        if not claimed:
+            return  # a concurrent update already notified for this approach
+        from accounts.tasks import enqueue, web_push_tenant
+        enqueue(
+            web_push_tenant, tnt.schema_name,
+            "Driver arriving",
+            f"Your driver is nearby for order #{job.order_number} — have it ready for handoff.",
+            "/owner/orders",
+        )
     except Exception:
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
@@ -6644,7 +7541,21 @@ class DriverJobListView(APIView):
         from django.db.models import Q
         from django.utils import timezone as _tz
         _now = _tz.now()
-        pending_jobs = list(
+        # D G13: an exclusive offer to THIS driver must never fall off the pending list
+        # under the [:20] cap. The old single query sliced the first 20 rows in default
+        # (-created_at) order, so a live exclusive offer could be pushed out by 20+
+        # open-pool jobs. Live exclusive offers are fetched first, then the rest fills
+        # the remaining slots — a driver with a live offer always sees it.
+        _exclusive = list(
+            DeliveryJob.objects.filter(
+                driver__isnull=True,
+                status=DeliveryJob.Status.SEARCHING,
+                offered_to=customer,
+                offer_expires_at__gt=_now,
+            ).select_related("driver")[:20]
+        )
+        _excl_ids = [j.id for j in _exclusive]
+        _rest = list(
             DeliveryJob.objects.filter(
                 driver__isnull=True,
                 status=DeliveryJob.Status.SEARCHING,
@@ -6653,8 +7564,9 @@ class DriverJobListView(APIView):
                 | Q(offered_to=customer)
                 | Q(offered_to__isnull=True)
                 | Q(offer_expires_at__lte=_now)
-            ).select_related("driver")[:20]
+            ).exclude(pk__in=_excl_ids).select_related("driver")[: max(0, 20 - len(_exclusive))]
         )
+        pending_jobs = _exclusive + _rest
 
         # Enrich jobs with the order summary, BATCHED by tenant — one schema switch
         # per tenant instead of one per job (a driver poll can carry ~20 pending jobs
@@ -6702,12 +7614,22 @@ class DriverJobListView(APIView):
         _pending_sum = _summaries_by_tenant(pending_jobs, False)
         pending_serialized = []
         for j in pending_jobs:
+            # R9-07: a job whose order still reads SCHEDULED is an advance
+            # order — it must not sit in the driver's pending list
+            # (drivers would tap it and get 409 order_scheduled, R8-24).
+            # Only a positive SCHEDULED read hides the job: a
+            # missing/unreadable summary (no status) keeps it listed —
+            # fail-open toward the live behaviour, mirroring rule (d).
+            # Active jobs are untouched: an assigned driver keeps their own job.
+            _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
+            if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+                continue
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
                 restaurant_phone=_phones.get(j.tenant_id, ""),
             )
-            d.update(_pending_sum.get((j.tenant_id, j.order_number), {}))
+            d.update(_summ)
             # Is this job exclusively offered to *this* driver right now? (drives the
             # "offered to you" badge + the decline button in the app).
             d["offered_to_me"] = bool(
@@ -6731,6 +7653,7 @@ class DriverJobAcceptView(APIView):
     throttle_classes = [DriverJobAcceptThrottle]
 
     def post(self, request, job_id, *args, **kwargs):
+        from datetime import timedelta as _td
         from django.utils import timezone as _tz
         from django.db import transaction as _tx
         from .models import DeliveryJob
@@ -6774,6 +7697,21 @@ class DriverJobAcceptView(APIView):
             except DeliveryJob.DoesNotExist:
                 return Response({"detail": "Job not available."}, status=status.HTTP_404_NOT_FOUND)
 
+            # R8-24: the order behind this job is still SCHEDULED (an advance
+            # order not yet released to the kitchen) — a driver must not sit
+            # ASSIGNED on it, and rule (d) must never auto-refund it. Refuse
+            # 409. Fail-OPEN toward allowing: _read_admin_order_status returns
+            # None when the order cannot be read, and None never refuses — a
+            # read hiccup must never strand a live job. (Opposite direction
+            # to R8-20's fail-closed redispatch, deliberately: an accept only
+            # takes a job, a redispatch moves money.)
+            if _read_admin_order_status(job.tenant_id, job.order_number) == "scheduled":
+                return Response(
+                    {"detail": "This order is still scheduled and has not been released yet.",
+                     "code": "order_scheduled"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             # Ranked-offer gate: while a job is exclusively offered to another driver
             # (offer still live), only that driver may claim it. Once it lapses or the
             # job opens to the pool, anyone free may take it.
@@ -6790,12 +7728,78 @@ class DriverJobAcceptView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
+            # DEL-7: open-pool claims require a fresh GPS fix — the same <=300s
+            # rule the ranked exclusive offers use (dispatch.POSITION_FRESH_SECONDS).
+            # A driver whose position is hours stale must not grab a pool job they
+            # may not be able to reach. The live exclusive offeree is exempt: they
+            # were ranked on a fresh fix when the offer was made (<=60s ago).
+            _live_offeree = (
+                not job.is_open_pool
+                and job.offered_to_id == customer.id
+                and job.offer_expires_at is not None
+                and job.offer_expires_at > _now
+            )
+            if not _live_offeree:
+                from accounts.dispatch import POSITION_FRESH_SECONDS as _FRESH_SECONDS
+                _fresh_since = _now - _td(seconds=_FRESH_SECONDS)
+                _pos_at = getattr(customer, "driver_position_updated_at", None)
+                if (
+                    _pos_at is None
+                    or _pos_at < _fresh_since
+                    or getattr(customer, "driver_lat", None) is None
+                    or getattr(customer, "driver_lng", None) is None
+                ):
+                    return Response(
+                        {"detail": "Your location is too old to accept jobs from the open pool. Share your location again and try once more.", "code": "stale_gps"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
             job.driver = customer
             job.status = DeliveryJob.Status.ASSIGNED
             job.assigned_at = _now
             job.offered_to = None
             job.offer_expires_at = None
-            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at"])
+            # Wave M M-10: a fresh accept resets the owner-alert latch. The
+            # (c) escalation only fires when owner_alerted_at is None, so
+            # without this a job that was already escalated once could idle
+            # past the SLA after a re-accept and never alert the owner again.
+            job.owner_alerted_at = None
+            # R7-29: a fresh accept starts a new approach — the next arrival
+            # must notify the kitchen again.
+            job.pickup_arrival_notified = False
+            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified"])
+
+            # R6-12: clear any OTHER live exclusive offers held by this driver
+            # (SEARCHING jobs offered to them, still inside their window) so
+            # their cascades advance immediately instead of stalling until the
+            # 60-s TTL lapses. Collected under the same driver-row lock, so a
+            # concurrent accept can't interleave; the re-roll itself happens
+            # after commit, below.
+            _other_offer_ids = list(
+                DeliveryJob.objects.filter(
+                    driver__isnull=True,
+                    status=DeliveryJob.Status.SEARCHING,
+                    offered_to=customer,
+                    offer_expires_at__gt=_now,
+                ).exclude(pk=job.pk).values_list("id", flat=True)
+            )
+            if _other_offer_ids:
+                DeliveryJob.objects.filter(pk__in=_other_offer_ids).update(
+                    offered_to=None, offer_expires_at=None
+                )
+
+        # R6-12: advance the cleared jobs' cascades now (best-effort, after
+        # commit — each re-roll takes its own row lock and sends its push).
+        if _other_offer_ids:
+            try:
+                from accounts.dispatch import offer_to_next_driver as _offer_next
+                for _other_id in _other_offer_ids:
+                    try:
+                        _offer_next(_other_id)
+                    except Exception:
+                        logger.exception("accept: cascade advance failed for job %s", _other_id)
+            except Exception:
+                logger.exception("accept: cascade advance failed")
 
         # Tell the customer a driver is on it (best-effort, after commit).
         _notify_customer_milestone(job, "assigned")
@@ -6840,8 +7844,12 @@ def _mark_order_out_for_delivery(job) -> None:
             return
         with schema_context(tenant.schema_name):
             order = _O.objects.filter(order_number=job.order_number).first()
+            # R9-16: PENDING is a live status here — checkout dispatches a
+            # delivery order before the owner confirms it (manual-confirm
+            # flow), so a pickup is proof the order is live regardless of
+            # the confirm tap.
             if order and order.status in (
-                _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
+                _O.Status.PENDING, _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
             ):
                 order.status = _O.Status.OUT_FOR_DELIVERY
                 order.status_updated_at = _tz.now()
@@ -6854,21 +7862,43 @@ def _mark_order_out_for_delivery(job) -> None:
         pass
 
 
-def _order_delivery_code(job) -> str:
+# Wave M M-13: the delivery-code feature landed with menu migration 0041
+# (generated 2026-06-05). Orders created before that date never got a code.
+_LEGACY_DELIVERY_CODE_CUTOFF = datetime(2026, 6, 5, tzinfo=timezone.utc)
+
+
+def _order_delivery_code(job):
     """Read the proof-of-delivery code from the job's underlying order (tenant schema).
-    Returns "" if none was issued (legacy orders) — caller then skips the code check."""
+
+    Returns ("code", code) when a code was issued, ("legacy", None) ONLY for a
+    positively-identified legacy order (found, no code, created before the
+    feature landed 2026-06-05), and ("error", None) for everything else —
+    missing tenant/order, a post-feature order with no code, or any lookup
+    failure. The caller FAILS CLOSED on ("error", None): a lookup error must
+    never silently skip the anti-fraud code check (the old "" return did).
+    """
     try:
         from tenancy.models import Tenant as _T
         from django_tenants.utils import schema_context
         from menu.models import Order as _O
         tenant = _T.objects.filter(id=job.tenant_id).first()
         if not tenant:
-            return ""
+            return ("error", None)
         with schema_context(tenant.schema_name):
-            o = _O.objects.filter(order_number=job.order_number).only("delivery_code").first()
-            return (o.delivery_code or "") if o else ""
+            o = _O.objects.filter(order_number=job.order_number).only(
+                "delivery_code", "created_at"
+            ).first()
+            if o is None:
+                return ("error", None)
+            code = o.delivery_code or ""
+            if code:
+                return ("code", code)
+            created_at = getattr(o, "created_at", None)
+            if created_at is not None and created_at < _LEGACY_DELIVERY_CODE_CUTOFF:
+                return ("legacy", None)
+            return ("error", None)
     except Exception:
-        return ""
+        return ("error", None)
 
 
 def _credit_driver_earnings(job) -> None:
@@ -6908,12 +7938,69 @@ def _credit_driver_earnings(job) -> None:
         )
 
 
-def _complete_delivered_order(job, proof_photo_url="") -> None:
+def _credit_driver_noshow(job) -> None:
+    """Credit the driver's wallet with this job's no-show payout exactly once
+    (idempotent on the job id). Best-effort — a hiccup here must never block the owner
+    flow; the payout can be reconciled. Only called for FAILED jobs the owner already
+    confirmed as a no-show (resolution NOSHOW_PAID via confirm_noshow) — the owner
+    already approved this payout, so this is just the reconcile backfill when that
+    credit failed transiently. Bypasses the verified-phone gate (the driver clearly
+    exists). Mirrors _credit_driver_earnings; see reconcile_driver_earnings (D G7)."""
+    try:
+        from decimal import Decimal as _D
+        from accounts.wallet_service import credit_wallet
+        from accounts.models import WalletTransaction as _WT
+        if not getattr(job, "driver_id", None):
+            return
+        payout = _D(str(job.driver_payout or "0"))
+        if payout <= 0:
+            return
+        from accounts.verticals import DRIVER as _DRIVER
+        credit_wallet(
+            job.driver_id, payout,
+            tx_type=_WT.Type.EARNING,
+            idempotency_key=f"noshow:{job.id}",
+            reference=f"noshow:{job.order_number}",
+            tenant_id=job.tenant_id,
+            note="No-show payout",
+            require_verified=False,
+            # C13: a delivery payout is the driver vertical, NOT the originating
+            # tenant's consumer vertical that tenant_id would auto-derive.
+            vertical=_DRIVER,
+        )
+    except Exception:
+        # Money failure: a driver's no-show payout was not credited. Swallowed so the
+        # owner flow still completes, but it MUST be alertable + reconcilable, so route
+        # it to the payments channel with the job/driver/tenant ids for triage.
+        payments_logger.exception(
+            "driver no-show credit failed job_id=%s driver_id=%s tenant_id=%s order=%s",
+            getattr(job, "id", "?"), getattr(job, "driver_id", "?"),
+            getattr(job, "tenant_id", "?"), getattr(job, "order_number", "?"),
+        )
+
+
+def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> None:
     """When a delivery is completed, close out the underlying tenant order:
     mark it COMPLETED (delivery is the fulfilment) and PAID (delivery orders are
-    prepaid by wallet or cash-collected on handover), store any proof photo, and
-    credit the driver's wallet. Best-effort — never blocks the driver.
+    prepaid by wallet or cash-collected on handover), store any proof photo, record
+    the COD cash collected (D G2), and credit the driver's wallet. Best-effort —
+    never blocks the driver.
+
+    R6-10: `cash_collected` is the amount the driver actually took on handover
+    (driver-entered, defaulting to the full outstanding when the client doesn't
+    send one). The order flips to PAID only when collected >= total; a short
+    payment leaves it UNPAID with the recorded partial (visible outstanding for
+    the owner to chase) — the Z-report/drawer only count PAID orders, so the
+    shortfall is never booked as cash. R9-02: the outstanding below is the NET
+    figure (void/comp wallet refunds netted off, R8-03) — a gross read let the
+    order flip PAID short after a void refund. The job records the CLAMPED
+    amount (R8-08), never a stale entered amount above the fresh outstanding.
+    The code/photo gate is unchanged.
     """
+    # D G2: the cash the driver collected on handover (0 for prepaid orders).
+    # Computed inside the tenant-schema block below (it needs the order + its
+    # payment ledger) and saved on the job afterwards.
+    _cash_collected = None
     try:
         from tenancy.models import Tenant as _T
         from django_tenants.utils import schema_context
@@ -6931,12 +8018,53 @@ def _complete_delivered_order(job, proof_photo_url="") -> None:
             # driver completion must not flip it back to completed/paid.
             if order.status == _O.Status.CANCELLED:
                 return
+            # D G2: capture the outstanding BEFORE flipping to PAID — the cash the
+            # driver collected is the order total minus everything already collected
+            # (wallet + any staff-collected cash/card partials, via the shared
+            # NET _order_collected_net measure, R9-02: a gross read double-counts
+            # wallet money refunded by a void/comp and flips the order PAID
+            # short). 0 for a prepaid order. The ledger read is
+            # best-effort: if it fails, fall back to the wallet counter, which is
+            # exact for the standard COD / prepaid cases.
+            from decimal import Decimal as _D
+            try:
+                from menu.views import _order_collected_net as _collected
+                _already = _collected(order, job.tenant_id)
+            except Exception:
+                _already = _D(str(order.wallet_amount_paid or "0"))
+            _total = _D(str(order.total or "0"))
+            _outstanding = max(_D("0"), (_total - _already))
+            # R6-10: the driver-entered amount wins; None (old clients) defaults to
+            # the full outstanding, today's behaviour. A prepaid order (nothing
+            # outstanding) collects nothing — a stray entered amount is ignored
+            # rather than booking phantom cash.
+            if cash_collected is None:
+                _cash_collected = _outstanding
+            else:
+                _cash_collected = max(_D("0"), _D(str(cash_collected)))
+                if _already >= _total:
+                    _cash_collected = _D("0")
+            # R8-08: re-validate against THIS fresh read of the outstanding.
+            # The view's R7-15 guard ran before the job lock released, and a
+            # void / counter settle may have shrunk the outstanding since
+            # (COD 150 entered, 50 voided before this helper runs → the
+            # outstanding is now 100). Clamp here, at the point the
+            # outstanding is computed, and record the CLAMPED value on the
+            # job below — never the stale entered amount — so no phantom
+            # overpay is booked on the job (the ledger row was already
+            # clamped; the job row was not). The PAID flip below also uses
+            # the clamped figure.
+            _cash_collected = min(_cash_collected, _outstanding)
             fields = []
             if order.status != _O.Status.COMPLETED:
                 order.status = _O.Status.COMPLETED
                 order.status_updated_at = _tz.now()
                 fields += ["status", "status_updated_at"]
-            if order.payment_status != _O.PaymentStatus.PAID:
+            # R6-10: PAID only when the collection covers the total. A short
+            # payment leaves the order UNPAID — the outstanding stays visible for
+            # the owner to chase, and the Z-report/drawer never count it as cash.
+            _fully_collected = (_already + _cash_collected) >= _total
+            if order.payment_status != _O.PaymentStatus.PAID and _fully_collected:
                 order.payment_status = _O.PaymentStatus.PAID
                 order.paid_at = _tz.now()
                 fields += ["payment_status", "paid_at"]
@@ -6949,8 +8077,53 @@ def _complete_delivered_order(job, proof_photo_url="") -> None:
                 # Ping the customer's live order channel (COMPLETED/PAID flip).
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
+                # R7-27: the bill just closed on handover (COMPLETED + PAID) —
+                # the first PAID order earns the referral reward (best-effort).
+                if "payment_status" in fields:
+                    from menu.views import _maybe_award_referral_on_paid as _award_on_paid
+                    _award_on_paid(order, profile=getattr(tenant, "profile", None))
+            # R7-16: write a CASH ledger row for the driver-collected amount so
+            # _order_collected (and every guard built on it: Mark Paid S1,
+            # wallet-charge validation, Z-report) sees the driver's collection.
+            # Clamped to the outstanding: any over-entry beyond the total is
+            # recorded on the job only (R7-05), never as ledger cash. Idempotent
+            # on drivercash:{job.id} — a replayed completion replays, never
+            # double-books. Must land with R7-05's drawer exclusion (same wave):
+            # the ledger row alone would make the drawer count driver cash as
+            # till cash even more firmly.
+            if _cash_collected and _cash_collected > _D("0"):
+                try:
+                    from django.db import IntegrityError as _DCIE
+                    from menu.models import OrderPayment as _DCOP
+
+                    _ledger_amount = min(_cash_collected, _outstanding)
+                    if _ledger_amount > _D("0"):
+                        _DCOP.objects.create(
+                            order=order,
+                            amount=_ledger_amount,
+                            method=_DCOP.Method.CASH,
+                            idempotency_key=f"drivercash:{job.id}",
+                            note="Driver cash collected on delivery",
+                        )
+                except _DCIE:
+                    pass  # replayed completion — the row already exists
+                except Exception:
+                    logger.warning(
+                        "Failed to record driver-cash ledger row for %s",
+                        getattr(job, "order_number", "?"),
+                    )
     except Exception:
         logger.exception("Failed to complete delivered order %s", getattr(job, "order_number", "?"))
+    # Record the COD cash on the job (public schema — outside the tenant context).
+    # Only when cash actually changed hands; a prepaid order leaves the field at 0.
+    if _cash_collected:
+        try:
+            job.cash_collected = _cash_collected
+            job.save(update_fields=["cash_collected"])
+        except Exception:
+            logger.exception(
+                "Failed to record cash collected for %s", getattr(job, "order_number", "?")
+            )
     # Driver earnings live in the public schema — credit outside the tenant context.
     _credit_driver_earnings(job)
 
@@ -7033,6 +8206,28 @@ class DriverJobStatusUpdateView(APIView):
         _proof_photo_url = ""
         _proof_photo_error = None
 
+        # R6-10: the cash the driver actually collected on handover (COD). Parsed
+        # + validated BEFORE the lock so a bad amount 400s without flipping the
+        # job. None = the client didn't send one (old app versions) → the helper
+        # defaults to the full outstanding, today's behaviour.
+        _cash_collected_input = None
+        if new_status == DeliveryJob.Status.DELIVERED:
+            _raw_cash = request.data.get("cash_collected")
+            if _raw_cash is not None and str(_raw_cash).strip() != "":
+                try:
+                    from decimal import Decimal as _D
+                    _cash_collected_input = _D(str(_raw_cash).strip())
+                except Exception:
+                    return Response(
+                        {"detail": "cash_collected must be a number.", "code": "bad_cash_collected"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if _cash_collected_input < 0:
+                    return Response(
+                        {"detail": "cash_collected can't be negative.", "code": "bad_cash_collected"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
         # PERF (connection-pool): a proof photo is a Pillow transcode of up to 8 MB + a
         # (possibly S3) storage write — 200 ms-2 s of pure I/O. Do it BEFORE taking the
         # DeliveryJob row lock so the pinned DB connection is not held for the upload
@@ -7098,16 +8293,13 @@ class DriverJobStatusUpdateView(APIView):
                     )
                 # Photo proof (Pillow-validated + saved BEFORE the lock — see the pre-lock
                 # block): a driver who can't get the customer code can leave-at-door with a
-                # photo, and its presence bypasses the code requirement. Surface a bad-photo
-                # 400 at exactly the position the upload occupied today (after the transition
-                # + approval checks, before the code check) so response ordering is unchanged.
+                # photo, and its presence bypasses the code requirement.
                 # _has_photo is set SOLELY from a saved FILE (never a client-supplied URL).
-                if _proof_photo_error is not None:
-                    return Response(
-                        {"detail": _proof_photo_error, "code": "bad_proof_photo"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+                # Wave M M-13: the bad-photo 400 moved AFTER the code check — a correct
+                # code completes the delivery despite an invalid photo upload; the photo
+                # error only blocks when no code verified the delivery.
                 _has_photo = bool(_proof_photo_url)
+                _code_verified = False
 
                 # Proof-of-delivery code, with a brute-force lockout.
                 # Skip the code check when the driver provides a photo instead.
@@ -7117,21 +8309,92 @@ class DriverJobStatusUpdateView(APIView):
                             {"detail": "Too many incorrect codes — try again shortly.", "code": "code_locked"},
                             status=status.HTTP_429_TOO_MANY_REQUESTS,
                         )
-                    _expected_code = _order_delivery_code(job)
-                    _provided_code = str(request.data.get("code") or "").strip()
-                    if _expected_code and _provided_code != _expected_code:
-                        job.code_attempts = (job.code_attempts or 0) + 1
-                        _f = ["code_attempts"]
-                        if job.code_attempts >= 5:
-                            # Lock for 5 min but DON'T reset the counter — resetting lets an
-                            # attacker cycle 4-guesses-per-lock indefinitely. It's cleared
-                            # only on a correct code (the DELIVERED branch below).
-                            job.code_locked_until = now + _td(minutes=5)
-                            _f.append("code_locked_until")
-                        job.save(update_fields=_f)
+                    _code_status, _expected_code = _order_delivery_code(job)
+                    if _code_status == "error":
+                        # Fail CLOSED: the code could not be read (lookup error,
+                        # missing order, or a post-feature order with no code).
+                        # Completing without a code would bypass the anti-fraud gate.
+                        logger.error(
+                            "delivery code unavailable job_id=%s order_number=%s",
+                            job.id, job.order_number,
+                        )
                         return Response(
-                            {"detail": "Incorrect delivery code. Ask the customer for the code on their order.",
-                             "code": "bad_delivery_code"},
+                            {"detail": "Could not verify the delivery code. Try again shortly.",
+                             "code": "delivery_code_unavailable"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        )
+                    if _code_status == "code":
+                        _provided_code = str(request.data.get("code") or "").strip()
+                        if _provided_code != _expected_code:
+                            job.code_attempts = (job.code_attempts or 0) + 1
+                            _f = ["code_attempts"]
+                            if job.code_attempts >= 5:
+                                # Lock for 5 min but DON'T reset the counter — resetting lets an
+                                # attacker cycle 4-guesses-per-lock indefinitely. It's cleared
+                                # only on a correct code (the DELIVERED branch below).
+                                job.code_locked_until = now + _td(minutes=5)
+                                _f.append("code_locked_until")
+                            job.save(update_fields=_f)
+                            return Response(
+                                {"detail": "Incorrect delivery code. Ask the customer for the code on their order.",
+                                 "code": "bad_delivery_code"},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        _code_verified = True
+                    # ("legacy", None): no code was ever issued — skip the check.
+
+                if _proof_photo_error is not None and not _code_verified:
+                    return Response(
+                        {"detail": _proof_photo_error, "code": "bad_proof_photo"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                # R7-15: a typo books phantom cash the driver never held — an
+                # entered amount above the outstanding (total − _order_collected_net
+                # (R9-02), the same measure _complete_delivered_order uses) 400s before
+                # anything flips. R8-08: fail-CLOSED — if the tenant order can't
+                # be read the outstanding is None and the amount is accepted
+                # UNCHECKED below (a 1500 typo sails through exactly when the
+                # system is under stress). Refuse with 503 instead.
+                if _cash_collected_input is not None:
+                    _outstanding = None
+                    try:
+                        from decimal import Decimal as _D15
+                        from django_tenants.utils import schema_context as _sc15
+                        from menu.models import Order as _O15
+                        from menu.views import _order_collected_net as _oc15
+                        from tenancy.models import Tenant as _T15
+                        _schema15 = _T15.objects.filter(id=job.tenant_id).values_list(
+                            "schema_name", flat=True).first()
+                        if _schema15:
+                            with _sc15(_schema15):
+                                _ord15 = _O15.objects.filter(
+                                    order_number=job.order_number).first()
+                                if _ord15 is not None:
+                                    try:
+                                        _already15 = _oc15(_ord15, job.tenant_id)
+                                    except Exception:
+                                        _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
+                                    _outstanding = max(
+                                        _D15("0"),
+                                        _D15(str(_ord15.total or "0")) - _already15)
+                    except Exception:
+                        _outstanding = None
+                    if _outstanding is None:
+                        # R8-08: the outstanding could not be computed (tenant
+                        # read failed) — refuse rather than accept the entered
+                        # amount unchecked. The job stays PICKED_UP; nothing
+                        # is recorded; the driver retries.
+                        return Response(
+                            {"detail": "Could not read the outstanding balance — try again.",
+                             "code": "order_unreadable"},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        )
+                    if _cash_collected_input > _outstanding:
+                        return Response(
+                            {"detail": "cash_collected exceeds the outstanding balance.",
+                             "code": "cash_collected_exceeds_outstanding",
+                             "outstanding": str(_outstanding)},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
 
@@ -7145,9 +8408,18 @@ class DriverJobStatusUpdateView(APIView):
                 job.failure_reason = _reason
                 job.failure_note = str(request.data.get("failure_note") or "")[:300]
                 job.failed_at = now
+                # R7-12: clear a stale REDISPATCHED from the previous dispatch
+                # cycle — the new failure is a new undecided event, and the
+                # hourly re-alert scan only sees resolution="".
+                job.resolution = ""
 
             job.status = new_status
             update_fields = ["status"]
+            if new_status == DeliveryJob.Status.AT_RESTAURANT:
+                # R6-06: stamp the arrival — the (c2) pickup-SLA wait is measured
+                # from here, not from assignment.
+                job.at_restaurant_at = now
+                update_fields.append("at_restaurant_at")
             if new_status == DeliveryJob.Status.PICKED_UP:
                 job.picked_up_at = now
                 update_fields.append("picked_up_at")
@@ -7158,7 +8430,7 @@ class DriverJobStatusUpdateView(APIView):
                 job.code_locked_until = None
                 update_fields += ["delivered_at", "code_attempts", "code_locked_until"]
             elif new_status == DeliveryJob.Status.FAILED:
-                update_fields += ["failure_reason", "failure_note", "failed_at"]
+                update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
             job.save(update_fields=update_fields)
 
         # ── Side effects (after the lock is released) ──────────────────────────
@@ -7173,7 +8445,8 @@ class DriverJobStatusUpdateView(APIView):
             # without a manual re-toggle. (Previously this forced is_driver_online=False,
             # benching the driver after every drop — the offer model already lets them
             # decline, so staying online never forces work on them.)
-            _complete_delivered_order(job, proof_photo_url=_proof_photo_url)
+            _complete_delivered_order(job, proof_photo_url=_proof_photo_url,
+                                      cash_collected=_cash_collected_input)
             _notify_customer_milestone(job, "delivered")
         elif new_status == DeliveryJob.Status.FAILED:
             # Same as DELIVERED: a FAILED job leaves ACTIVE_STATUSES, so the driver is freed
@@ -7425,6 +8698,42 @@ class DeliveryRatingView(APIView):
         return Response({"detail": "Rating saved.", "score": score})
 
 
+class MarketplaceOrderRatingView(APIView):
+    """POST /api/marketplace/order/<order_number>/rate/?restaurant=<slug>
+
+    Marketplace (public-host) sibling of the tenant CustomerOrderRateView: a customer
+    rates their completed RESTAURANT order (distinct from the delivery/driver rating above).
+    Order + Rating are TENANT-schema models, so we resolve the restaurant from
+    ?restaurant=<slug> and run the SHARED rating logic inside that tenant's schema. Every
+    gate (ownership/completed/already-rated/score, with coded responses) is enforced by
+    rate_order_in_current_schema — identical to the tenant route, which is why the customer
+    session (CustomerSessionAuthentication) and the anti-probing throttle carry over.
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes = [DeliveryRatingThrottle]
+
+    def post(self, request, order_number, *args, **kwargs):
+        from django_tenants.utils import schema_context
+        from tenancy.models import Tenant
+        from menu.views import rate_order_in_current_schema
+
+        slug = (request.query_params.get("restaurant") or "").strip().lower()
+        if not slug:
+            return Response(
+                {"detail": "restaurant query param required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            tenant = Tenant.objects.get(slug=slug)
+        except Tenant.DoesNotExist:
+            return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        with schema_context(tenant.schema_name):
+            return rate_order_in_current_schema(request, order_number, cache_bust_slug=slug)
+
+
 class CustomerSavedAddressListCreateView(APIView):
     """GET  /api/customer/addresses/  — list saved addresses (newest first, max 10).
        POST /api/customer/addresses/  — save a new address."""
@@ -7614,9 +8923,13 @@ class AdminDriverListView(APIView):
     """GET /api/admin/drivers/ — list all registered drivers with job stats (platform admin).
 
     OPS-5b: consolidated onto IsPlatformAdmin.
+    Audit/throttle completeness: the payload carries KYC document URLs (licence/insurance) plus
+    phone/email/GPS for up to 200 drivers, so it follows the AdminCustomerListView PII pattern —
+    AdminPIIThrottle + a CAR_DOCS_VIEWED audit row per read (the action existed but was unused).
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
@@ -7624,10 +8937,28 @@ class AdminDriverListView(APIView):
         from .models import Customer, DeliveryJob
         from django.db.models import Avg, Count, Q
 
-        drivers = list(
-            Customer.objects.filter(is_driver=True)
-            .order_by("-driver_position_updated_at", "-id")[:200]
-        )
+        # Run 8 G3a A2-02: ?rejected=1 lists rejected drivers (is_driver=False
+        # with a rejection stamp) so a reject is no longer one-way on this screen.
+        # Run 8 G3a A2-08: the bare [:200] array hid the cap and the stats bar was
+        # computed over the capped rows. The response is now the envelope
+        # {results, total, limit, stats} with stats computed over the FULL
+        # queryset (subquery counts — no 200-row materialisation).
+        if request.query_params.get("rejected") == "1":
+            base_qs = Customer.objects.filter(is_driver=False, driver_rejected_at__isnull=False)
+            order_by = ("-driver_rejected_at", "-id")
+        else:
+            base_qs = Customer.objects.filter(is_driver=True)
+            order_by = ("-driver_position_updated_at", "-id")
+        total = base_qs.count()
+        drivers = list(base_qs.order_by(*order_by)[:200])
+        stats = {
+            "total": total,
+            "online": base_qs.filter(is_driver_online=True).count(),
+            "pending": base_qs.filter(driver_approved=False).count(),
+            "total_deliveries": DeliveryJob.objects.filter(
+                driver_id__in=base_qs.values("id"), status="delivered"
+            ).count(),
+        }
 
         # Batch job stats per driver
         stats_map = {}
@@ -7694,10 +9025,95 @@ class AdminDriverListView(APIView):
                 "avg_rating": round(float(avg), 1) if avg is not None else None,
                 "earned": str(earned),
                 "paid": str(paid),
-                "owed": str(earned - paid),
+                # "owed" = the driver's CLAIMABLE wallet balance, not earned − paid. Self-service
+                # cash-out debits the wallet but writes no DriverPayout row, so earned − paid
+                # overstates a driver who has already cashed out. Mirrors driver_earnings_summary
+                # and the #290 platform-liability definition (Σ driver wallet balances).
+                "owed": str(d.wallet_balance),
+                "driver_rejected_at": (
+                    d.driver_rejected_at.isoformat()
+                    if d.driver_rejected_at else None
+                ),
+                "driver_rejection_reason": d.driver_rejection_reason or "",
                 "created_at": d.created_at.isoformat(),
             })
-        return Response(result)
+        log_admin_action(
+            action=AdminAuditLog.Actions.CAR_DOCS_VIEWED,
+            request=request,
+            target_repr="admin:driver_list",
+            metadata={"count": len(result)},
+        )
+        return Response({"results": result, "total": total, "limit": 200, "stats": stats})
+
+
+def _reopen_driver_delivery_jobs(driver):
+    """OWNER-8: re-open a revoked driver's in-flight DELIVERY jobs to dispatch.
+
+    A revoked driver can no longer advance a job — the DELIVERED and no-show
+    credit paths re-check driver_approved and the driver views gate on it — so
+    any job they were actively holding (assigned/at_restaurant/picked_up) would
+    be STRANDED: the customer's order pinned to a driver who can't move it, with
+    no sweep or owner action to recover it. Re-open each active job to dispatch,
+    MIRRORING OwnerDeliveryJobActionView's redispatch reset, so a fresh driver
+    picks it up. Terminal jobs (delivered/failed/cancelled) are never touched.
+    (Delivery analog of the revoked-driver ride unstick shipped in #276.)
+
+    Shared by the AdminDrivers reject path and the AdminCustomers "Remove driver"
+    toggle (Run 8 G3a A2-01) — the two ways a driver loses driver status.
+    Returns the list of re-opened DeliveryJob ids.
+    """
+    from django.db import transaction as _tx
+    from .models import DeliveryJob as _DJob
+
+    reopened_ids = []
+    with _tx.atomic():
+        active_jobs = list(
+            _DJob.objects.select_for_update().filter(
+                driver_id=driver.id, status__in=_DJob.ACTIVE_STATUSES
+            )
+        )
+        for job in active_jobs:
+            job.driver = None
+            job.status = _DJob.Status.SEARCHING
+            job.assigned_at = None
+            job.picked_up_at = None
+            job.failed_at = None
+            job.failure_reason = ""
+            job.failure_note = ""
+            job.owner_alerted_at = None
+            job.code_attempts = 0
+            job.code_locked_until = None
+            job.redispatch_count = (job.redispatch_count or 0) + 1
+            job.resolution = _DJob.Resolution.REDISPATCHED
+            # R7-29: re-entering the pool resets the arrival flag — the
+            # next driver's approach must notify the kitchen again.
+            job.pickup_arrival_notified = False
+            # Fresh ranked-offer cascade (any driver eligible again).
+            job.offered_to = None
+            job.offer_expires_at = None
+            job.declined_by = []
+            job.offer_round = 0
+            job.is_open_pool = False
+            job.save(update_fields=[
+                "driver", "status", "assigned_at", "picked_up_at", "failed_at",
+                "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
+                "code_locked_until", "redispatch_count", "resolution",
+                "offered_to", "offer_expires_at", "declined_by", "offer_round",
+                "is_open_pool", "pickup_arrival_notified",
+            ])
+            reopened_ids.append(job.id)
+
+    # Re-enter the ranked-offer cascade for each re-opened job (nearest free
+    # driver first, then the open pool) — this is what notifies drivers, exactly
+    # as the owner's redispatch action does. Best-effort: a dispatch hiccup must
+    # not fail the revoke itself.
+    for _jid in reopened_ids:
+        try:
+            from accounts.dispatch import offer_to_next_driver
+            offer_to_next_driver(_jid)
+        except Exception:
+            pass
+    return reopened_ids
 
 
 class AdminDriverApprovalView(APIView):
@@ -7713,18 +9129,29 @@ class AdminDriverApprovalView(APIView):
         from .models import Customer
         approve = request.path.rstrip("/").endswith("approve")
         try:
-            driver = Customer.objects.get(pk=driver_id, is_driver=True)
+            driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
+            return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
+        # Run 8 G3a A2-02: approve also re-approves a REJECTED driver (is_driver
+        # False + rejection stamp) — the reject path is no longer one-way. A
+        # customer who was never a driver has nothing to approve; reject still
+        # requires an active driver.
+        if approve:
+            if not driver.is_driver and not driver.driver_rejected_at:
+                return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
+        elif not driver.is_driver:
             return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
 
         reopened_ids = []  # OWNER-8: DeliveryJobs re-opened by a revoke (see else branch)
         if approve:
+            driver.is_driver = True
             driver.driver_approved = True
             # A re-approval supersedes any earlier rejection — clear its trace.
             driver.driver_rejection_reason = ""
             driver.driver_rejected_at = None
             driver.save(update_fields=[
-                "driver_approved", "driver_rejection_reason", "driver_rejected_at", "updated_at",
+                "is_driver", "driver_approved", "driver_rejection_reason",
+                "driver_rejected_at", "updated_at",
             ])
         else:
             # Decline: revoke the application, force offline, and record why.
@@ -7738,61 +9165,10 @@ class AdminDriverApprovalView(APIView):
                 "driver_rejection_reason", "driver_rejected_at", "updated_at",
             ])
 
-            # OWNER-8: cascade the revocation to the driver's in-flight DELIVERY jobs.
-            # A revoked driver can no longer advance a job — the DELIVERED and no-show
-            # credit paths re-check driver_approved and the driver views gate on it — so
-            # any job they were actively holding (assigned/at_restaurant/picked_up) would
-            # be STRANDED: the customer's order pinned to a driver who can't move it, with
-            # no sweep or owner action to recover it. Re-open each active job to dispatch,
-            # MIRRORING OwnerDeliveryJobActionView's redispatch reset, so a fresh driver
-            # picks it up. Terminal jobs (delivered/failed/cancelled) are never touched.
-            # (Delivery analog of the revoked-driver ride unstick shipped in #276.)
-            from django.db import transaction as _tx
-            from .models import DeliveryJob as _DJob
-            with _tx.atomic():
-                active_jobs = list(
-                    _DJob.objects.select_for_update().filter(
-                        driver_id=driver.id, status__in=_DJob.ACTIVE_STATUSES
-                    )
-                )
-                for job in active_jobs:
-                    job.driver = None
-                    job.status = _DJob.Status.SEARCHING
-                    job.assigned_at = None
-                    job.picked_up_at = None
-                    job.failed_at = None
-                    job.failure_reason = ""
-                    job.failure_note = ""
-                    job.owner_alerted_at = None
-                    job.code_attempts = 0
-                    job.code_locked_until = None
-                    job.redispatch_count = (job.redispatch_count or 0) + 1
-                    job.resolution = _DJob.Resolution.REDISPATCHED
-                    # Fresh ranked-offer cascade (any driver eligible again).
-                    job.offered_to = None
-                    job.offer_expires_at = None
-                    job.declined_by = []
-                    job.offer_round = 0
-                    job.is_open_pool = False
-                    job.save(update_fields=[
-                        "driver", "status", "assigned_at", "picked_up_at", "failed_at",
-                        "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
-                        "code_locked_until", "redispatch_count", "resolution",
-                        "offered_to", "offer_expires_at", "declined_by", "offer_round",
-                        "is_open_pool",
-                    ])
-                    reopened_ids.append(job.id)
-
-            # Re-enter the ranked-offer cascade for each re-opened job (nearest free
-            # driver first, then the open pool) — this is what notifies drivers, exactly
-            # as the owner's redispatch action does. Best-effort: a dispatch hiccup must
-            # not fail the revoke itself.
-            for _jid in reopened_ids:
-                try:
-                    from accounts.dispatch import offer_to_next_driver
-                    offer_to_next_driver(_jid)
-                except Exception:
-                    pass
+            # OWNER-8: cascade the revocation to the driver's in-flight DELIVERY
+            # jobs (shared helper — also used by the AdminCustomers remove-driver
+            # toggle, Run 8 G3a A2-01).
+            reopened_ids = _reopen_driver_delivery_jobs(driver)
 
         log_admin_action(
             action=(AdminAuditLog.Actions.DRIVER_APPROVED if approve
@@ -7812,9 +9188,21 @@ class AdminDriverApprovalView(APIView):
 class AdminDriverEarningsView(APIView):
     """GET  /api/admin/drivers/<id>/earnings/ — earnings summary + recent deliveries/payouts.
        POST /api/admin/drivers/<id>/payout/   — record a settlement paid to the driver.
+
+    Audit/throttle completeness: the GET exposes a driver's name/phone/earnings, so it follows
+    the AdminCustomerListView PII pattern — AdminPIIThrottle + a CUSTOMER_PII_VIEWED audit row
+    (a driver is a Customer row). The throttle is scoped to the read: the payout POST is a
+    money action with its own DRIVER_PAYOUT_RECORDED audit and must not be rate-limited (or
+    have its budget eaten) by the PII-read bucket.
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
+
+    def get_throttles(self):
+        if self.request.method in SAFE_METHODS:
+            return super().get_throttles()
+        return []
 
     def _check(self, request):
         u = getattr(request, "user", None)
@@ -7837,19 +9225,35 @@ class AdminDriverEarningsView(APIView):
             DeliveryJob.objects.filter(driver_id=driver_id, status="delivered")
             .order_by("-delivered_at")[:20]
         )
-        payouts = list(DriverPayout.objects.filter(driver_id=driver_id)[:20])
+        # Run 8 G3b A2-26: payouts had no ordering — newest first, like deliveries.
+        payouts = list(
+            DriverPayout.objects.filter(driver_id=driver_id)
+            .order_by("-created_at")[:20]
+        )
+        log_admin_action(
+            action=AdminAuditLog.Actions.CUSTOMER_PII_VIEWED,
+            request=request,
+            target_repr=f"driver:{driver_id}",
+            metadata={"driver_id": driver_id, "view": "earnings"},
+        )
         return Response({
             "driver_id": driver.id,
+            # Run 8 G3b A2-26: deliveries + payouts are each capped at the latest
+            # `limit` rows; the panel renders the cap note from this value.
+            "limit": 20,
             "name": driver.name or "",
             "phone": driver.phone or "",
             "earned": str(summary["earned"]),
             "paid": str(summary["paid"]),
             "owed": str(summary["owed"]),
             # wallet_balance = the driver's real extractable cash (delivery earnings still in
-            # the wallet, net of any cash-outs). The admin payout form should cap on THIS, not
-            # `owed` — a driver who already cashed out shows 0 claimable, so the UI doesn't
-            # invite a settlement the backend would (correctly) reject as InsufficientFunds.
+            # the wallet, net of any cash-outs). ledger_owed is the DELIVERY-ledger cap
+            # (earned − paid) record_driver_payout enforces — the admin payout form caps
+            # on min(ledger_owed, wallet_balance); cashout_total explains the gap
+            # between earned − paid and the wallet balance (Run 8 G3a A2-09).
             "wallet_balance": str(summary["wallet_balance"]),
+            "ledger_owed": str(summary["ledger_owed"]),
+            "cashout_total": str(summary["cashout_total"]),
             "deliveries": [
                 {
                     "order_number": j.order_number,
@@ -7907,6 +9311,8 @@ class AdminDriverEarningsView(APIView):
             "owed": str(summary["owed"]),
             "paid": str(summary["paid"]),
             "wallet_balance": str(summary["wallet_balance"]),
+            "ledger_owed": str(summary["ledger_owed"]),
+            "cashout_total": str(summary["cashout_total"]),
         })
 
 
@@ -8142,41 +9548,145 @@ class DriverDeliveriesView(APIView):
         return Response({"results": results, "has_more": has_more, "page": page})
 
 
+def _parse_analytics_bound(raw, is_end):
+    """Parse one ?from= / ?to= value: 'YYYY-MM-DD' or an ISO-8601 datetime.
+
+    Date-only values cover the whole day (00:00:00 -> 23:59:59.999999, UTC).
+    Naive datetimes are read as UTC. Raises ValueError on bad input.
+    """
+    from datetime import date as _date
+    from datetime import datetime as _dt
+    from datetime import time as _time
+    from datetime import timezone as _tz
+
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("empty date bound")
+    try:
+        if "T" not in text and " " not in text:
+            day = _date.fromisoformat(text)
+            bound = _dt.combine(day, _time.max if is_end else _time.min)
+            return bound.replace(tzinfo=_tz.utc)
+        parsed = _dt.fromisoformat(
+            text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        )
+    except ValueError:
+        raise ValueError(
+            f"invalid date: {raw!r} (expected YYYY-MM-DD or ISO-8601)"
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_tz.utc)
+    return parsed
+
+
+def _parse_analytics_scope(request, now=None):
+    """Parse optional period scoping for GET /api/admin/platform-analytics/.
+
+    Query params (all optional):
+      - ?period=7d|30d|all  (default "all" = historic all-time behaviour)
+      - ?from=YYYY-MM-DD|ISO-8601 & ?to=...  (a custom range; conflicts with
+        ?period=7d|30d, and ?from= without ?to= (or vice versa) is rejected)
+    Returns (period, start, end): period is "all" | "7d" | "30d" | "custom";
+    start/end are aware datetimes bounding created_at, or None for all-time.
+    Raises ValueError on invalid input (the view maps it to HTTP 400).
+    """
+    from datetime import timedelta as _td
+
+    from django.utils import timezone
+
+    params = request.query_params
+    period = (params.get("period") or "all").strip().lower()
+    raw_from = (params.get("from") or "").strip()
+    raw_to = (params.get("to") or "").strip()
+    if period not in ("all", "7d", "30d"):
+        raise ValueError(f"invalid period: {period!r} (expected all, 7d or 30d)")
+    if (raw_from and not raw_to) or (raw_to and not raw_from):
+        raise ValueError("from and to must be given together")
+    if raw_from and period in ("7d", "30d"):
+        raise ValueError("period and from/to conflict — use one or the other")
+    if raw_from:
+        start = _parse_analytics_bound(raw_from, is_end=False)
+        end = _parse_analytics_bound(raw_to, is_end=True)
+        if start > end:
+            raise ValueError("from must not be after to")
+        return ("custom", start, end)
+    if period == "all":
+        return ("all", None, None)
+    end = now if now is not None else timezone.now()
+    days = 7 if period == "7d" else 30
+    return (period, end - _td(days=days), end)
+
+
 class AdminPlatformAnalyticsView(APIView):
-    """GET /api/admin/platform-analytics/ — cross-platform aggregate stats (platform admin only)."""
+    """GET /api/admin/platform-analytics/ — cross-platform aggregate stats (platform admin only).
+
+    Optional scoping (A-15): ?period=7d|30d|all (default all) or ?from=&to=
+    (YYYY-MM-DD or ISO-8601). No params = the historic all-time payload.
+    """
 
     permission_classes = [IsPlatformAdmin]
 
     # PERF: the dashboard runs ~15 full-table aggregates on the shared/public-schema tables on
-    # EVERY load, degrading as the core tables grow. The build takes NO request inputs — no query
-    # params, no date range, and no tenant scoping (every model it queries is a SHARED_APPS model,
-    # i.e. a single physical table in the public schema, so the aggregate is identical for every
-    # platform admin and every subdomain). A single global cache key is therefore collision-free;
-    # a short TTL bounds staleness, and single-flight collapses the rebuild under concurrency.
-    # Time-relative figures (the flash-sale "live" count) stay correct because `now` is captured
-    # INSIDE the build, so each rebuild re-evaluates them.
+    # EVERY load, degrading as the core tables grow. The build takes no tenant scoping (every
+    # model it queries is a SHARED_APPS model, i.e. a single physical table in the public schema,
+    # so the aggregate is identical for every platform admin and every subdomain). Each period
+    # scope gets its own cache key (see get()); a short TTL bounds staleness, and single-flight
+    # collapses the rebuild under concurrency. Time-relative figures (the flash-sale "live"
+    # count) stay correct because `now` is captured INSIDE the build, so each rebuild
+    # re-evaluates them.
     _CACHE_KEY = "admin_platform_analytics:v1"
     _CACHE_TTL = 45  # seconds — an admin dashboard tolerates a few seconds of staleness
 
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
+        try:
+            period, start, end = _parse_analytics_scope(request)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        # A-15: a scoped build gets its own cache key — the historic single global
+        # key would serve an all-time payload for a 7d request (and vice versa).
+        # The default (no params) keeps the exact historic key.
+        cache_key = self._CACHE_KEY
+        scope = None
+        if period != "all":
+            scope = (period, start, end)
+            cache_key = f"{self._CACHE_KEY}:{period}"
+            if period == "custom":
+                cache_key += f":{start.isoformat()}:{end.isoformat()}"
         payload = get_or_build_single_flight(
-            self._CACHE_KEY, self._build_analytics, ttl=self._CACHE_TTL,
+            cache_key, lambda: self._build_analytics(scope), ttl=self._CACHE_TTL,
         )
         return Response(payload)
 
     @staticmethod
-    def _build_analytics():
-        """Compute the platform-analytics payload (the ~15 aggregates). Pure of request inputs
-        (see the cache-key note above), so its output depends only on current DB state — safe to
-        cache under one global key. Returns the plain response dict (byte-identical to the former
-        inline computation); the caller wraps it in a Response."""
+    def _build_analytics(scope=None):
+        """Compute the platform-analytics payload (the ~15 aggregates).
+
+        scope is None (all-time, the historic behaviour) or (period, start, end)
+        from _parse_analytics_scope. Only flow figures are period-scoped (see the
+        per-block notes); point-in-time figures stay current by design. The caller
+        wraps the returned dict in a Response.
+        """
         from django.db.models import Avg, Count, Q, Sum
         from django.utils import timezone
         from .models import Customer, DeliveryJob, DeliveryZone, PlatformFlashSale, RideRequest, WalletTransaction
         from tenancy.models import Tenant
 
         now = timezone.now()
+        # A-15: optional period scoping. scope is None (all-time, the historic
+        # behaviour) or (period, start, end). Only flow figures are scoped (see
+        # the per-block notes); point-in-time figures — tenant lifecycle counts,
+        # zones, drivers-online, flash-sale "live", wallet/float balances — stay
+        # all-time/current by design and are marked as such below.
+        period, start, end = scope if scope is not None else ("all", None, None)
+        _created = (
+            {"created_at__gte": start, "created_at__lte": end}
+            if start is not None
+            else {}
+        )
+
+        def _scoped(qs):
+            return qs.filter(**_created) if _created else qs
 
         # ── Tenants ───────────────────────────────────────────────────────────
         tenant_qs = Tenant.objects.all()
@@ -8186,16 +9696,23 @@ class AdminPlatformAnalyticsView(APIView):
         canceled_tenants = tenant_qs.filter(lifecycle_status="canceled").count()
 
         # ── Customers & drivers ───────────────────────────────────────────────
-        total_customers = Customer.objects.count()
-        driver_stats = Customer.objects.filter(is_driver=True).aggregate(
-            total=Count("id"),
-            online=Count("id", filter=Q(is_driver_online=True)),
+        # Flow counts (total customers, registered drivers) are period-scoped;
+        # "drivers online now" is a live current-state figure and stays unscoped.
+        cust_qs = _scoped(Customer.objects)
+        total_customers = cust_qs.count()
+        total_drivers = (
+            cust_qs.filter(is_driver=True).aggregate(total=Count("id"))["total"] or 0
         )
-        total_drivers = driver_stats["total"] or 0
-        drivers_online = driver_stats["online"] or 0
+        drivers_online = (
+            Customer.objects.filter(is_driver=True).aggregate(
+                online=Count("id", filter=Q(is_driver_online=True))
+            )["online"]
+            or 0
+        )
 
         # ── Delivery jobs ─────────────────────────────────────────────────────
-        job_agg = DeliveryJob.objects.aggregate(
+        job_qs = _scoped(DeliveryJob.objects)
+        job_agg = job_qs.aggregate(
             total=Count("id"),
             delivered=Count("id", filter=Q(status="delivered")),
             failed=Count("id", filter=Q(status="failed")),
@@ -8214,7 +9731,7 @@ class AdminPlatformAnalyticsView(APIView):
         # "active deliveries" KPI grows monotonically and never returns to 0. Parity with the
         # rides active metric and DeliveryJob.is_terminal.
         active_jobs = (
-            DeliveryJob.objects.exclude(status__in=["delivered", "failed", "cancelled"]).count()
+            job_qs.exclude(status__in=["delivered", "failed", "cancelled"]).count()
         )
 
         # ── Delivery zones ────────────────────────────────────────────────────
@@ -8224,29 +9741,41 @@ class AdminPlatformAnalyticsView(APIView):
         )
 
         # ── Flash sales ───────────────────────────────────────────────────────
-        fs_agg = PlatformFlashSale.objects.aggregate(
+        # Total + redemptions are flow figures (period-scoped by created_at); the
+        # "live now" count is a live current-state figure and stays unscoped.
+        fs_qs = _scoped(PlatformFlashSale.objects)
+        fs_agg = fs_qs.aggregate(
             total=Count("id"),
-            active=Count("id", filter=Q(is_active=True, active_from__lte=now, active_until__gte=now)),
             total_redemptions=Sum("redemption_count"),
+        )
+        fs_live = (
+            PlatformFlashSale.objects.aggregate(
+                active=Count("id", filter=Q(is_active=True, active_from__lte=now, active_until__gte=now)),
+            )["active"]
+            or 0
         )
 
         # ── Ride-hailing ──────────────────────────────────────────────────────
-        ride_agg = RideRequest.objects.aggregate(
+        ride_qs = _scoped(RideRequest.objects)
+        ride_agg = ride_qs.aggregate(
             total=Count("id"),
             completed=Count("id", filter=Q(status="completed")),
             cancelled=Count("id", filter=Q(status="cancelled")),
             wallet_paid=Count("id", filter=Q(status="completed", paid_with_wallet=True)),
             fare_gmv=Sum("fare", filter=Q(status="completed")),
         )
-        ride_active = RideRequest.objects.exclude(
+        ride_active = ride_qs.exclude(
             status__in=["completed", "cancelled"]
         ).count()
 
         # ── Wallet ────────────────────────────────────────────────────────────
+        # Total balance is a current-state figure and stays unscoped; the
+        # transaction counts/sums are flows and are period-scoped.
         wallet_agg = Customer.objects.aggregate(
             total_balance=Sum("wallet_balance"),
         )
-        txn_agg = WalletTransaction.objects.aggregate(
+        txn_qs = _scoped(WalletTransaction.objects)
+        txn_agg = txn_qs.aggregate(
             total=Count("id"),
             total_bonus=Sum("amount", filter=Q(type="bonus")),
             total_payments=Sum("amount", filter=Q(type="payment")),
@@ -8273,13 +9802,13 @@ class AdminPlatformAnalyticsView(APIView):
         #              summed only DriverPayout — missing self-service cash-outs; and
         #              DriverPayout.sum + CASHOUT.sum would instead double-count every direct payout.)
         driver_earned = (
-            DeliveryJob.objects.filter(status="delivered").aggregate(s=Sum("driver_payout"))["s"] or _Dec("0")
+            job_qs.filter(status="delivered").aggregate(s=Sum("driver_payout"))["s"] or _Dec("0")
         )
         driver_owed = (
             Customer.objects.filter(is_driver=True).aggregate(s=Sum("wallet_balance"))["s"] or _Dec("0")
         )
         driver_paid = (
-            WalletTransaction.objects.filter(type=WalletTransaction.Type.CASHOUT)
+            txn_qs.filter(type=WalletTransaction.Type.CASHOUT)
             .aggregate(s=Sum("amount"))["s"]
             or _Dec("0")
         )
@@ -8300,7 +9829,7 @@ class AdminPlatformAnalyticsView(APIView):
         from .verticals import ALL_VERTICALS
 
         vertical_rows = (
-            WalletTransaction.objects.filter(type="payment", vertical__isnull=False)
+            txn_qs.filter(type="payment", vertical__isnull=False)
             .values("vertical")
             .annotate(total=Sum("amount"), count=Count("id"))
         )
@@ -8342,7 +9871,7 @@ class AdminPlatformAnalyticsView(APIView):
             },
             "flash_sales": {
                 "total": fs_agg["total"] or 0,
-                "live": fs_agg["active"] or 0,
+                "live": fs_live,
                 "total_redemptions": fs_agg["total_redemptions"] or 0,
             },
             "wallet": {
@@ -8373,6 +9902,12 @@ class AdminPlatformAnalyticsView(APIView):
                 # data, but an admin data correction must not show a negative.
                 "cash_paid": max(0, (ride_agg["completed"] or 0) - (ride_agg["wallet_paid"] or 0)),
             },
+            # A-16: server generation time — the payload is cached 45 s server-side,
+            # so the page must display when the data was built, not when it fetched it.
+            "generated_at": now.isoformat(),
+            "period": period,
+            "from": start.isoformat() if start is not None else None,
+            "to": end.isoformat() if end is not None else None,
         }
 
 
@@ -8407,23 +9942,42 @@ class AdminDeliveryZoneListCreateView(APIView):
         if not name or not city:
             return Response({"detail": "name and city are required."}, status=400)
         if not _valid_polygon(polygon):
-            return Response({"detail": "polygon must be a list of ≥ 3 {lat, lng} points."}, status=400)
+            return Response(
+                {
+                    "detail": "polygon must be a list of ≥ 3 {lat, lng} points "
+                    "with lat in -90..90 and lng in -180..180."
+                },
+                status=400,
+            )
 
         center_lat = data.get("center_lat")
         center_lng = data.get("center_lng")
         try:
-            approx_radius_km = float(data.get("approx_radius_km", 5.0))
             center_lat = float(center_lat) if center_lat is not None else None
             center_lng = float(center_lng) if center_lng is not None else None
         except (TypeError, ValueError):
             return Response(
-                {"detail": "center_lat, center_lng and approx_radius_km must be numbers."},
+                {"detail": "center_lat and center_lng must be numbers."},
                 status=400,
             )
+        # Run 8 G3b A2-35: centre coordinates are lat/lng too — range-check them.
+        if center_lat is not None and not -90 <= center_lat <= 90:
+            return Response(
+                {"detail": "center_lat must be between -90 and 90."}, status=400
+            )
+        if center_lng is not None and not -180 <= center_lng <= 180:
+            return Response(
+                {"detail": "center_lng must be between -180 and 180."}, status=400
+            )
+        approx_radius_km, radius_error = _validate_radius(
+            data.get("approx_radius_km", 5.0)
+        )
+        if radius_error:
+            return Response({"detail": radius_error}, status=400)
 
-        fee_tiers = data.get("fee_tiers") or []
-        if not isinstance(fee_tiers, list):
-            fee_tiers = []
+        fee_tiers, fee_error = _validate_fee_tiers(data.get("fee_tiers") or [])
+        if fee_error:
+            return Response({"detail": fee_error}, status=400)
 
         with schema_context("public"):
             zone = DeliveryZone.objects.create(
@@ -8436,6 +9990,18 @@ class AdminDeliveryZoneListCreateView(APIView):
                 is_active=bool(data.get("is_active", True)),
                 fee_tiers=fee_tiers,
             )
+        # A delivery zone sets fee_tiers (what customers are charged) — audit its creation.
+        log_admin_action(
+            action=AdminAuditLog.Actions.DELIVERY_ZONE_CREATED,
+            request=request,
+            target_repr=f"zone:{zone.id}",
+            metadata={
+                "name": zone.name,
+                "city": zone.city,
+                "fee_tiers": zone.fee_tiers or [],
+                "is_active": zone.is_active,
+            },
+        )
         return Response(_serialize_zone(zone), status=status.HTTP_201_CREATED)
 
 
@@ -8480,34 +10046,74 @@ class AdminDeliveryZoneDetailView(APIView):
             if "polygon" in data:
                 if not _valid_polygon(data["polygon"]):
                     return Response(
-                        {"detail": "polygon must be a list of ≥ 3 {lat, lng} points."}, status=400
+                        {
+                            "detail": "polygon must be a list of ≥ 3 {lat, lng} points "
+                            "with lat in -90..90 and lng in -180..180."
+                        },
+                        status=400,
                     )
                 zone.polygon = data["polygon"]
                 update_fields.append("polygon")
+            # Parse the numeric fields into locals first so a rejected value
+            # leaves the in-memory zone untouched; only fields present in the
+            # payload are range-checked (a legacy out-of-range stored value
+            # must not block an unrelated PATCH).
             try:
+                new_lat = zone.center_lat
+                new_lng = zone.center_lng
                 if "center_lat" in data:
-                    zone.center_lat = float(data["center_lat"]) if data["center_lat"] is not None else None
-                    update_fields.append("center_lat")
+                    new_lat = float(data["center_lat"]) if data["center_lat"] is not None else None
                 if "center_lng" in data:
-                    zone.center_lng = float(data["center_lng"]) if data["center_lng"] is not None else None
-                    update_fields.append("center_lng")
-                if "approx_radius_km" in data:
-                    zone.approx_radius_km = float(data["approx_radius_km"])
-                    update_fields.append("approx_radius_km")
+                    new_lng = float(data["center_lng"]) if data["center_lng"] is not None else None
             except (TypeError, ValueError):
                 return Response(
-                    {"detail": "center_lat, center_lng and approx_radius_km must be numbers."},
+                    {"detail": "center_lat and center_lng must be numbers."},
                     status=400,
                 )
+            # Run 8 G3b A2-35: centre coordinates are lat/lng too — range-check them.
+            if "center_lat" in data:
+                if new_lat is not None and not -90 <= new_lat <= 90:
+                    return Response(
+                        {"detail": "center_lat must be between -90 and 90."}, status=400
+                    )
+                zone.center_lat = new_lat
+                update_fields.append("center_lat")
+            if "center_lng" in data:
+                if new_lng is not None and not -180 <= new_lng <= 180:
+                    return Response(
+                        {"detail": "center_lng must be between -180 and 180."}, status=400
+                    )
+                zone.center_lng = new_lng
+                update_fields.append("center_lng")
+            if "approx_radius_km" in data:
+                radius, radius_error = _validate_radius(data["approx_radius_km"])
+                if radius_error:
+                    return Response({"detail": radius_error}, status=400)
+                zone.approx_radius_km = radius
+                update_fields.append("approx_radius_km")
             if "is_active" in data:
                 zone.is_active = bool(data["is_active"])
                 update_fields.append("is_active")
             if "fee_tiers" in data:
-                zone.fee_tiers = data["fee_tiers"] if isinstance(data["fee_tiers"], list) else []
+                fee_tiers, fee_error = _validate_fee_tiers(data["fee_tiers"])
+                if fee_error:
+                    return Response({"detail": fee_error}, status=400)
+                zone.fee_tiers = fee_tiers
                 update_fields.append("fee_tiers")
 
             if update_fields:
                 zone.save(update_fields=update_fields)
+                # A delivery zone sets fee_tiers (what customers are charged) — audit it.
+                log_admin_action(
+                    action=AdminAuditLog.Actions.DELIVERY_ZONE_UPDATED,
+                    request=request,
+                    target_repr=f"zone:{zone.id}",
+                    metadata={
+                        "changed_fields": update_fields,
+                        "fee_tiers": zone.fee_tiers or [],
+                        "is_active": zone.is_active,
+                    },
+                )
 
         return Response(_serialize_zone(zone))
 
@@ -8517,9 +10123,24 @@ class AdminDeliveryZoneDetailView(APIView):
         from django_tenants.utils import schema_context
         with schema_context("public"):
             try:
-                DeliveryZone.objects.get(pk=zone_id).delete()
+                zone = DeliveryZone.objects.get(pk=zone_id)
             except DeliveryZone.DoesNotExist:
                 return Response({"detail": "Not found."}, status=404)
+            # Snapshot the money-affecting fields before deletion so the audit trail
+            # records what fee schedule was removed (the row is gone afterwards).
+            zone_meta = {
+                "name": zone.name,
+                "city": zone.city,
+                "fee_tiers": zone.fee_tiers or [],
+                "is_active": zone.is_active,
+            }
+            zone.delete()
+        log_admin_action(
+            action=AdminAuditLog.Actions.DELIVERY_ZONE_DELETED,
+            request=request,
+            target_repr=f"zone:{zone_id}",
+            metadata=zone_meta,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -8623,7 +10244,21 @@ class AdminDeliveryJobListView(APIView):
             except (TypeError, ValueError):
                 return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
 
-        jobs = list(qs[:100])
+        # Run 8 G3a A2-07: the bare [:100] array hid the cap and made older jobs
+        # unreachable. The response is now the envelope {results, total, page,
+        # page_size}; ?page= (1-based, default 1) and ?page_size= (default 100,
+        # clamped to 1..200) page through the full set.
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.query_params.get("page_size", 100))
+        except (TypeError, ValueError):
+            page_size = 100
+        page_size = min(200, max(1, page_size))
+        total = qs.count()
+        jobs = list(qs[(page - 1) * page_size: page * page_size])
         # Batch-fetch business_type + merchant phone for all jobs (one query each —
         # no per-row N+1 across the ×100 page).
         all_tenant_ids = {j.tenant_id for j in jobs}
@@ -8661,7 +10296,44 @@ class AdminDeliveryJobListView(APIView):
             names = dict(Tenant.objects.filter(id__in=tenant_ids).values_list("id", "name"))
             for d in data:
                 d["tenant_name"] = names.get(d["tenant_id"], "")
-        return Response(data)
+        # R7-07: surface the order status next to each job so the admin board
+        # doesn't offer redispatch blind on a job whose order is already
+        # resolved. One tenant-schema query per distinct tenant on the page
+        # (same batching shape as the tenant-name enrichment above).
+        if jobs:
+            try:
+                from django_tenants.utils import schema_context as _sc
+                from menu.models import Order as _Order
+                from tenancy.models import Tenant as _Tenant
+                _schemas = dict(_Tenant.objects.filter(
+                    id__in={j.tenant_id for j in jobs}
+                ).values_list("id", "schema_name"))
+                _by_tenant = {}
+                for _j in jobs:
+                    _by_tenant.setdefault(_j.tenant_id, []).append(_j.order_number)
+                _order_status = {}
+                for _tid, _nums in _by_tenant.items():
+                    _schema = _schemas.get(_tid)
+                    if not _schema:
+                        continue
+                    with _sc(_schema):
+                        for _onum, _st in _Order.objects.filter(
+                            order_number__in=_nums
+                        ).values_list("order_number", "status"):
+                            _order_status[(_tid, _onum)] = _st
+                for d in data:
+                    d["order_status"] = _order_status.get(
+                        (d["tenant_id"], d["order_number"])
+                    )
+            except Exception:
+                for d in data:
+                    d.setdefault("order_status", None)
+        return Response({
+            "results": data,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        })
 
 
 class AdminCreateDeliveryJobView(APIView):
@@ -8750,24 +10422,55 @@ class AdminCreateDeliveryJobView(APIView):
         except Exception:
             _admin_bt = "restaurant"
 
-        job = DeliveryJob.objects.create(
-            tenant_id=tenant_id,
-            order_number=order_number,
-            pickup_address=str(data.get("pickup_address") or "")[:200],
-            pickup_lat=pickup_lat,
-            pickup_lng=pickup_lng,
-            delivery_address=str(data.get("delivery_address") or "")[:200],
-            delivery_lat=del_lat,
-            delivery_lng=del_lng,
-            delivery_fee=delivery_fee,
-            driver_payout=driver_payout,
-            zone=zone,
-            business_type=_admin_bt,
-        )
-        # Real-time dispatch: nudge online/free drivers to claim the new job.
+        from django.db import IntegrityError
+
         try:
-            from accounts.push import push_new_job_to_drivers as _pnj
-            _pnj(None)
+            job = DeliveryJob.objects.create(
+                tenant_id=tenant_id,
+                order_number=order_number,
+                pickup_address=str(data.get("pickup_address") or "")[:200],
+                pickup_lat=pickup_lat,
+                pickup_lng=pickup_lng,
+                delivery_address=str(data.get("delivery_address") or "")[:200],
+                delivery_lat=del_lat,
+                delivery_lng=del_lng,
+                delivery_fee=delivery_fee,
+                driver_payout=driver_payout,
+                zone=zone,
+                business_type=_admin_bt,
+            )
+        except IntegrityError:
+            # R8-26: the .exists() guard above is an unlocked
+            # check-then-act — a double-submit can pass it twice and
+            # the second create hits the unique (tenant_id,
+            # order_number) constraint. That is the same "already
+            # exists" outcome the guard promises, not a 500.
+            return Response({"detail": "A delivery job already exists for this order."}, status=409)
+        # Real-time dispatch: nudge online/free drivers to claim the new job.
+        # R9-07: skip the broadcast when the order still reads SCHEDULED —
+        # an advance order's job can be accepted by nobody (R8-24 409s the
+        # accept), so broadcasting it only summons drivers to a phantom job.
+        # Only a positive SCHEDULED read skips (fail-open toward the live
+        # behaviour, mirroring rule (d)); the start_dispatch call below is
+        # already a no-op there via R8-24.
+        try:
+            from accounts.dispatch import _order_is_scheduled as _is_sched
+            _order_sched = _is_sched(tenant_id, order_number)
+        except Exception:
+            _order_sched = False
+        if not _order_sched:
+            try:
+                from accounts.push import push_new_job_to_drivers as _pnj
+                _pnj(None)
+            except Exception:
+                pass
+        # R7-14: enter the ranked cascade — a bare broadcast push never offers
+        # the job to a specific driver, so without this the job ages unoffered
+        # until rule (b) alerts / rule (d) refunds it. Same call the
+        # checkout/release sites make.
+        try:
+            from accounts.dispatch import start_dispatch
+            start_dispatch(job)
         except Exception:
             pass
         log_admin_action(
@@ -8784,6 +10487,196 @@ class AdminCreateDeliveryJobView(APIView):
         )
         _bt = job.business_type or "restaurant"
         return Response(_serialize_delivery_job(job, business_type=_bt), status=status.HTTP_201_CREATED)
+
+
+def _read_admin_order_status(tenant_id, order_number):
+    """R7-07: read the tenant-schema order status for a platform-admin job action
+    (the admin board is platform-wide, so the tenant schema must be resolved from
+    the job's tenant_id first). Returns the status string, or None when the
+    tenant/order can't be read. R8-20: None is UNREADABLE, not "live" — the
+    redispatch caller fails CLOSED on it (503 order_unreadable) because a
+    redispatch moves money (driver payout). Do NOT treat None as a pass
+    (the old fail-open posture re-opened the R7-07 phantom-payout chain)."""
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first()
+    except Exception:
+        return None
+
+
+class AdminDeliveryJobActionView(APIView):
+    """POST /api/admin/delivery-jobs/<job_id>/action/ — platform-admin job action.
+
+    Run 8 G3b A2-19: the owner-side OwnerDeliveryJobActionView (menu/views.py)
+    is tenant-scoped and order-keyed; the admin board had no action endpoint at
+    all, so a failed/stuck job could only be resolved by the restaurant owner.
+    Body: {"action": "redispatch" | "cancel"}.
+
+      - "redispatch" → re-offer a FAILED job to the driver pool. Mirrors the
+        owner redispatch reset field-for-field (same guards: FAILED only, max 3
+        redispatches, never re-dispatch a no-show that was already paid — the
+        NOSHOW_PAID resolution / noshow:{id} wallet-ledger guard), then
+        re-enters the ranked-offer cascade best-effort.
+      - "cancel" → stand a non-terminal job down (status CANCELLED +
+        cancelled_at, offer cleared). Deliberately NOT the owner's
+        refund_cancel: no order cancel, no wallet refund, no loyalty reversal,
+        no restock — money movement stays owner-side (refund_and_cancel_
+        delivery_order runs in the tenant schema). A cancelled job's order is
+        the owner's to refund/cancel.
+
+    Platform admin only. Idempotent per action: redispatch on a non-FAILED job
+    and cancel on a terminal job both 409 (job_changed). Audited with the plain
+    string action "delivery_job_actioned" (log_admin_action takes str; no new
+    AdminAuditLog.Actions member — adding one is a choices-only migration the
+    coordinator can add as a follow-up).
+    """
+
+    permission_classes = [IsPlatformAdmin]
+
+    MAX_REDISPATCH = 3
+
+    def post(self, request, job_id, *args, **kwargs):
+        from django.db import transaction as _tx
+        from django.utils import timezone as _tz
+        from sales.audit import log_admin_action
+        from .models import DeliveryJob as _DJob
+        from .models import WalletTransaction as _WTx
+
+        action = (request.data.get("action") or "").strip()
+        if action not in ("redispatch", "cancel"):
+            return Response({"detail": "Unknown action.", "code": "bad_action"},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        with _tx.atomic():
+            try:
+                job = _DJob.objects.select_for_update().get(pk=job_id)
+            except (_DJob.DoesNotExist, ValueError, TypeError):
+                return Response({"detail": "Delivery job not found.", "code": "not_found"},
+                                status=status.HTTP_404_NOT_FOUND)
+
+            if action == "redispatch":
+                # R8-20: the R7-31 stamp is the last-known outcome — a FAILED
+                # job the owner already fulfilled must never re-enter
+                # dispatch, and this check needs no cross-schema read at all.
+                if job.resolution == _DJob.Resolution.FULFILLED_BY_OWNER:
+                    return Response({"detail": "This order was already fulfilled by the owner; the delivery job can't be re-dispatched.",
+                                     "code": "order_fulfilled_by_owner"}, status=status.HTTP_409_CONFLICT)
+                # R7-07: mirror the owner R6-05 guard — a FAILED job whose order
+                # is already COMPLETED/CANCELLED must not re-enter dispatch
+                # (phantom driver + phantom payout, the R6-05 chain verbatim).
+                _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+                if _order_status is None:
+                    # R8-20: fail CLOSED, both ways — an unreadable order is
+                    # refused whether it is live (READY) or resolved
+                    # (COMPLETED): a redispatch moves money (driver payout),
+                    # so a lookup hiccup must never let one through. The
+                    # admin retries; nothing is re-dispatched, no cascade,
+                    # no earning row.
+                    return Response({"detail": "Could not read the order — try again.",
+                                     "code": "order_unreadable"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+                if _order_status in ("completed", "cancelled"):
+                    _code = "order_completed" if _order_status == "completed" else "order_cancelled"
+                    return Response({"detail": "This order is already resolved; the delivery job can't be re-dispatched.",
+                                     "code": _code}, status=status.HTTP_409_CONFLICT)
+                if job.status != _DJob.Status.FAILED:
+                    return Response({"detail": "This job isn't awaiting a decision.",
+                                     "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                if (job.redispatch_count or 0) >= self.MAX_REDISPATCH:
+                    return Response({"detail": "Re-dispatched too many times — refund instead.",
+                                     "code": "redispatch_limit"}, status=status.HTTP_409_CONFLICT)
+                # A no-show that was already PAID must NOT re-enter dispatch (same
+                # guard as the owner action: paying driver_payout twice for one fee).
+                if (job.resolution == _DJob.Resolution.NOSHOW_PAID
+                        or _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()):
+                    return Response(
+                        {"detail": "This no-show was already paid out; refund/cancel instead.",
+                         "code": "already_paid"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                # R8-02: same guard as the owner redispatch — the food already
+                # left with the first driver, so a fresh dispatch would send a
+                # second driver for food that is gone. Refuse 409; do NOT clear
+                # picked_up_at on this refusal (the stamp is the evidence).
+                if job.picked_up_at is not None:
+                    return Response(
+                        {"detail": "This order was already picked up — the food left with the first driver, so it can't be re-dispatched.",
+                         "code": "already_picked_up"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                job.driver = None
+                job.status = _DJob.Status.SEARCHING
+                job.assigned_at = None
+                job.picked_up_at = None
+                job.failed_at = None
+                job.failure_reason = ""
+                job.failure_note = ""
+                job.owner_alerted_at = None
+                job.code_attempts = 0
+                job.code_locked_until = None
+                job.redispatch_count = (job.redispatch_count or 0) + 1
+                job.resolution = _DJob.Resolution.REDISPATCHED
+                # R7-29: re-entering the pool resets the arrival flag — the
+                # next driver's approach must notify the kitchen again.
+                job.pickup_arrival_notified = False
+                # Fresh ranked-offer cascade (any driver eligible again).
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.declined_by = []
+                job.offer_round = 0
+                job.is_open_pool = False
+                job.save(update_fields=[
+                    "driver", "status", "assigned_at", "picked_up_at", "failed_at",
+                    "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
+                    "code_locked_until", "redispatch_count", "resolution",
+                    "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                    "pickup_arrival_notified",
+                ])
+                resolution = _DJob.Resolution.REDISPATCHED
+            else:  # cancel
+                if job.is_terminal:
+                    return Response({"detail": "This job is already finished.",
+                                     "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                # R7-22: the food is with the driver — cancelling strands the
+                # order (no job, no refund, no alert, no recovery path). The
+                # owner decides; an admin stand-down is pre-pickup only,
+                # mirroring the owner `unassign` rule.
+                if job.status == _DJob.Status.PICKED_UP:
+                    return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
+                job.status = _DJob.Status.CANCELLED
+                job.cancelled_at = _tz.now()
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.is_open_pool = False
+                job.save(update_fields=[
+                    "status", "cancelled_at", "offered_to", "offer_expires_at", "is_open_pool",
+                ])
+                resolution = "cancelled"
+
+        if action == "redispatch":
+            try:
+                from accounts.dispatch import offer_to_next_driver
+                offer_to_next_driver(job.id)
+            except Exception:
+                pass
+        log_admin_action(
+            action="delivery_job_actioned",
+            request=request,
+            target_repr=f"job:{job.id}:{job.order_number}",
+            metadata={"job_id": job.id, "action": action, "resolution": str(resolution),
+                      "tenant_id": job.tenant_id, "order_number": job.order_number},
+        )
+        _bt = job.business_type or "restaurant"
+        return Response({"ok": True, "resolution": str(resolution),
+                         "job": _serialize_delivery_job(job, business_type=_bt)})
 
 
 # ── B1-followup: one-click email unsubscribe ────────────────────────────────────
@@ -8919,9 +10812,12 @@ class CustomerTopUpIntentView(APIView):
     # always" contract means the PSP_TOPUP_ENABLED probe below must answer {"enabled":
     # False} BEFORE auth. IsCustomer runs in initial(), ahead of post(), and would 401 an
     # anonymous/expired caller instead. (Same ordering rule as CustomerWalletTransferView.)
+    # P2-2: throttled per customer (IP fallback for anon) so an uncapped caller cannot
+    # mint Stripe Checkout sessions at will. The anonymous flag probe still answers
+    # {"enabled": False} — it is a cheap early return inside post().
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
-    throttle_classes = []
+    throttle_classes = [CustomerTopUpIntentThrottle]
 
     def post(self, request):
         if not settings.PSP_TOPUP_ENABLED:
@@ -8933,6 +10829,18 @@ class CustomerTopUpIntentView(APIView):
         if customer is None:
             return Response({"detail": "Authentication required."}, status=status.HTTP_401_UNAUTHORIZED)
         customer_id = customer.id
+
+        # Wave M M-08: "no verified phone -> no wallet" applies at intent time
+        # too — an unverified customer must not mint a Stripe Checkout session
+        # for a top-up that the service layer would then refuse to credit.
+        # Same 403 + code as the loyalty redeem gate (menu/views.py).
+        # The webhook keeps require_verified=False: it only ever credits money
+        # Stripe already took, so it must not refuse a paid session.
+        if not getattr(customer, "phone_verified", False):
+            return Response(
+                {"detail": "Verify your phone number to use your wallet.", "code": "phone_unverified"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         from decimal import Decimal as _D, InvalidOperation as _IO
         raw = str(request.data.get("amount") or "").strip()
@@ -8968,7 +10876,11 @@ class CustomerTopUpIntentView(APIView):
                     "quantity": 1,
                 }],
                 mode="payment",
-                success_url=f"{site_url}/account?topup=success",
+                # WALLET-2 follow-up: carry the Checkout Session id back so the
+                # returning page can ask the top-up-status endpoint about the
+                # session it just paid for ({CHECKOUT_SESSION_ID} is substituted
+                # by Stripe on redirect).
+                success_url=f"{site_url}/account?topup=success&session_id={{CHECKOUT_SESSION_ID}}",
                 cancel_url=f"{site_url}/account?topup=cancelled",
                 metadata={"customer_id": str(customer.pk), "amount": str(amount)},
                 client_reference_id=str(customer.pk),
@@ -8979,15 +10891,40 @@ class CustomerTopUpIntentView(APIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
+        # Wave K F-08: persist a local attempt row so the top-up is visible
+        # on the Wallet tab even if the customer closes the tab mid-payment
+        # or Stripe never returns them. A row-creation failure must never
+        # fail the intent — the webhook credit + status Stripe fallback
+        # still work without it.
+        try:
+            from .models import CustomerTopUpAttempt
+            CustomerTopUpAttempt.objects.create(
+                customer=customer,
+                session_id=session.id,
+                amount=amount,
+                currency="MAD",
+            )
+        except Exception:
+            logger.warning(
+                "Top-up attempt row not recorded session_id=%s",
+                getattr(session, "id", ""),
+            )
+
         return Response({"enabled": True, "url": session.url})
 
 
 class CustomerTopUpWebhookView(APIView):
     """POST /api/customer/topup/webhook/ — receive Stripe events.
 
-    Handles ``checkout.session.completed`` by crediting the customer wallet.
+    Handles ``checkout.session.completed`` and
+    ``checkout.session.async_payment_succeeded`` by crediting the customer wallet.
+    ``checkout.session.async_payment_failed`` marks the local attempt row failed
+    (Wave K F-05) so the status endpoint can answer "failed" honestly.
     Idempotent: Stripe may deliver each event more than once; the wallet service
-    deduplicates on ``idempotency_key="stripe:<event_id>"``.
+    deduplicates on ``idempotency_key="topup:<session_id>"`` — the SAME session-scoped
+    key the reconciler uses (R7-23), so a webhook credit and a reconciler credit for
+    one session are one idempotent credit; the wallet service re-checks the key under
+    the customer row lock, which serialises the two paths.
 
     Stripe-Signature verification is enforced when PSP_STRIPE_WEBHOOK_SECRET is set
     (required in production). Without a secret the handler accepts unsigned JSON ONLY
@@ -9013,8 +10950,12 @@ class CustomerTopUpWebhookView(APIView):
         # convenience. Checked BEFORE importing stripe so the guard holds even where the SDK
         # isn't installed.
         if not webhook_secret and not settings.DEBUG:
-            logger.error(
-                "Stripe webhook rejected: PSP_TOPUP_ENABLED but PSP_STRIPE_WEBHOOK_SECRET is unset"
+            # R6-19: same payments channel as the other webhook failure paths
+            # (signature failure, bad JSON) — the operator's payments alert
+            # must see this one too.
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=503: PSP_TOPUP_ENABLED but "
+                "PSP_STRIPE_WEBHOOK_SECRET is unset"
             )
             return Response(
                 {"ok": False, "detail": "Webhook signing secret not configured."},
@@ -9025,12 +10966,14 @@ class CustomerTopUpWebhookView(APIView):
             import stripe as _stripe
             _stripe.api_key = settings.PSP_STRIPE_SECRET_KEY
         except ImportError:
+            payments_logger.error("TOPUP_WEBHOOK_FAILED status=503: stripe SDK not installed")
             return Response({"ok": False}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         if webhook_secret:
             try:
                 event = _stripe.Webhook.construct_event(payload, sig, webhook_secret)
             except (_stripe.error.SignatureVerificationError, ValueError):
+                payments_logger.error("TOPUP_WEBHOOK_FAILED status=400: signature verification failed")
                 return Response({"ok": False}, status=status.HTTP_400_BAD_REQUEST)
         else:
             # DEBUG-only local-testing path: no signing secret configured, so accept raw JSON.
@@ -9039,9 +10982,61 @@ class CustomerTopUpWebhookView(APIView):
             try:
                 event = _json.loads(payload)
             except Exception:
+                payments_logger.error("TOPUP_WEBHOOK_FAILED status=400: unsigned payload is not valid JSON")
                 return Response({"ok": False}, status=status.HTTP_400_BAD_REQUEST)
 
-        if event.get("type") != "checkout.session.completed":
+        event_type = event.get("type")
+        # Wave K F-05: a failed async payment (e.g. a bank transfer that
+        # bounced) never fires a credit event, so without this the status
+        # stays "pending" forever. Mark the local attempt row failed so the
+        # status endpoint can answer "failed" honestly. Intercepted before
+        # the generic event-type filter below.
+        if event_type == "checkout.session.async_payment_failed":
+            _failed_cs = event.get("data", {}).get("object", {}) or {}
+            try:
+                from .models import CustomerTopUpAttempt
+                CustomerTopUpAttempt.objects.filter(
+                    session_id=_failed_cs.get("id", "")
+                ).update(status=CustomerTopUpAttempt.Status.FAILED)
+            except Exception:
+                payments_logger.warning(
+                    "Top-up attempt row not marked failed session_id=%s",
+                    _failed_cs.get("id", ""),
+                )
+            return Response({"ok": True})
+        # Wave L L-01: an abandoned checkout fires checkout.session.expired and
+        # never fires a credit event, so without this the attempt row stays
+        # "created" (Pending) forever. Mark it failed, same as
+        # async_payment_failed above, so the attempts list stops showing it
+        # as a payment in flight. Intercepted before the generic event-type
+        # filter below.
+        if event_type == "checkout.session.expired":
+            _expired_cs = event.get("data", {}).get("object", {}) or {}
+            try:
+                from .models import CustomerTopUpAttempt
+                CustomerTopUpAttempt.objects.filter(
+                    session_id=_expired_cs.get("id", "")
+                ).update(status=CustomerTopUpAttempt.Status.FAILED)
+            except Exception:
+                payments_logger.warning(
+                    "Top-up attempt row not marked failed session_id=%s",
+                    _expired_cs.get("id", ""),
+                )
+            return Response({"ok": True})
+        # Gap-hunt 2026-11-22 (W P1-1): async payment methods (e.g. bank transfer)
+        # complete AFTER the session: Stripe fires checkout.session.async_payment_succeeded
+        # when the money actually lands. The old code dropped every non-completed event
+        # silently, so an async-paid top-up was paid-but-never-credited, invisibly.
+        # The completed event for such a session carries payment_status "unpaid" and is
+        # dropped by the paid-check below (no credit); the async event then credits once.
+        # A session never fires async_payment_succeeded after a paid completion for the
+        # same payment — and even if it did, the topup:<session_id> key (R7-23) dedups
+        # the two events against each other (the old stripe:<event_id> key could not).
+        if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+            payments_logger.info(
+                "Stripe webhook ignored event type=%s event_id=%s",
+                event_type, event.get("id", ""),
+            )
             return Response({"ok": True})
 
         cs = event.get("data", {}).get("object", {})
@@ -9050,48 +11045,289 @@ class CustomerTopUpWebhookView(APIView):
         event_id = event.get("id", "")
 
         # MONEY-3: only credit a session that actually cleared, and credit the SETTLED
-        # amount Stripe reports (amount_total, in the currency's minor unit) — NOT the
+        # amount Stripe reports (amount_total, in the currency's minor unit) -- NOT the
         # client-echoed metadata amount, which is merely what we REQUESTED at intent time.
         # A partial/adjusted/tampered session would otherwise over- or under-credit.
-        if cs.get("payment_status") not in (None, "paid"):
-            return Response({"ok": True})  # session didn't clear → nothing to credit
-
+        # Gap-hunt 2026-11-22 (W P2-5): no metadata-amount fallback. A missing or
+        # unparseable amount_total is a 400, not a silent credit of the requested amount.
         amount_total = cs.get("amount_total")
+        amount_value = None
         if amount_total is not None:
             from decimal import Decimal as _D, InvalidOperation as _IO
             try:
                 amount_value = (_D(str(amount_total)) / _D("100")).quantize(_D("0.01"))
             except (_IO, ValueError, TypeError):
                 amount_value = None
-        else:
-            # Fallback for events without amount_total (older API / test fixtures): the
-            # server-set metadata amount. Trustworthy only because the signature is verified
-            # in production — always set PSP_STRIPE_WEBHOOK_SECRET before going live.
-            amount_value = meta.get("amount")
 
         if not customer_id or amount_value in (None, "") or not event_id:
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=400: missing metadata event_id=%s", event_id
+            )
             return Response(
                 {"ok": False, "detail": "Missing metadata."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # Gap-hunt 2026-11-22 (W P1-2): payment_status must be EXACTLY "paid". The old
+        # code also accepted a missing (None) status, crediting sessions whose payment
+        # state Stripe never confirmed. Checked after the shape validation above so a
+        # malformed event still returns 400 rather than a silent drop.
+        if cs.get("payment_status") != "paid":
+            payments_logger.warning(
+                "Stripe webhook dropped uncleared session event_id=%s payment_status=%r",
+                event_id, cs.get("payment_status"),
+            )
+            return Response({"ok": True})  # session didn't clear -- nothing to credit
 
         from .wallet_service import credit_wallet, WalletError
         try:
             credit_wallet(
                 customer_id=customer_id,
                 amount=amount_value,
-                idempotency_key=f"stripe:{event_id}",
+                # R7-23: session-scoped key shared with the reconciler
+                # (reconcile_topups) — NOT the event id: two different Stripe
+                # events for one session (completed + async_payment_succeeded)
+                # must also dedup against each other.
+                idempotency_key=f"topup:{cs.get('id', '')}",
                 reference=f"stripe:{cs.get('id', '')}",
                 note="PSP top-up via Stripe Checkout",
                 require_verified=False,
             )
         except WalletError:
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=422: wallet credit failed event_id=%s customer_id=%s",
+                event_id, customer_id,
+            )
             return Response(
                 {"ok": False, "detail": "Wallet credit failed."},
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY,
             )
+        except Customer.DoesNotExist:
+            # Gap-hunt 2026-11-22 (W P1-7): a deleted customer used to 500 here, so
+            # Stripe retried forever with no dead-letter. Fail clean instead.
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=422: customer gone event_id=%s customer_id=%s",
+                event_id, customer_id,
+            )
+            return Response(
+                {"ok": False, "detail": "Customer not found."},
+                status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+
+        # Wave K F-08: the credit landed — mark the local attempt row so the
+        # Wallet tab's recent-top-ups list shows it as confirmed. Best
+        # effort only: the ledger row above is the truth, and a row-update
+        # failure must never fail a webhook Stripe will retry.
+        try:
+            from .models import CustomerTopUpAttempt
+            CustomerTopUpAttempt.objects.filter(
+                session_id=cs.get("id", "")
+            ).update(status=CustomerTopUpAttempt.Status.CREDITED)
+        except Exception:
+            payments_logger.warning(
+                "Top-up attempt row not marked credited session_id=%s",
+                cs.get("id", ""),
+            )
 
         return Response({"ok": True})
+
+def _stripe_no_such_session(exc, stripe_module=None):
+    """True when a Stripe lookup failure means "no such session" (terminal).
+
+    Wave K F-03: the status endpoint must tell the frontend which "unknown"
+    answers can never resolve. Prefer isinstance against the real
+    stripe.error.InvalidRequestError when it is a real class; fall back to
+    the exception class name + Stripe's own message text so tests can
+    simulate it with a mocked stripe module (whose error classes are
+    MagicMocks, not types).
+    """
+    err_cls = getattr(getattr(stripe_module, "error", None), "InvalidRequestError", None)
+    if isinstance(err_cls, type) and isinstance(exc, err_cls):
+        return True
+    return (
+        type(exc).__name__ == "InvalidRequestError"
+        and "No such checkout.session" in str(exc)
+    )
+
+
+class CustomerTopUpStatusView(APIView):
+    """GET /api/customer/topup/status/?session_id=<stripe_checkout_session_id>.
+
+    WALLET-2 follow-up: the durable server-side answer to "did my top-up
+    land?" The Wave H banner could only re-fetch the balance and hope the
+    webhook had landed; this endpoint says so from the ledger + Stripe:
+
+    * "confirmed" — a TOPUP WalletTransaction with reference
+      "stripe:<session_id>" exists for this customer (the webhook credited
+      it). The ledger is the truth; this answer needs no Stripe call.
+    * "pending" — no credit yet, but the Stripe session is still open (or
+      paid and the webhook hasn't landed). Keep waiting.
+    * "failed" — the Stripe session expired without payment.
+    * "unknown" — no such session, the session belongs to another customer,
+      the PSP is off / unreachable, or Stripe errored. Never a 500: a
+      mistyped id is not a server error, and the response never reveals
+      whether another customer's session exists. Every response carries a
+      "retryable" flag (Wave K F-03): false when the answer can never change
+      (no such session, foreign session, PSP off, Stripe SDK missing),
+      true for Stripe API errors and "pending".
+    * "failed" — the Stripe session expired without payment, or the webhook
+      marked the local attempt row failed after an async_payment_failed
+      event (Wave K F-05).
+
+    The 120/hour throttle caps Stripe Session.retrieve calls only (Wave K
+    F-01): it is checked inside get(), after the ledger lookup, so a
+    ledger-confirmed answer is never throttled.
+
+    Auth: customer session only (IsCustomer). The session id is checked
+    against the session's own metadata.customer_id / client_reference_id,
+    so one customer cannot probe another customer's top-ups.
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+    # Wave K F-01: NO class-level throttle — DRF throttling runs in
+    # initial(), before get(), so it would count the cheap ledger answer
+    # too. The throttle is checked manually inside get(), after the ledger
+    # lookup and the PSP check, immediately before Stripe Session.retrieve,
+    # so only the expensive path counts against the 120/hour bucket.
+    throttle_classes = []
+
+    def get(self, request):
+        customer = request.user
+        session_id = (request.query_params.get("session_id") or "").strip()
+        if not session_id:
+            return Response(
+                {"detail": "session_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from .models import CustomerTopUpAttempt, WalletTransaction
+
+        # 1. The wallet ledger is the truth: the webhook credits with
+        # reference="stripe:<checkout_session_id>" and type TOPUP.
+        tx = (
+            WalletTransaction.objects.filter(
+                customer=customer,
+                type=WalletTransaction.Type.TOPUP,
+                reference=f"stripe:{session_id}",
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if tx is not None:
+            return Response({
+                "status": "confirmed",
+                "retryable": False,
+                "amount": str(tx.amount),
+                "currency": tx.currency or "MAD",
+                "balance": str(customer.wallet_balance),
+                "credited_at": tx.created_at.isoformat(),
+            })
+
+        # 1b. Wave K F-05: a failed async payment leaves no ledger row, but
+        # the webhook marked the local attempt row failed — answer "failed"
+        # honestly instead of "pending" forever. Checked before the PSP flag
+        # so a flag flip after the failure cannot hide it, and without ever
+        # calling Stripe.
+        attempt = (
+            CustomerTopUpAttempt.objects.filter(customer=customer, session_id=session_id)
+            .order_by("-created_at")
+            .first()
+        )
+        if attempt is not None and attempt.status == CustomerTopUpAttempt.Status.FAILED:
+            return Response({
+                "status": "failed",
+                "retryable": False,
+                "payment_status": "unpaid",
+                "balance": str(customer.wallet_balance),
+            })
+
+        # 2. No credit yet — ask Stripe what the session is doing. The ledger
+        # check above already answered every credited top-up, so this path
+        # only ever fires for genuinely unconfirmed returns.
+        if not settings.PSP_TOPUP_ENABLED:
+            return Response({"status": "unknown", "retryable": False, "balance": str(customer.wallet_balance)})
+        try:
+            import stripe as _stripe
+            _stripe.api_key = settings.PSP_STRIPE_SECRET_KEY
+        except ImportError:
+            return Response({"status": "unknown", "retryable": False, "balance": str(customer.wallet_balance)})
+
+        # Wave K F-01: throttle only the Stripe path. DRF instantiates
+        # throttle classes fresh per request, so this manual check is
+        # equivalent to the class-level one — except it runs after the cheap
+        # answers above. request.user is set by auth in initial(), so the
+        # customer ident is available here.
+        _status_throttle = CustomerTopUpStatusThrottle()
+        if not _status_throttle.allow_request(request, self):
+            self.throttled(request, _status_throttle.wait())
+
+        try:
+            session = _stripe.checkout.Session.retrieve(session_id)
+        except Exception as exc:
+            payments_logger.warning(
+                "Top-up status: Stripe lookup failed session_id=%s", session_id
+            )
+            return Response({
+                "status": "unknown",
+                "retryable": not _stripe_no_such_session(exc, _stripe),
+                "balance": str(customer.wallet_balance),
+            })
+
+        # Ownership: the session must belong to this customer. Fail closed —
+        # an empty owner is also "unknown", never a leak.
+        meta = session.get("metadata") or {}
+        owner = str(meta.get("customer_id") or session.get("client_reference_id") or "")
+        if owner != str(customer.pk):
+            return Response({"status": "unknown", "retryable": False, "balance": str(customer.wallet_balance)})
+
+        payment_status = session.get("payment_status")
+        if session.get("status") == "expired":
+            return Response({
+                "status": "failed",
+                "retryable": False,
+                "payment_status": payment_status,
+                "balance": str(customer.wallet_balance),
+            })
+        return Response({
+            "status": "pending",
+            "retryable": True,
+            "payment_status": payment_status,
+            "balance": str(customer.wallet_balance),
+        })
+
+
+class CustomerTopUpAttemptsView(APIView):
+    """GET /api/customer/topup/attempts/ — the customer's recent top-up attempts.
+
+    Wave K F-08: the intent persists a CustomerTopUpAttempt row per Checkout
+    Session; this lists the caller's own recent attempts (newest first) so
+    the Wallet tab can show top-up history even when the customer closed the
+    tab mid-payment. Works regardless of the PSP flag — history is local.
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+
+    def get(self, request):
+        from .models import CustomerTopUpAttempt
+
+        attempts = (
+            CustomerTopUpAttempt.objects.filter(customer=request.user)
+            .order_by("-created_at")[:10]
+        )
+        return Response({
+            "attempts": [
+                {
+                    "session_id": a.session_id,
+                    "amount": str(a.amount),
+                    "currency": a.currency or "MAD",
+                    "status": a.status,
+                    "created_at": a.created_at.isoformat(),
+                }
+                for a in attempts
+            ],
+        })
 
 
 # ── C6: self-serve data export + PII erasure ──────────────────────────────────

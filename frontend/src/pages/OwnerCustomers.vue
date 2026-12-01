@@ -101,6 +101,7 @@
           :class="activeTier === tier.value ? 'text-[var(--color-secondary)]/70' : 'text-slate-600'"
         >({{ tier.count }})</span>
       </button>
+      <span class="shrink-0 text-[11px] text-slate-500">{{ t('ownerCustomers.tierCountsNote') }}</span>
     </div>
 
     <!-- ── Segment filter chips ─────────────────────────────────────────────── -->
@@ -331,6 +332,7 @@
               rows="2"
               class="ui-input w-full resize-none text-[11px]"
               :placeholder="t('ownerCustomers.notesPlaceholder')"
+              :aria-label="t('ownerCustomers.notesPlaceholder')"
               @keydown.esc="cancelNotesEdit"
             />
             <div class="flex items-center justify-end gap-2">
@@ -429,6 +431,18 @@
         {{ t("ownerCustomers.resultCount", { n: filteredCustomers.length }) }}
         <span v-if="!hasMore && currentOffset > filteredCustomers.length" class="ms-1">· {{ t("ownerCustomers.noMore") }}</span>
       </p>
+      <!-- B-14: an append-page failure must not be silent — show the error with
+           a Retry, and keep the Load more button above visible (hasMore stays
+           true on failure) so the owner can retry from either control. -->
+      <div v-if="loadMoreError" class="mx-auto max-w-sm rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2" role="alert">
+        <p class="text-xs text-red-300">{{ t("ownerCustomers.loadMoreError") }}</p>
+        <button
+          type="button"
+          class="mt-1.5 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+          :disabled="loadingMore"
+          @click="loadMore"
+        >{{ t("common.retry") }}</button>
+      </div>
     </div>
   </section>
 </template>
@@ -436,12 +450,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
+import { formatCurrencyString } from "../lib/intlFormatters";
+import { toWaPhone } from "../lib/phone";
 
-const { t } = useI18n();
+const { t, currentLocale } = useI18n();
 const toast = useToastStore();
+const { confirm } = useConfirmModal();
 
 // ── State ────────────────────────────────────────────────────────────────────
 const loading = ref(true);          // initial / reset load
@@ -451,6 +469,7 @@ const exporting = ref(false);
 const customers = ref([]);
 const summary = ref(null);
 const hasMore = ref(false);
+const loadMoreError = ref(false); // B-14: append-page failure (list already shown)
 const currentOffset = ref(0);
 const PAGE_LIMIT = 100;
 
@@ -485,6 +504,7 @@ const loadCustomers = async (reset = false) => {
   if (reset) {
     loading.value = true;
     fetchError.value = false;
+    loadMoreError.value = false;
     currentOffset.value = 0;
     customers.value = [];
     hasMore.value = false;
@@ -506,8 +526,20 @@ const loadCustomers = async (reset = false) => {
     }
     hasMore.value = Boolean(data.has_more);
     currentOffset.value += page.length;
+    // A successful page clears any earlier append failure.
+    loadMoreError.value = false;
   } catch {
-    if (!customers.value.length) fetchError.value = true;
+    if (!customers.value.length) {
+      // First load (or a reset, which clears the list first): nothing to show.
+      fetchError.value = true;
+    } else {
+      // B-14: append-page failure with rows already on screen. hasMore stays
+      // true, so the Load more button remains for retry; surface the failure
+      // with a toast + the inline error/Retry below the list instead of
+      // silently clearing the spinner and leaving a dead button.
+      loadMoreError.value = true;
+      toast.show(t("ownerCustomers.loadMoreError"), "error");
+    }
   } finally {
     loading.value = false;
     loadingMore.value = false;
@@ -535,7 +567,11 @@ const segments = computed(() => [
 ]);
 
 // ── Tiers ─────────────────────────────────────────────────────────────────────
-// Tier is still client-side — computed from order_count on loaded rows
+// Tier is still client-side — computed from order_count on loaded rows, so the
+// tab counts cover only the loaded page (B-22). The server summary carries
+// segment counts only (total/new/returning/at_risk), no tier counts, so there
+// is no server tier total to prefer; the tabs are labelled as loaded-page
+// counts (ownerCustomers.tierCountsNote) instead of pretending to be global.
 const _tierKey = (c) => c.order_count >= 10 ? "vip" : c.order_count >= 3 ? "regular" : "new";
 
 const customerTierLabel = (c) => {
@@ -611,29 +647,25 @@ const initials = (name) => {
 const formatAmount = (val, currency) => {
   if (val === null || val === undefined || isNaN(val)) return "—";
   const code = (currency || "").toUpperCase();
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency: code || "MAD",
-      maximumFractionDigits: 0,
-    }).format(val);
-  } catch {
-    return `${code} ${Number(val).toFixed(0)}`;
-  }
+  return formatCurrencyString(currentLocale.value, val, code || "MAD", { maximumFractionDigits: 0 });
 };
 
 const formatDate = (iso, full = false) => {
   if (!iso) return "";
   try {
-    return new Intl.DateTimeFormat(undefined, full ? { dateStyle: "long" } : { dateStyle: "short" }).format(new Date(iso));
+    return new Intl.DateTimeFormat(currentLocale.value, full ? { dateStyle: "long" } : { dateStyle: "short" }).format(new Date(iso));
   } catch {
     return iso.slice(0, 10);
   }
 };
 
+// B-15: national-format numbers ("06…") must get the 212 country code — a raw
+// wa.me/06… link is dead. toWaPhone() (lib/phone.js, mirrors
+// backend/accounts/phone.py normalize_e164) refuses bare digits it cannot
+// resolve, so an unresolvable number falls back instead of a dead link.
 const whatsappUrl = (phone) => {
-  const digits = String(phone).replace(/\D/g, "");
-  return `https://wa.me/${digits}`;
+  const digits = toWaPhone(phone);
+  return digits ? `https://wa.me/${digits}` : "#";
 };
 
 // ── Customer notes ────────────────────────────────────────────────────────────
@@ -692,10 +724,28 @@ const closeGrantModal = () => {
 };
 const submitGrantPoints = async () => {
   if (grantModal.loading) return;
-  const delta = parseInt(grantModal.delta, 10);
-  if (Number.isNaN(delta)) {
+  // B-23: strict whole-number validation — parseInt("10abc") silently yields
+  // 10, so the raw input must match an integer exactly. Zero is rejected
+  // (the backend treats it as a no-op); a negative delta deducts points, so
+  // it needs an explicit confirm naming the customer and the amount.
+  const raw = String(grantModal.delta ?? "").trim();
+  if (!/^-?\d+$/.test(raw)) {
     grantModal.error = t("ownerCustomers.grantPointsInvalid");
     return;
+  }
+  const delta = Number(raw);
+  if (delta === 0) {
+    grantModal.error = t("ownerCustomers.grantPointsZero");
+    return;
+  }
+  if (delta < 0) {
+    const ok = await confirm({
+      title: t("ownerCustomers.grantPointsConfirmDeductTitle"),
+      body: t("ownerCustomers.grantPointsConfirmDeductBody", { name: grantModal.customerName, points: Math.abs(delta) }),
+      confirmLabel: t("ownerCustomers.grantPointsConfirmDeduct"),
+      danger: true,
+    });
+    if (!ok) return;
   }
   grantModal.loading = true;
   grantModal.error = "";

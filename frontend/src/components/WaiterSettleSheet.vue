@@ -78,6 +78,7 @@
         class="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-[var(--color-secondary)] focus:outline-none"
         :placeholder="fmtOrderPrice(settleOutstanding(order), order.currency)"
       />
+      <p class="text-[11px] leading-relaxed text-slate-500">{{ t('waiterPage.cashReceivedHint') }}</p>
       <div v-if="cashChange !== null" class="flex items-center justify-between text-sm tabular-nums">
         <span class="text-slate-400">{{ t('waiterPage.cashChange') }}</span>
         <span :class="Number(cashChange) >= 0 ? 'font-bold text-emerald-300' : 'font-bold text-red-400'">
@@ -85,10 +86,14 @@
         </span>
       </div>
     </div>
-    <!-- Primary CTA: Cash full amount — one tap -->
+    <!-- Primary CTA: Cash full amount — one tap.
+         Wave M M-21: emits 'full' explicitly — the parent must ignore any stale
+         splitAmount typed earlier (the split accordion may have been opened and
+         closed without clearing it). The split-section Cash button below passes
+         nothing and keeps the typed partial. -->
     <button
       class="ui-press ui-touch-target w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-4 text-emerald-300 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-      @click="emit('payCash')"
+      @click="emit('payCash', 'full')"
     >
       <span class="text-xl" aria-hidden="true">💵</span>
       <span class="text-base font-bold">{{ t('waiterPage.cashFull', { amount: fmtOrderPrice(settleOutstanding(order), order.currency) }) }}</span>

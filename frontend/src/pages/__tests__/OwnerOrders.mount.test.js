@@ -208,3 +208,485 @@ describe("OwnerOrders — mount smoke", () => {
     expect(wrapper.text()).not.toContain("ownerOrders.noOrdersYet");
   });
 });
+
+// ── S1-A (B-01 / B-04) — appended by Run 8 Surface 1, cluster S1-A ─────────────
+// Imports are hoisted, so these resolve to the same (mocked api / real
+// useConfirmModal) modules as the imports at the top of the file.
+import api from "../../lib/api";
+import { useConfirmModal } from "../../composables/useConfirmModal";
+
+// Today's date exactly the way the page buckets it with no tenant timezone set
+// (UTC YYYY-MM-DD, matching _tenantDayIso in OwnerOrders.vue — R6-26: a blank
+// timezone buckets in UTC on the backend, so the frontend looks up UTC too).
+const _todayStr = () => new Date().toISOString().slice(0, 10);
+
+// The header stats bar renders exactly three `p.text-2xl` cells, in order:
+// [today count, today revenue, today pending]. (The h1 title is an h1, not a p,
+// and the stubbed children render no text-2xl cells.)
+const _statsCells = (w) => w.findAll("p.text-2xl");
+
+describe("OwnerOrders — S1-A (B-01 today figures / B-04 bulk confirms)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // ── B-01: dashboard aggregate wins over the decaying active list ─────────
+  it("B-01: header today count/revenue come from the dashboard aggregate, not the active list", async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "confirmed", total: "100.00" }),
+            order({ id: 2, order_number: "A101", status: "pending", total: "65.00", fulfillment_type: "pickup", customer_name: "Omar" }),
+          ],
+          total: 2,
+        },
+      },
+      // A completed order already left the active list, so the dashboard sees 7
+      // orders / 1234.5 revenue while the client calc would see 2 / 165.
+      "/owner/dashboard/": {
+        data: { revenue_summary: { currency: "MAD", daily: [{ date: _todayStr(), revenue: 1234.5, orders: 7 }] } },
+      },
+    };
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises(); // drain the non-blocking fetchTodaySummary() fired on mount
+
+    const stats = _statsCells(wrapper);
+    expect(stats.length).toBe(3);
+    expect(stats[0].text()).toBe("7"); // dashboard orders, not the 2 loaded
+    expect(stats[1].text()).toBe("1234.5"); // dashboard revenue, not 165
+    expect(stats[2].text()).toBe("1"); // pending still comes from the live list
+  });
+
+  it("B-01: falls back to the client calc when the dashboard has no entry for today", async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "confirmed", total: "100.00" }),
+            order({ id: 2, order_number: "A101", status: "pending", total: "65.00", fulfillment_type: "pickup", customer_name: "Omar" }),
+          ],
+          total: 2,
+        },
+      },
+      "/owner/dashboard/": { data: { revenue_summary: { currency: "MAD", daily: [] } } },
+    };
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    const stats = _statsCells(wrapper);
+    expect(stats.length).toBe(3);
+    expect(stats[0].text()).toBe("2"); // client calc: 2 loaded orders
+    expect(stats[1].text()).toBe("165"); // client calc: 100 + 65
+    expect(stats[2].text()).toBe("1");
+  });
+
+  // ── B-04: confirm-all-pending ────────────────────────────────────────────
+  const _mountTwoPending = async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "pending" }),
+            order({ id: 2, order_number: "A101", status: "pending", fulfillment_type: "pickup", customer_name: "Omar" }),
+          ],
+          total: 2,
+        },
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    const btn = wrapper.findAll("button").find((b) => b.text().includes("ownerOrders.confirmAllPending"));
+    expect(btn.exists()).toBe(true);
+    return btn;
+  };
+
+  it("B-04: confirm-all-pending asks first and posts the explicit ids only after approval", async () => {
+    const btn = await _mountTwoPending();
+    await btn.trigger("click");
+    await flushPromises();
+    // No POST before the owner approves the confirm dialog.
+    expect(api.post).not.toHaveBeenCalledWith("/owner/orders/bulk-status/", expect.anything());
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/orders/bulk-status/", {
+      order_ids: [1, 2],
+      status: "confirmed",
+    });
+  });
+
+  it("B-04: declining the confirm-all dialog posts nothing", async () => {
+    const btn = await _mountTwoPending();
+    await btn.trigger("click");
+    await flushPromises();
+    useConfirmModal()._settle(false);
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  // ── B-04: 86-board reset-all (via the stubbed board's reset-all event) ────
+  it("B-04: 86 reset-all confirms with the sold-out count and posts the explicit dish ids", async () => {
+    _routes = {
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/dishes/": {
+        data: [
+          { id: 11, name: "Soup", slug: "soup", is_published: true, is_available: false, stock_qty: 0, category_name: "Starters" },
+          { id: 12, name: "Salad", slug: "salad", is_published: true, is_available: false, stock_qty: 0, category_name: "Starters" },
+          { id: 13, name: "Steak", slug: "steak", is_published: true, is_available: true, stock_qty: 5, category_name: "Mains" },
+        ],
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises(); // drain the non-blocking seed86Count() fired on mount
+
+    const board = wrapper.findComponent({ name: "OwnerOrders86Board" });
+    expect(board.exists()).toBe(true);
+    api.post.mockResolvedValueOnce({ data: { restored: 2, stock_cleared: 2, requested: 2 } });
+    board.vm.$emit("reset-all");
+    await flushPromises();
+    // No POST before the owner approves the confirm dialog.
+    expect(api.post).not.toHaveBeenCalledWith("/owner/dishes/bulk-reset-availability/", expect.anything());
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/dishes/bulk-reset-availability/", { dish_ids: [11, 12] });
+  });
+
+  it("B-04: declining the 86 reset-all dialog posts nothing", async () => {
+    _routes = {
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/dishes/": {
+        data: [
+          { id: 11, name: "Soup", slug: "soup", is_published: true, is_available: false, stock_qty: 0, category_name: "Starters" },
+        ],
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    const board = wrapper.findComponent({ name: "OwnerOrders86Board" });
+    expect(board.exists()).toBe(true);
+    board.vm.$emit("reset-all");
+    await flushPromises();
+    useConfirmModal()._settle(false);
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+});
+
+describe("OwnerOrders — S1-I B-15 wa.me links + B-16 MAD fallback", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // B-15: a national-format order phone ("06…") must link to wa.me/212… —
+  // the raw-digits link wa.me/06… is dead. Asserted on the rendered href.
+  it("builds wa.me links with the 212 country code for national-format order phones (B-15)", async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "confirmed", customer_phone: "0678901234" }),
+            order({ id: 2, order_number: "A101", status: "pending", fulfillment_type: "pickup", customer_name: "Omar", customer_phone: "+212612345678" }),
+          ],
+          total: 2,
+        },
+      },
+    };
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises(); // drain the non-blocking seed86Count() fired after the order fetch
+
+    const html = wrapper.html();
+    expect(html).toContain("https://wa.me/212678901234");
+    expect(html).not.toContain("wa.me/0678901234");
+    expect(html).toContain("https://wa.me/212612345678");
+  });
+
+  // B-16: history-period revenue falls back to MAD (not USD) when history
+  // orders carry no currency.
+  // NOTE: this file's formatNumber mock returns String(amount) and swallows the
+  // currency argument, so the MAD-vs-USD fallback is NOT discriminable through
+  // rendered text here — this test guards the revenue path itself
+  // (currency-less orders still sum; cancelled orders are excluded). The MAD
+  // discrimination for B-16 lives in the OwnerWallet / OwnerShiftClose /
+  // OwnerZReport tests, where the real Intl formatter renders the code.
+  it("sums history-period revenue for currency-less orders, excluding cancelled ones (B-16)", async () => {
+    const { useOrderStore } = await import("../../stores/order");
+    useOrderStore().historyOrders = [
+      order({ id: 3, order_number: "H1", status: "completed", currency: undefined, total: "137.50" }),
+      order({ id: 4, order_number: "H2", status: "cancelled", currency: undefined, total: "50.00" }),
+    ];
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+
+    // Open the history tab and set a period (refs, then a tick — the FE-test
+    // lesson: never set a ref and immediately click a :disabled-bound button;
+    // no click follows here, only a render wait).
+    wrapper.vm.activeTab = "history";
+    wrapper.vm.historyFrom = "2026-09-01";
+    wrapper.vm.historyTo = "2026-09-30";
+    await wrapper.vm.$nextTick();
+    await flushPromises();
+
+    // Completed 137.50 counts; cancelled 50.00 is excluded from the sum.
+    expect(wrapper.text()).toContain("137.5");
+    expect(wrapper.text()).not.toContain("187.5");
+  });
+});
+// ── G4b-F (B-42 / B-43) — appended by Run 8 G4b, cluster F ───────────────────
+// Imports are hoisted, so these resolve to the same (mocked api) modules as the
+// imports at the top of the file.
+import { useToastStore } from "../../stores/toast";
+
+describe("OwnerOrders — G4b-F (B-42 export toast + djAction keys / B-43 notification ask)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const _mountOneOrder = async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [order({ id: 1, order_number: "A100", status: "confirmed" })],
+          total: 1,
+        },
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises(); // drain the non-blocking seed86Count() fired after the order fetch
+    expect(wrapper.text()).toContain("A100");
+  };
+
+  // B-42: export success was silent, unlike every other export in the lane.
+  it("B-42: CSV export shows a success toast (not just the silent download)", async () => {
+    await _mountOneOrder();
+    const showSpy = vi.spyOn(useToastStore(), "show");
+
+    const realCreate = URL.createObjectURL;
+    const realRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const exportBtn = wrapper
+        .findAll("button")
+        .find((b) => b.text() === "ownerOrders.exportCsv");
+      expect(exportBtn).toBeTruthy();
+      await exportBtn.trigger("click");
+      await flushPromises();
+    } finally {
+      URL.createObjectURL = realCreate;
+      URL.revokeObjectURL = realRevoke;
+    }
+
+    expect(api.get).toHaveBeenCalledWith(
+      "/owner/orders/export/",
+      expect.objectContaining({ responseType: "blob" })
+    );
+    expect(showSpy).toHaveBeenCalledWith("ownerOrders.exportSuccess", "success");
+  });
+
+  // B-42: the delivery-action toast key comes from a fixed lookup, never from a
+  // raw backend value — an unknown future resolution falls back to the generic
+  // done toast instead of rendering the raw key.
+  it("B-42: unknown delivery resolution falls back to djActionDone, never a raw key", async () => {
+    await _mountOneOrder();
+    const showSpy = vi.spyOn(useToastStore(), "show");
+
+    api.post.mockResolvedValueOnce({ data: { resolution: "__future_unknown__" } });
+    await wrapper.vm.deliveryAction({ id: 1 }, "redispatch");
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/delivery-action/", {
+      action: "redispatch",
+    });
+    expect(showSpy).toHaveBeenCalledWith("ownerOrders.djActionDone", "success");
+    expect(showSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining("__future_unknown__"),
+      expect.anything()
+    );
+  });
+
+  it("B-42: known resolutions still map to their djAction_* toasts", async () => {
+    await _mountOneOrder();
+    const showSpy = vi.spyOn(useToastStore(), "show");
+
+    api.post.mockResolvedValueOnce({ data: { resolution: "redispatched" } });
+    await wrapper.vm.deliveryAction({ id: 1 }, "redispatch");
+    await flushPromises();
+    expect(showSpy).toHaveBeenCalledWith("ownerOrders.djAction_redispatched", "success");
+
+    api.post.mockResolvedValueOnce({ data: { resolution: "noshow_paid" } });
+    // confirm_noshow is a money-out action, so it asks first: the POST must
+    // not fire until the owner approves the dialog.
+    const pending = wrapper.vm.deliveryAction({ id: 1 }, "confirm_noshow");
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalledWith("/owner/orders/1/delivery-action/", {
+      action: "confirm_noshow",
+    });
+    useConfirmModal()._settle(true);
+    await pending;
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/delivery-action/", {
+      action: "confirm_noshow",
+    });
+    expect(showSpy).toHaveBeenCalledWith("ownerOrders.djAction_noshow_paid", "success");
+  });
+
+  // ── B-43: the permission prompt must NOT fire on mount ────────────────────
+  // jsdom has no Notification; these tests install a stub before mounting.
+  const _origNotification = window.Notification;
+  const _installNotification = (permission, requestPermission) => {
+    window.Notification = { permission, requestPermission };
+  };
+  afterEach(() => {
+    if (_origNotification === undefined) delete window.Notification;
+    else window.Notification = _origNotification;
+  });
+
+  it("B-43: mount does NOT request notification permission; the header button asks in context", async () => {
+    const requestPermission = vi.fn(async () => {
+      window.Notification.permission = "granted";
+      return "granted";
+    });
+    _installNotification("default", requestPermission);
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+
+    // Mount only reads the permission — the prompt never fires on first visit.
+    expect(requestPermission).not.toHaveBeenCalled();
+    const enableBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("ownerOrders.enableNotifications"));
+    expect(enableBtn).toBeTruthy();
+
+    const showSpy = vi.spyOn(useToastStore(), "show");
+    await enableBtn.trigger("click");
+    await flushPromises();
+
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(showSpy).toHaveBeenCalledWith("ownerOrders.notificationsEnabled", "success");
+    // Granted → the ask disappears (no re-ask for an already-granted permission).
+    expect(
+      wrapper.findAll("button").some((b) => b.text().includes("ownerOrders.enableNotifications"))
+    ).toBe(false);
+  });
+
+  it("B-43: denied permission shows the re-enable hint and never prompts", async () => {
+    const requestPermission = vi.fn(() => Promise.resolve("denied"));
+    _installNotification("denied", requestPermission);
+
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("ownerOrders.notificationsDeniedHint");
+    expect(
+      wrapper.findAll("button").some((b) => b.text().includes("ownerOrders.enableNotifications"))
+    ).toBe(false);
+  });
+});
+
+// ── S3-B follow-up (B-13): void reasons are stored as codes now, so the
+// owner board must localize them at display instead of showing the raw code.
+describe("OwnerOrders ─ S3-B follow-up (void reason codes localize)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountWithVoidItem = async (voidReason) => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({
+              id: 1,
+              order_number: "A100",
+              status: "confirmed",
+              items: [
+                { dish_name: "Burger", qty: 2, subtotal: "82.50", is_voided: true, void_reason: voidReason },
+              ],
+            }),
+          ],
+          total: 1,
+        },
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+  };
+
+  it("localizes a stored void preset code instead of showing the raw code", async () => {
+    await mountWithVoidItem("voidReasonWrongItem");
+    expect(wrapper.text()).toContain("ownerOrders.voidReason: waiterPage.voidReasonWrongItem");
+  });
+
+  it("renders old localized rows and free-text reasons verbatim", async () => {
+    await mountWithVoidItem("Wrong item");
+    expect(wrapper.text()).toContain("ownerOrders.voidReason: Wrong item");
+  });
+});

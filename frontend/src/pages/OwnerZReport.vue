@@ -66,6 +66,12 @@
         <p class="text-sm font-semibold text-amber-200">{{ t("zReport.closeDrawerTitle") }}</p>
         <p class="text-xs text-slate-400">{{ t("zReport.closeDrawerDescription") }}</p>
       </div>
+      <div v-if="openDrawerSession.expected_total != null" class="flex flex-wrap items-center gap-3 rounded-lg border border-slate-700/50 bg-slate-950/40 px-3 py-2">
+        <p class="text-xs text-slate-400">{{ t("zReport.closeDrawerExpected") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.expected_total) }}</span></p>
+        <!-- R7-05: cash held by drivers is excluded from the expected total. -->
+        <p v-if="openDrawerSession.cash_with_drivers && Number(openDrawerSession.cash_with_drivers) > 0" class="text-xs text-slate-400">{{ t("cashDrawer.cashWithDrivers") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.cash_with_drivers) }}</span></p>
+        <button type="button" class="ui-btn-outline ui-press px-2.5 py-1 text-xs" @click="closeDrawerCounted = openDrawerSession.expected_total; closeDrawerCountedError = ''">{{ t("zReport.closeDrawerUseExpected") }}</button>
+      </div>
       <div class="flex items-end gap-3 flex-wrap">
         <div class="flex-1 min-w-36 space-y-1">
           <label class="block text-xs text-slate-400">{{ t("zReport.closeDrawerCountLabel") }}</label>
@@ -75,8 +81,10 @@
             min="0"
             step="0.01"
             class="ui-input w-full text-sm"
+            :aria-label="t('zReport.closeDrawerCountLabel')"
             placeholder="0.00"
             :disabled="closingDrawer"
+            @input="closeDrawerCountedError = ''"
           />
         </div>
         <button
@@ -90,6 +98,10 @@
           {{ closingDrawer ? t("zReport.closeDrawerBusy") : t("zReport.closeDrawerBtn") }}
         </button>
       </div>
+      <!-- B-44: invalid counted total explains itself inline instead of the
+           close button silently doing nothing. -->
+      <p v-if="closeDrawerCountedError" role="alert" class="text-xs text-red-400">{{ closeDrawerCountedError }}</p>
+      <p v-else-if="!closeDrawerCounted" class="text-xs text-slate-500">{{ t('zReport.countedEmptyHint') }}</p>
     </section>
 
     <!-- Drawer fetch failed — surfaced distinctly so a failed fetch is never
@@ -186,12 +198,16 @@
         <div class="ui-admin-subcard ui-reveal space-y-1.5 p-3 print:border print:border-slate-300 print:bg-white print:shadow-none">
           <p class="ui-stat-label print:text-slate-500">{{ t("zReport.netCash") }}</p>
           <p class="text-xl font-bold tabular-nums text-white print:text-black">{{ fmtMoney(report.net_cash_position) }}</p>
+          <p class="text-[10px] text-slate-600 print:text-slate-400">{{ t("zReport.netCashHint") }}</p>
         </div>
       </div>
 
       <!-- Reconciliation line -->
       <div class="ui-workspace-stage ui-reveal rounded-xl border border-slate-700/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:border-slate-300 print:bg-white">
-        <p class="text-sm font-semibold text-slate-200 print:text-black">{{ t("zReport.netLabel") }}</p>
+        <div class="space-y-0.5">
+          <p class="text-sm font-semibold text-slate-200 print:text-black">{{ t("zReport.netLabel") }}</p>
+          <p class="text-[11px] text-slate-500 print:text-slate-600">{{ t("zReport.netLabelHint") }}</p>
+        </div>
         <p class="text-2xl font-bold tabular-nums text-[var(--color-secondary)] print:text-slate-800">{{ fmtMoney(report.net) }}</p>
       </div>
 
@@ -199,7 +215,7 @@
       <div class="ui-workspace-stage ui-reveal rounded-xl border border-slate-700/50 print:border-slate-300 print:bg-white">
         <button
           type="button"
-          class="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
+          class="flex w-full items-center justify-between px-4 py-3 text-start text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
           :aria-expanded="voidsExpanded"
           @click="voidsExpanded = !voidsExpanded"
         >
@@ -212,13 +228,13 @@
             <div class="ui-table-wrap mt-2">
               <table class="w-full min-w-[560px] text-xs">
                 <thead>
-                  <tr class="text-slate-500 text-left border-b border-slate-800 print:border-slate-300">
-                    <th class="py-1.5 pe-2 font-medium">{{ t("zReport.colOrder") }}</th>
-                    <th class="py-1.5 pe-2 font-medium">{{ t("zReport.colItem") }}</th>
-                    <th class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.colQty") }}</th>
-                    <th class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.colTotal") }}</th>
-                    <th class="py-1.5 font-medium">{{ t("zReport.colReason") }}</th>
-                    <th class="py-1.5 font-medium">{{ t("zReport.colVoidedBy") }}</th>
+                  <tr class="text-slate-500 text-start border-b border-slate-800 print:border-slate-300">
+                    <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.colOrder") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.colItem") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.colQty") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.colTotal") }}</th>
+                    <th scope="col" class="py-1.5 font-medium">{{ t("zReport.colReason") }}</th>
+                    <th scope="col" class="py-1.5 font-medium">{{ t("zReport.colVoidedBy") }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -249,7 +265,7 @@
       <div v-if="report.comps" class="ui-workspace-stage ui-reveal rounded-xl border border-slate-700/50 print:border-slate-300 print:bg-white">
         <button
           type="button"
-          class="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
+          class="flex w-full items-center justify-between px-4 py-3 text-start text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
           :aria-expanded="compsExpanded"
           @click="compsExpanded = !compsExpanded"
         >
@@ -262,13 +278,13 @@
             <div class="ui-table-wrap mt-2">
               <table class="w-full min-w-[560px] text-xs">
                 <thead>
-                  <tr class="text-slate-500 text-left border-b border-slate-800 print:border-slate-300">
-                    <th class="py-1.5 pe-2 font-medium">{{ t("zReport.colOrder") }}</th>
-                    <th class="py-1.5 pe-2 font-medium">{{ t("zReport.colItem") }}</th>
-                    <th class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.colQty") }}</th>
-                    <th class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.colTotal") }}</th>
-                    <th class="py-1.5 font-medium">{{ t("zReport.colReason") }}</th>
-                    <th class="py-1.5 font-medium">{{ t("zReport.colCompedBy") }}</th>
+                  <tr class="text-slate-500 text-start border-b border-slate-800 print:border-slate-300">
+                    <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.colOrder") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.colItem") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.colQty") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.colTotal") }}</th>
+                    <th scope="col" class="py-1.5 font-medium">{{ t("zReport.colReason") }}</th>
+                    <th scope="col" class="py-1.5 font-medium">{{ t("zReport.colCompedBy") }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -301,11 +317,11 @@
         <div class="ui-table-wrap">
           <table class="w-full min-w-[420px] text-xs">
             <thead>
-              <tr class="text-slate-500 text-left border-b border-slate-800 print:border-slate-300">
-                <th class="py-1.5 pe-2 font-medium">{{ t("zReport.staffName") }}</th>
-                <th class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.staffOrders") }}</th>
-                <th class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.staffCash") }}</th>
-                <th class="py-1.5 font-medium text-end">{{ t("zReport.staffWallet") }}</th>
+              <tr class="text-slate-500 text-start border-b border-slate-800 print:border-slate-300">
+                <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.staffName") }}</th>
+                <th scope="col" class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.staffOrders") }}</th>
+                <th scope="col" class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.staffCash") }}</th>
+                <th scope="col" class="py-1.5 font-medium text-end">{{ t("zReport.staffWallet") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -346,7 +362,7 @@
       <div v-if="report?.labor" class="ui-workspace-stage ui-reveal rounded-xl border border-slate-700/50 print:border-slate-300 print:bg-white">
         <button
           type="button"
-          class="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
+          class="flex w-full items-center justify-between px-4 py-3 text-start text-sm font-semibold text-slate-200 print:pointer-events-none print:text-black"
           :aria-expanded="laborExpanded"
           @click="laborExpanded = !laborExpanded"
         >
@@ -376,10 +392,10 @@
             <div v-else class="ui-table-wrap mt-1">
               <table class="w-full min-w-[380px] text-xs">
                 <thead>
-                  <tr class="border-b border-slate-800 text-left text-slate-500 print:border-slate-300">
-                    <th class="py-1.5 pe-2 font-medium">{{ t("zReport.staffName") }}</th>
-                    <th class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.laborTotalHours") }}</th>
-                    <th class="py-1.5 font-medium text-end">{{ t("zReport.laborTotalCost") }}</th>
+                  <tr class="border-b border-slate-800 text-start text-slate-500 print:border-slate-300">
+                    <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.staffName") }}</th>
+                    <th scope="col" class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.laborTotalHours") }}</th>
+                    <th scope="col" class="py-1.5 font-medium text-end">{{ t("zReport.laborTotalCost") }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -467,10 +483,11 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import api from "../lib/api";
+import { formatCurrencyString } from "../lib/intlFormatters";
 
 defineOptions({ name: "OwnerZReport" });
 
-const { t } = useI18n();
+const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 const toast = useToastStore();
 const tenant = useTenantStore();
@@ -492,6 +509,10 @@ const drawerError = ref(false);
 // Close-shift inline state
 const closingDrawer = ref(false);
 const closeDrawerCounted = ref("");
+// B-44: inline validation error for the counted total — a typed negative enables
+// the close button (it is only disabled while the field is empty), so an invalid
+// value must explain itself instead of the handler returning silently.
+const closeDrawerCountedError = ref("");
 
 // The open drawer session, if any, for this service day
 const openDrawerSession = computed(() =>
@@ -500,7 +521,12 @@ const openDrawerSession = computed(() =>
 
 const closeShiftAndPrint = async () => {
   const counted = parseFloat(closeDrawerCounted.value);
-  if (isNaN(counted) || counted < 0) return;
+  if (isNaN(counted) || counted < 0) {
+    // B-44: show the error inline (same key family as cashDrawer.openFloatInvalid).
+    closeDrawerCountedError.value = t("cashDrawer.countedInvalid");
+    return;
+  }
+  closeDrawerCountedError.value = "";
   const ok = await confirm({
     title: t("cashDrawer.closeConfirmTitle"),
     body: t("cashDrawer.closeConfirmBody", { total: fmtMoney(counted) }),
@@ -523,29 +549,32 @@ const closeShiftAndPrint = async () => {
   }
 };
 
-// Default date = today in ISO format
-const todayIso = computed(() => new Date().toISOString().slice(0, 10));
-const selectedDate = ref(""); // empty = current service day
-
-const currency = computed(() => tenant.resolvedMeta?.profile?.currency || "MAD");
-
-const fmtMoney = (val) => {
-  const n = Number(val) || 0;
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency: currency.value,
-      minimumFractionDigits: 2,
-    }).format(n);
-  } catch {
-    return `${currency.value} ${n.toFixed(2)}`;
+// Default date = today in the TENANT's timezone (Contract E), not UTC —
+// new Date().toISOString() was off by one near midnight local time (B-31).
+// Falls back to the UTC date when no tenant timezone is configured.
+const todayIso = computed(() => {
+  const tz = tenant.resolvedMeta?.profile?.timezone;
+  if (tz) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    } catch { /* fall through to the UTC date */ }
   }
-};
+  return new Date().toISOString().slice(0, 10);
+});
+const selectedDate = ref(todayIso.value); // default = today's service day (the picker used to start blank)
+
+// B-16: Profile has no currency field server-side (ProfileSerializer never sends
+// one), so the profile?.currency read was dead and always fell back to MAD —
+// drawer / Z-report aggregates use the MAD tenant default explicitly.
+const currency = computed(() => "MAD");
+
+const fmtMoney = (val) =>
+  formatCurrencyString(currentLocale.value, val, currency.value, { minimumFractionDigits: 2 });
 
 const formatWindowTime = (iso) => {
   if (!iso) return "";
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(currentLocale.value, {
       dateStyle: "medium",
       timeStyle: "short",
     }).format(new Date(iso));
@@ -558,7 +587,7 @@ const formatWindowTime = (iso) => {
 const fmtWindowTime = (iso) => {
   if (!iso) return "";
   try {
-    return new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(iso));
+    return new Intl.DateTimeFormat(currentLocale.value, { timeStyle: "short" }).format(new Date(iso));
   } catch {
     return iso;
   }

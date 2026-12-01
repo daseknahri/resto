@@ -121,11 +121,13 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "../composables/useI18n";
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
+import { stripTokenFromUrl } from "../lib/tokenRedaction";
 
 const route = useRoute();
+const router = useRouter();
 const { t } = useI18n();
 const token = ref("");
 const password = ref("");
@@ -143,6 +145,8 @@ const signinLink = computed(() => {
 onMounted(() => {
   if (typeof route.query.token === "string" && route.query.token.trim()) {
     token.value = route.query.token.trim();
+    // Live credential: keep it in the form only, not in the address bar.
+    stripTokenFromUrl(route, router);
   }
 });
 
@@ -166,10 +170,15 @@ const submit = async () => {
   message.value = "";
   error.value = "";
   try {
-    const { data } = await api.post("/password-reset/confirm/", { token: token.value, password: password.value });
-    message.value = data?.detail || t("resetPassword.successFallback");
+    await api.post("/password-reset/confirm/", { token: token.value, password: password.value });
+    message.value = t("resetPassword.successFallback");
   } catch (err) {
-    error.value = err?.response?.data?.detail || t("resetPassword.failed");
+    // The confirm endpoint answers with non_field_errors / a bare list ("Token expired or
+    // used", "Invalid token") or a password-validator field error — not `detail`. The
+    // shared extractor (C-06) never surfaces those raw backend strings: a known backend
+    // `code` maps to a localized message, anything else shows the generic failure below
+    // (until the backend sends a code for the spent/invalid-token cases).
+    error.value = extractApiErrorMessage(err, t("resetPassword.failed"));
   } finally {
     submitting.value = false;
   }

@@ -271,7 +271,7 @@ class DriverEarningsApprovalGateTests(SimpleTestCase):
         with patch.object(am.DeliveryJob.objects, "select_for_update", return_value=sfu), \
              patch("accounts.views.Customer", cust_mgr_owner := MagicMock()), \
              patch("django.db.transaction.atomic", _atomic), \
-             patch("accounts.views._order_delivery_code", return_value="") as _odc, \
+             patch("accounts.views._order_delivery_code", return_value=("legacy", None)) as _odc, \
              patch("accounts.views._complete_delivered_order") as _cdo, \
              patch("accounts.views._notify_customer_milestone"), \
              patch("accounts.views._batch_business_types", return_value={1: "restaurant"}), \
@@ -298,7 +298,7 @@ class DriverEarningsApprovalGateTests(SimpleTestCase):
         """Still-approved driver passes the approval gate (reaches the code check)."""
         resp, complete_mock, odc_mock = self._drive(still_approved=True)
         # Approval gate passed → delivery-code check ran (no bad-code lockout since
-        # _order_delivery_code returned "" → check skipped → completes).
+        # _order_delivery_code returned ("legacy", None) → check skipped → completes).
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         odc_mock.assert_called()
         complete_mock.assert_called_once()
@@ -402,6 +402,9 @@ class VoucherRedeemCreditWalletTests(SimpleTestCase):
         voucher.code = "ABCD1234"
         voucher.amount = Decimal("25.00")
         voucher.is_used = False
+        # Run 8 G3a A-20: redeem rejects revoked vouchers — a bare MagicMock
+        # would make is_revoked truthy and 400 the redeem.
+        voucher.is_revoked = False
         voucher.used_by_id = None
         voucher.expires_at = None
         voucher.note = "promo"
@@ -478,6 +481,18 @@ class ResetInvalidatesSessionsTests(SimpleTestCase):
     """PasswordResetConfirmSerializer.save() must invalidate the user's other
     sessions on reset so a stolen/active session dies."""
 
+    def setUp(self):
+        # save() resets the password on the row-LOCKED user, after the token's
+        # compare-and-set consume() wins (no DB here: both are mocked).
+        self.locked_user = MagicMock(pk=11)
+        user_patcher = patch("accounts.serializers.User")
+        user_cls = user_patcher.start()
+        self.addCleanup(user_patcher.stop)
+        user_cls.objects.select_for_update.return_value.get.return_value = self.locked_user
+        tx_patcher = patch("accounts.serializers.transaction")
+        tx_patcher.start()
+        self.addCleanup(tx_patcher.stop)
+
     def _serializer(self, reset):
         from accounts.serializers import PasswordResetConfirmSerializer
         s = PasswordResetConfirmSerializer()
@@ -487,8 +502,7 @@ class ResetInvalidatesSessionsTests(SimpleTestCase):
 
     def test_save_invalidates_user_sessions(self):
         reset = MagicMock()
-        reset.user = MagicMock(pk=11)
-        reset.user.set_password = MagicMock()
+        reset.consume.return_value = True
 
         # Two sessions in the store: one belongs to the user, one to someone else.
         mine = MagicMock(session_key="aaa")
@@ -518,13 +532,13 @@ class ResetInvalidatesSessionsTests(SimpleTestCase):
 
     def test_save_still_resets_password(self):
         reset = MagicMock()
-        reset.user = MagicMock(pk=11)
+        reset.consume.return_value = True
         with patch("django.contrib.sessions.models.Session") as MockSession:
             MockSession.objects.filter.return_value = []
             user = self._serializer(reset).save()
-        reset.user.set_password.assert_called_once_with("newpass999")
-        reset.mark_used.assert_called_once()
-        self.assertIs(user, reset.user)
+        self.locked_user.set_password.assert_called_once_with("newpass999")
+        reset.consume.assert_called_once()
+        self.assertIs(user, self.locked_user)
 
     def test_invalidation_in_source(self):
         from accounts.serializers import PasswordResetConfirmSerializer

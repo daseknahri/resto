@@ -266,6 +266,17 @@ class TableSection(models.Model):
     )
     position = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    # Multi-branch (Phase 3): the location this floor section belongs to
+    # (backfilled to the tenant's default branch; sections are inherently
+    # per-location objects — tables, servers, shifts and waiter calls reach
+    # the branch transitively through their section).
+    branch = models.ForeignKey(
+        "Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="table_sections",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -510,6 +521,18 @@ class Order(models.Model):
     fulfillment_type = models.CharField(max_length=20, choices=FulfillmentType.choices, blank=True)
     table_label = models.CharField(max_length=40, blank=True)
     table_slug = models.SlugField(max_length=55, blank=True)
+    # Multi-branch (Phase 3): the location this order belongs to. Stamped
+    # at creation (dine-in via its TableSection's branch, otherwise the
+    # storefront's selected branch or the tenant default); historical orders
+    # were backfilled to the default branch. PROTECT: a branch with orders
+    # can be deactivated but never deleted out from under them.
+    branch = models.ForeignKey(
+        "Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="orders",
+    )
     delivery_address = models.TextField(blank=True)
     delivery_location_url = models.URLField(max_length=500, blank=True)
     delivery_lat = models.FloatField(null=True, blank=True)
@@ -661,6 +684,18 @@ class Order(models.Model):
         blank=True,
         help_text="Loyalty points spent on this order's checkout discount. Null = none redeemed.",
     )
+    first_order_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: first-order loyalty bonus points granted on this order. Recorded so cancellation reverses the grant (place → cancel → place must not mint points with zero spend).",
+    )
+    birthday_bonus_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-04: birthday loyalty bonus points granted on this order. Recorded so cancellation reverses the grant.",
+    )
+    referral_reward_points_granted = models.PositiveIntegerField(
+        default=0,
+        help_text="R7-27: referral reward points granted on this order (to the referee; the referrer got the same amount). Recorded so cancellation reverses the grant for both sides.",
+    )
     # Loose reference to accounts.User (public schema) — the staff member / owner who
     # last advanced this order's status. Powers per-staff work stats and the waiter's
     # own shift view. Loose IntegerField (not FK) to avoid a tenant→public cross-app FK,
@@ -746,8 +781,17 @@ class Order(models.Model):
         return self.status == self.Status.SCHEDULED
 
     def mark_paid(self, *, save: bool = True):
-        """Settle the order's bill. Idempotent."""
+        """Settle the order's bill. Idempotent.
+
+        R6-08 defence-in-depth: a CANCELLED order never flips to PAID here, no
+        matter which caller reaches this method — the view-level 409 in
+        OwnerOrderMarkPaidView is the loud guard; this is the backstop so no
+        other settle path (void/comp flip, wallet-cover settle) can resurrect a
+        cancelled-and-refunded bill.
+        """
         from django.utils import timezone as _tz
+        if self.status == self.Status.CANCELLED:
+            return
         if self.payment_status != self.PaymentStatus.PAID:
             self.payment_status = self.PaymentStatus.PAID
             self.paid_at = _tz.now()
@@ -862,6 +906,9 @@ class OrderPayment(models.Model):
     derives from wallet_amount_paid alone and the payments list is empty.  The
     split-bill endpoint (StaffOrderPaymentView) always writes a row here AND
     keeps wallet_amount_paid consistent, so both read paths remain accurate.
+    Exception: OwnerOrderMarkPaidView DOES write a CASH row for the full total
+    when the order has no tracked payment at all (POS-UX-2) — the owner's
+    "Mark paid" click is the attestation that the cash was collected.
     """
 
     class Method(models.TextChoices):
@@ -1255,6 +1302,54 @@ class LoyaltyConfig(models.Model):
         return f"LoyaltyConfig (enabled={self.enabled}, {self.points_per_unit}pts/unit)"
 
 
+class LoyaltyTransaction(models.Model):
+    """R7-26: audit trail for manual loyalty-point adjustments.
+
+    The owner grant endpoint used to bump Customer.loyalty_points with no record
+    of who, how much, or why — a silent balance edit with no audit trail. Every
+    manual adjustment now writes one row here, in the same atomic block as the
+    balance update, so the ledger can never diverge from the balance.
+    """
+
+    customer = models.ForeignKey(
+        "accounts.Customer",
+        on_delete=models.CASCADE,
+        related_name="loyalty_transactions",
+        help_text="Customer whose global loyalty balance was adjusted.",
+    )
+    delta = models.IntegerField(
+        help_text="Points granted (+) or deducted (-).",
+    )
+    balance_after = models.IntegerField(
+        help_text="Customer.loyalty_points immediately after this adjustment.",
+    )
+    reason = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Why the adjustment was made (owner-supplied).",
+    )
+    actor_user_id = models.IntegerField(
+        null=True,
+        blank=True,
+        help_text="Id of the owner/staff user who made the adjustment.",
+    )
+    actor_name = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Display name of the user who made the adjustment.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        verbose_name = "Loyalty Transaction"
+
+    def __str__(self) -> str:
+        return f"LoyaltyTransaction customer={self.customer_id} delta={self.delta}"
+
+
 class CurrencyRate(models.Model):
     """
     Platform-wide exchange rates anchored to MAD (Moroccan Dirham).
@@ -1574,3 +1669,141 @@ class DrawerTransaction(models.Model):
 
     def __str__(self) -> str:
         return f"DrawerTransaction({self.kind} {self.amount} @ {self.at:%H:%M})"
+
+
+# ── Phase 3: immutable commission statements ──────────────────────────────
+# The owner commission statement (menu.commission_statement) used to be
+# recomputed from live Order rows on every fetch, so a later void/cancel
+# silently rewrote a prior month's invoiced total. Once a month is ISSUED,
+# these two models hold the frozen snapshot the statement serves instead.
+# Tenant-schema models (menu is a TENANT app): every tenant gets its own
+# statement history. See DESIGN-PHASE3.md §2.
+
+
+class CommissionStatement(models.Model):
+    """One issued (frozen) monthly commission statement — one row per
+    (year, month, revision). Reissuing a month creates revision N+1 and
+    marks revision N ``superseded``; the superseded rows are retained as
+    the audit trail and are never served or mutated again."""
+
+    class Status(models.TextChoices):
+        ISSUED = "issued", "Issued"
+        SUPERSEDED = "superseded", "Superseded"
+
+    year = models.PositiveIntegerField()
+    month = models.PositiveSmallIntegerField()
+    revision = models.PositiveIntegerField(default=1)
+    issued_at = models.DateTimeField(auto_now_add=True)
+    # Platform-level user id (accounts.User lives in the public schema) —
+    # stored as a bare int, service-layer resolved, per the codebase's
+    # cross-schema reference pattern (cf. CustomerOrderRef).
+    issued_by = models.BigIntegerField(null=True, blank=True)
+    # Required when revision > 1 (enforced by the issue flow): why the
+    # month was reissued.
+    reissue_reason = models.TextField(blank=True, default="")
+    # The timezone the month bucket was computed in (tenant-local).
+    tz_name = models.CharField(max_length=64, blank=True, default="")
+    # The exact summary / per-currency dicts served by the API at issue
+    # time — frozen verbatim so a served statement can never drift.
+    summary = models.JSONField(default=dict)
+    per_currency = models.JSONField(default=list)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.ISSUED, db_index=True
+    )
+
+    class Meta:
+        ordering = ("year", "month", "revision")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("year", "month", "revision"),
+                name="unique_commission_statement_revision",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"CommissionStatement({self.year}-{self.month:02d} "
+            f"rev{self.revision} {self.status})"
+        )
+
+
+class CommissionStatementLine(models.Model):
+    """One frozen statement row — a verbatim copy of one served order row
+    at issue time. ``order_id`` is a bare int (not an FK) so the frozen row
+    survives even if the order row is later deleted; money fields are
+    Decimals mirroring the served row shape."""
+
+    statement = models.ForeignKey(
+        CommissionStatement,
+        on_delete=models.CASCADE,
+        related_name="lines",
+    )
+    order_number = models.CharField(max_length=20)
+    order_id = models.BigIntegerField(db_index=True)
+    created_at = models.DateTimeField()
+    customer_name = models.CharField(max_length=80, blank=True, default="")
+    total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    delivery_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    commission_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    commission_rate_applied = models.DecimalField(
+        max_digits=5, decimal_places=2, default=Decimal("0")
+    )
+    net_payout = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default="MAD")
+    status = models.CharField(max_length=20, blank=True, default="")
+    # D-01 (Run 8): payment state at freeze time — under G1 placement billing
+    # an unpaid COD order is billed like a paid one, so the frozen row must
+    # record which billed rows are still-uncollected cash. "" = frozen before
+    # this column existed (served without a payment marker).
+    payment_status = models.CharField(max_length=12, blank=True, default="")
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("sort_order", "id")
+
+    def __str__(self) -> str:
+        return f"CommissionStatementLine({self.order_number} {self.total} {self.currency})"
+
+
+# R6-07: the per-branch availability and staff-assignment models were
+# deleted as dead — no code read them and the multi-branch wiring they
+# implied was never built. Branch itself stays: one
+# physical location of a tenant account (DESIGN-PHASE3.md §1, Option B).
+# Wiring multi-branch is a separate future phase, not this one.
+
+
+class Branch(models.Model):
+    """One physical location of a tenant account. Exactly one branch per
+    tenant is the default (enforced in save()); every tenant got one from
+    the backfill migration, built from its Profile."""
+
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=140, unique=True)
+    address = models.TextField(blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+    whatsapp = models.CharField(max_length=30, blank=True)
+    # Blank → the account Profile's timezone / hours apply (Profile stays
+    # the account-level fallback; these fields are stored but never
+    # evaluated — R7-19: the per-branch override was never wired).
+    timezone = models.CharField(max_length=64, blank=True)
+    business_hours_schedule = models.JSONField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("sort_order", "name")
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.is_default:
+            # Exactly one default per tenant: promoting this branch demotes
+            # any other. (Done after save so the row itself is persisted.)
+            Branch.objects.exclude(pk=self.pk).filter(is_default=True).update(
+                is_default=False
+            )
+
+    def __str__(self) -> str:
+        return self.name

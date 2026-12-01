@@ -24,6 +24,7 @@
       type="search"
       class="w-full rounded-xl border border-slate-700/60 bg-slate-800/50 py-2 ps-9 pe-3 text-sm text-slate-200 placeholder-slate-500 focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
       :placeholder="t('customerAccount.orderSearchPlaceholder')"
+      :aria-label="t('customerAccount.orderSearchPlaceholder')"
     />
   </div>
 
@@ -67,6 +68,10 @@
                   'text-slate-400': !activeStatuses.has(o.status) && o.status !== 'completed' && o.status !== 'cancelled',
                 }"
               >{{ mktOrderStatus(o.status) }}</span>
+              <span
+                v-if="scheduledDueLabel(o)"
+                class="rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-300"
+              >{{ scheduledDueLabel(o) }}</span>
               <span v-if="o.vertical" class="rounded-full border border-slate-700/40 bg-slate-800/50 px-1.5 py-0.5 text-[10px] text-slate-500">{{ verticalSvcLabels[o.vertical] || o.vertical }}</span>
               <span class="text-[11px] text-slate-500">{{ formatDate(o.created_at) }}</span>
             </div>
@@ -108,6 +113,24 @@
         <AppIcon v-else name="chevronDown" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         {{ loadingMoreMarketplaceOrders ? t('common.loading') : t('customerAccount.loadMoreOrders') }}
       </button>
+    </div>
+  </div>
+
+  <!-- Cross-restaurant fetch failed → retryable error, never a false "no orders yet".
+       Reuses the tenant list's error/retry markup + its customerAccount.fetchError key. -->
+  <div
+    v-else-if="marketplaceOrdersError && !loadingMarketplaceOrders"
+    class="ui-panel ui-reveal p-3"
+  >
+    <div class="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" fill="currentColor">
+        <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.75-9.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5zm.75 6a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+      </svg>
+      <p class="flex-1 text-xs text-red-300">{{ t('customerAccount.fetchError') }}</p>
+      <button
+        class="shrink-0 rounded-lg border border-red-500/40 px-2.5 py-1 text-[10px] font-semibold text-red-300 transition hover:bg-red-500/10"
+        @click="emit('retry-marketplace')"
+      >{{ t('common.retry') }}</button>
     </div>
   </div>
 
@@ -196,9 +219,17 @@
                 >{{ t('customerAccount.orderNumber', { number: order.order_number }) }}</RouterLink>
                 <span class="rounded-full border border-slate-700/60 bg-slate-900/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ statusLabel(order.status) }}</span>
               </div>
+              <!-- Scheduled (advance) order: when it's due — it isn't on the progress rail yet -->
+              <p
+                v-if="scheduledDueLabel(order)"
+                class="inline-flex items-center gap-1 text-[11px] font-medium text-violet-300"
+              >
+                <AppIcon name="calendar" class="h-3 w-3 shrink-0" aria-hidden="true" />
+                {{ scheduledDueLabel(order) }}
+              </p>
               <!-- Order status mini-timeline — shown for active (non-cancelled) orders -->
               <div
-                v-if="order.status !== 'cancelled'"
+                v-else-if="order.status !== 'cancelled'"
                 class="flex items-center gap-0.5 overflow-x-auto pb-0.5"
                 :aria-label="t('customerAccount.orderTimeline')"
                 style="scrollbar-width:none"
@@ -361,6 +392,7 @@ import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
+import { customerStatusKey, formatScheduledDue } from '../lib/orderStatusMeta';
 
 const { t, formatCurrency, currentLocale } = useI18n();
 
@@ -379,6 +411,9 @@ const props = defineProps({
   loadingMarketplaceOrders: { type: Boolean, default: false },
   loadingMoreMarketplaceOrders: { type: Boolean, default: false },
   marketplaceOrdersHasMore: { type: Boolean, default: false },
+  /** True when the cross-restaurant fetch failed — shows a retryable error instead
+   *  of a false "no orders yet" empty. */
+  marketplaceOrdersError: { type: Boolean, default: false },
 
   /** True once the customer is signed in — gates the "no orders yet" empty state. */
   isAuthenticated: { type: Boolean, default: false },
@@ -416,6 +451,7 @@ const emit = defineEmits([
   'reorder-marketplace',
   'cancel-marketplace-order',
   'load-more-marketplace-orders',
+  'retry-marketplace',
   'retry',
   'switch-tab',
   'cancel-order',
@@ -432,20 +468,18 @@ const searchDraft = computed({
   set: (v) => emit('update-order-search', v),
 });
 
-// Presentational status -> i18n label helpers, local to this tab (identical
-// content to the parent's STATUS_I18N — the parent keeps its own copy because
-// it also labels orders in the live-order banner and the overview re-order rail).
-const STATUS_I18N = {
-  pending: 'orderStatus.statusPending',
-  confirmed: 'orderStatus.statusConfirmed',
-  preparing: 'orderStatus.statusPreparing',
-  ready: 'orderStatus.statusReady',
-  out_for_delivery: 'orderStatus.stepOutForDelivery',
-  completed: 'orderStatus.statusCompleted',
-  cancelled: 'orderStatus.statusCancelled',
+// Presentational status -> i18n label helpers. The map is shared with the parent
+// (lib/orderStatusMeta) — the two private copies it replaced both lacked `scheduled`.
+const statusLabel = (s) => (s ? t(customerStatusKey(s)) : '');
+const mktOrderStatus = (s) => t(customerStatusKey(s));
+
+// "Scheduled for Tue 7 Oct, 19:30" — when a prepaid advance order is due (its
+// created_at is only when it was placed). '' for ASAP orders / a missing time.
+const scheduledDueLabel = (order) => {
+  if (order?.status !== 'scheduled') return '';
+  const time = formatScheduledDue(currentLocale.value, order.scheduled_for);
+  return time ? t('customerAccount.scheduledDue', { time }) : '';
 };
-const statusLabel = (s) => (s ? t(STATUS_I18N[s] || 'orderStatus.statusPending') : '');
-const mktOrderStatus = (s) => t(STATUS_I18N[s] || 'orderStatus.statusPending');
 
 // Compact per-order progress rail. Mirrors the tracker/stepper flow so the same
 // order reads consistently here and on its status page: a delivery order keeps a

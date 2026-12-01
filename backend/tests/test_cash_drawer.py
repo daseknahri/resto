@@ -466,6 +466,56 @@ class DrawerCloseViewTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, 200)
 
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_counts_paid_uncompleted_cash(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R6-01: a PAID order still PREPARING at close is cash in the till — the
+        drawer counts cash by paid_at alone, so the collected filter must NOT
+        require status=COMPLETED."""
+        session = MagicMock()
+        session.id = 1
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 1, 8, 0, tzinfo=_tz.utc)
+        session.closed_by_name = ""
+        session.note = ""
+
+        mock_ds.Status.OPEN = "open"
+        mock_ds.Status.CLOSED = "closed"
+        mock_ds.objects.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = session
+
+        mock_order.Status.COMPLETED = "completed"
+        mock_order.PaymentStatus.PAID = "paid"
+        mock_order.objects.filter.return_value = MagicMock()
+
+        # Cash collected = 100 (the still-PREPARING PAID order), float 100.
+        mock_split.return_value = {"cash": Decimal("100.00"), "wallet": Decimal("0.00")}
+
+        req = _make_owner_request("POST", {"counted_total": "200.00"})
+
+        with patch("menu.views._compute_expected_total", return_value=Decimal("200.00")) as mock_expected:
+            with patch("menu.views.transaction") as mock_txn:
+                mock_txn.atomic.return_value.__enter__ = lambda s: None
+                mock_txn.atomic.return_value.__exit__ = MagicMock(return_value=False)
+                with patch("menu.views.timezone") as mock_tz:
+                    mock_tz.now.return_value = datetime(2024, 1, 1, 18, 0, tzinfo=_tz.utc)
+                    resp = DrawerCloseView().post(req)
+
+        self.assertEqual(resp.status_code, 200)
+        # The collected filter counts by paid_at alone: no status predicate,
+        # PAID status + the session window still present.
+        filter_kwargs = mock_order.objects.filter.call_args.kwargs
+        self.assertNotIn("status", filter_kwargs)
+        self.assertEqual(filter_kwargs.get("payment_status"), "paid")
+        self.assertIn("paid_at__gte", filter_kwargs)
+        self.assertIn("paid_at__lte", filter_kwargs)
+        self.assertEqual(filter_kwargs["paid_at__gte"], session.opened_at)
+        # The still-uncompleted order's cash reached the expected total.
+        self.assertEqual(mock_expected.call_args.args[1], Decimal("100.00"))
+
     @patch("menu.views.DrawerSession")
     @patch("menu.views._is_tenant_owner", return_value=True)
     def test_404_no_open_session(self, mock_owner, mock_ds):
@@ -562,3 +612,474 @@ class DefaultPreservingNoDrawerTest(SimpleTestCase):
         self.assertFalse(resp.data["open"])
         # Clients check resp.data["open"] to decide whether to show the close UI.
         # When it's False, nothing changes from the pre-drawer UX.
+
+
+class DrawerHistoryViewLiveExpectedTests(SimpleTestCase):
+    """POS-UX-33: an OPEN session in /owner/drawer/history/ carries the live
+    expected total (opening float + cash collected since open + pay-ins minus
+    pay-outs) so the close-shift card can show it while counting."""
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerTransaction")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views.service_day_window")
+    def test_open_session_carries_live_expected_total(self, mock_window, mock_ds, mock_dt, mock_order, mock_split):
+        mock_window.return_value = (
+            datetime(2024, 1, 15, 0, 0, tzinfo=_tz.utc),
+            datetime(2024, 1, 16, 0, 0, tzinfo=_tz.utc),
+        )
+        session = MagicMock()
+        session.id = 1
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 15, 8, 0, 0, tzinfo=_tz.utc)
+        session.closed_at = None
+        session.closed_by_name = ""
+        session.counted_total = None
+        session.expected_total = None
+        session.over_short = None
+        session.note = ""
+        mock_ds.objects.filter.return_value.order_by.return_value = [session]
+        mock_ds.Status.OPEN = "open"
+        mock_dt.objects.filter.return_value.order_by.return_value = []
+        mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}
+        mock_order.Status.COMPLETED = "completed"
+        mock_order.PaymentStatus.PAID = "paid"
+        mock_order.objects.filter.return_value = MagicMock()
+        mock_split.return_value = {"cash": Decimal("200.00"), "wallet": Decimal("50.00")}
+
+        factory = APIRequestFactory()
+        req = factory.get("/api/owner/drawer/history/")
+        req.tenant = SimpleNamespace(id=1, profile=SimpleNamespace())
+        force_authenticate(req, user=User(id=7, role=User.Roles.TENANT_OWNER, tenant_id=1))
+        with patch("menu.views.timezone") as mock_tz:
+            mock_tz.now.return_value = datetime(2024, 1, 15, 18, 0, tzinfo=_tz.utc)
+            resp = DrawerHistoryView.as_view()(req)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data["sessions"]), 1)
+        # 100 float + 200 cash collected + 0 movements = 300 expected.
+        self.assertEqual(resp.data["sessions"][0]["expected_total"], "300.00")
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerTransaction")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views.service_day_window")
+    def test_closed_session_keeps_stored_expected_total(self, mock_window, mock_ds, mock_dt, mock_order, mock_split):
+        """A CLOSED session keeps the expected_total recorded at close — the
+        live computation runs for OPEN sessions only."""
+        mock_window.return_value = (
+            datetime(2024, 1, 15, 0, 0, tzinfo=_tz.utc),
+            datetime(2024, 1, 16, 0, 0, tzinfo=_tz.utc),
+        )
+        session = MagicMock()
+        session.id = 2
+        session.status = "closed"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 15, 8, 0, 0, tzinfo=_tz.utc)
+        session.closed_at = datetime(2024, 1, 15, 18, 0, 0, tzinfo=_tz.utc)
+        session.closed_by_name = "Alice"
+        session.counted_total = Decimal("335.00")
+        session.expected_total = Decimal("340.00")
+        session.over_short = Decimal("-5.00")
+        session.note = ""
+        mock_ds.objects.filter.return_value.order_by.return_value = [session]
+        mock_ds.Status.OPEN = "open"
+        mock_dt.objects.filter.return_value.order_by.return_value = []
+
+        factory = APIRequestFactory()
+        req = factory.get("/api/owner/drawer/history/")
+        req.tenant = SimpleNamespace(id=1, profile=SimpleNamespace())
+        force_authenticate(req, user=User(id=7, role=User.Roles.TENANT_OWNER, tenant_id=1))
+        resp = DrawerHistoryView.as_view()(req)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["sessions"][0]["expected_total"], "340.00")
+        mock_split.assert_not_called()
+class DrawerCloseR7Tests(SimpleTestCase):
+    """R7-01 (cancelled prepaid orders) + R7-05 (driver-held COD cash)."""
+
+    def _session(self):
+        session = MagicMock()
+        session.id = 1
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 1, 8, 0, tzinfo=_tz.utc)
+        session.closed_by_name = ""
+        session.note = ""
+        return session
+
+    def _run_close(self, mock_owner, mock_ds, mock_order, mock_split, counted="200.00",
+                   split_cash="100.00", driver_held=None):
+        session = self._session()
+        mock_ds.Status.OPEN = "open"
+        mock_ds.Status.CLOSED = "closed"
+        mock_ds.objects.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = session
+        mock_order.Status.COMPLETED = "completed"
+        mock_order.Status.CANCELLED = "cancelled"
+        mock_order.PaymentStatus.PAID = "paid"
+        mock_order.objects.filter.return_value = MagicMock()
+        mock_split.return_value = {"cash": Decimal(split_cash), "wallet": Decimal("0.00")}
+        req = _make_owner_request("POST", {"counted_total": counted})
+        patches = [patch("menu.views._compute_expected_total", return_value=Decimal("200.00")),
+                   patch("menu.views.transaction")]
+        if driver_held is not None:
+            patches.append(patch("menu.views._driver_held_cash_checked", return_value=(Decimal(driver_held), False)))
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            mocked = [stack.enter_context(p) for p in patches]
+            mock_expected = mocked[0]
+            mock_txn = mocked[1]
+            mock_txn.atomic.return_value.__enter__ = lambda s: None
+            mock_txn.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            with patch("menu.views.timezone") as mock_tz:
+                mock_tz.now.return_value = datetime(2024, 1, 1, 18, 0, tzinfo=_tz.utc)
+                resp = DrawerCloseView().post(req)
+        return resp, session, mock_order, mock_split, mock_expected
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_excludes_cancelled_orders(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-01: the collected filter must exclude CANCELLED orders — a
+        cancelled prepaid order keeps PAID + paid_at and must never count as
+        till cash. The R6-01 'no status predicate' rule still holds for live
+        orders (no status= filter kwarg), the exclusion is a separate call."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split
+        )
+        self.assertEqual(resp.status_code, 200)
+        filter_kwargs = mock_order.objects.filter.call_args.kwargs
+        self.assertNotIn("status", filter_kwargs)
+        mock_order.objects.filter.return_value.exclude.assert_called_once_with(status="cancelled")
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_subtracts_driver_held_cash(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-05: COD 150 collected by the driver (split cash 150, driver-held
+        150) → the drawer counts 0 till cash, and the response carries the
+        driver-held figure as its own line."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split, split_cash="150.00", driver_held="150.00"
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mock_expected.call_args.args[1], Decimal("0"))
+        self.assertEqual(resp.data["cash_with_drivers"], "150.00")
+
+    @patch("menu.views.split_revenue_for_orders")
+    @patch("menu.views.Order")
+    @patch("menu.views.DrawerSession")
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    def test_close_partial_driver_held_cash(self, mock_owner, mock_ds, mock_order, mock_split):
+        """R7-05: counter cash 80 + COD 150 held by the driver → till cash 80."""
+        resp, session, mock_order, mock_split, mock_expected = self._run_close(
+            mock_owner, mock_ds, mock_order, mock_split, split_cash="230.00", driver_held="150.00"
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mock_expected.call_args.args[1], Decimal("80.00"))
+
+
+class DriverHeldCashHelperTests(SimpleTestCase):
+    """_driver_held_cash sums un-remitted DeliveryJob.cash_collected."""
+
+    def test_sums_jobs_for_tenant_and_orders(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.return_value.aggregate.return_value = {"_s": Decimal("150.00")}
+            self.assertEqual(_driver_held_cash(3, ["ORD1", "ORD2"]), Decimal("150.00"))
+            mock_dj.objects.filter.assert_called_once_with(
+                tenant_id=3, order_number__in=["ORD1", "ORD2"], cash_collected__gt=0
+            )
+
+    def test_empty_inputs_return_zero_without_query(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            self.assertEqual(_driver_held_cash(None, ["ORD1"]), Decimal("0"))
+            self.assertEqual(_driver_held_cash(3, []), Decimal("0"))
+            mock_dj.objects.filter.assert_not_called()
+
+    def test_read_failure_returns_zero(self):
+        from menu.views import _driver_held_cash
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.side_effect = Exception("db down")
+            self.assertEqual(_driver_held_cash(3, ["ORD1"]), Decimal("0"))
+
+
+# ── R8-06 + R8-16 (wave W8-C) ─────────────────────────────────────────────────
+
+class DrawerWindowStartR8Tests(SimpleTestCase):
+    """R8-06: the next session's cash window starts at the previous close's
+    closed_at, so a payment landing in the lock-to-commit instant belongs to
+    exactly one session."""
+
+    def _window_start(self, prev_closed_at, prev_is_none=False, fail=False):
+        from menu.views import _drawer_window_start
+
+        session = MagicMock()
+        session.pk = 5
+        session.opened_at = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
+        with patch("menu.views.DrawerSession") as mock_ds:
+            mock_ds.Status.CLOSED = "closed"
+            chain = mock_ds.objects.filter.return_value.exclude.return_value.order_by.return_value
+            if fail:
+                chain.first.side_effect = Exception("db down")
+            elif prev_is_none:
+                chain.first.return_value = None
+            else:
+                prev = MagicMock()
+                prev.closed_at = prev_closed_at
+                chain.first.return_value = prev
+            return _drawer_window_start(session)
+
+    def test_window_start_uses_previous_closed_at(self):
+        prev_closed = datetime(2024, 1, 1, 18, 0, tzinfo=_tz.utc)
+        start, from_prev = self._window_start(prev_closed)
+        self.assertEqual(start, prev_closed)
+        self.assertTrue(from_prev)
+
+    def test_window_start_falls_back_without_previous_close(self):
+        opened = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
+        start, from_prev = self._window_start(None, prev_is_none=True)
+        self.assertEqual(start, opened)
+        self.assertFalse(from_prev)
+
+    def test_window_start_falls_back_on_read_failure(self):
+        opened = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
+        start, from_prev = self._window_start(None, fail=True)
+        self.assertEqual(start, opened)
+        self.assertFalse(from_prev)
+
+
+class DrawerCloseR8Tests(SimpleTestCase):
+    """R8-06 (view level): a straggler paid in the lock-to-commit instant is
+    counted in exactly one session. R8-16 (view level): an unreadable
+    driver-held figure is flagged, never silently zero."""
+
+    def _session(self, opened_at, opening_float="100.00"):
+        session = MagicMock()
+        session.id = 1
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal(opening_float)
+        session.opened_at = opened_at
+        session.closed_by_name = ""
+        session.note = ""
+        return session
+
+    def _run_close(self, session, counted, split_cash, now, window_start=None,
+                   driver_held_checked=(Decimal("0"), False)):
+        """Drive DrawerCloseView with mocked collaborators.
+
+        window_start: None → real _drawer_window_start (falls back to
+        opened_at under mocks); otherwise (start, from_prev) patched in.
+        _compute_expected_total is mocked to return `counted`, so over_short
+        is 0. Returns (resp, filter_kwargs, session).
+        """
+        from contextlib import ExitStack
+
+        req = _make_owner_request("POST", {"counted_total": counted})
+        req.tenant = SimpleNamespace(id=3)
+        with ExitStack() as stack:
+            mock_ds = stack.enter_context(patch("menu.views.DrawerSession"))
+            mock_order = stack.enter_context(patch("menu.views.Order"))
+            mock_split = stack.enter_context(patch("menu.views.split_revenue_for_orders"))
+            mock_tx = stack.enter_context(patch("menu.views.transaction"))
+            mock_tz = stack.enter_context(patch("menu.views.timezone"))
+            stack.enter_context(
+                patch("menu.views._compute_expected_total", return_value=Decimal(counted))
+            )
+            mock_ds.Status.OPEN = "open"
+            mock_ds.Status.CLOSED = "closed"
+            mock_ds.objects.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = session
+            mock_order.Status.CANCELLED = "cancelled"
+            mock_order.PaymentStatus.PAID = "paid"
+            mock_qs = mock_order.objects.filter.return_value
+            mock_qs.exclude.return_value = mock_qs
+            mock_qs.values_list.return_value = ["ORD-1"]
+            mock_split.return_value = {"cash": Decimal(split_cash), "wallet": Decimal("0.00")}
+            mock_tx.atomic.return_value.__enter__ = lambda s: None
+            mock_tx.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            mock_tz.now.return_value = now
+            if window_start is not None:
+                stack.enter_context(
+                    patch("menu.views._drawer_window_start", return_value=window_start)
+                )
+            stack.enter_context(
+                patch("menu.views._driver_held_cash_checked", return_value=driver_held_checked)
+            )
+            resp = DrawerCloseView().post(req)
+        return resp, mock_order.objects.filter.call_args.kwargs, session
+
+    def test_straggler_counted_in_exactly_one_session(self):
+        """Drawer open 09:00; a cash payment commits with paid_at 18:00:30 —
+        between close 1's `now` (18:00) and its commit. Close 1 must exclude
+        it (over_short 0 for that payment); the next session must include it
+        (window starts at close 1's closed_at 18:00). Never zero, never two."""
+        straggler = datetime(2024, 1, 1, 18, 0, 30, tzinfo=_tz.utc)
+        close1_now = datetime(2024, 1, 1, 18, 0, 0, tzinfo=_tz.utc)
+        close2_now = datetime(2024, 1, 1, 23, 0, 0, tzinfo=_tz.utc)
+
+        session1 = self._session(datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc))
+        resp1, kwargs1, _ = self._run_close(
+            session1, counted="200.00", split_cash="100.00", now=close1_now
+        )
+        self.assertEqual(resp1.status_code, 200)
+        # Close 1's window is [opened_at, now] — the straggler is outside it.
+        self.assertEqual(kwargs1["paid_at__gte"], session1.opened_at)
+        self.assertNotIn("paid_at__gt", kwargs1)
+        self.assertLess(kwargs1["paid_at__lte"], straggler)
+        self.assertEqual(resp1.data["over_short"], "0.00")
+        self.assertFalse(resp1.data["driver_cash_unverified"])
+
+        session2 = self._session(datetime(2024, 1, 1, 18, 5, tzinfo=_tz.utc))
+        resp2, kwargs2, _ = self._run_close(
+            session2, counted="250.00", split_cash="150.00", now=close2_now,
+            window_start=(close1_now, True),
+        )
+        self.assertEqual(resp2.status_code, 200)
+        # Close 2's window is (prev closed_at, now] — the straggler is inside.
+        self.assertEqual(kwargs2["paid_at__gt"], close1_now)
+        self.assertNotIn("paid_at__gte", kwargs2)
+        self.assertLess(kwargs2["paid_at__gt"], straggler)
+        self.assertLessEqual(straggler, kwargs2["paid_at__lte"])
+
+    def test_history_live_expected_uses_previous_close_window(self):
+        """The open session's live expected total in history uses the same
+        previous-closed_at window start as the close."""
+        prev_closed = datetime(2024, 1, 15, 18, 0, tzinfo=_tz.utc)
+        live_now = datetime(2024, 1, 15, 23, 0, tzinfo=_tz.utc)
+        session = MagicMock()
+        session.id = 2
+        session.status = "open"
+        session.opened_by_name = "Alice"
+        session.opening_float = Decimal("100.00")
+        session.opened_at = datetime(2024, 1, 15, 18, 5, tzinfo=_tz.utc)
+        session.closed_at = None
+        session.closed_by_name = ""
+        session.counted_total = None
+        session.expected_total = None
+        session.over_short = None
+        session.note = ""
+        with (
+            patch("menu.views.split_revenue_for_orders") as mock_split,
+            patch("menu.views.Order") as mock_order,
+            patch("menu.views.DrawerTransaction") as mock_dt,
+            patch("menu.views.DrawerSession") as mock_ds,
+            patch("menu.views.service_day_window") as mock_window,
+            patch("menu.views._drawer_window_start", return_value=(prev_closed, True)),
+            patch("menu.views._driver_held_cash_checked", return_value=(Decimal("0"), False)),
+        ):
+            mock_window.return_value = (
+                datetime(2024, 1, 15, 0, 0, tzinfo=_tz.utc),
+                datetime(2024, 1, 16, 0, 0, tzinfo=_tz.utc),
+            )
+            mock_ds.objects.filter.return_value.order_by.return_value = [session]
+            mock_ds.Status.OPEN = "open"
+            mock_dt.objects.filter.return_value.order_by.return_value = []
+            mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}
+            mock_order.Status.CANCELLED = "cancelled"
+            mock_order.PaymentStatus.PAID = "paid"
+            mock_qs = mock_order.objects.filter.return_value
+            mock_qs.exclude.return_value = mock_qs
+            mock_qs.values_list.return_value = ["ORD-1"]
+            mock_split.return_value = {"cash": Decimal("50.00"), "wallet": Decimal("0.00")}
+            factory = APIRequestFactory()
+            req = factory.get("/api/owner/drawer/history/")
+            req.tenant = SimpleNamespace(id=1, profile=SimpleNamespace())
+            force_authenticate(req, user=User(id=7, role=User.Roles.TENANT_OWNER, tenant_id=1))
+            with patch("menu.views.timezone") as mock_tz:
+                mock_tz.now.return_value = live_now
+                resp = DrawerHistoryView.as_view()(req)
+
+        self.assertEqual(resp.status_code, 200)
+        kwargs = mock_order.objects.filter.call_args.kwargs
+        self.assertEqual(kwargs["paid_at__gt"], prev_closed)
+        self.assertNotIn("paid_at__gte", kwargs)
+        # 100 float + 50 cash collected + 0 movements = 150 expected.
+        self.assertEqual(resp.data["sessions"][0]["expected_total"], "150.00")
+        self.assertFalse(resp.data["sessions"][0]["driver_cash_unverified"])
+
+    def test_close_flags_driver_cash_unverified(self):
+        """R8-16: float 200, COD 150 in the session, counted 200 — the
+        DeliveryJob aggregate is unreadable, so the close must carry
+        driver_cash_unverified=True instead of silently booking over_short
+        −150 as if the driver held nothing."""
+        from contextlib import ExitStack
+
+        session = self._session(
+            datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc), opening_float="200.00"
+        )
+        req = _make_owner_request("POST", {"counted_total": "200.00"})
+        req.tenant = SimpleNamespace(id=3)
+        with ExitStack() as stack:
+            mock_ds = stack.enter_context(patch("menu.views.DrawerSession"))
+            mock_order = stack.enter_context(patch("menu.views.Order"))
+            mock_split = stack.enter_context(patch("menu.views.split_revenue_for_orders"))
+            mock_tx = stack.enter_context(patch("menu.views.transaction"))
+            mock_tz = stack.enter_context(patch("menu.views.timezone"))
+            mock_dt = stack.enter_context(patch("menu.views.DrawerTransaction"))
+            mock_dj = stack.enter_context(patch("accounts.models.DeliveryJob"))
+            mock_ds.Status.OPEN = "open"
+            mock_ds.Status.CLOSED = "closed"
+            mock_ds.objects.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = session
+            mock_order.Status.CANCELLED = "cancelled"
+            mock_order.PaymentStatus.PAID = "paid"
+            mock_qs = mock_order.objects.filter.return_value
+            mock_qs.exclude.return_value = mock_qs
+            mock_qs.values_list.return_value = ["ORD-1"]
+            mock_split.return_value = {"cash": Decimal("150.00"), "wallet": Decimal("0.00")}
+            mock_tx.atomic.return_value.__enter__ = lambda s: None
+            mock_tx.atomic.return_value.__exit__ = MagicMock(return_value=False)
+            mock_tz.now.return_value = datetime(2024, 1, 1, 23, 0, tzinfo=_tz.utc)
+            mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}
+            mock_dj.objects.filter.side_effect = Exception("db down")
+            resp = DrawerCloseView().post(req)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["driver_cash_unverified"])
+        self.assertEqual(resp.data["cash_with_drivers"], "0.00")
+        # expected = 200 float + 150 cash (held figure unreadable → 0) = 350.
+        self.assertEqual(resp.data["expected_total"], "350.00")
+        self.assertEqual(resp.data["over_short"], "-150.00")
+
+
+class DriverHeldCashCheckedHelperTests(SimpleTestCase):
+    """R8-16: _driver_held_cash_checked retries once, then flags unverified."""
+
+    def test_retry_then_success_is_verified(self):
+        from menu.views import _driver_held_cash_checked
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            ok_qs = MagicMock()
+            ok_qs.aggregate.return_value = {"_s": Decimal("150.00")}
+            mock_dj.objects.filter.side_effect = [Exception("blip"), ok_qs]
+            amount, unverified = _driver_held_cash_checked(3, ["ORD1"])
+        self.assertEqual(amount, Decimal("150.00"))
+        self.assertFalse(unverified)
+        self.assertEqual(mock_dj.objects.filter.call_count, 2)
+
+    def test_persistent_failure_flags_unverified_and_logs(self):
+        from menu.views import _driver_held_cash_checked
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.side_effect = Exception("db down")
+            with self.assertLogs("payments", level="WARNING") as logs:
+                amount, unverified = _driver_held_cash_checked(3, ["ORD1"])
+        self.assertEqual(amount, Decimal("0"))
+        self.assertTrue(unverified)
+        self.assertEqual(mock_dj.objects.filter.call_count, 2)
+        self.assertTrue(
+            any("driver-held cash unreadable" in line for line in logs.output),
+            logs.output,
+        )

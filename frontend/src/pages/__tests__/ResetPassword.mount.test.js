@@ -48,6 +48,14 @@ vi.mock("../../lib/api", () => ({
     get: vi.fn(() => Promise.resolve({ data: {} })),
     post: vi.fn(() => Promise.resolve({ data: {} })),
   },
+  // C-06 contract double (S2-H; REPLACES the old pass-through that returned raw
+  // non_field_errors / bare-list strings): known code -> localized apiClient key, else fallback.
+  extractApiErrorMessage: (err, fallback = "") => {
+    const code = err?.response?.data?.code;
+    const MAP = { invalid_code: "apiClient.invalidCode", otp_expired: "apiClient.otpExpired", password_too_weak: "apiClient.passwordTooWeak" };
+    if (code && MAP[code]) return MAP[code];
+    return fallback;
+  },
 }));
 
 // vi.hoisted mutable route holder: hoisted above the imports so it can be
@@ -55,13 +63,14 @@ vi.mock("../../lib/api", () => ({
 // (or omit) route.query.token before mount. onMounted reads route.query.token;
 // the signinLink computed reads route.query.next.
 const routeState = vi.hoisted(() => ({ params: {}, query: {} }));
+const routerSpies = vi.hoisted(() => ({ push: null, replace: null }));
 
-// The page imports ONLY { useRoute } from vue-router. useRouter is provided
-// defensively (never called by this page). RouterLink is NOT imported here — it
-// is the global component and is stubbed via global.stubs in mountPage().
+// The page imports { useRoute, useRouter } (useRouter only to strip the token from
+// the URL after reading it). RouterLink is NOT imported here — it is the global
+// component and is stubbed via global.stubs in mountPage().
 vi.mock("vue-router", () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => routerSpies,
 }));
 
 import api from "../../lib/api";
@@ -87,8 +96,11 @@ describe("ResetPassword — mount smoke", () => {
     localStorage.clear();
     setActivePinia(createPinia());
     routeState.params = {};
+    routeState.path = "/reset-password";
     routeState.query = {};
     vi.clearAllMocks();
+    routerSpies.push = vi.fn();
+    routerSpies.replace = vi.fn(() => Promise.resolve());
   });
 
   afterEach(() => {
@@ -141,5 +153,73 @@ describe("ResetPassword — mount smoke", () => {
     expect(api.post).not.toHaveBeenCalled();
     // Own-template validation error rendered (key echoed by the i18n mock).
     expect(wrapper.text()).toContain("resetPassword.tokenRequired");
+    // No token in the URL → nothing to strip.
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+  });
+
+  // ── (3) token hygiene: the live reset token leaves the address bar ──────────
+  it("strips the token from the URL after seeding the form, keeping other params", async () => {
+    routeState.query = { token: "reset-token-abc123", next: "/owner" };
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.vm.token).toBe("reset-token-abc123");
+    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
+    const target = routerSpies.replace.mock.calls[0][0];
+    expect(target.path).toBe("/reset-password");
+    expect(target.query).toEqual({ next: "/owner" });
+  });
+
+  // ── (4) C-06: a spent link shows the localized failure, never the raw server string ──────
+  it("shows the localized failure (never the raw server string) when the reset is rejected", async () => {
+    routeState.query = { token: "reset-token-abc123" };
+    api.post.mockRejectedValueOnce({ response: { status: 400, data: ["Token expired or used"] } });
+    wrapper = mountPage();
+    await flushPromises();
+
+    wrapper.vm.password = "a-strong-password-1";
+    wrapper.vm.confirmPassword = "a-strong-password-1";
+    await wrapper.vm.submit();
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("resetPassword.failed");
+    expect(wrapper.text()).not.toContain("Token expired or used");
+  });
+});
+
+describe("ResetPassword — C-06 confirm errors never surface raw backend detail", () => {
+  let wrapper;
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  const submitWith = async (wrapper, postError) => {
+    api.post.mockRejectedValueOnce(postError);
+    await wrapper.find("#reset-token-input").setValue("tok_abc123");
+    await wrapper.find("#reset-password-input").setValue("newpass123");
+    await wrapper.find("#reset-confirm-input").setValue("newpass123");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+  };
+
+  it("shows the localized message for a known backend code, not the raw detail", async () => {
+    wrapper = mountPage();
+    await flushPromises();
+    await submitWith(wrapper, {
+      response: { data: { code: "password_too_weak", detail: "This password is too common." } },
+    });
+    expect(wrapper.text()).toContain("apiClient.passwordTooWeak");
+    expect(wrapper.text()).not.toContain("This password is too common.");
+  });
+
+  it("shows the localized generic for the bare-list spent-token shape, never the raw string", async () => {
+    wrapper = mountPage();
+    await flushPromises();
+    await submitWith(wrapper, { response: { data: ["Token expired or used"] } });
+    expect(wrapper.text()).toContain("resetPassword.failed");
+    expect(wrapper.text()).not.toContain("Token expired or used");
   });
 });

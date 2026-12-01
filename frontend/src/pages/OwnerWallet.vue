@@ -19,9 +19,16 @@
         <p class="ui-kicker mb-0.5">{{ t('ownerWallet.floatTitle') }}</p>
         <p class="mt-1 text-3xl font-bold tabular-nums tracking-tight text-emerald-400">
           <span v-if="loadingFloat" class="inline-block h-8 w-28 animate-pulse rounded-lg bg-slate-700/60 align-middle" />
+          <button
+            v-else-if="floatError"
+            type="button"
+            class="ui-press inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 px-3 py-1 align-middle text-sm font-semibold text-red-300 transition hover:bg-red-500/10"
+            @click="fetchFloat"
+          >{{ t('ownerWallet.floatError') }}</button>
           <span v-else>{{ fmtBalance(floatBalance) }}</span>
         </p>
         <p class="mt-1 text-xs text-slate-400">{{ t('ownerWallet.floatSubtitle') }}</p>
+        <RouterLink :to="{ name: 'owner-z-report' }" class="mt-1.5 inline-block text-xs font-semibold text-slate-300 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('ownerWallet.takingsLink') }}</RouterLink>
       </div>
       <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/10">
         <AppIcon name="wallet" class="h-6 w-6 text-emerald-400" aria-hidden="true" />
@@ -154,13 +161,14 @@
             <div class="h-4 w-16 rounded bg-slate-700/50" />
           </div>
         </div>
-        <ul v-else-if="searchResults.length" class="space-y-1.5">
+        <template v-else-if="searchResults.length">
+        <ul class="space-y-1.5">
           <li
-            v-for="(c, index) in searchResults"
+            v-for="(c, index) in visibleSearchResults"
             :key="c.id"
           >
             <button
-              class="ui-surface-lift ui-reveal flex w-full items-center justify-between gap-3 rounded-xl border border-slate-700/50 bg-slate-800/40 px-4 py-3.5 text-left transition-colors hover:border-[var(--color-secondary)]/40 hover:bg-[var(--color-secondary)]/8"
+              class="ui-surface-lift ui-reveal flex w-full items-center justify-between gap-3 rounded-xl border border-slate-700/50 bg-slate-800/40 px-4 py-3.5 text-start transition-colors hover:border-[var(--color-secondary)]/40 hover:bg-[var(--color-secondary)]/8"
               :class="selected?.id === c.id ? 'border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10' : ''"
               :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
               :aria-pressed="selected?.id === c.id"
@@ -176,6 +184,25 @@
             </button>
           </li>
         </ul>
+        <p v-if="searchResults.length > visibleSearchResults.length" class="flex flex-wrap items-center gap-2 pt-2 text-xs text-slate-400">
+          <span>{{ t('ownerWallet.searchMoreResults', { shown: visibleSearchResults.length, total: searchResults.length }) }}</span>
+          <button
+            type="button"
+            class="ui-press rounded-full border border-slate-700 px-2.5 py-1 font-semibold text-slate-300 transition-colors hover:text-slate-100"
+            @click="searchLimit += SEARCH_PAGE_SIZE"
+          >{{ t('ownerWallet.searchShowMore') }}</button>
+        </p>
+        </template>
+        <div v-else-if="searchError" role="alert" class="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/8 px-4 py-3">
+          <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+          <p id="wallet-search-error" class="flex-1 text-sm text-red-300">{{ t('ownerWallet.floatError') }}</p>
+          <button
+            type="button"
+            class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+            aria-describedby="wallet-search-error"
+            @click="runSearch(searchQuery)"
+          >{{ t('common.retry') }}</button>
+        </div>
         <div v-else-if="searchQuery.length >= 2 && !searching" class="ui-empty-state space-y-1 p-6 text-center">
           <AppIcon name="search" class="mx-auto mb-2 h-8 w-8 text-slate-600" aria-hidden="true" />
           <p class="text-sm font-semibold text-slate-200">{{ t('ownerWallet.noResults') }}</p>
@@ -275,6 +302,16 @@
               <div class="h-3.5 w-16 rounded bg-slate-700/50" />
             </div>
           </div>
+          <div v-else-if="historyError" role="alert" class="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/8 p-4">
+            <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <p id="wallet-history-error" class="flex-1 text-sm text-red-300">{{ t('ownerWallet.floatError') }}</p>
+            <button
+              type="button"
+              class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+              aria-describedby="wallet-history-error"
+              @click="selected && fetchHistory(selected.id)"
+            >{{ t('common.retry') }}</button>
+          </div>
           <div v-else-if="!walletHistory.length" class="ui-empty-state rounded-xl border border-slate-700/30 p-5 text-center">
             <AppIcon name="wallet" class="mx-auto mb-2 h-7 w-7 text-slate-600" aria-hidden="true" />
             <p class="text-sm text-slate-400">{{ t('ownerWallet.historyEmpty') }}</p>
@@ -286,15 +323,15 @@
               class="flex items-center justify-between gap-3 rounded-xl border border-slate-700/30 bg-slate-800/30 px-3 py-2.5 text-xs"
             >
               <div class="min-w-0">
-                <p class="truncate font-medium" :class="tx.type === 'payment' ? 'text-red-300' : 'text-slate-200'" :title="tx.note || tx.type || undefined">
+                <p class="truncate font-medium" :class="isDebitTx(tx) ? 'text-red-300' : 'text-slate-200'" :title="tx.note || tx.type || undefined">
                   {{ tx.note || tx.type }}
                 </p>
                 <p class="mt-0.5 text-[10px] text-slate-500">{{ fmtDate(tx.created_at) }}</p>
               </div>
               <span
                 class="shrink-0 rounded-lg px-2 py-0.5 font-semibold tabular-nums"
-                :class="tx.type === 'payment' ? 'bg-red-500/10 text-red-400' : 'bg-emerald-500/10 text-emerald-400'"
-              >{{ tx.type === 'payment' ? '−' : '+' }}{{ fmtBalance(tx.amount) }}</span>
+                :class="isDebitTx(tx) ? 'bg-red-500/10 text-red-400' : 'bg-emerald-500/10 text-emerald-400'"
+              >{{ isDebitTx(tx) ? '−' : '+' }}{{ fmtBalance(tx.amount) }}</span>
             </li>
           </ul>
         </div>
@@ -304,25 +341,34 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
+import { RouterLink, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
-import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
+import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
 
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
-const tenant = useTenantStore();
 const toast = useToastStore();
 const route = useRoute();
 
 const searchQuery = ref('');
 const searchResults = ref([]);
 const searching = ref(false);
+// B-41: the search used to slice(0, 10) silently — older matches were
+// unreachable with no note. Keep the full list; the template shows the first
+// page and a "showing X of N" note with a show-more button.
+const SEARCH_PAGE_SIZE = 10;
+const searchLimit = ref(SEARCH_PAGE_SIZE);
+const visibleSearchResults = computed(() => searchResults.value.slice(0, searchLimit.value));
+// Distinguish a failed lookup from a genuine no-match: without this, a network/server
+// error rendered the "No customers found" empty state, telling the owner the customer
+// doesn't exist when the search actually errored.
+const searchError = ref(false);
 const selected = ref(null);
 const topupAmount = ref('');
 const topupNote = ref('');
@@ -334,14 +380,19 @@ let topupKey = null;
 // ── Restaurant float ────────────────────────────────────────────────────────────
 const floatBalance = ref('0.00');
 const loadingFloat = ref(true);
+// Without this, a failed float fetch left floatBalance at its '0.00' init and the
+// headline rendered a fake "MAD 0.00" — indistinguishable from a genuinely empty float,
+// which could make an owner think they can't hand out any cash.
+const floatError = ref(false);
 
 const fetchFloat = async () => {
   loadingFloat.value = true;
+  floatError.value = false;
   try {
     const res = await api.get('/owner/wallet/float/');
     floatBalance.value = res.data?.float_balance ?? '0.00';
   } catch {
-    /* leave previous value */
+    floatError.value = true;
   } finally {
     loadingFloat.value = false;
   }
@@ -402,22 +453,27 @@ const confirmCashout = async () => {
 // ── Wallet history ────────────────────────────────────────────────────────────
 const walletHistory = ref([]);
 const loadingHistory = ref(false);
+// A failed history fetch previously showed the "no transactions" empty state instead of
+// signalling the error.
+const historyError = ref(false);
 
 let searchTimer = null;
 
-const currency = () => tenant.resolvedMeta?.plan?.currency || 'MAD';
+// B-16: plan.currency is the SUBSCRIPTION-plan price currency, not the
+// restaurant's operating currency, and no tenant-level currency setting exists —
+// tenant-aggregate money (float / wallet) uses the MAD tenant default.
+const currency = () => 'MAD';
 
-const fmtBalance = (bal) => {
-  try {
-    return new Intl.NumberFormat(currentLocale.value, {
-      style: 'currency',
-      currency: currency(),
-      maximumFractionDigits: 2,
-    }).format(parseFloat(bal || 0));
-  } catch {
-    return `${parseFloat(bal || 0).toFixed(2)}`;
-  }
-};
+const fmtBalance = (bal) =>
+  formatCurrencyString(currentLocale.value, bal, currency(), { maximumFractionDigits: 2 });
+
+// WalletTransaction.amount is a positive magnitude; the TYPE carries the direction.
+// Debits (money out): payment, cash-out, P2P transfer sent. Everything else (topup,
+// refund, bonus, earning, transfer_in) is a credit. Previously only `payment` was
+// signed as a debit, so a cashout / transfer_out rendered as a green "+credit" — money
+// out shown as money in.
+const DEBIT_TYPES = new Set(['payment', 'cashout', 'transfer_out']);
+const isDebitTx = (tx) => DEBIT_TYPES.has(tx?.type);
 
 const fmtDate = (iso) => {
   if (!iso) return '';
@@ -442,22 +498,24 @@ const onSearchInput = () => {
 
 const runSearch = async (q) => {
   searching.value = true;
+  searchError.value = false;
   try {
     const res = await api.get('/owner/customers/', { params: { search: q } });
     // The owner/customers/ API returns { summary: {...}, customers: [...] }
     const raw = res.data?.customers || [];
+    searchLimit.value = SEARCH_PAGE_SIZE; // a fresh search starts on page 1
     searchResults.value = raw
       .filter((c) => c.customer_id)
-      .slice(0, 10)
       .map((c) => ({
         id: c.customer_id,
-        name: c.name || `Customer #${c.customer_id}`,
+        name: c.name || t('ownerWallet.customerFallbackName', { id: c.customer_id }),
         phone: c.phone || '',
         email: c.email || '',
         wallet_balance: c.wallet_balance || '0.00',
       }));
   } catch {
     searchResults.value = [];
+    searchError.value = true;
   } finally {
     searching.value = false;
   }
@@ -543,21 +601,36 @@ onBeforeUnmount(stopScan);
 const fetchHistory = async (customerId) => {
   walletHistory.value = [];
   loadingHistory.value = true;
+  historyError.value = false;
   try {
     const res = await api.get(`/owner/wallet/history/${customerId}/`);
     walletHistory.value = res.data.transactions || [];
   } catch {
     walletHistory.value = [];
+    historyError.value = true;
   } finally {
     loadingHistory.value = false;
   }
 };
 
+// B-41: bare parseFloat accepted "10abc" as 10 (same junk-input issue as
+// B-23). Only a plain decimal with up to 2 places is a valid money amount.
+const parseStrictAmount = (raw) => {
+  const str = String(raw ?? '').trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(str)) return null;
+  const n = Number(str);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
 const doTopup = async () => {
   topupError.value = '';
-  const amount = parseFloat(topupAmount.value);
-  if (!amount || amount <= 0) {
+  if (!String(topupAmount.value ?? '').trim()) {
     topupError.value = t('ownerWallet.amountRequired');
+    return;
+  }
+  const amount = parseStrictAmount(topupAmount.value);
+  if (amount === null) {
+    topupError.value = t('ownerWallet.amountInvalid');
     return;
   }
   const projected = parseFloat(selected.value.wallet_balance || 0) + amount;
@@ -565,7 +638,8 @@ const doTopup = async () => {
     title: t('ownerWallet.topupConfirmTitle'),
     body: t('ownerWallet.topupConfirmBody', { amount: fmtBalance(amount), name: selected.value.name, balance: fmtBalance(projected) }),
     confirmLabel: t('ownerWallet.topupConfirmCta'),
-    danger: true,
+    // B-41: a money-IN top-up is not destructive — no red danger styling.
+    danger: false,
   });
   if (!okTopup) return;
   saving.value = true;

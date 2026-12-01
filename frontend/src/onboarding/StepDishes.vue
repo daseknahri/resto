@@ -26,7 +26,7 @@
       <div class="ui-scroll-row">
         <span class="ui-data-strip">{{ activeCategoryDishesFiltered.length }} {{ itemPlural }}</span>
         <span class="ui-data-strip">{{ sortedCategoryOptions.length }} {{ groupPlural }}</span>
-        <span v-if="unassignedDishCount" class="ui-data-strip text-amber-200">{{ t("stepDishes.unassignedWarning", { count: unassignedDishCount }) }}</span>
+        <button v-if="unassignedDishCount" type="button" class="ui-data-strip text-amber-200 underline" :aria-pressed="unassignedOnly ? 'true' : 'false'" @click="unassignedOnly = true">{{ t("stepDishes.unassignedWarning", { count: unassignedDishCount }) }}</button>
       </div>
     </div>
 
@@ -42,7 +42,7 @@
         <div class="grid gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] lg:items-end">
           <div class="space-y-1">
             <p class="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">{{ t("stepDishes.selectCategory") }}</p>
-            <select v-model="activeCategoryId" :aria-label="t('stepDishes.selectCategory')" class="ui-input border-slate-700 bg-slate-950/70">
+            <select v-model="activeCategoryId" :aria-label="t('stepDishes.selectCategory')" class="ui-input border-slate-700 bg-slate-950/70" @change="unassignedOnly = false">
               <option v-for="category in sortedCategoryOptions" :key="category.id" :value="String(category.id)">
                 {{ categoryLabel(category) }} ({{ dishCountForCategory(category.id) }})
               </option>
@@ -74,13 +74,16 @@
           <button type="button" class="ui-btn-outline ui-press px-3 py-1 text-xs text-rose-400/80 hover:text-rose-300" @click="markAllUnavailableInCategory">
             {{ t("stepDishes.bulkMarkUnavailable") }}
           </button>
+          <button v-if="unassignedDishCount" type="button" class="ui-btn-outline ui-press px-3 py-1 text-xs" :aria-pressed="unassignedOnly ? 'true' : 'false'" @click="unassignedOnly = !unassignedOnly">
+            {{ t("stepDishes.unassignedFilter", { count: unassignedDishCount }) }}
+          </button>
         </div>
       </div>
 
       <div class="space-y-1.5 ui-reveal" :style="{ '--ui-delay': '56ms' }">
-        <ul v-if="activeCategoryDishesFiltered.length" class="space-y-1.5">
+        <ul v-if="visibleDishes.length" class="space-y-1.5">
           <li
-            v-for="(dish, index) in activeCategoryDishesFiltered"
+            v-for="(dish, index) in visibleDishes"
             :key="dish.local_id"
             class="ui-surface-lift ui-reveal group flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-2 transition hover:border-slate-700 sm:gap-3 sm:p-2.5"
             :class="[dish.is_published ? '' : 'opacity-70', dragOverId === dish.local_id ? 'border-brand-secondary/60 bg-brand-secondary/5' : '']"
@@ -92,6 +95,24 @@
             @drop.prevent="onDishDrop(dish.local_id)"
             @dragend="dragOverId = null; draggingDishId = null"
           >
+            <!-- Reorder: up/down buttons (touch/keyboard alternative to drag) -->
+            <div class="flex shrink-0 flex-col">
+              <button
+                class="ui-press ui-touch-target flex items-center justify-center rounded text-slate-500 transition hover:text-white disabled:opacity-20"
+                type="button" :disabled="!canMoveDishUp(dish.local_id)" :aria-label="t('common.moveUp')"
+                @click="moveDish(dish.local_id, -1)"
+              >
+                <AppIcon name="chevronUp" class="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                class="ui-press ui-touch-target flex items-center justify-center rounded text-slate-500 transition hover:text-white disabled:opacity-20"
+                type="button" :disabled="!canMoveDishDown(dish.local_id)" :aria-label="t('common.moveDown')"
+                @click="moveDish(dish.local_id, 1)"
+              >
+                <AppIcon name="chevronDown" class="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
             <!-- Reorder: drag handle -->
             <div
               class="flex shrink-0 cursor-grab items-center justify-center rounded px-0.5 text-slate-500 transition hover:text-slate-300 active:cursor-grabbing"
@@ -131,8 +152,10 @@
                   class="cursor-pointer rounded border border-transparent px-1 font-semibold tabular-nums text-slate-300 transition hover:border-slate-600 hover:bg-slate-800"
                   :title="t('stepDishes.tapToEditPrice')"
                   role="button"
+                  tabindex="0"
                   :aria-label="t('stepDishes.tapToEditPrice')"
                   @click.stop="startInlinePriceEdit(dish)"
+                  @keydown.enter.space.prevent="startInlinePriceEdit(dish)"
                 >{{ Number(dish.price || 0).toFixed(2) }}</span>
                 <input
                   v-else
@@ -154,6 +177,7 @@
                 <span v-if="dish.is_available === false || dish.stock_qty === 0" class="rounded-full border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">{{ t("stepDishes.outOfStock") }}</span>
                 <span v-if="dish.attributes?.brand || dish.attributes?.unit" class="text-[11px] text-slate-500">· {{ [dish.attributes?.brand, dish.attributes?.unit].filter(Boolean).join(" · ") }}</span>
               </div>
+              <p v-if="rowError(dish, 'price')" class="mt-0.5 text-[11px] text-red-300" role="alert">{{ rowError(dish, "price") }}</p>
             </div>
 
             <!-- Inline actions: publish switch · edit · delete -->
@@ -170,7 +194,7 @@
                   :aria-checked="dish.is_published ? 'true' : 'false'"
                   :aria-label="dish.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
                 />
-                <span class="relative h-5 w-9 rounded-full bg-slate-700 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-emerald-500/80 peer-checked:after:translate-x-4" />
+                <span class="relative h-5 w-9 rounded-full bg-slate-700 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-emerald-500/80 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
               </label>
               <button
                 class="ui-press ui-touch-target flex items-center justify-center rounded-lg border border-slate-700 text-slate-300 transition hover:border-slate-500 hover:text-white"
@@ -204,7 +228,7 @@
             </span>
             <div class="space-y-1">
               <p class="ui-kicker">{{ t("stepDishes.title") }}</p>
-              <h3 class="text-base font-semibold text-white">{{ dishSearch ? `${t("common.search")} — 0` : t("stepDishes.emptyCategoryTitle", { category: activeCategoryRecord?.name || '' }) }}</h3>
+              <h3 class="text-base font-semibold text-white">{{ dishSearch ? `${t("common.search")} — 0` : unassignedOnly ? t("stepDishes.unassignedEmptyTitle") : t("stepDishes.emptyCategoryTitle", { category: activeCategoryRecord?.name || '' }) }}</h3>
               <p v-if="!dishSearch" class="max-w-xl text-sm text-slate-400">{{ t("stepDishes.emptyCategoryText") }}</p>
             </div>
           </div>
@@ -273,7 +297,7 @@
                     :placeholder="t('stepDishes.dishNamePlaceholder', { item: itemSingular })"
                     :aria-label="t('stepDishes.dishNamePlaceholder', { item: itemSingular })"
                     :aria-invalid="rowError(editingDish, 'name') ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-name-error-${editingDish.local_id}`"
+                    :aria-describedby="rowError(editingDish, 'name') ? `step-dishes-name-error-${editingDish.local_id}` : undefined"
                     @input="setLocalizedDishFieldValue(editingDish, 'name', dishFieldLocales.name, $event.target.value)"
                   />
                   <p v-if="rowError(editingDish, 'name')" :id="`step-dishes-name-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "name") }}</p>
@@ -287,7 +311,7 @@
                     class="ui-input"
                     :class="rowError(editingDish, 'category') ? 'border-red-400' : 'border-slate-700'"
                     :aria-invalid="rowError(editingDish, 'category') ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-category-error-${editingDish.local_id}`"
+                    :aria-describedby="rowError(editingDish, 'category') ? `step-dishes-category-error-${editingDish.local_id}` : undefined"
                     @change="clearRowError(editingDish.local_id, 'category')"
                   >
                     <option disabled value="">{{ t("stepDishes.selectCategory") }}</option>
@@ -308,7 +332,7 @@
                     :placeholder="t('stepDishes.pricePlaceholder')"
                     :aria-label="t('stepDishes.pricePlaceholder')"
                     :aria-invalid="rowError(editingDish, 'price') ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-price-error-${editingDish.local_id}`"
+                    :aria-describedby="rowError(editingDish, 'price') ? `step-dishes-price-error-${editingDish.local_id}` : undefined"
                     @input="clearRowError(editingDish.local_id, 'price')"
                   />
                   <p v-if="rowError(editingDish, 'price')" :id="`step-dishes-price-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "price") }}</p>
@@ -323,7 +347,7 @@
                     :placeholder="t('stepDishes.dishSlug', { item: itemSingular })"
                     :aria-label="t('stepDishes.dishSlug', { item: itemSingular })"
                     :aria-invalid="rowError(editingDish, 'slug') ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-slug-error-${editingDish.local_id}`"
+                    :aria-describedby="rowError(editingDish, 'slug') ? `step-dishes-slug-error-${editingDish.local_id}` : undefined"
                     @input="clearRowError(editingDish.local_id, 'slug')"
                   />
                   <p v-if="rowError(editingDish, 'slug')" :id="`step-dishes-slug-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "slug") }}</p>
@@ -417,7 +441,7 @@
                   :class="rowError(editingDish, 'description') ? 'border-red-400' : 'border-slate-700'"
                   :aria-label="t('common.description')"
                   :aria-invalid="rowError(editingDish, 'description') ? 'true' : undefined"
-                  :aria-describedby="`step-dishes-description-error-${editingDish.local_id}`"
+                  :aria-describedby="rowError(editingDish, 'description') ? `step-dishes-description-error-${editingDish.local_id}` : undefined"
                   :placeholder="t('stepDishes.descriptionPlaceholder')"
                   @input="setLocalizedDishFieldValue(editingDish, 'description', dishFieldLocales.description, $event.target.value)"
                 ></textarea>
@@ -571,6 +595,7 @@
                     </div>
                     <p class="pb-1 text-[10px] text-slate-600">{{ t("stepDishes.availabilityTimeHint") }}</p>
                   </div>
+                  <p v-if="rowError(editingDish, 'availability_schedule')" :id="`step-dishes-availability-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "availability_schedule") }}</p>
                 </div>
               </div>
 
@@ -619,7 +644,7 @@
                       :placeholder="t('stepDishes.variantNamePlaceholder')"
                       :aria-label="t('stepDishes.variantNamePlaceholder')"
                       :aria-invalid="rowError(editingDish, optionFieldKey(option, 'name')) ? 'true' : undefined"
-                      :aria-describedby="`step-dishes-opt-name-error-${option.local_id}`"
+                      :aria-describedby="rowError(editingDish, optionFieldKey(option, 'name')) ? `step-dishes-opt-name-error-${option.local_id}` : undefined"
                       @input="setLocalizedVariantNameValue(editingDish, option, dishFieldLocales.variantName, $event.target.value)"
                     />
                   </div>
@@ -633,7 +658,7 @@
                     :placeholder="t('stepDishes.extraPricePlaceholder')"
                     :aria-label="t('stepDishes.extraPricePlaceholder')"
                     :aria-invalid="rowError(editingDish, optionFieldKey(option, 'price_delta')) ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-opt-price-error-${option.local_id}`"
+                    :aria-describedby="rowError(editingDish, optionFieldKey(option, 'price_delta')) ? `step-dishes-opt-price-error-${option.local_id}` : undefined"
                     @input="clearRowError(editingDish.local_id, optionFieldKey(option, 'price_delta'))"
                   />
                   <input
@@ -646,7 +671,7 @@
                     :placeholder="t('stepDishes.maxSelectPlaceholder')"
                     :aria-label="t('stepDishes.maxSelectPlaceholder')"
                     :aria-invalid="rowError(editingDish, optionFieldKey(option, 'max_select')) ? 'true' : undefined"
-                    :aria-describedby="`step-dishes-opt-maxselect-error-${option.local_id}`"
+                    :aria-describedby="rowError(editingDish, optionFieldKey(option, 'max_select')) ? `step-dishes-opt-maxselect-error-${option.local_id}` : undefined"
                     @input="clearRowError(editingDish.local_id, optionFieldKey(option, 'max_select'))"
                   />
                   <button
@@ -724,6 +749,7 @@
                           :placeholder="t('stepDishes.groupNamePlaceholder')"
                           @input="setLocalizedGroupNameValue(group, dishFieldLocales.groupName, $event.target.value)"
                         />
+                        <p v-if="rowError(editingDish, groupFieldKey(group, 'name'))" :id="`step-dishes-group-name-error-${group.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupFieldKey(group, "name")) }}</p>
                       </div>
                       <div class="flex flex-wrap items-center gap-2">
                         <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
@@ -744,6 +770,7 @@
                             class="ui-input w-16 border-slate-700 text-xs"
                             :aria-label="t('stepDishes.groupMaxSelect')"
                           />
+                          <p v-if="rowError(editingDish, groupFieldKey(group, 'max_select'))" :id="`step-dishes-group-max-error-${group.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupFieldKey(group, "max_select")) }}</p>
                         </div>
                         <div class="ms-auto flex items-center gap-1">
                           <button type="button" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-slate-500 disabled:opacity-30" :disabled="!canMoveGroupUp(editingDish, groupIdx)" :aria-label="t('common.moveUp')" @click="moveGroup(editingDish, groupIdx, -1)">↑</button>
@@ -806,11 +833,13 @@
                             type="button"
                             class="rounded-full border border-slate-700 px-2.5 py-1.5 text-xs text-red-200 hover:border-red-400/60 shrink-0"
                             :aria-label="`${t('stepDishes.remove')} ${localizedGroupOptionNameValue(opt, dishFieldLocales.groupOptionName) || t('stepDishes.variantNamePlaceholder')}`"
-                            @click="removeGroupOption(group, optIdx)"
+                            @click="removeGroupOption(editingDish, group, optIdx)"
                           >
                             {{ t("stepDishes.remove") }}
                           </button>
                         </div>
+                        <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'name'))" :id="`step-dishes-group-opt-name-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "name")) }}</p>
+                        <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta'))" :id="`step-dishes-group-opt-price-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "price_delta")) }}</p>
                       </div>
                     </div>
 
@@ -836,7 +865,7 @@
                   <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none">
                     <input
                       type="checkbox"
-                      :checked="editingDish.combo_components?.length > 0"
+                      :checked="isComboBuilderOpen(editingDish)"
                       class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-violet-500"
                       @change="toggleComboMode(editingDish, $event.target.checked)"
                     />
@@ -844,7 +873,7 @@
                   </label>
                 </div>
 
-                <template v-if="editingDish.combo_components?.length > 0">
+                <template v-if="isComboBuilderOpen(editingDish)">
                   <!-- Savings hint -->
                   <p v-if="comboSavings(editingDish) > 0" class="text-xs font-semibold text-emerald-400">
                     {{ t("combos.savings", { amount: Number(comboSavings(editingDish)).toFixed(2) }) }}
@@ -854,7 +883,7 @@
                   <ul class="space-y-2">
                     <li
                       v-for="(comp, compIdx) in editingDish.combo_components"
-                      :key="compIdx"
+                      :key="comp.component_local_id || comp.component_id"
                       class="flex items-center gap-2 rounded-lg border border-slate-700/60 bg-slate-900/60 px-3 py-2 text-sm"
                     >
                       <span class="min-w-0 flex-1 text-slate-200">{{ comp.name || comp.component_id }}</span>
@@ -892,8 +921,8 @@
                       <option value="">{{ t("combos.addComponent") }}</option>
                       <option
                         v-for="d in availableComboComponents(editingDish)"
-                        :key="d.id"
-                        :value="String(d.id)"
+                        :key="d.local_id"
+                        :value="String(d.local_id)"
                       >{{ d.name }}</option>
                     </select>
                     <button
@@ -901,6 +930,7 @@
                       class="ui-btn-outline px-3 py-2 text-xs"
                       @click="addComboComponent(editingDish)"
                     >{{ t("combos.addComponent") }}</button>
+                    <p v-if="availableComboComponents(editingDish).some((d) => !d.id)" class="w-full text-[11px] text-slate-500">{{ t("stepDishes.comboUnsavedNote") }}</p>
                   </div>
                   <p v-else class="text-[11px] text-slate-500">{{ t("combos.maxComponents") }}</p>
                 </template>
@@ -946,7 +976,7 @@
                     class="ui-input"
                     :class="quickDishErrors.category ? 'border-red-400' : ''"
                     :aria-invalid="quickDishErrors.category ? 'true' : undefined"
-                    aria-describedby="step-dishes-quick-category-error"
+                    :aria-describedby="quickDishErrors.category ? 'step-dishes-quick-category-error' : undefined"
                     @change="quickDishErrors.category = ''"
                   >
                     <option disabled value="">{{ t("stepDishes.selectCategory") }}</option>
@@ -988,7 +1018,7 @@
                     :placeholder="t('stepDishes.dishNamePlaceholder', { item: itemSingular })"
                     :aria-label="t('stepDishes.dishNamePlaceholder', { item: itemSingular })"
                     :aria-invalid="quickDishErrors.name ? 'true' : undefined"
-                    aria-describedby="step-dishes-quick-name-error"
+                    :aria-describedby="quickDishErrors.name ? 'step-dishes-quick-name-error' : undefined"
                     @input="setLocalizedQuickDishFieldValue('name', quickDishFieldLocales.name, $event.target.value); quickDishErrors.name = ''"
                   />
                   <p v-if="quickDishErrors.name" id="step-dishes-quick-name-error" class="text-xs text-red-300 mt-1">{{ quickDishErrors.name }}</p>
@@ -1218,6 +1248,7 @@
             <div>
               <h2 class="text-base font-semibold text-white">{{ t("stepDishes.bulkPriceTitle") }}</h2>
               <p class="mt-0.5 text-xs text-slate-400">{{ t("stepDishes.bulkPriceSubtitle") }}</p>
+              <p class="mt-0.5 text-xs text-amber-200/90">{{ t("stepDishes.bulkPricePublishedOnly") }}</p>
             </div>
             <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" @click="closeBulkPriceModal">
               <AppIcon name="x" class="h-4 w-4" aria-hidden="true" />
@@ -1260,6 +1291,7 @@
                   step="0.01"
                   class="ui-input w-full"
                   :placeholder="isPercentAction ? t('stepDishes.bulkPriceValueHintPercent') : t('stepDishes.bulkPriceValueHintFlat')"
+                  :aria-label="t('stepDishes.bulkPriceValue')"
                   @input="bulkPricePreview = []"
                 />
               </div>
@@ -1303,10 +1335,10 @@
             <div v-if="bulkPricePreview.length" class="max-h-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800/50">
               <table class="w-full text-sm">
                 <thead class="sticky top-0 bg-slate-900/90">
-                  <tr class="text-left text-xs text-slate-400">
-                    <th class="px-3 py-2">{{ t("stepDishes.bulkPriceColItem") }}</th>
-                    <th class="px-3 py-2 text-end">{{ t("stepDishes.bulkPriceColBefore") }}</th>
-                    <th class="px-3 py-2 text-end">{{ t("stepDishes.bulkPriceColAfter") }}</th>
+                  <tr class="text-start text-xs text-slate-400">
+                    <th scope="col" class="px-3 py-2">{{ t("stepDishes.bulkPriceColItem") }}</th>
+                    <th scope="col" class="px-3 py-2 text-end">{{ t("stepDishes.bulkPriceColBefore") }}</th>
+                    <th scope="col" class="px-3 py-2 text-end">{{ t("stepDishes.bulkPriceColAfter") }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-700/50">
@@ -1402,6 +1434,14 @@
             </div>
             <p v-if="csvImportError" class="text-xs text-red-400" role="alert">{{ csvImportError }}</p>
             <p v-if="csvImportResult" class="text-xs text-emerald-400" role="status">{{ csvImportResult }}</p>
+            <div v-if="csvImportDetails" class="space-y-1 rounded-xl border border-slate-700 bg-slate-800/50 p-3">
+              <p v-if="csvImportDetails.created_categories" class="text-xs text-slate-300">{{ t("stepDishes.csvImportCreatedCategories", { count: csvImportDetails.created_categories }) }}</p>
+              <p v-if="csvImportDetails.skipped" class="text-xs text-amber-300">{{ t("stepDishes.csvImportSkipped", { count: csvImportDetails.skipped }) }}</p>
+              <div v-if="csvImportDetails.errors.length" class="space-y-0.5" role="alert">
+                <p class="text-xs font-semibold text-amber-300">{{ t("stepDishes.csvImportErrorsTitle") }}</p>
+                <p v-for="(importErr, i) in csvImportDetails.errors" :key="i" class="text-[11px] text-amber-200">&#x2022; {{ importErr }}</p>
+              </div>
+            </div>
             <div class="flex justify-end gap-2 pt-1">
               <button type="button" class="ui-btn-outline px-4 py-2 text-sm" @click="csvImportOpen = false">
                 {{ t("common.close") }}
@@ -1431,6 +1471,7 @@
       </button>
       <button v-if="!props.standalone" type="button" class="ui-btn-outline px-4 py-2" @click="$emit('back')">{{ t("common.previous") }}</button>
       <p class="text-sm text-slate-400">{{ status }}</p>
+      <button v-if="loadFailed" type="button" class="ui-btn-outline px-3 py-1.5 text-xs" @click="load">{{ t("common.retry") }}</button>
     </div>
   </div>
 </template>
@@ -1439,7 +1480,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { categoryApi, dishApi, dishOptionApi, optionGroupApi, uploadApi } from "../lib/onboardingApi";
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
@@ -1460,7 +1501,9 @@ const pendingCleanup = ref([]);
 const globalError = ref("");
 const saving = ref(false);
 const status = ref("");
+const loadFailed = ref(false); // A3-38: load failed — local list kept, retry offered
 const dishSearch = ref("");
+const unassignedOnly = ref(false); // A3-39: show orphan dishes with no category
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
 const tenant = useTenantStore();
@@ -1509,6 +1552,24 @@ const onDishDragStart = (localId, evt) => {
   }
 };
 
+const canMoveDishUp = (localId) =>
+  orderedActiveCategoryDishes.value.findIndex((d) => String(d.local_id) === String(localId)) > 0;
+const canMoveDishDown = (localId) => {
+  const index = orderedActiveCategoryDishes.value.findIndex((d) => String(d.local_id) === String(localId));
+  return index > -1 && index < orderedActiveCategoryDishes.value.length - 1;
+};
+
+// A3-16: touch/keyboard alternative to drag reorder (same swap + renumber
+// pattern as onDishDrop, scoped to the active category's ordered list).
+const moveDish = (localId, direction) => {
+  const ordered = [...orderedActiveCategoryDishes.value];
+  const index = ordered.findIndex((d) => String(d.local_id) === String(localId));
+  const targetIndex = index + direction;
+  if (index < 0 || targetIndex < 0 || targetIndex >= ordered.length) return;
+  [ordered[index], ordered[targetIndex]] = [ordered[targetIndex], ordered[index]];
+  ordered.forEach((dish, i) => { dish.position = i; });
+};
+
 const onDishDrop = (targetLocalId) => {
   const sourceId = draggingDishId.value;
   dragOverId.value = null;
@@ -1539,10 +1600,20 @@ const startInlinePriceEdit = async (dish) => {
   }
 };
 
+// A3-15: an invalid / negative inline price is no longer silently reverted —
+// the old price is kept AND the priceMin error is shown (row error in the
+// list + toast), so the owner knows the value was rejected.
 const commitInlinePrice = (dish) => {
   if (inlinePriceEditId.value !== dish.local_id) return;
   const val = parseFloat(inlinePriceValue.value);
-  dish.price = isNaN(val) || val < 0 ? dish.price : val;
+  if (isNaN(val) || val < 0) {
+    setRowError(dish.local_id, "price", t("stepDishes.priceMin"));
+    toast.show(t("stepDishes.priceMin"), "error");
+    inlinePriceEditId.value = null;
+    return;
+  }
+  clearRowError(dish.local_id, "price");
+  dish.price = val;
   inlinePriceEditId.value = null;
 };
 
@@ -1618,6 +1689,19 @@ const activeCategoryDishesFiltered = computed(() => {
       .some((value) => String(value).toLowerCase().includes(query))
   );
 });
+// A3-39: orphan rows (no category) are invisible in the per-category list,
+// so they get their own filtered view, searchable like the rest.
+const unassignedDishesFiltered = computed(() => {
+  const query = dishSearch.value.trim().toLowerCase();
+  const orphans = dishes.filter((dish) => !dish.category && hasMeaningfulDishContent(dish));
+  if (!query) return orphans;
+  return orphans.filter((dish) =>
+    [dish.name, dish.description, dish.slug, dish.attributes?.sku, dish.attributes?.barcode, dish.attributes?.brand]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(query))
+  );
+});
+const visibleDishes = computed(() => (unassignedOnly.value ? unassignedDishesFiltered.value : activeCategoryDishesFiltered.value));
 const hasPreviousCategory = computed(() => activeCategoryIndex.value > 0);
 const hasNextCategory = computed(
   () => activeCategoryIndex.value >= 0 && activeCategoryIndex.value < sortedCategoryOptions.value.length - 1
@@ -1961,7 +2045,10 @@ const WEEKDAYS = [
 const normalizeComboComponents = (list) => {
   if (!Array.isArray(list)) return [];
   return list.map((c) => ({
-    component_id: Number(c.component_id),
+    component_id: c.component_id != null ? Number(c.component_id) : null,
+    // A3-18: keep the local id so a not-yet-saved component can be resolved
+    // to its backend id at save time (persistDish).
+    component_local_id: c.component_local_id || "",
     name: String(c.name || ""),
     qty: Math.max(1, Number(c.qty) || 1),
     position: Number(c.position || 0),
@@ -1982,6 +2069,10 @@ const normalize = (dish = {}) => ({
   description_i18n: dish.description_i18n && typeof dish.description_i18n === "object" ? { ...dish.description_i18n } : {},
   position: dish.position ?? dishes.length,
   is_published: dish.is_published ?? true,
+  // A3-03: keep the server availability — dropping it hid the sold-out badge
+  // after reload and let a local "mark unavailable" look saved while the
+  // server still sold the dish.
+  is_available: dish.is_available ?? true,
   stock_qty: dish.stock_qty != null ? parseInt(dish.stock_qty, 10) : null,
   availability_schedule: dish.availability_schedule || null,
   options: Array.isArray(dish.options) ? dish.options.map((option) => normalizeOption(option)) : [],
@@ -2032,6 +2123,36 @@ const normalizeCurrency = (value) => {
 
 const optionFieldKey = (option, field) => `option_${option?.local_id || "new"}_${field}`;
 
+// A3-13: row-error keys for option groups and their options.
+const groupFieldKey = (group, field) => `group_${group?.local_id || "new"}_${field}`;
+const groupOptionFieldKey = (group, option, field) =>
+  `group_${group?.local_id || "new"}_option_${option?.local_id || "new"}_${field}`;
+
+// Effective (display) name of a group / group option: the base name, or any
+// filled translation when the base name is empty (same rule as A3-23 for
+// categories - a name that exists only in a translation still counts).
+const localizedNameValue = (row) => {
+  const base = String(row?.name || "").trim();
+  if (base) return base;
+  const map = row?.name_i18n;
+  if (map && typeof map === "object") {
+    for (const value of Object.values(map)) {
+      const text = String(value || "").trim();
+      if (text) return text;
+    }
+  }
+  return "";
+};
+
+const clearRowErrorsWithPrefix = (localId, prefix) => {
+  const errors = rowErrors[localId];
+  if (!errors) return;
+  Object.keys(errors).forEach((key) => {
+    if (key.startsWith(prefix)) delete errors[key];
+  });
+  if (!Object.keys(errors).length) delete rowErrors[localId];
+};
+
 const addOption = (dish) => {
   if (!Array.isArray(dish.options)) dish.options = [];
   dish.options.push(normalizeOption());
@@ -2054,7 +2175,8 @@ const addGroup = (dish) => {
 
 const removeGroup = (dish, groupIndex) => {
   if (!Array.isArray(dish.option_groups)) return;
-  dish.option_groups.splice(groupIndex, 1);
+  const [group] = dish.option_groups.splice(groupIndex, 1);
+  if (group) clearRowErrorsWithPrefix(dish.local_id, `group_${group.local_id}_`);
 };
 
 const addGroupOption = (group) => {
@@ -2062,9 +2184,15 @@ const addGroupOption = (group) => {
   group.options.push(normalizeGroupOption());
 };
 
-const removeGroupOption = (group, optIdx) => {
+const removeGroupOption = (dish, group, optIdx) => {
   if (!Array.isArray(group.options)) return;
-  group.options.splice(optIdx, 1);
+  const [opt] = group.options.splice(optIdx, 1);
+  if (opt) {
+    clearRowErrorsWithPrefix(
+      dish.local_id,
+      `group_${group.local_id}_option_${opt.local_id}_`
+    );
+  }
 };
 
 const canMoveOptionUp = (dish, optIdx) => optIdx > 0;
@@ -2178,6 +2306,18 @@ const removeQuickGroupOption = (group, optIdx) => {
 };
 
 const rowError = (dish, field) => rowErrors[dish.local_id]?.[field] || "";
+
+// A3-13: the page Save must show WHAT failed, not just "fix validation" — the
+// per-row group/option errors only render inside the editor, so when the page
+// save blocks with the editor closed the user sees nothing actionable.
+// Surface the first per-row error in the page banner (globalError).
+const firstRowErrorMessage = () => {
+  for (const localId of Object.keys(rowErrors)) {
+    const first = Object.values(rowErrors[localId] || {})[0];
+    if (first) return first;
+  }
+  return "";
+};
 const setRowError = (localId, field, message) => {
   rowErrors[localId] = { ...(rowErrors[localId] || {}), [field]: message };
 };
@@ -2193,6 +2333,159 @@ const clearAllErrors = () => {
   globalError.value = "";
 };
 
+// A3-14: HH:MM (an optional :SS tail is accepted - the server may return
+// "09:00:00" - and both-or-neither times, mirroring the server rule in
+// normalizeAvailabilitySchedule / the DishSerializer schedule validation.
+const TIME_HH_MM = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const validateAvailabilitySchedule = (dish) => {
+  const schedule = dish.availability_schedule;
+  if (!schedule || typeof schedule !== "object") return true;
+  const start = String(schedule.time_start || "").trim();
+  const end = String(schedule.time_end || "").trim();
+  if (!start && !end) return true; // empty collapses to null server-side
+  if (!start || !end) {
+    setRowError(dish.local_id, "availability_schedule", t("stepDishes.availabilityTimeBothOrNeither"));
+    return false;
+  }
+  if (!TIME_HH_MM.test(start) || !TIME_HH_MM.test(end)) {
+    setRowError(dish.local_id, "availability_schedule", t("stepDishes.availabilityTimeInvalid"));
+    return false;
+  }
+  return true;
+};
+
+// A3-13: mirror the server's option-group rules (OptionGroupSerializer /
+// DishOptionSerializer) - group-name-required, group-option name/price,
+// duplicates, max_select >= 1 and max >= min. A group with no name and no
+// option data is skipped, like an empty flat-option row.
+const validateOptionGroups = (dish) => {
+  let valid = true;
+  const groupRows = Array.isArray(dish.option_groups) ? dish.option_groups : [];
+  const groupNames = new Set();
+  for (const group of groupRows) {
+    const groupOptions = Array.isArray(group?.options) ? group.options : [];
+    const groupName = localizedNameValue(group);
+    const hasAnyData =
+      groupName.length > 0 ||
+      groupOptions.some(
+        (opt) =>
+          localizedNameValue(opt).length > 0 || Number(opt?.price_delta || 0) !== 0
+      );
+    if (!hasAnyData) continue;
+
+    if (!groupName) {
+      setRowError(dish.local_id, groupFieldKey(group, "name"), t("stepDishes.groupNameRequired"));
+      valid = false;
+    } else {
+      const normalizedGroupName = groupName.toLowerCase();
+      if (groupNames.has(normalizedGroupName)) {
+        setRowError(dish.local_id, groupFieldKey(group, "name"), t("stepDishes.groupNameDuplicate"));
+        valid = false;
+      } else {
+        groupNames.add(normalizedGroupName);
+      }
+    }
+
+    const minSelect = Number(group.min_select ?? 0);
+    const maxSelect = Number(group.max_select ?? 1);
+    if (maxSelect < 1) {
+      setRowError(dish.local_id, groupFieldKey(group, "max_select"), t("stepDishes.maxSelectMin"));
+      valid = false;
+    } else if (maxSelect < minSelect) {
+      setRowError(dish.local_id, groupFieldKey(group, "max_select"), t("stepDishes.groupMaxLessThanMin"));
+      valid = false;
+    }
+
+    const groupOptionNames = new Set();
+    for (const opt of groupOptions) {
+      const optName = localizedNameValue(opt);
+      const optHasData = optName.length > 0 || Number(opt?.price_delta || 0) !== 0;
+      if (!optHasData) continue;
+      if (!optName) {
+        setRowError(dish.local_id, groupOptionFieldKey(group, opt, "name"), t("stepDishes.variantNameRequired"));
+        valid = false;
+        continue;
+      }
+      const normalizedOptName = optName.toLowerCase();
+      if (groupOptionNames.has(normalizedOptName)) {
+        setRowError(dish.local_id, groupOptionFieldKey(group, opt, "name"), t("stepDishes.variantDuplicate"));
+        valid = false;
+      } else {
+        groupOptionNames.add(normalizedOptName);
+      }
+      if (Number(opt.price_delta) < 0) {
+        setRowError(dish.local_id, groupOptionFieldKey(group, opt, "price_delta"), t("stepDishes.extraPriceMin"));
+        valid = false;
+      }
+    }
+  }
+  return valid;
+};
+
+// A3-21: the per-dish half of validateClient, so the editor Save can run the
+// FULL validation for just the open dish (groups, schedule, price) instead of
+// only name + category. Clears this dish's stale errors first, then re-sets
+// the ones that still fail.
+const validateDishClient = (dish) => {
+  if (!dish) return false;
+  delete rowErrors[dish.local_id];
+  let valid = true;
+  const name = String(dish.name || "").trim();
+  if (name.length < 2) {
+    setRowError(dish.local_id, "name", t("stepDishes.nameMin"));
+    valid = false;
+  }
+  if (!dish.category) {
+    setRowError(dish.local_id, "category", t("stepDishes.selectCategoryError"));
+    valid = false;
+  }
+  if (Number(dish.price) < 0) {
+    setRowError(dish.local_id, "price", t("stepDishes.priceMin"));
+    valid = false;
+  }
+  if (!validateAvailabilitySchedule(dish)) valid = false;
+
+  const optionNames = new Set();
+  const optionRows = Array.isArray(dish.options) ? dish.options : [];
+  for (const option of optionRows) {
+    const optionName = String(option?.name || "").trim();
+    const hasAnyData =
+      optionName.length > 0 ||
+      Number(option?.price_delta || 0) !== 0 ||
+      option?.is_required === true ||
+      Number(option?.max_select || 1) !== 1;
+
+    if (!hasAnyData) continue;
+
+    if (!optionName) {
+      setRowError(dish.local_id, optionFieldKey(option, "name"), t("stepDishes.variantNameRequired"));
+      valid = false;
+      continue;
+    }
+
+    const normalizedName = optionName.toLowerCase();
+    if (optionNames.has(normalizedName)) {
+      setRowError(dish.local_id, optionFieldKey(option, "name"), t("stepDishes.variantDuplicate"));
+      valid = false;
+    } else {
+      optionNames.add(normalizedName);
+    }
+
+    if (Number(option.price_delta) < 0) {
+      setRowError(dish.local_id, optionFieldKey(option, "price_delta"), t("stepDishes.extraPriceMin"));
+      valid = false;
+    }
+
+    if (Number(option.max_select || 0) < 1) {
+      setRowError(dish.local_id, optionFieldKey(option, "max_select"), t("stepDishes.maxSelectMin"));
+      valid = false;
+    }
+  }
+
+  if (!validateOptionGroups(dish)) valid = false;
+  return valid;
+};
+
 const validateClient = () => {
   clearAllErrors();
   const filled = dishes.filter((d) => d.name?.trim());
@@ -2203,56 +2496,11 @@ const validateClient = () => {
 
   let valid = true;
   for (const dish of filled) {
-    const name = dish.name.trim();
-    if (name.length < 2) {
-      setRowError(dish.local_id, "name", t("stepDishes.nameMin"));
-      valid = false;
-    }
-    if (!dish.category) {
-      setRowError(dish.local_id, "category", t("stepDishes.selectCategoryError"));
-      valid = false;
-    }
-    if (Number(dish.price) < 0) {
-      setRowError(dish.local_id, "price", t("stepDishes.priceMin"));
-      valid = false;
-    }
-
-    const optionNames = new Set();
-    const optionRows = Array.isArray(dish.options) ? dish.options : [];
-    for (const option of optionRows) {
-      const optionName = String(option?.name || "").trim();
-      const hasAnyData =
-        optionName.length > 0 ||
-        Number(option?.price_delta || 0) !== 0 ||
-        option?.is_required === true ||
-        Number(option?.max_select || 1) !== 1;
-
-      if (!hasAnyData) continue;
-
-      if (!optionName) {
-        setRowError(dish.local_id, optionFieldKey(option, "name"), t("stepDishes.variantNameRequired"));
-        valid = false;
-        continue;
-      }
-
-      const normalizedName = optionName.toLowerCase();
-      if (optionNames.has(normalizedName)) {
-        setRowError(dish.local_id, optionFieldKey(option, "name"), t("stepDishes.variantDuplicate"));
-        valid = false;
-      } else {
-        optionNames.add(normalizedName);
-      }
-
-      if (Number(option.price_delta) < 0) {
-        setRowError(dish.local_id, optionFieldKey(option, "price_delta"), t("stepDishes.extraPriceMin"));
-        valid = false;
-      }
-
-      if (Number(option.max_select || 0) < 1) {
-        setRowError(dish.local_id, optionFieldKey(option, "max_select"), t("stepDishes.maxSelectMin"));
-        valid = false;
-      }
-    }
+    if (!validateDishClient(dish)) valid = false;
+  }
+  if (!valid) {
+    const firstError = firstRowErrorMessage();
+    if (firstError) globalError.value = firstError;
   }
   return valid;
 };
@@ -2262,6 +2510,14 @@ const validateClient = () => {
 // 3+ requests each) on every click — 500+ requests on a large menu. Snapshot
 // each dish's saved state and only persist rows that actually changed.
 const savedSnapshots = new Map(); // local_id → serialized saved state
+// local_id → stock_qty as last loaded from / saved to the server. dishApi.upsert only
+// sends stock_qty when the editor's value differs from this baseline, so a re-save can't
+// reset stock that orders have decremented since the menu was loaded.
+const savedStockQty = new Map();
+// local_id → is_available as last loaded from / saved to the server. dishApi.upsert
+// only sends is_available when the editor's value differs from this baseline (same
+// discipline as stock_qty) — see lib/onboardingApi.js dishApi.upsert.
+const savedIsAvailable = new Map();
 
 const dishSnapshot = (dish) => {
   const { local_id, ...rest } = dish; // eslint-disable-line no-unused-vars
@@ -2270,6 +2526,8 @@ const dishSnapshot = (dish) => {
 
 const rememberSaved = (dish) => {
   savedSnapshots.set(dish.local_id, dishSnapshot(dish));
+  savedStockQty.set(dish.local_id, dish.stock_qty ?? null);
+  savedIsAvailable.set(dish.local_id, dish.is_available ?? true);
 };
 
 const isDishDirty = (dish) =>
@@ -2285,23 +2543,50 @@ const allowedTranslationLocalesNow = () =>
 // error onto the row. Used by the editor-form Save, quick-add, and the
 // page-level save loop.
 const persistDish = async (dish, allowedTranslationLocales) => {
+  // A3-18: resolve unsaved combo components first — a component picked before
+  // it was saved has a local_id but no backend id yet. Persist it now so the
+  // combo upsert below sends a real component_id. Components are never combos
+  // themselves, so this cannot recurse into another combo.
+  for (const comp of Array.isArray(dish.combo_components) ? dish.combo_components : []) {
+    if (comp.component_id) continue;
+    const local = dishes.find((d) => d.local_id === comp.component_local_id);
+    if (!local || local === dish) continue;
+    if (!local.id) await persistDish(local, allowedTranslationLocales);
+    comp.component_id = local.id ?? null;
+  }
+  // Drop components whose dish vanished mid-save (deleted elsewhere) rather
+  // than sending a null component_id to the server.
+  dish.combo_components = (dish.combo_components || []).filter((c) => c.component_id);
   const rawAttrs = dish.attributes && typeof dish.attributes === "object" ? dish.attributes : {};
   const cleanedAttrs = Object.fromEntries(
     Object.entries(rawAttrs)
       .map(([k, v]) => [k, typeof v === "string" ? v.trim() : v])
       .filter(([, v]) => v !== "" && v != null)
   );
-  const saved = await dishApi.upsert({
-    ...dish,
-    category: Number(dish.category) || dish.category,
-    price: Number(dish.price) || 0,
-    currency: normalizeCurrency(dish.currency),
-    name_i18n: pickI18nMap(dish.name_i18n, allowedTranslationLocales),
-    description_i18n: pickI18nMap(dish.description_i18n, allowedTranslationLocales),
-    attributes: cleanedAttrs,
-  });
+  const saved = await dishApi.upsert(
+    {
+      ...dish,
+      category: Number(dish.category) || dish.category,
+      price: Number(dish.price) || 0,
+      currency: normalizeCurrency(dish.currency),
+      name_i18n: pickI18nMap(dish.name_i18n, allowedTranslationLocales),
+      description_i18n: pickI18nMap(dish.description_i18n, allowedTranslationLocales),
+      attributes: cleanedAttrs,
+    },
+    { baselineStockQty: savedStockQty.get(dish.local_id), baselineIsAvailable: savedIsAvailable.get(dish.local_id) }
+  );
   dish.id = saved.id;
   dish.slug = saved.slug;
+  // Show the server's LIVE stock (orders may have decremented it since the load); the
+  // rememberSaved() below re-baselines on it for the next re-save.
+  if (saved && "stock_qty" in saved) {
+    dish.stock_qty = saved.stock_qty != null ? parseInt(saved.stock_qty, 10) : null;
+  }
+  // A3-03: the server may flip availability (a restock re-enables a sold-out
+  // dish) — take the stored value so the local row never disagrees with it.
+  if (saved && "is_available" in saved) {
+    dish.is_available = saved.is_available ?? true;
+  }
   const desiredOptions = Array.isArray(dish.options) ? dish.options : [];
   const savedOptions = await dishOptionApi.syncForDish(
     dish.id,
@@ -2343,22 +2628,81 @@ const showDishSaveError = (err) => {
   return false;
 };
 
+// A3-06: merge server rows into the local list instead of replacing it, so
+// unsaved dish edits survive a bulk-price apply or CSV import (both reload the
+// list on success). Dirty rows are kept verbatim; clean rows are refreshed from
+// the server; new server rows are appended. Returns the number of dirty rows kept.
+const mergeServerDishes = (serverRows) => {
+  const removed = new Set((removedIds.value || []).map((id) => Number(id)));
+  const serverById = new Map();
+  for (const row of serverRows) {
+    if (row.id != null && !removed.has(Number(row.id))) serverById.set(Number(row.id), row);
+  }
+  let keptDirty = 0;
+  const next = [];
+  for (const local of dishes) {
+    if (local.id == null) {
+      // Never-saved local row (e.g. a quick-add whose persist failed): keep as-is.
+      next.push(local);
+      continue;
+    }
+    const serverRow = serverById.get(Number(local.id));
+    if (!serverRow) {
+      // Gone from the server. A dirty row is unsaved work — keep it; a clean row
+      // was deleted elsewhere — drop it (with its snapshots / row errors).
+      if (isDishDirty(local)) {
+        keptDirty += 1;
+        next.push(local);
+      } else {
+        savedSnapshots.delete(local.local_id);
+        savedStockQty.delete(local.local_id);
+        delete rowErrors[local.local_id];
+        if (String(dishEditorLocalId.value) === String(local.local_id)) closeDishEditor();
+      }
+      continue;
+    }
+    serverById.delete(Number(local.id));
+    if (isDishDirty(local)) {
+      keptDirty += 1;
+      next.push(local);
+    } else {
+      // Keep the local_id so the open editor, row errors and snapshots stay
+      // attached to the refreshed row.
+      serverRow.local_id = local.local_id;
+      delete rowErrors[local.local_id];
+      next.push(serverRow);
+      rememberSaved(serverRow);
+    }
+  }
+  // Server rows with no local row (e.g. freshly CSV-imported dishes): append.
+  for (const row of serverById.values()) {
+    next.push(row);
+    rememberSaved(row);
+  }
+  dishes.splice(0, dishes.length, ...next);
+  return keptDirty;
+};
+
 const load = async () => {
+  // A3-38: a failed load must NOT wipe the local list (unsaved rows included)
+  // or clear the dirty snapshots — a transient failure must not look like an
+  // empty menu and invite recreating dishes that already exist on the server.
+  loadFailed.value = false;
   try {
     categoryOptions.value = await categoryApi.list();
   } catch {
-    categoryOptions.value = [];
+    loadFailed.value = true;
   }
   try {
     const data = await dishApi.list();
     const rows = data.length ? data.map(normalize) : [];
-    dishes.splice(0, dishes.length, ...rows);
-    savedSnapshots.clear();
-    rows.forEach(rememberSaved);
+    const keptDirty = mergeServerDishes(rows);
+    if (keptDirty > 0) {
+      toast.show(t("stepDishes.loadKeptUnsavedEdits", { count: keptDirty }), "info");
+    }
   } catch {
     status.value = t("common.loadFailed");
-    dishes.splice(0, dishes.length);
-    savedSnapshots.clear();
+    loadFailed.value = true;
   }
   syncActiveCategory();
 };
@@ -2366,6 +2710,7 @@ const load = async () => {
 const setActiveCategory = (categoryId) => {
   activeCategoryId.value = String(categoryId || "");
   dishSearch.value = "";
+  unassignedOnly.value = false;
 };
 
 const goToPreviousCategory = () => {
@@ -2395,13 +2740,10 @@ const savingDishNow = ref(false);
 const saveDishNow = async () => {
   const dish = editingDish.value;
   if (!dish || savingDishNow.value) return;
-  if (String(dish.name || "").trim().length < 2) {
-    setRowError(dish.local_id, "name", t("stepDishes.nameMin"));
-    toast.show(t("stepDishes.fixValidation"), "error");
-    return;
-  }
-  if (!dish.category) {
-    setRowError(dish.local_id, "category", t("stepDishes.selectCategoryError"));
+  // A3-21: full per-dish validation (name, category, price, schedule,
+  // flat options AND option groups) - not just name + category - so bad
+  // groups / schedules surface here instead of as server errors on the row.
+  if (!validateDishClient(dish)) {
     toast.show(t("stepDishes.fixValidation"), "error");
     return;
   }
@@ -2474,11 +2816,16 @@ const openQuickDishModal = (categoryId = activeCategoryId.value) => {
   nextTick(() => quickDishNameInputRef.value?.focus());
 };
 
-const closeQuickDishModal = () => {
-  if (quickDish.image_url && isManagedUpload(quickDish.image_url)) {
+// A3-02: the add path keeps the uploaded image — closing the modal deletes a
+// managed upload by default, so quickAddDish passes the kept URL to skip
+// cleanup for it. The discard path (X / backdrop / Escape, no argument) still
+// deletes the upload.
+const closeQuickDishModal = (keepImageUrl = "") => {
+  const kept = String(keepImageUrl || "").trim();
+  if (quickDish.image_url && isManagedUpload(quickDish.image_url) && quickDish.image_url !== kept) {
     cleanupManagedUpload(quickDish.image_url);
-    quickDish.image_url = "";
   }
+  quickDish.image_url = "";
   quickDishModalOpen.value = false;
 };
 
@@ -2537,7 +2884,9 @@ const quickAddDish = async () => {
   dishes.push(row);
   setActiveCategory(category);
   renumberDishesForCategory(category);
-  closeQuickDishModal();
+  // A3-02: snapshot the kept image BEFORE closing — closeQuickDishModal()
+  // deletes a managed upload, and the row above already points at this file.
+  closeQuickDishModal(String(quickDish.image_url || "").trim());
   // Persist the new dish immediately (form-level save). On failure the row
   // stays local and dirty — the page-level Save will retry it.
   try {
@@ -2576,7 +2925,10 @@ const cloneDish = (localId) => {
     ...original,
     id: undefined,                        // new dish — no backend id yet
     name: t("stepDishes.cloneDishName", { name: original.name || t("stepDishes.dishNamePlaceholder") }),
-    name_i18n: {},                        // don't copy translations — name changed
+    name_i18n: {},                        // don't copy translations - name changed
+    description_i18n: {},                 // A3-17: description translations belong to the original text
+    stock_qty: null,                      // A3-17: never inherit the live stock count
+    is_available: true,                   // A3-17: a clone of a sold-out dish must not be born sold-out
     slug: "",                             // auto-generated on save
     options: original.options.map((o) => ({ ...o, id: undefined, local_id: crypto.randomUUID() })),
     option_groups: original.option_groups.map((g) => ({
@@ -2596,14 +2948,18 @@ const cloneDish = (localId) => {
 // ── Combo builder ─────────────────────────────────────────────────────────────
 const comboPicker = reactive({}); // localId -> selected component id string
 
-/** Dishes that are valid as combo components for the given dish (no combos, no self, has id) */
+// A3-18: dishes valid as combo components for the given dish (no combos, no
+// self). Unsaved dishes (no backend id yet) are allowed — they are keyed by
+// local_id here and resolved to a real id in persistDish() before the combo
+// is saved.
 const availableComboComponents = (dish) => {
-  const existingIds = new Set((dish.combo_components || []).map((c) => c.component_id));
+  const existingIds = new Set((dish.combo_components || []).map((c) => c.component_id).filter((id) => id != null));
+  const existingLocalIds = new Set((dish.combo_components || []).map((c) => c.component_local_id).filter(Boolean));
   return dishes.filter(
     (d) =>
-      d.id &&
-      d.id !== dish.id &&
+      d.local_id !== dish.local_id &&
       !existingIds.has(d.id) &&
+      !existingLocalIds.has(d.local_id) &&
       (!Array.isArray(d.combo_components) || d.combo_components.length === 0)
   );
 };
@@ -2612,7 +2968,8 @@ const availableComboComponents = (dish) => {
 const comboComponentsTotal = (dish) => {
   let total = 0;
   for (const comp of dish.combo_components || []) {
-    const found = dishes.find((d) => d.id === comp.component_id);
+    // A3-18: match an unsaved component by local_id as well as by backend id.
+    const found = dishes.find((d) => d.id === comp.component_id || (comp.component_local_id && d.local_id === comp.component_local_id));
     if (found) total += Number(found.price || 0) * comp.qty;
   }
   return total;
@@ -2624,6 +2981,14 @@ const comboSavings = (dish) => {
   const comboPrice = Number(dish.price || 0);
   return componentTotal > comboPrice ? componentTotal - comboPrice : 0;
 };
+
+// The builder body is open when the dish already has components OR the
+// owner just switched combo mode on (toggleComboMode records that by setting
+// comboPicker[local_id]); the old `length > 0` check alone hid the picker for
+// every fresh combo.
+const isComboBuilderOpen = (dish) =>
+  (dish?.combo_components?.length || 0) > 0 ||
+  comboPicker[dish?.local_id] !== undefined;
 
 const toggleComboMode = (dish, enabled) => {
   if (!dish) return;
@@ -2637,10 +3002,11 @@ const toggleComboMode = (dish, enabled) => {
 };
 
 const addComboComponent = (dish) => {
-  const idStr = comboPicker[dish.local_id];
-  if (!idStr) return;
-  const id = Number(idStr);
-  const found = dishes.find((d) => d.id === id);
+  const picked = comboPicker[dish.local_id];
+  if (!picked) return;
+  // A3-18: the picker value is the dish's local_id, so unsaved dishes (UUID
+  // local_id, no backend id) can be picked too; the id is resolved at save.
+  const found = dishes.find((d) => String(d.local_id) === String(picked));
   if (!found) return;
   if (!Array.isArray(dish.combo_components)) dish.combo_components = [];
   if (dish.combo_components.length >= 8) return;
@@ -2648,8 +3014,8 @@ const addComboComponent = (dish) => {
     toast.show(t("combos.nestingError"), "error");
     return;
   }
-  if (dish.combo_components.some((c) => c.component_id === id)) return;
-  dish.combo_components.push({ component_id: id, name: found.name, qty: 1, position: dish.combo_components.length });
+  if (dish.combo_components.some((c) => c.component_id === found.id || (c.component_local_id && c.component_local_id === found.local_id))) return;
+  dish.combo_components.push({ component_id: found.id ?? null, component_local_id: found.local_id, name: found.name, qty: 1, position: dish.combo_components.length });
   comboPicker[dish.local_id] = "";
 };
 
@@ -2854,7 +3220,7 @@ const previewBulkPrice = async () => {
     const { data } = await api.patch("/owner/dishes/bulk-price/", buildBulkPricePayload(true));
     bulkPricePreview.value = data.items || [];
   } catch (err) {
-    bulkPriceError.value = err?.response?.data?.detail || t("stepDishes.bulkPriceError");
+    bulkPriceError.value = extractApiErrorMessage(err, t("stepDishes.bulkPriceError"));
     bulkPricePreview.value = [];
   } finally {
     bulkPriceLoading.value = false;
@@ -2877,7 +3243,7 @@ const applyBulkPrice = async () => {
     // Reload local dish list so prices reflect the update
     await load();
   } catch (err) {
-    bulkPriceError.value = err?.response?.data?.detail || t("stepDishes.bulkPriceError");
+    bulkPriceError.value = extractApiErrorMessage(err, t("stepDishes.bulkPriceError"));
   } finally {
     bulkPriceApplying.value = false;
   }
@@ -2896,11 +3262,14 @@ const csvFileInputRef = ref(null);
 const csvImporting = ref(false);
 const csvImportError = ref("");
 const csvImportResult = ref("");
+// A3-20: the server's import summary — created/skipped counts + per-row errors.
+const csvImportDetails = ref(null);
 
 const onCsvFileChange = (e) => {
   csvFile.value = e.target.files?.[0] || null;
   csvImportError.value = "";
   csvImportResult.value = "";
+  csvImportDetails.value = null;
 };
 
 const downloadCsvTemplate = async () => {
@@ -2923,6 +3292,7 @@ const submitCsvImport = async () => {
   if (!csvFile.value || csvImporting.value) return;
   csvImportError.value = "";
   csvImportResult.value = "";
+  csvImportDetails.value = null;
   csvImporting.value = true;
   try {
     const fd = new FormData();
@@ -2932,13 +3302,21 @@ const submitCsvImport = async () => {
     });
     const count = data?.created_dishes ?? data?.dishes_created ?? 0;
     csvImportResult.value = t("stepDishes.csvImportSuccess", { count });
+    // A3-20: keep the server's skipped count, created categories and per-row
+    // errors (already capped at 20 server-side) — a partial import must not
+    // look fully successful. Same shape as OwnerMenuBuilder's import result.
+    csvImportDetails.value = {
+      created_categories: data?.created_categories ?? 0,
+      created_dishes: count,
+      skipped: data?.skipped ?? 0,
+      errors: Array.isArray(data?.errors) ? data.errors : [],
+    };
     csvFile.value = null;
     if (csvFileInputRef.value) csvFileInputRef.value.value = "";
     // Reload the dishes list so the newly imported items appear
     await load();
   } catch (err) {
-    const msg = err?.response?.data?.detail;
-    csvImportError.value = (typeof msg === "string" && msg) || t("stepDishes.csvImportError");
+    csvImportError.value = extractApiErrorMessage(err, t("stepDishes.csvImportError"));
   } finally {
     csvImporting.value = false;
   }
@@ -2947,6 +3325,9 @@ const submitCsvImport = async () => {
 onMounted(load);
 onMounted(() => document.addEventListener("keydown", onModalEscape));
 onUnmounted(() => document.removeEventListener("keydown", onModalEscape));
+
+// Run 8 S1 (A3-07): expose the saver so Wizard.saveAndExit can save first.
+defineExpose({ saveAndNext });
 </script>
 
 

@@ -57,6 +57,8 @@
             </article>
             <template v-else>
               <p class="mb-3 text-xs text-slate-500">{{ t("adminConsole.liveOrders.activeCount", { count }) }}</p>
+              <p class="mb-3 text-xs text-slate-500">{{ t("adminConsole.liveOrders.autoRefresh") }}</p>
+              <p v-if="capped" class="mb-3 text-xs text-amber-300">{{ t("adminConsole.liveOrders.cappedNote", { shown: orders.length, total: count, limit: 200 }) }}</p>
               <!-- Mobile: cards -->
               <div class="space-y-2 md:hidden">
                 <article
@@ -68,7 +70,7 @@
                     <p class="font-semibold text-slate-100">#{{ order.order_number }}</p>
                     <span class="ui-status-pill text-[10px] font-semibold" :class="liveOrderStatusClass(order.status)">{{ liveOrderStatusLabel(order.status) }}</span>
                   </div>
-                  <p class="text-xs text-slate-400">{{ t("adminConsole.liveOrders.type") }}: {{ order.order_type || "-" }}</p>
+                  <p class="text-xs text-slate-400">{{ t("adminConsole.liveOrders.type") }}: {{ liveOrderTypeLabel(order.order_type) }}</p>
                   <p class="text-xs text-slate-400">{{ t("adminConsole.liveOrders.total") }}: {{ formatCurrency(order.total, order.currency || 'MAD') }}</p>
                   <p class="text-xs text-slate-500">{{ t("adminConsole.liveOrders.age") }}: {{ formatAge(order.created_at) }}</p>
                   <p class="text-xs text-slate-500">{{ t("adminConsole.liveOrders.phone") }}: {{ order.customer_phone || "-" }}</p>
@@ -93,7 +95,7 @@
                       <td class="px-3 py-2.5">
                         <span class="ui-status-pill text-[10px] font-semibold" :class="liveOrderStatusClass(order.status)">{{ liveOrderStatusLabel(order.status) }}</span>
                       </td>
-                      <td class="px-3 py-2.5 text-slate-300">{{ order.order_type || "-" }}</td>
+                      <td class="px-3 py-2.5 text-slate-300">{{ liveOrderTypeLabel(order.order_type) }}</td>
                       <td class="px-3 py-2.5 text-slate-300 tabular-nums">{{ formatCurrency(order.total, order.currency || 'MAD') }}</td>
                       <td class="px-3 py-2.5 text-slate-400">{{ formatAge(order.created_at) }}</td>
                       <td class="px-3 py-2.5 text-slate-400">{{ order.customer_phone || "-" }}</td>
@@ -144,6 +146,8 @@ const props = defineProps({
   orders: { type: Array, default: () => [] },
   /** Active order count for the header line (may exceed orders.length). */
   count: { type: Number, default: 0 },
+  /** True when the server capped the list at 200 (count is the true total). */
+  capped: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["close", "refresh"]);
@@ -206,7 +210,16 @@ const LIVE_ORDER_STATUS_I18N = {
   completed: "orderStatus.statusCompleted",
   cancelled: "orderStatus.statusCancelled",
 };
-const liveOrderStatusLabel = (s) => (s ? t(LIVE_ORDER_STATUS_I18N[s] || s) : "-");
+const liveOrderStatusLabel = (s) => (s ? t(LIVE_ORDER_STATUS_I18N[s] || "adminConsole.statusUnknown") : "-");
+
+// Localize the cross-tenant live-order type (same class as status above — don't leak the
+// raw fulfillment enum token to the operator). Unknown/empty falls back to raw / "-".
+const ORDER_TYPE_I18N = {
+  pickup: "adminConsole.liveOrders.typePickup",
+  delivery: "adminConsole.liveOrders.typeDelivery",
+  table: "adminConsole.liveOrders.typeTable",
+};
+const liveOrderTypeLabel = (val) => (val ? t(ORDER_TYPE_I18N[val] || "adminConsole.statusUnknown") : "-");
 
 const formatAge = (value) => {
   if (!value) return "-";

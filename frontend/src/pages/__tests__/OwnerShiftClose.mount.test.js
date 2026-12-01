@@ -15,16 +15,16 @@
  * api mock):
  *   - shallowMount (auto-stubs the one child component, AppIcon) + real pinia
  *     (setActivePinia(createPinia())) + a mocked lib/api
- *   - useI18n mocked to return deterministic keys ({ t } — the ONLY thing the page
- *     destructures; it formats money itself via Intl.NumberFormat in fmtMoney())
+ *   - useI18n mocked to return deterministic keys ({ t, currentLocale } — the page's
+ *     fmtMoney() delegates to lib/intlFormatters.formatCurrencyString(currentLocale.value,…))
  *   - vue-router mocked (the page imports { RouterLink }; uses <RouterLink> twice)
  *
  * Page-specific notes (verified by reading the source, not assumed):
- *   - useI18n destructure is `{ t }` ONLY. The page formats money itself via
- *     Intl.NumberFormat in fmtMoney(), keyed off the tenant currency
- *     (tenant.resolvedMeta?.profile?.currency, which is null in jsdom → falls back
- *     to 'MAD'). So the loaded assertions check DIGITS only, never the currency
- *     symbol/placement — and all amounts are kept < 1000 so the en-US grouping
+ *   - useI18n destructure is `{ t, currentLocale }`. fmtMoney() delegates to the
+ *     shared formatCurrencyString(currentLocale.value, val, currency, …), keyed off
+ *     the tenant currency (tenant.resolvedMeta?.profile?.currency, which is null in
+ *     jsdom → falls back to 'MAD'). So the loaded assertions check DIGITS only, never
+ *     the currency symbol/placement — and all amounts are kept < 1000 so the en-US grouping
  *     separator (e.g. "1,450.00") never splits the digits being asserted.
  *   - It imports ONLY { RouterLink } from vue-router (no useRoute/useRouter, but
  *     both are mocked defensively). Two <RouterLink :to="{ name:'owner-home' }">.
@@ -196,5 +196,209 @@ describe("OwnerShiftClose — mount smoke", () => {
     // Z-report summary card rendered from its own template money (fmtMoney).
     expect(wrapper.text()).toContain("shiftClose.summarySection");
     expect(wrapper.text()).toContain("120.00"); // tips total
+  });
+});
+
+describe("OwnerShiftClose — S1-I B-16 tenant currency", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    window.print = vi.fn();
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // B-16: profile.currency is never sent by the backend (dead read) and
+  // plan.currency is the subscription-price currency — neither may drive
+  // drawer money. Seed both with hostile values; the MAD default must win.
+  // lib/intlFormatters is NOT mocked, so real Intl output discriminates:
+  // MAD -> "MAD 200.00", USD -> "$200.00", EUR -> "€200.00".
+  it("renders drawer money in MAD even when meta carries a USD plan currency and a EUR profile currency (B-16)", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().meta = {
+      plan: { currency: "USD" },
+      profile: { currency: "EUR" },
+    };
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: {
+            status: "closed",
+            opening_float: "200.00",
+            expected_total: "845.00",
+            counted_total: "840.00",
+            over_short: "-5.00",
+          },
+          transactions: [
+            { id: 1, kind: "pay_in", amount: "50.00", reason: "Change fund", at: "2026-09-05T10:00:00Z" },
+          ],
+        },
+      },
+      "/owner/z-report/": {
+        data: {
+          collected: { count: 42, total: "845.00", cash: "600.00", wallet: "245.00" },
+          tips: { total: "120.00" },
+          voids: { count: 2, total: "35.00" },
+        },
+      },
+    };
+
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.exists()).toBe(true);
+    expect(wrapper.text()).toContain("200.00"); // opening float
+    expect(wrapper.text()).toContain("MAD");
+    expect(wrapper.text()).not.toContain("$");
+    expect(wrapper.text()).not.toContain("€");
+  });
+});
+
+describe("OwnerShiftClose — S3-D B-44 invalid counted total", () => {
+  let wrapper;
+
+  // Own isolation (S2 lesson): the base describe's beforeEach does NOT run for
+  // appended describes, so this hook repeats the full reset here.
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    window.print = vi.fn();
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // Open-drawer route payload: drives the open-session branch so the counted
+  // input + close button render.
+  const openDrawerRoutes = () => {
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: { status: "open", opening_float: "200.00", expected_total: "845.00" },
+          transactions: [],
+        },
+      },
+      "/owner/z-report/": { data: {} },
+    };
+  };
+
+  const countedInput = () => wrapper.find('input[type="number"]');
+  const closeButton = () =>
+    wrapper.findAll("button").find((b) => b.text().includes("cashDrawer.submitClose"));
+
+  // B-44: a typed negative enables the button (it is only disabled while the
+  // field is empty) but the old handler returned silently. Now the error must
+  // show inline and no close POST may fire.
+  // NOTE: no valid-input click test here — a valid close reaches the REAL
+  // useConfirmModal.confirm(), whose promise only settles when the modal
+  // component answers, so clicking through would hang the test.
+  it("shows an inline error and posts nothing for a negative counted total (B-44)", async () => {
+    openDrawerRoutes();
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(countedInput().exists()).toBe(true);
+    await countedInput().setValue("-5");
+    // The bug scenario: a negative value still enables the button …
+    expect(closeButton().attributes("disabled")).toBeUndefined();
+    await closeButton().trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("cashDrawer.countedInvalid");
+    expect(wrapper.find('[role="alert"]').text()).toContain("cashDrawer.countedInvalid");
+    const api = (await import("../../lib/api")).default;
+    expect(api.post).not.toHaveBeenCalled();
+    // … and the drawer is still open (no close happened).
+    expect(wrapper.text()).toContain("cashDrawer.statusOpen");
+  });
+
+  // Editing the field clears the error so a corrected value starts clean.
+  it("clears the inline error when the counted total is edited (B-44)", async () => {
+    openDrawerRoutes();
+    wrapper = mountPage();
+    await flushPromises();
+
+    await countedInput().setValue("-5");
+    await closeButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("cashDrawer.countedInvalid");
+
+    await countedInput().setValue("840");
+    expect(wrapper.text()).not.toContain("cashDrawer.countedInvalid");
+  });
+});
+describe("OwnerShiftClose — R7-05 cash held by drivers", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    window.print = vi.fn();
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("renders the cash-held-by-drivers line on a closed drawer that excluded driver cash", async () => {
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: {
+            status: "closed",
+            opening_float: "200.00",
+            expected_total: "200.00",
+            counted_total: "200.00",
+            over_short: "0.00",
+            cash_with_drivers: "150.00",
+          },
+          transactions: [],
+        },
+      },
+      "/owner/z-report/": { data: {} },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.exists()).toBe(true);
+    expect(wrapper.text()).toContain("cashDrawer.cashWithDrivers");
+    expect(wrapper.text()).toContain("150.00");
+  });
+
+  it("hides the line when no driver cash is held", async () => {
+    _routes = {
+      "/owner/drawer/current/": {
+        data: {
+          session: {
+            status: "closed",
+            opening_float: "200.00",
+            expected_total: "280.00",
+            counted_total: "280.00",
+            over_short: "0.00",
+          },
+          transactions: [],
+        },
+      },
+      "/owner/z-report/": { data: {} },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("cashDrawer.cashWithDrivers");
   });
 });

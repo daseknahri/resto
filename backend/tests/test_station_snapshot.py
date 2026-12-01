@@ -168,7 +168,7 @@ class PlacementStationSnapshotTests(SimpleTestCase):
              patch("menu.views.Profile.objects") as prof_om, \
              patch("menu.views.Promotion.objects"), \
              patch("menu.views.LoyaltyConfig.objects") as lc_om, \
-             patch("menu.views.get_all_active_hh_rules", return_value=[]), \
+             patch("menu.views.get_active_happy_hours", return_value=[]), \
              patch("menu.views._generate_order_number", return_value="ORD-TEST"), \
              patch("menu.views.TableLink.objects") as tl_om, \
              patch("menu.models.RecipeLine"):
@@ -238,6 +238,11 @@ class AppendStationSnapshotTests(SimpleTestCase):
         _patcher = patch("menu.views._can_access_order", return_value=True)
         self._access_mock = _patcher.start()
         self.addCleanup(_patcher.stop)
+        # R P1-2: the staff user is clocked in by default (an open Shift exists).
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
 
     def _post(self, dish, order_id=10):
         first_order = _make_order(order_id=order_id)

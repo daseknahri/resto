@@ -218,6 +218,23 @@
       </Transition>
     </section>
 
+    <!-- Upgrade-targets load failed (no cache) — must NOT fall through to the
+         "highest tier" success message below, which would mislead the owner. -->
+    <section v-else-if="!loading && targetsError" class="ui-panel ui-reveal p-4" style="--ui-delay: 56ms">
+      <div role="alert" class="flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/8 px-4 py-3">
+        <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor">
+          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.75-9.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5zm.75 6a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+        </svg>
+        <p id="billing-targets-error" class="flex-1 text-sm text-red-300">{{ t('ownerBilling.loadFailed') }}</p>
+        <button
+          type="button"
+          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          aria-describedby="billing-targets-error"
+          @click="fetchAll(true)"
+        >{{ t('common.retry') }}</button>
+      </div>
+    </section>
+
     <section v-else-if="!loading" class="ui-panel ui-reveal p-4" style="--ui-delay: 56ms">
       <div class="ui-empty-state space-y-3 py-6 text-center">
         <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
@@ -258,6 +275,19 @@
             <div class="h-5 w-16 rounded-full bg-slate-800/60" />
           </div>
         </div>
+      </div>
+
+      <div v-else-if="requestsError" role="alert" class="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/8 px-4 py-3">
+        <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor">
+          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.75-9.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5zm.75 6a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+        </svg>
+        <p id="billing-requests-error" class="flex-1 text-sm text-red-300">{{ t('ownerBilling.loadFailed') }}</p>
+        <button
+          type="button"
+          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          aria-describedby="billing-requests-error"
+          @click="fetchAll(true)"
+        >{{ t('common.retry') }}</button>
       </div>
 
       <div
@@ -377,6 +407,13 @@
             <option v-for="m in 12" :key="m" :value="m" :disabled="isFutureCommissionMonth(m)">{{ commissionMonthName(m) }}</option>
           </select>
         </div>
+        <div v-if="branchStore.hasChoice" class="space-y-1">
+          <label for="commission-branch" class="block text-xs font-medium text-slate-400">{{ t('ownerBilling.commissionBranch') }}</label>
+          <select id="commission-branch" v-model="statementBranchId" class="ui-input text-sm">
+            <option value="">{{ t('ownerBilling.commissionBranchAll') }}</option>
+            <option v-for="b in branchStore.branches" :key="b.id" :value="String(b.id)">{{ b.name }}</option>
+          </select>
+        </div>
         <button
           type="button"
           class="ui-btn-outline inline-flex gap-2 px-4 py-2 text-sm disabled:opacity-60"
@@ -392,6 +429,186 @@
           </svg>
           {{ commissionDownloading ? t('ownerBilling.commissionDownloading') : t('ownerBilling.commissionDownload') }}
         </button>
+      </div>
+      <p v-if="branchStore.hasChoice" class="ui-subtle text-xs">{{ t('ownerBilling.commissionBranchHint') }}</p>
+
+      <!-- On-screen statement preview (D-03) + issue actions (D-04) ─────── -->
+      <div v-if="statementLoading" class="space-y-2" aria-busy="true">
+        <div class="h-5 w-40 animate-pulse rounded bg-slate-700/60" />
+        <div class="h-24 animate-pulse rounded-xl border border-slate-800 bg-slate-900/40" />
+      </div>
+      <div v-else-if="statementError" role="alert" class="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/8 px-4 py-3">
+        <p class="flex-1 text-sm text-red-300">{{ statementError }}</p>
+        <button
+          type="button"
+          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          @click="fetchStatementPreview"
+        >{{ t('common.retry') }}</button>
+      </div>
+      <div v-else-if="statementPreview" class="space-y-4">
+        <!-- Issued / provisional badge -->
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            v-if="statementPreview.issued"
+            class="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300"
+          >
+            {{ t('ownerBilling.statementIssuedBadge', { rev: statementPreview.revision }) }}
+          </span>
+          <span
+            v-else
+            class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
+          >
+            {{ t('ownerBilling.statementProvisional') }}
+          </span>
+          <span v-if="statementPreview.issued_at" class="text-xs text-slate-500">{{ formatDateTime(statementPreview.issued_at) }}</span>
+          <span v-if="statementPreview.branch_filter && !statementPreview.branch_filter.applied" class="text-xs text-slate-500">{{ statementPreview.branch_filter.reason }}</span>
+        </div>
+
+        <!-- Summary totals -->
+        <div v-if="statementPreview.summary" class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div class="rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-2.5">
+            <p class="text-[11px] text-slate-500">{{ t('ownerBilling.statementOrders') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ statementPreview.summary.order_count }}</p>
+          </div>
+          <div class="rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-2.5">
+            <p class="text-[11px] text-slate-500">{{ t('ownerBilling.statementRevenue') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtStatementMoney(statementPreview.summary.total_revenue, statementPreview.summary.currency) }}</p>
+          </div>
+          <div class="rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-2.5">
+            <p class="text-[11px] text-slate-500">{{ t('ownerBilling.statementCommission') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtStatementMoney(statementPreview.summary.total_commission, statementPreview.summary.currency) }}</p>
+          </div>
+          <div class="rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-2.5">
+            <p class="text-[11px] text-slate-500">{{ t('ownerBilling.statementNetPayout') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtStatementMoney(statementPreview.summary.net_payout, statementPreview.summary.currency) }}</p>
+          </div>
+        </div>
+
+        <!-- Per-currency breakdown (mixed-currency months only) -->
+        <div v-if="(statementPreview.per_currency || []).length > 1" class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-left text-sm">
+            <thead>
+              <tr class="border-b border-slate-800 text-xs text-slate-500">
+                <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementCurrency') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementOrders') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementCommission') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="pc in statementPreview.per_currency" :key="pc.currency" class="border-b border-slate-800/60 last:border-0">
+                <td class="px-3 py-2 font-medium text-slate-200">{{ pc.currency }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ pc.order_count }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_revenue, pc.currency) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_commission, pc.currency) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.net_payout, pc.currency) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Per-order rows -->
+        <div v-if="(statementPreview.orders || []).length" class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-left text-sm">
+            <thead>
+              <tr class="border-b border-slate-800 text-xs text-slate-500">
+                <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementOrderNumber') }}</th>
+                <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementDate') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementCommission') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
+                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementPayment') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="o in statementPreview.orders" :key="o.order_number" class="border-b border-slate-800/60 last:border-0">
+                <td class="px-3 py-2 font-medium text-slate-200">{{ o.order_number }}</td>
+                <td class="px-3 py-2 text-slate-400">{{ (o.created_at || '').slice(0, 10) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.total, o.currency) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.commission_amount, o.currency) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.net_payout, o.currency) }}</td>
+                <td class="px-3 py-2 text-right">
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                    :class="o.is_cod ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'"
+                  >{{ o.is_cod ? t('ownerBilling.statementCod') : t('ownerBilling.statementPaid') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="text-sm text-slate-500">{{ t('ownerBilling.statementNoOrders') }}</p>
+
+        <!-- Issue / re-issue (D-04) -->
+        <div class="flex flex-wrap items-center gap-3">
+          <button
+            v-if="!statementPreview.issued"
+            type="button"
+            class="ui-btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="statementIssuing"
+            @click="onIssueClick"
+          >
+            {{ statementIssuing ? t('ownerBilling.statementIssuing') : t('ownerBilling.statementIssue') }}
+          </button>
+          <button
+            v-else
+            type="button"
+            class="ui-btn-outline px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="statementIssuing"
+            @click="showReissueForm = !showReissueForm"
+          >
+            {{ t('ownerBilling.statementReissue') }}
+          </button>
+          <span v-if="statementPreview.issued" class="text-xs text-slate-500">{{ t('ownerBilling.statementIssuedHint') }}</span>
+        </div>
+
+        <!-- Current-month confirm strip (D-09: the backend refuses a silent
+             mid-month freeze; the owner confirms explicitly here). -->
+        <div v-if="issueConfirming" class="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4" role="alert">
+          <p class="text-sm text-amber-200">{{ t('ownerBilling.statementConfirmCurrent') }}</p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-full border border-amber-500/50 bg-amber-500/15 px-4 py-2 text-sm text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-60"
+              :disabled="statementIssuing"
+              @click="issueStatement(false, true)"
+            >
+              {{ t('ownerBilling.statementIssueAnyway') }}
+            </button>
+            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" :disabled="statementIssuing" @click="issueConfirming = false">
+              {{ t('common.cancel') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Re-issue form (reason required by the API) -->
+        <div v-if="showReissueForm" class="space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-4">
+          <label class="block space-y-1">
+            <span class="text-xs font-medium text-slate-400">{{ t('ownerBilling.statementReasonLabel') }}</span>
+            <textarea
+              v-model="reissueReason"
+              rows="2"
+              maxlength="500"
+              :aria-label="t('ownerBilling.statementReasonLabel')"
+              :placeholder="t('ownerBilling.statementReasonPlaceholder')"
+              class="ui-textarea w-full resize-none text-sm"
+            />
+          </label>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="ui-btn-primary px-4 py-2 text-sm disabled:opacity-60"
+              :disabled="statementIssuing"
+              @click="issueStatement(true)"
+            >
+              {{ statementIssuing ? t('ownerBilling.statementIssuing') : t('ownerBilling.statementReissue') }}
+            </button>
+            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" :disabled="statementIssuing" @click="showReissueForm = false">
+              {{ t('common.cancel') }}
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -466,13 +683,17 @@ import api from '../lib/api'
 import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
 import { useTenantStore } from '../stores/tenant'
+import { useBranchStore } from '../stores/branch'
 import { useToastStore } from '../stores/toast'
+import { useConfirmModal } from '../composables/useConfirmModal'
 import { bustCache, isFresh, readCache, writeCache } from '../lib/staleCache'
 
 const { t, formatDateTime, currentLocale } = useI18n()
 const { itemPlural } = useVocabulary()
 const tenant = useTenantStore()
+const branchStore = useBranchStore()
 const toast = useToastStore()
+const { confirm } = useConfirmModal()
 
 const BILLING_CACHE_KEY = 'owner.billing'
 const BILLING_TTL_MS = 5 * 60 * 1000 // 5 min
@@ -483,11 +704,30 @@ const exporting = ref(false)
 const downloadingInvoice = ref(null)
 const requestingDeletion = ref(false)
 const commissionDownloading = ref(false)
+// ── Statement preview (D-03) + issue (D-04) ────────────────────────────────
+const statementPreview = ref(null)
+const statementLoading = ref(false)
+const statementError = ref('')
+const statementIssuing = ref(false)
+const showReissueForm = ref(false)
+const reissueReason = ref('')
+const issueConfirming = ref(false)
 const commissionYear = ref(new Date().getFullYear())
 const commissionMonth = ref(new Date().getMonth() + 1)
+// Statement branch filter (Run 7 step 6): '' = all locations (account level).
+// The branch LIST is shared with the storefront picker via useBranchStore,
+// but the selection is local — the store's persisted storefront choice must
+// never leak into an owner's statement. Shown only when there is a real choice.
+const statementBranchId = ref('')
 const showDeletionConfirm = ref(false)
 const deletionReason = ref('')
 const targets = ref([])
+// A rejected request under Promise.allSettled below doesn't throw, so without these a
+// failed load would silently render a misleading state (the "highest tier" success for
+// a failed upgrade-targets fetch, "no requests" for a failed history fetch). True only
+// when the fetch failed AND there is no cached data to fall back on.
+const targetsError = ref(false)
+const requestsError = ref(false)
 const requests = ref([])
 const upgradeMeta = ref({ current_tier_code: '', current_tier_name: '', has_pending_request: false })
 const selectedCode = ref('')
@@ -640,6 +880,10 @@ const fetchAll = async (force = false) => {
       snapshot.usageStaff = staffRes.value.data?.count ?? null
     }
     applyBillingData(snapshot)
+    // Surface a distinct error state when a section failed and nothing filled it
+    // (no cache, no successful response) — otherwise it degrades to a misleading empty.
+    targetsError.value = targetsRes.status === 'rejected' && !targets.value.length
+    requestsError.value = requestsRes.status === 'rejected' && !requests.value.length
     if (Object.keys(snapshot).length) writeCache(BILLING_CACHE_KEY, snapshot)
   } catch {
     if (!cached) toast.show(t('ownerBilling.loadFailed'), 'error')
@@ -653,6 +897,15 @@ const fetchAll = async (force = false) => {
 
 const submitRequest = async () => {
   if (!selectedCode.value || submitting.value) return
+  // B-40: a pending request blocks further requests, so the owner gets one
+  // explicit confirm (target plan named) before the POST fires.
+  const ok = await confirm({
+    title: t('ownerBilling.upgradeConfirmTitle', { plan: selectedPlanName.value }),
+    body: t('ownerBilling.upgradeConfirmBody'),
+    confirmLabel: t('ownerBilling.submitRequest'),
+    danger: false,
+  })
+  if (!ok) return
   submitError.value = ''
   submitting.value = true
   try {
@@ -746,9 +999,11 @@ const downloadDataExport = async () => {
 // ── Commission statement ──────────────────────────────────────────────────────
 
 const currentYear = new Date().getFullYear()
+// B-40: 3 years back hid older statements. No first-statement year is exposed
+// by the API, so a fixed 10-year window is the minimal slice.
 const commissionYears = computed(() => {
   const years = []
-  for (let y = currentYear; y >= currentYear - 3; y--) years.push(y)
+  for (let y = currentYear; y >= currentYear - 10; y--) years.push(y)
   return years
 })
 
@@ -767,6 +1022,12 @@ watch(commissionYear, () => {
   if (isFutureCommissionMonth(commissionMonth.value)) commissionMonth.value = currentMonth
 })
 
+// D-03: the preview follows the same selects (year / month / branch) as the
+// PDF download, so what the owner sees on screen is the month they'd freeze.
+watch([commissionYear, commissionMonth, statementBranchId], () => {
+  fetchStatementPreview()
+})
+
 const downloadCommissionPdf = async () => {
   if (commissionDownloading.value) return
   if (isFutureCommissionMonth(commissionMonth.value)) {
@@ -775,8 +1036,12 @@ const downloadCommissionPdf = async () => {
   }
   commissionDownloading.value = true
   try {
+    const params = { year: commissionYear.value, month: commissionMonth.value, format: 'pdf' }
+    // Preview-only filter (FO1): a chosen branch narrows the live preview;
+    // issued months serve the frozen account-level snapshot and ignore it.
+    if (statementBranchId.value) params.branch = statementBranchId.value
     const res = await api.get('/owner/commission-statement/', {
-      params: { year: commissionYear.value, month: commissionMonth.value, format: 'pdf' },
+      params,
       responseType: 'blob',
     })
     const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
@@ -795,7 +1060,98 @@ const downloadCommissionPdf = async () => {
   }
 }
 
-onMounted(() => fetchAll())
+// ── Statement preview (D-03) ───────────────────────────────────────────────
+
+const fmtStatementMoney = (value, currency) => {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return currency ? `${currency} ${n.toFixed(2)}` : n.toFixed(2)
+}
+
+const isCurrentCommissionMonth = () =>
+  commissionYear.value === currentYear && commissionMonth.value === currentMonth
+
+const fetchStatementPreview = async () => {
+  if (statementLoading.value) return
+  statementLoading.value = true
+  statementError.value = ''
+  try {
+    const params = { year: commissionYear.value, month: commissionMonth.value }
+    // Preview-only filter (FO1): a chosen branch narrows the live preview;
+    // issued months serve the frozen account-level snapshot and ignore it.
+    if (statementBranchId.value) params.branch = statementBranchId.value
+    const { data } = await api.get('/owner/commission-statement/', { params })
+    statementPreview.value = data || null
+    // A newly selected month starts un-issued: hide the stale re-issue form.
+    showReissueForm.value = false
+    reissueReason.value = ''
+    issueConfirming.value = false
+  } catch {
+    statementPreview.value = null
+    statementError.value = t('ownerBilling.statementLoadFailed')
+  } finally {
+    statementLoading.value = false
+  }
+}
+
+// ── Statement issue / re-issue (D-04) ──────────────────────────────────────
+
+const onIssueClick = () => {
+  if (statementIssuing.value) return
+  // The backend refuses a silent mid-month freeze (D-09): the owner
+  // confirms explicitly in the inline strip below instead.
+  if (isCurrentCommissionMonth()) {
+    issueConfirming.value = true
+    return
+  }
+  issueStatement(false)
+}
+
+const issueStatement = async (isReissue, confirmCurrent = false) => {
+  if (statementIssuing.value) return
+  if (isReissue && !reissueReason.value.trim()) {
+    toast.show(t('ownerBilling.statementReasonRequired'), 'error')
+    return
+  }
+  statementIssuing.value = true
+  try {
+    const payload = { year: commissionYear.value, month: commissionMonth.value }
+    if (isReissue) {
+      payload.reissue = true
+      payload.reason = reissueReason.value.trim()
+    }
+    if (isCurrentCommissionMonth() || confirmCurrent) payload.confirm_current = true
+    const { data } = await api.post('/owner/commission-statement/issue/', payload)
+    // POST returns the frozen payload in the same envelope as GET.
+    statementPreview.value = data || null
+    showReissueForm.value = false
+    reissueReason.value = ''
+    issueConfirming.value = false
+    toast.show(t('ownerBilling.statementIssued'), 'success')
+  } catch (err) {
+    const status = err?.response?.status
+    const code = err?.response?.data?.code
+    const detail = err?.response?.data?.detail
+    if (status === 409) {
+      toast.show(detail || t('ownerBilling.statementAlreadyIssued'), 'error')
+    } else if (code === 'confirm_current_required') {
+      issueConfirming.value = true
+      toast.show(t('ownerBilling.statementConfirmCurrent'), 'error')
+    } else {
+      toast.show(detail || t('ownerBilling.statementIssueFailed'), 'error')
+    }
+  } finally {
+    statementIssuing.value = false
+  }
+}
+
+onMounted(() => {
+  fetchAll()
+  // Branch list for the statement filter (cached by the store; a failed
+  // fetch just leaves the filter hidden — the download stays account-level).
+  branchStore.load()
+  fetchStatementPreview()
+})
 </script>
 
 <style scoped>

@@ -403,12 +403,19 @@
               v-for="(item, idx) in order.items"
               :key="idx"
               class="flex items-start gap-2.5 rounded-xl border border-slate-800/70 bg-slate-950/40 px-3 py-2.5 text-sm"
+              :class="item.is_comped ? 'opacity-60' : ''"
             >
               <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-slate-700 bg-slate-800/60 text-[10px] font-bold text-slate-300 tabular-nums">
                 {{ item.qty }}
               </span>
               <div class="min-w-0 flex-1">
-                <p class="text-slate-200 leading-snug">{{ item.dish_name }}</p>
+                <p class="text-slate-200 leading-snug" :class="item.is_comped ? 'line-through text-slate-500' : ''">{{ item.dish_name }}
+                  <span
+                    v-if="item.is_comped"
+                    class="ms-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-400 leading-none"
+                    style="text-decoration:none"
+                  >{{ t('waiterPage.compedBadge') }}</span>
+                </p>
                 <!-- Selected option modifiers (from snapshot) -->
                 <p
                   v-if="item.options?.length"
@@ -420,7 +427,7 @@
                   class="mt-0.5 text-[11px] italic text-slate-500 leading-snug"
                 >{{ item.note }}</p>
               </div>
-              <span class="shrink-0 tabular-nums font-semibold text-[var(--color-secondary)]">{{ formatCurrency(item.subtotal, order.currency) }}</span>
+              <span class="shrink-0 tabular-nums font-semibold text-[var(--color-secondary)]" :class="item.is_comped ? 'line-through text-slate-500' : ''">{{ formatCurrency(item.subtotal, order.currency) }}</span>
             </li>
           </ul>
 
@@ -514,9 +521,11 @@
               type="button"
               role="radio"
               class="ui-touch-target ui-press flex items-center justify-center text-3xl leading-none transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60 focus-visible:rounded-lg"
-              :aria-label="`${star}`"
+              :aria-label="t('mktOrderStatus.ratingLabel', { score: star })"
               :aria-checked="star <= mktRatingScore"
+              :tabindex="star === (mktRatingScore || 1) ? 0 : -1"
               @click="mktRatingScore = star"
+              @keydown="onStarKey($event, star)"
             >
               <span :class="star <= mktRatingScore ? 'text-amber-400' : 'text-slate-700'">★</span>
             </button>
@@ -525,6 +534,7 @@
             v-model="mktRatingComment"
             rows="2"
             :placeholder="t('mktOrderStatus.rateCommentPlaceholder')"
+            :aria-label="t('mktOrderStatus.rateCommentPlaceholder')"
             class="ui-textarea w-full resize-none text-sm"
           />
           <button
@@ -554,6 +564,9 @@
       @close="claimModalOpen = false"
       @authenticated="onClaimAuthenticated"
     />
+
+    <!-- Push-permission priming soft-ask (self-gated; triggered post-checkout) -->
+    <PushPrimingSheet ref="pushPrimingSheet" />
   </div>
 </template>
 
@@ -566,6 +579,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import DeliveryTracker from '../components/DeliveryTracker.vue';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
+import PushPrimingSheet from '../components/PushPrimingSheet.vue';
 import { useCustomerStore } from '../stores/customer';
 
 const { t, formatDateTime, formatCurrency } = useI18n();
@@ -610,6 +624,11 @@ const claimModalOpen = ref(false);
 const showClaimCta = computed(
   () => canClaim.value && !customerStore.isAuthenticated && !claimed.value
 );
+// Push-permission priming soft-ask — triggered post-checkout (high-intent moment).
+// The sheet self-gates (supported + permission==='default' + push enabled + not
+// recently dismissed) and only fires the real OS prompt on accept. It owns the
+// permission ask: no raw Notification.requestPermission() on mount (C-04).
+const pushPrimingSheet = ref(null);
 const onClaimAuthenticated = async () => {
   claimModalOpen.value = false;
   claiming.value = true;
@@ -675,9 +694,14 @@ const fetchDelivery = async () => {
       params: { restaurant: slug },
     });
     delivery.value = res.data;
-  } catch {
-    // 404 = no delivery job for this order, that's OK (pickup orders)
-    delivery.value = null;
+  } catch (err) {
+    // Only a real 404 means there is no delivery job (pickup order, or not yet
+    // dispatched) — clear the panel. A transient 5xx / network blip on the 10s poll
+    // must NOT null the job: that would make the driver card + live map vanish AND
+    // render the "restaurant is delivering it itself" self-delivery block (an
+    // affirmatively false state) until the next good poll, thrashing the Leaflet map.
+    // Keep the last-known job — mirrors fetchStatus's 404-only reset above.
+    if (err?.response?.status === 404) delivery.value = null;
   }
 };
 
@@ -709,7 +733,39 @@ const {
   getOrderNumber: () => order.value.order_number,
   i18nPrefix: 'mktOrderStatus',
   onRated: () => { if (order.value) order.value = { ...order.value, has_rating: true }; },
+  // Public host: post to the SHARED marketplace order-rating route (the tenant
+  // /orders/<n>/rate/ route 404s here), carrying the restaurant slug so the backend
+  // enters the right tenant schema. `slug` = route.params.slug (same as every other call).
+  buildRateUrl: (num) => `/marketplace/order/${num}/rate/?restaurant=${encodeURIComponent(slug)}`,
 });
+
+// Roving-tabindex keyboard support for the star radiogroup: only the selected star (or the
+// first, when none is chosen) is tabbable, and Arrow/Home/End move both selection and focus —
+// the ARIA radiogroup contract. Click behaviour is unchanged. (C-05; mirrors OrderStatus.vue.)
+const onStarKey = (e, star) => {
+  let next;
+  switch (e.key) {
+    case "ArrowRight":
+    case "ArrowUp":
+      next = Math.min(5, star + 1);
+      break;
+    case "ArrowLeft":
+    case "ArrowDown":
+      next = Math.max(1, star - 1);
+      break;
+    case "Home":
+      next = 1;
+      break;
+    case "End":
+      next = 5;
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+  mktRatingScore.value = next;
+  e.currentTarget?.parentElement?.querySelectorAll('[role="radio"]')?.[next - 1]?.focus();
+};
 
 // ── Reorder ───────────────────────────────────────────────────────────────────
 const reorder = () => {
@@ -750,12 +806,18 @@ const formatScheduledFor = (iso) => {
 // otherwise reads 4/6) — must not show for them. Mirrors the tenant OrderStatus.vue,
 // which builds its steps per fulfillment type.
 const statusSteps = computed(() => {
-  const steps = [
+  const steps = [];
+  // A scheduled (advance) order is a real first step: without it a scheduled order
+  // matches no step, so currentStatusIdx is -1 and progress reads 0% (C-01). The
+  // step stays first once scheduled_for is set, even after the order moves on (it
+  // was scheduled) — the label resolves via the existing mktOrderStatus.scheduled key.
+  if (order.value?.status === 'scheduled' || order.value?.scheduled_for) steps.push({ key: 'scheduled' });
+  steps.push(
     { key: 'pending' },
     { key: 'confirmed' },
     { key: 'preparing' },
     { key: 'ready' },
-  ];
+  );
   if (order.value?.fulfillment_type === 'delivery') steps.push({ key: 'out_for_delivery' });
   steps.push({ key: 'completed' });
   return steps;
@@ -860,6 +922,9 @@ const cancelOrder = async () => {
   cancelling.value = true;
   try {
     await api.post(`/marketplace/order/${orderNumber}/cancel/`, { restaurant: slug });
+    // The server auto-refunds the wallet on cancel — force-refresh the customer
+    // (fire-and-forget) so the balance isn't the stale pre-refund one.
+    if (customerStore.isAuthenticated) customerStore.fetchCustomer(true);
     toast.show(t('mktOrderStatus.cancelledOk'), 'success');
     cancelConfirming.value = false;
     await fetchStatus();
@@ -880,10 +945,6 @@ const onMktStatusVisible = () => {
 };
 
 onMounted(() => {
-  // Request push notification permission proactively (best-effort; same as tenant OrderStatus)
-  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-    Notification.requestPermission().catch(() => {});
-  }
   // Show celebration banner if arriving within 60s of placing this order
   try {
     const lastNum = localStorage.getItem('mktLastOrderNumber');
@@ -896,6 +957,9 @@ onMounted(() => {
       if ((Date.now() - lastAt) < 60000) {
         showJustPlacedBanner.value = true;
         _justPlacedTimer = setTimeout(() => { showJustPlacedBanner.value = false; }, 5000);
+        // High-intent moment: just placed this order → soft-ask for push permission.
+        // The sheet self-gates and only fires the real OS prompt on accept (C-04).
+        pushPrimingSheet.value?.maybeShow?.();
       }
     }
   } catch { /* storage unavailable */ }

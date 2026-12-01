@@ -26,7 +26,7 @@
           />
         </div>
         <label class="flex cursor-pointer items-center gap-2 text-sm text-slate-400">
-          <input v-model="showZero" type="checkbox" class="accent-[var(--color-secondary,#f59e0b)]" @change="fetch" />
+          <input v-model="showZero" type="checkbox" class="accent-[var(--color-secondary,#f59e0b)]" @change="onShowZeroChange" />
           {{ t('adminWallet.showZero') }}
         </label>
         <button
@@ -77,7 +77,9 @@
     </div>
 
     <!-- Table -->
-    <div v-else class="ui-table-wrap ui-reveal">
+    <template v-else>
+      <!-- Desktop table (hidden on mobile) -->
+      <div class="ui-table-wrap ui-reveal hidden md:block">
       <table class="w-full min-w-[36rem] text-sm">
         <thead class="bg-slate-800/60 text-xs text-slate-400">
           <tr>
@@ -104,6 +106,10 @@
               ><span v-if="parseFloat(c.wallet_balance) > 0" aria-hidden="true">+</span>{{ fmtBalance(c.wallet_balance) }}</span>
             </td>
             <td class="px-4 py-3 text-end">
+              <router-link
+                :to="{ name: 'admin-customers', query: { customer: c.id } }"
+                class="ui-press rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:text-teal-300 ui-touch-target"
+              >{{ t('adminWallet.viewDetails') }}</router-link>
               <button
                 class="ui-press rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:text-teal-300 ui-touch-target"
                 @click="openBonus(c)"
@@ -112,7 +118,38 @@
           </tr>
         </tbody>
       </table>
-    </div>
+      </div>
+
+      <!-- Mobile card list (hidden on md+) — mirrors AdminRides.vue (A-23) -->
+      <ul class="md:hidden space-y-2">
+        <li
+          v-for="c in customers"
+          :key="c.id"
+          class="ui-admin-card ui-reveal"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-slate-200 truncate">{{ c.name }}</p>
+              <p class="mt-0.5 text-xs text-slate-500 truncate">{{ c.phone || c.email || '—' }}</p>
+            </div>
+            <p
+              class="shrink-0 font-semibold tabular-nums text-sm"
+              :class="parseFloat(c.wallet_balance) > 0 ? 'text-emerald-400' : 'text-slate-500'"
+            ><span v-if="parseFloat(c.wallet_balance) > 0" aria-hidden="true">+</span>{{ fmtBalance(c.wallet_balance) }}</p>
+          </div>
+          <div class="mt-2 flex items-center gap-3">
+            <router-link
+              :to="{ name: 'admin-customers', query: { customer: c.id } }"
+              class="ui-press rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:text-teal-300 ui-touch-target"
+            >{{ t('adminWallet.viewDetails') }}</router-link>
+            <button
+              class="ui-press rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:text-teal-300 ui-touch-target"
+              @click="openBonus(c)"
+            >{{ t('adminWallet.bonus') }}</button>
+          </div>
+        </li>
+      </ul>
+    </template>
 
     <!-- Pagination -->
     <div v-if="total > pageSize" class="flex items-center justify-between text-xs text-slate-400">
@@ -150,6 +187,7 @@
             max="50"
             class="ui-input"
           />
+          <p v-if="voucherQtyNotice" class="text-[11px] text-amber-300" role="status">{{ voucherQtyNotice }}</p>
         </div>
         <!-- Amount -->
         <div class="space-y-1">
@@ -230,15 +268,31 @@
         </div>
         <div v-else-if="!vouchers.length" class="py-3 text-center text-xs text-slate-500 italic">{{ t('adminWallet.voucherListEmpty') }}</div>
         <ul v-else class="divide-y divide-slate-800/70 overflow-hidden rounded-xl border border-slate-700/60">
-          <li v-for="v in vouchers" :key="v.code" class="flex items-center justify-between gap-3 bg-slate-900/40 px-3 py-2 text-xs">
-            <div class="flex min-w-0 items-center gap-2.5">
-              <span class="font-mono text-slate-200">{{ v.code }}</span>
-              <span class="tabular-nums text-emerald-300">{{ fmtBalance(v.amount) }}</span>
+          <li v-for="v in vouchers" :key="v.code" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-slate-900/40 px-3 py-2 text-xs">
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <div class="flex items-center gap-2.5">
+                <span class="font-mono text-slate-200">{{ v.code }}</span>
+                <span class="tabular-nums text-emerald-300">{{ fmtBalance(v.amount) }}</span>
+              </div>
+              <p class="text-[11px] text-slate-500">
+                <span v-if="v.expires_at">{{ t('adminWallet.voucherExpires') }}: {{ fmtDate(v.expires_at) }}</span>
+                <span v-if="v.used_at"> · {{ t('adminWallet.voucherUsedAt') }}: {{ fmtDate(v.used_at) }}</span>
+                <span v-if="!v.expires_at && !v.used_at">{{ t('adminWallet.voucherNoExpiry') }}</span>
+              </p>
             </div>
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-              :class="v.is_used ? 'bg-slate-700/60 text-slate-400' : 'bg-emerald-500/12 text-emerald-300'"
-            >{{ v.is_used ? t('adminWallet.voucherUsed', { who: v.used_by_name || '' }) : t('adminWallet.voucherActive') }}</span>
+            <div class="flex shrink-0 items-center gap-2">
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                :class="voucherPillClass(v)"
+              >{{ voucherStatusLabel(v) }}</span>
+              <button
+                v-if="!v.is_used && !v.is_revoked"
+                type="button"
+                class="rounded-lg border border-red-500/40 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-50"
+                :disabled="revokingVoucherId === v.id"
+                @click="revokeVoucher(v)"
+              >{{ t('adminWallet.voucherRevoke') }}</button>
+            </div>
           </li>
         </ul>
       </div>
@@ -265,6 +319,7 @@
               {{ ten.name }} — {{ fmtBalance(ten.float_balance) }}
             </option>
           </select>
+          <p v-if="fundTenants.length >= 200" class="text-[11px] text-slate-500">{{ t('adminWallet.fundTenantsTruncated') }}</p>
           <p v-if="fundTenantsError" class="flex items-center gap-2 text-[11px] text-red-300" role="alert">
             {{ t('adminWallet.fundTenantsLoadError') }}
             <button type="button" class="underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50 rounded" @click="fetchTenants">{{ t('common.retry') }}</button>
@@ -334,6 +389,14 @@
         >{{ settingsSaving ? t('adminWallet.thresholdSaving') : t('adminWallet.thresholdSave') }}</button>
       </div>
       <p class="text-[11px] text-slate-500">{{ t('adminWallet.thresholdHint') }}</p>
+      <div v-if="settingsLoadError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+        <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+        <p class="flex-1 text-sm text-red-300">{{ t('adminWallet.settingsLoadFailed') }}</p>
+        <button
+          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press"
+          @click="fetchSettings"
+        >{{ t('common.retry') }}</button>
+      </div>
       <div v-if="settingsError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ settingsError }}</p>
@@ -416,6 +479,7 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import adminApi from '../lib/adminApi';
+import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
 
 const { t, currentLocale } = useI18n();
@@ -438,6 +502,7 @@ const voucherExpiry = ref('');
 const voucherNote = ref('');
 const voucherGenerating = ref(false);
 const voucherGenError = ref('');
+const voucherQtyNotice = ref(''); // A-24: set when the requested qty is clamped to 1-50
 const generatedCodes = ref([]);
 const copiedAll = ref(false);
 const vouchers = ref([]);
@@ -466,7 +531,19 @@ const generateVouchers = async () => {
     voucherGenError.value = t('adminWallet.voucherAmountRequired');
     return;
   }
-  const count = Math.min(Math.max(parseInt(voucherQty.value, 10) || 1, 1), 50);
+  // A-21: a past expiry mints a dead voucher — reject it up front (the server
+  // 400s too, but the admin should see the mistake before confirming).
+  if (voucherExpiry.value && new Date(voucherExpiry.value) <= new Date()) {
+    voucherGenError.value = t('adminWallet.voucherExpiryPast');
+    return;
+  }
+  // A-24: the quantity used to clamp silently (60 minted 50 with no notice,
+  // and the confirm body then stated the clamped count as if requested).
+  const requestedQty = parseInt(voucherQty.value, 10) || 1;
+  const count = Math.min(Math.max(requestedQty, 1), 50);
+  voucherQtyNotice.value = requestedQty !== count
+    ? t('adminWallet.voucherQtyClamped', { requested: requestedQty, count })
+    : '';
   const okVouchers = await confirm({
     title: t('adminWallet.voucherConfirmTitle'),
     body: t('adminWallet.voucherConfirmBody', { count, amount: fmtBalance(amount), total: fmtBalance(count * amount) }),
@@ -492,6 +569,7 @@ const generateVouchers = async () => {
     voucherNote.value = '';
     voucherExpiry.value = '';
     voucherQty.value = 1;
+    voucherQtyNotice.value = '';
     voucherKey = null; // confirmed — next batch gets a fresh key
     fetchVouchers(); // refresh the audit list with the new codes
   } catch (err) {
@@ -507,7 +585,10 @@ const copyAllCodes = async () => {
     await navigator.clipboard.writeText(generatedCodes.value.join('\n'));
     copiedAll.value = true;
     setTimeout(() => { copiedAll.value = false; }, 2000);
-  } catch { /* ignore */ }
+  } catch {
+    // A-25: on clipboard denial the button used to give no feedback at all.
+    toast.show(t('adminWallet.voucherCopyFailed'), 'error');
+  }
 };
 
 // Fund a restaurant float
@@ -587,15 +668,62 @@ let bonusKey = null; // idempotency key, stable across retries of the same bonus
 
 let searchTimer = null;
 
-const fmtBalance = (bal) => {
+const fmtBalance = (bal) =>
+  formatCurrencyString(currentLocale.value, bal, 'MAD', { maximumFractionDigits: 2 });
+
+const fmtDate = (iso) => {
+  if (!iso) return '';
   try {
-    return new Intl.NumberFormat(currentLocale.value, {
-      style: 'currency',
-      currency: 'MAD',
-      maximumFractionDigits: 2,
-    }).format(parseFloat(bal || 0));
+    return new Intl.DateTimeFormat(currentLocale.value, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
   } catch {
-    return `${parseFloat(bal || 0).toFixed(2)}`;
+    return String(iso).slice(0, 16);
+  }
+};
+
+// A-20: a voucher's display state — revoked beats used beats expired beats active.
+// An expired-but-unused voucher used to render the green "Active" pill.
+const voucherStatus = (v) => {
+  if (v.is_revoked) return 'revoked';
+  if (v.is_used) return 'used';
+  if (v.expires_at && new Date(v.expires_at) <= new Date()) return 'expired';
+  return 'active';
+};
+
+const voucherStatusLabel = (v) => {
+  const st = voucherStatus(v);
+  if (st === 'revoked') return t('adminWallet.voucherRevoked');
+  if (st === 'used') return t('adminWallet.voucherUsed', { who: v.used_by_name || '' });
+  if (st === 'expired') return t('adminWallet.voucherExpired');
+  return t('adminWallet.voucherActive');
+};
+
+const voucherPillClass = (v) => {
+  const st = voucherStatus(v);
+  if (st === 'used') return 'bg-slate-700/60 text-slate-400';
+  if (st === 'expired') return 'bg-amber-500/12 text-amber-300';
+  if (st === 'revoked') return 'bg-red-500/12 text-red-300';
+  return 'bg-emerald-500/12 text-emerald-300';
+};
+
+const revokingVoucherId = ref(null);
+
+const revokeVoucher = async (v) => {
+  const ok = await confirm({
+    title: t('adminWallet.voucherRevokeTitle', { code: v.code }),
+    body: t('adminWallet.voucherRevokeBody', { amount: fmtBalance(v.amount) }),
+    confirmLabel: t('adminWallet.voucherRevoke'),
+    danger: true,
+  });
+  if (!ok) return;
+  revokingVoucherId.value = v.id;
+  try {
+    await api.post(`/admin/wallet/vouchers/${v.id}/revoke/`, {});
+    v.is_revoked = true;
+    toast.show(t('adminWallet.voucherRevokedDone'), 'success');
+  } catch (err) {
+    toast.show(err?.response?.data?.detail || t('adminWallet.voucherRevokeFailed'), 'error');
+  } finally {
+    revokingVoucherId.value = null;
   }
 };
 
@@ -625,6 +753,13 @@ const onSearch = () => {
     page.value = 1;
     fetch();
   }, 400);
+};
+
+const onShowZeroChange = () => {
+  // A-26: mirror onSearch — toggling the filter on page 3 used to refetch
+  // without resetting the page, yielding an empty table + misleading empty state.
+  page.value = 1;
+  fetch();
 };
 
 const changePage = (p) => {
@@ -679,12 +814,18 @@ const issueBonus = async () => {
 const threshold = ref('');
 const settingsSaving = ref(false);
 const settingsError = ref('');
+const settingsLoadError = ref(false);
 
 const fetchSettings = async () => {
+  // A-19: a failed settings load used to leave the threshold blank (looking
+  // "unset"). Surface it with a retry, like the fares load error on AdminRides.
+  settingsLoadError.value = false;
   try {
     const res = await adminApi.get('/admin/settings/');
     threshold.value = res.data?.wallet_charge_approval_threshold ?? '';
-  } catch { /* non-fatal — leave the field blank */ }
+  } catch {
+    settingsLoadError.value = true;
+  }
 };
 
 const saveSettings = async () => {

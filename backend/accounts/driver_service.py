@@ -67,6 +67,14 @@ def driver_earnings_summary(driver_id) -> dict:
 
     earned = _money(earned)
     paid = _money(paid)
+    # Run 8 G3a A2-09: the cash-out total explains why earned − paid can exceed
+    # the wallet balance — self-service cash-outs write no DriverPayout row.
+    # (CASHOUT rows store the positive magnitude; the ledger renders the sign.)
+    cashout_total = (
+        WalletTransaction.objects
+        .filter(customer_id=driver_id, type=WalletTransaction.Type.CASHOUT)
+        .aggregate(s=Sum("amount"))["s"]
+    ) or Decimal("0")
     # wallet_balance is the driver's REAL extractable amount: delivery earnings are credited
     # to the wallet on DELIVERED and leave it via cash-out (or a direct settlement — see
     # record_driver_payout). It — not `earned - paid`, which ignores cash-outs — is the true
@@ -77,8 +85,26 @@ def driver_earnings_summary(driver_id) -> dict:
     return {
         "earned": earned,
         "paid": paid,
-        "owed": _money(earned - paid),
+        # "owed" (the driver-facing "Owed to you" + admin driver figures) is the driver's
+        # still-CLAIMABLE cash = wallet_balance, NOT earned − paid. A delivered job credits
+        # the wallet (EARNING); the driver extracts it by cashing out at a restaurant
+        # (confirm_cashout debits the wallet) — but a self-service cash-out writes NO
+        # DriverPayout row, so `paid` (Σ DriverPayout) never sees it and earned − paid
+        # OVERSTATES: a driver who already cashed out the whole balance would still show the
+        # full amount owed. wallet_balance is exactly what cash-out draws down, so it's the
+        # claimable truth. Aligns this per-driver stat with the platform-analytics liability
+        # measure adopted in #290 / Option A (driver_owed = Σ driver wallet balances). NB:
+        # this is a DISPLAY figure only — record_driver_payout's own owed-cap (_owed, the
+        # ledger guard) is deliberately separate and unchanged.
+        "owed": _money(wallet_balance),
         "wallet_balance": _money(wallet_balance),
+        # Run 8 G3a A2-09: ledger_owed is the delivery-ledger cap (earned − paid)
+        # that record_driver_payout enforces — the figure the admin payout form
+        # must prefill/cap on. cashout_total is what the driver already took out
+        # via self-service cash-outs (invisible to `paid`), so the tiles reconcile:
+        # earned − paid − cashout_total ≈ wallet_balance (modulo ride/tip credits).
+        "ledger_owed": _owed(driver_id),
+        "cashout_total": _money(cashout_total),
         "ride_earned": _money(ride_earned_raw),
         "rides_completed": rides_completed,
         "earned_today": _money(earned_today_raw),
@@ -87,14 +113,20 @@ def driver_earnings_summary(driver_id) -> dict:
 
 
 def _owed(driver_id) -> Decimal:
-    """Lean replica of ``driver_earnings_summary(driver_id)["owed"]`` — only the two Sums
-    the `owed` figure needs (earned, paid), skipping the other 5 aggregates (ride earnings,
-    rides-completed count, wallet balance, today's earned/deliveries). record_driver_payout
-    calls this instead of the full summary while the driver row is locked, so the lock is
-    held only as long as it takes to read the one number the caller actually uses.
+    """The delivery-only payout LEDGER CAP: earned (Σ DELIVERED driver_payout) − paid
+    (Σ DriverPayout rows). record_driver_payout calls this under the locked driver row to cap
+    an admin direct-settlement at what delivery work still owes on the DriverPayout ledger,
+    reading just the two Sums it needs (skipping the summary's other aggregates) so the lock
+    is held briefly.
 
-    Must stay byte-identical to summary["owed"] — same filters, same `_money` quantization
-    order (money(earned) - money(paid), then money() again). Keep both definitions in sync.
+    ⚠ This is DELIBERATELY NOT ``driver_earnings_summary(driver_id)["owed"]`` any more. That
+    display figure was changed to the driver's claimable ``wallet_balance`` (the
+    "owed = wallet_balance" model, #290/#431) because self-service cash-outs write no
+    DriverPayout row and so are invisible to `earned − paid`. Do NOT "resync" this cap to
+    wallet_balance: record_driver_payout's `amount > owed` check would then let a delivery
+    payout draw down ride/tip/no-show wallet credits and corrupt the DriverPayout invariant
+    (owed = Σ delivered payouts − Σ DriverPayout). The wallet debit (allow_partial=False,
+    keyed driverpayout:{id}) always protects the cash balance; THIS cap protects the ledger.
     """
     from .models import DeliveryJob, DriverPayout
 
@@ -228,6 +260,7 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
     """Driver requests a cash-out: validates wallet ≥ CASHOUT_MIN and amount ≤ balance,
     then creates a PENDING request with a short code. Returns the DriverCashoutRequest."""
     from datetime import timedelta
+    from django.db import IntegrityError
     from django.utils import timezone
     from django.utils.crypto import get_random_string
     from .models import Customer, DriverCashoutRequest
@@ -258,23 +291,26 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             raise CashoutError("You already have a pending cash-out — show or cancel it first",
                                code="already_pending")
 
-        code = ""
+        # Wave M M-09: the exists() check above is only a fast path — two
+        # concurrent creates can both pass it, and the partial unique
+        # constraint then rejects the loser's INSERT with IntegrityError.
+        # Catch it and retry with a fresh code instead of 500ing.
         for _ in range(12):
             candidate = get_random_string(6, allowed_chars="0123456789")
-            if not DriverCashoutRequest.objects.filter(
+            if DriverCashoutRequest.objects.filter(
                 code=candidate, status=DriverCashoutRequest.Status.PENDING
             ).exists():
-                code = candidate
-                break
-        if not code:
-            raise CashoutError("could not allocate a code, try again", code="retry")
-
-        return DriverCashoutRequest.objects.create(
-            driver_id=driver_id,
-            amount=amount,
-            code=code,
-            expires_at=timezone.now() + timedelta(seconds=ttl_seconds),
-        )
+                continue
+            try:
+                return DriverCashoutRequest.objects.create(
+                    driver_id=driver_id,
+                    amount=amount,
+                    code=candidate,
+                    expires_at=timezone.now() + timedelta(seconds=ttl_seconds),
+                )
+            except IntegrityError:
+                continue
+        raise CashoutError("could not allocate a code, try again", code="retry")
 
 
 def confirm_cashout(code, *, tenant_id, actor_user_id=None):
@@ -312,6 +348,11 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
         req = (
             DriverCashoutRequest.objects.select_for_update()
             .filter(code=code, status=DriverCashoutRequest.Status.PENDING)
+            # Wave M M-09: earliest first — with the partial unique constraint
+            # there is at most one PENDING row per code, but pre-migration
+            # duplicates (or a code reused after expiry) must resolve to the
+            # oldest live request, never an arbitrary one.
+            .order_by("created_at")
             .first()
         )
         if req is None:

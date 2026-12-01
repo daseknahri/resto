@@ -162,7 +162,7 @@
                 >
                   <span
                     class="absolute top-0.5 h-4 w-4 rounded-full transition-transform"
-                    :class="expressCheckout ? 'translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 bg-slate-500'"
+                    :class="expressCheckout ? 'translate-x-4 rtl:-translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 rtl:-translate-x-0.5 bg-slate-500'"
                   />
                 </button>
               </div>
@@ -288,7 +288,7 @@
                 <button
                   class="ui-btn-primary w-full justify-center py-2.5 text-sm disabled:opacity-50"
                   :disabled="locating"
-                  aria-describedby="cart-location-error"
+                  :aria-describedby="locationError ? 'cart-location-error' : undefined"
                   @click="useCurrentLocation"
                 >
                   <AppIcon name="location" class="h-4 w-4" />
@@ -314,7 +314,7 @@
                     @click="showMoreLocationOptions = !showMoreLocationOptions"
                   >
                     {{ t('cartPage.moreLocationOptions') }}
-                    <span aria-hidden="true" class="text-[10px]">{{ (showMoreLocationOptions || deliveryLocationUrl) ? '▾' : '▸' }}</span>
+                    <span aria-hidden="true" class="text-[10px] rtl:scale-x-[-1]">{{ (showMoreLocationOptions || deliveryLocationUrl) ? '▾' : '▸' }}</span>
                   </button>
                   <button
                     v-if="hasLocationCoords || deliveryLocationUrl"
@@ -357,7 +357,7 @@
                       placeholder="https://maps.google.com/..."
                       :aria-label="t('cartPage.mapPinUrlOptional')"
                       :aria-invalid="fieldErrors.delivery_location_url ? 'true' : undefined"
-                      aria-describedby="cart-map-url-error"
+                      :aria-describedby="fieldErrors.delivery_location_url ? 'cart-map-url-error' : undefined"
                       @input="clearFieldError('delivery_location_url')"
                     />
                     <button
@@ -386,7 +386,7 @@
                   autocomplete="street-address"
                   :placeholder="t('cartPage.deliveryAddressPlaceholder')"
                   :aria-invalid="fieldErrors.delivery_address ? 'true' : undefined"
-                  aria-describedby="cart-address-error"
+                  :aria-describedby="fieldErrors.delivery_address ? 'cart-address-error' : undefined"
                   @input="clearFieldError('delivery_address')"
                 ></textarea>
                 <p v-if="fieldErrors.delivery_address" id="cart-address-error" class="text-xs text-red-300">{{ fieldErrors.delivery_address }}</p>
@@ -417,7 +417,7 @@
                   :aria-expanded="locationAdvancedOpen"
                   @click="locationAdvancedOpen = !locationAdvancedOpen"
                 >
-                  <span aria-hidden="true">{{ locationAdvancedOpen ? '▾' : '▸' }}</span>
+                  <span aria-hidden="true" class="rtl:scale-x-[-1]">{{ locationAdvancedOpen ? '▾' : '▸' }}</span>
                   {{ t('cartPage.latitudeOptional') }} / {{ t('cartPage.longitudeOptional') }}
                 </button>
                 <div v-if="locationAdvancedOpen" class="mt-2 grid grid-cols-2 gap-2">
@@ -431,7 +431,7 @@
                       inputmode="decimal"
                       placeholder="33.5731"
                       :aria-invalid="fieldErrors.delivery_lat ? 'true' : undefined"
-                      aria-describedby="cart-lat-error"
+                      :aria-describedby="fieldErrors.delivery_lat ? 'cart-lat-error' : undefined"
                       @input="clearFieldError('delivery_lat')"
                     />
                     <p v-if="fieldErrors.delivery_lat" id="cart-lat-error" class="text-xs text-red-300">{{ fieldErrors.delivery_lat }}</p>
@@ -446,7 +446,7 @@
                       inputmode="decimal"
                       placeholder="-7.5898"
                       :aria-invalid="fieldErrors.delivery_lng ? 'true' : undefined"
-                      aria-describedby="cart-lng-error"
+                      :aria-describedby="fieldErrors.delivery_lng ? 'cart-lng-error' : undefined"
                       @input="clearFieldError('delivery_lng')"
                     />
                     <p v-if="fieldErrors.delivery_lng" id="cart-lng-error" class="text-xs text-red-300">{{ fieldErrors.delivery_lng }}</p>
@@ -540,11 +540,14 @@
             @apply="applyPromoCode"
             @remove="removePromoCode"
           />
+          <p v-if="supersededAutoPromo" class="text-[11px] text-amber-300/90 ps-1" role="note">
+            {{ t('cartPage.promoReplacesAuto', { name: supersededAutoPromo.name }) }}
+          </p>
 
           <!-- ── Pay now (pickup/delivery) ── -->
           <div v-if="requiresPrepay && customerStore.isAuthenticated && orderGrandTotal > 0" class="space-y-2">
             <!-- Trusted customers: choose wallet or cash on handover -->
-            <div v-if="codEligible" class="grid grid-cols-2 gap-2">
+            <div v-if="codEligible && !scheduleBlocksCash" class="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 class="rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
@@ -560,6 +563,8 @@
                 @click="paymentMethod = 'cash'"
               >{{ t('cartPage.payMethodCash') }}</button>
             </div>
+            <!-- Scheduled orders can't be paid on handover — say why the cash option is gone. -->
+            <p v-else-if="codEligible" class="text-[11px] text-slate-400">{{ t('cartPage.cashNotForScheduled') }}</p>
 
             <!-- Cash on handover panel -->
             <div v-if="codChosen" class="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3">
@@ -622,7 +627,7 @@
               >
                 <span
                   class="absolute top-0.5 h-4 w-4 rounded-full transition-transform"
-                  :class="useWallet ? 'translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 bg-slate-500'"
+                  :class="useWallet ? 'translate-x-4 rtl:-translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 rtl:-translate-x-0.5 bg-slate-500'"
                 />
               </button>
             </div>
@@ -698,6 +703,8 @@
             :delivery-distance-km="deliveryDistanceKm"
             :delivery-fee-pending="deliveryFeePending"
             :delivery-out-of-range="deliveryOutOfRange"
+            :promo-discount="promoDiscount"
+            :promo-label="promoLabel"
             :loyalty-discount="loyaltyDiscount"
             :tip-amount="tipAmount"
             :wallet-applied="walletApplied"
@@ -716,6 +723,10 @@
             <span v-if="isTableContextOrder">{{ t('cartPage.payAtEndNote') }}</span>
             <span v-else>{{ t('cartPage.payNowNote') }}</span>
           </p>
+
+          <!-- Phase 3 (D3): storefront branch picker — pickup/delivery only;
+               dine-in (table) orders resolve their branch from the table. -->
+          <BranchPicker v-if="!isTableContextOrder" />
 
           <!-- ── CTA buttons ── -->
           <div class="space-y-2.5">
@@ -884,6 +895,7 @@ import {
 } from 'vue';
 import { useRouter } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
+import BranchPicker from '../components/BranchPicker.vue';
 import CartPromoCode from '../components/CartPromoCode.vue';
 import CartHeader from '../components/CartHeader.vue';
 import CartLineItem from '../components/CartLineItem.vue';
@@ -905,6 +917,7 @@ import { useCartStore } from '../stores/cart';
 import { useCustomerStore } from '../stores/customer';
 import { useMenuStore } from '../stores/menu';
 import { useOrderStore } from '../stores/order';
+import { useBranchStore } from '../stores/branch';
 import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
 import { useCurrencyStore } from '../stores/currency';
@@ -914,12 +927,15 @@ import { trackEvent } from '../lib/analytics';
 import { safeExternalUrl } from '../lib/escape';
 import { addTileLayer } from '../lib/mapTiles';
 import { isRestaurantOpenNow, classifyClosedOrderState } from '../lib/businessHours';
+import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../lib/promoPreview';
+import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 
 const router = useRouter();
 const cart = useCartStore();
 const customerStore = useCustomerStore();
 const menu = useMenuStore();
 const order = useOrderStore();
+const branchStore = useBranchStore();
 const tenant = useTenantStore();
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
@@ -991,6 +1007,17 @@ const promoOpen = ref(false);
 const onPromoCodeInput = (value) => {
   promoCode.value = value.toUpperCase();
   promoError.value = '';
+};
+// Code-less promotions checkout applies on its own (GET /promo-code-check/?auto=1 — live,
+// uncapped, in the server's order). Previewed below so the total isn't higher than the charge.
+const autoPromos = ref([]);
+const fetchAutoPromos = async () => {
+  try {
+    const res = await api.get('/promo-code-check/?auto=1');
+    autoPromos.value = Array.isArray(res?.data?.auto_promos) ? res.data.auto_promos : [];
+  } catch {
+    autoPromos.value = []; // no preview — the server still applies them at checkout
+  }
 };
 
 // Saved addresses — shared CRUD in composables/useSavedAddresses (loadSavedAddresses aliased to
@@ -1291,6 +1318,51 @@ const deliveryMinGap = computed(() =>
 // Short zone description shown to customers (empty = not set)
 const deliveryZoneDesc = computed(() => String(meta.value?.profile?.delivery_zone_description || '').trim());
 
+// Promo discount preview — MIRRORS PlaceOrderView (menu/views.py) so the order summary
+// shows the discount line AND the pay-now affordability gate (validateForm /
+// prepayShortfall) uses the real (lower) charge instead of the pre-promo total. The
+// backend recomputes authoritatively at checkout; this is the client-side preview only.
+// Rule: a typed code REPLACES auto-apply entirely (even a smaller one); with no code, the
+// best live code-less promo applies. Math: lib/promoPreview (= _compute_promo_discount).
+//
+// The fee the promo math sees: the backend's delivery_fee is 0 for pickup/dine-in, so a
+// free_delivery promo is only worth something on a delivery order.
+const promoDeliveryFee = computed(() => (fulfillmentType.value === 'delivery' ? deliveryFeeAmount.value : 0));
+
+// The applied code's discount. Below its min_order_amount it yields nothing (the backend
+// rejects the code at checkout), so the preview must show nothing off.
+const codePromoDiscount = computed(() => {
+  const promo = promoApplied.value;
+  if (!promo) return 0;
+  const subtotal = Number(cart.total) || 0;
+  if (!promoMeetsMinimum(promo, subtotal)) return 0;
+  return promoDiscountAmount(promo, { subtotal, deliveryFee: promoDeliveryFee.value });
+});
+
+// The auto promo checkout would pick for this cart (ignoring any typed code). Promotions
+// only apply to an in-app order — the WhatsApp handoff of a browse-only plan has none.
+const bestAutoPromo = computed(() => {
+  if (tenant.isBrowseOnlyPlan === true) return null;
+  return pickBestAutoPromo(autoPromos.value, {
+    subtotal: Number(cart.total) || 0,
+    deliveryFee: promoDeliveryFee.value,
+  });
+});
+
+const promoDiscount = computed(() =>
+  promoApplied.value ? codePromoDiscount.value : (bestAutoPromo.value?.discount || 0),
+);
+const promoLabel = computed(() =>
+  promoApplied.value ? (promoApplied.value.name || '') : (bestAutoPromo.value?.promo?.name || ''),
+);
+// The typed code costs the customer an automatic offer worth more — say so (the server
+// would silently honour the code instead).
+const supersededAutoPromo = computed(() =>
+  promoApplied.value && bestAutoPromo.value && bestAutoPromo.value.discount > codePromoDiscount.value
+    ? bestAutoPromo.value.promo
+    : null,
+);
+
 // Grand total = items subtotal + delivery fee (when applicable)
 // ── Loyalty redemption at checkout ──────────────────────────────────────────
 const loyaltyConfig = ref(null);
@@ -1308,26 +1380,35 @@ const loyaltyDiscount = computed(() => {
   if (!useLoyalty.value || !loyaltyAvailable.value) return 0;
   const ptsValue = Number(loyaltyConfig.value.points_value) || 0;
   const subtotal = Number(cart.total) || 0;
-  const base = fulfillmentType.value === 'delivery' ? subtotal + deliveryFeeAmount.value : subtotal;
+  // Cap loyalty at the POST-promo charge — the backend sizes redemption on
+  // max(0, food_subtotal + delivery_fee - promo_discount) (menu/views.py).
+  const base = Math.max(
+    0,
+    (fulfillmentType.value === 'delivery' ? subtotal + deliveryFeeAmount.value : subtotal) - promoDiscount.value,
+  );
   return Math.max(0, Math.min(loyaltyPoints.value * ptsValue, base));
 });
 
-// Projected points earned on this order (mirrors backend: floor(subtotal * points_per_unit))
-const loyaltyEarnProjection = computed(() => {
-  if (!loyaltyConfig.value?.enabled) return 0;
-  const ppu = Number(loyaltyConfig.value.points_per_unit) || 0;
-  if (ppu <= 0) return 0;
-  const subtotal = Number(cart.total) || 0;
-  if (subtotal <= 0) return 0;
-  return Math.floor(subtotal * ppu);
-});
+// Projected points this order credits — the server's exact formula (lib/loyaltyEarn):
+// floor(food subtotal × points_per_unit × tier multiplier) + the first-order bonus.
+const loyaltyEarnProjection = computed(() =>
+  projectLoyaltyEarn({
+    cfg: loyaltyConfig.value,
+    foodSubtotal: cart.total,
+    lifetimePoints: customerStore.customer?.lifetime_loyalty_points,
+    signedIn: customerStore.isAuthenticated,
+  }),
+);
 
 const orderGrandTotal = computed(() => {
   const subtotal = Number(cart.total) || 0;
   const base = fulfillmentType.value === 'delivery'
     ? subtotal + deliveryFeeAmount.value
     : subtotal;
-  return Math.max(0, base - loyaltyDiscount.value) + tipAmount.value;
+  // Backend order of operations (menu/views.py): base - promo, then - loyalty,
+  // then + tip. Subtracting the promo here also corrects prepayShortfall / the
+  // wallet affordability gate, which derive from this total.
+  return Math.max(0, base - promoDiscount.value - loyaltyDiscount.value) + tipAmount.value;
 });
 
 // Wallet credits
@@ -1387,8 +1468,12 @@ const walletCoversTotal = computed(() => walletBalance.value >= orderGrandTotal.
 const codEligible = ref(false);
 const codMinOrders = ref(3);
 const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
+// The server only honours cash-on-handover for IMMEDIATE orders — a scheduled
+// (advance) order silently falls back to the wallet. So while "Schedule for later"
+// is on, cash is not offered and never reported as chosen (the wallet panel shows).
+const scheduleBlocksCash = computed(() => canSchedule.value && scheduleEnabled.value);
 const codChosen = computed(
-  () => requiresPrepay.value && codEligible.value && paymentMethod.value === 'cash'
+  () => requiresPrepay.value && codEligible.value && !scheduleBlocksCash.value && paymentMethod.value === 'cash'
 );
 // Wallet is applied for prepay orders unless the customer picked cash-on-handover.
 const walletApplied = computed(
@@ -1996,6 +2081,12 @@ const buildPayload = () => {
   if (tipAmount.value > 0) payload.tip_amount = tipAmount.value;
   if (cart.tableLabel) payload.table_label = cart.tableLabel;
   if (cart.tableSlug) payload.table_slug = cart.tableSlug;
+  // Phase 3 (D3): the picker's branch slug — the backend's
+  // resolve_order_branch honours it first for storefront orders. Table
+  // orders omit it: their branch comes from the table's section.
+  if (!isTableContextOrder.value && branchStore.selectedSlug) {
+    payload.branch = branchStore.selectedSlug;
+  }
   // customer_name: only for table context (optional)
   if (isTableContextOrder.value && cart.customerName) payload.customer_name = cart.customerName;
   // customer_phone: only for table context, and only if the diner chose to provide it —
@@ -2052,12 +2143,19 @@ const assignFieldErrors = (data) => {
   }
 };
 
-const mapOrderApiError = (err) => {
+const mapOrderApiError = (err, fallback) => {
   const data = err?.response?.data || {};
   const code = data?.code || '';
-  const unavailable = Array.isArray(data?.unavailable_slugs)
-    ? data.unavailable_slugs
-    : [];
+  // The place-order endpoints reject unorderable lines as `{ code: 'items_unavailable',
+  // slugs: [...] }`; only the WhatsApp / checkout-intent endpoints use `unavailable_slugs`.
+  // Read both so a rejected line is always actionable (named + removable), never a
+  // generic "something went wrong".
+  const unavailableRaw = code === 'items_unavailable' && Array.isArray(data?.slugs)
+    ? data.slugs
+    : Array.isArray(data?.unavailable_slugs)
+      ? data.unavailable_slugs
+      : [];
+  const unavailable = unavailableRaw.map(String);
   unavailableSlugs.value = unavailable;
   const note =
     typeof data?.note === 'string' && data.note.trim() ? data.note.trim() : '';
@@ -2074,6 +2172,9 @@ const mapOrderApiError = (err) => {
     return t('cartPage.deliveryAuthRequired');
   }
   if (code === 'wallet_insufficient') {
+    // Our cached balance was stale (the server says it can't cover the order) — re-sync it
+    // so the wallet panel and the shortfall gate show the real number.
+    customerStore.fetchCustomer(true);
     return t('cartPage.walletInsufficientError');
   }
   if (code === 'not_verified') {
@@ -2083,7 +2184,8 @@ const mapOrderApiError = (err) => {
     return t('cartPage.deliveryPhoneRequired');
   }
   if (code === 'items_unavailable' && unavailable.length) {
-    return t('cartPage.itemsUnavailable', { items: unavailable.join(', ') });
+    // Name the lines the way the customer sees them (the cart line name), not the slug.
+    return t('cartPage.itemsUnavailable', { items: unavailableNames.value.join(', ') });
   }
   if (code === 'plan_forbidden' || code === 'plan_forbidden_checkout') {
     return t('cartPage.actionNotAvailableOnPlan');
@@ -2145,7 +2247,10 @@ const mapOrderApiError = (err) => {
   if (code === 'dine_in_unavailable') {
     return t('cartPage.dineInUnavailable');
   }
-  return t('cartPage.genericCheckoutError');
+  // C-07: the call sites pass a contextual fallback (unable to start checkout /
+  // prepare the WhatsApp order / place the order) — it wins over the internal
+  // generic when provided.
+  return fallback || t('cartPage.genericCheckoutError');
 };
 
 const removeUnavailable = () => {
@@ -2158,6 +2263,16 @@ const removeUnavailable = () => {
   unavailableSlugs.value = [];
   toast.show(t('cartPage.unavailableItemsRemoved'), 'success');
 };
+
+// Editing a line (e.g. lowering a quantity the server said was no longer in stock)
+// invalidates the rejection. Drop the stale "unavailable" block — it disables Place
+// Order — so the customer can retry; the server re-rejects if the line is still bad.
+watch(
+  () => cart.items.map((i) => `${i.key}:${i.qty}`).join('|'),
+  () => {
+    if (unavailableSlugs.value.length) unavailableSlugs.value = [];
+  }
+);
 
 const startCheckout = async () => {
   checkoutError.value = '';
@@ -2188,7 +2303,13 @@ const startCheckout = async () => {
       toast.show(t('cartPage.openingCheckout'), 'success');
       return;
     }
-    const detail = data.detail || t('cartPage.checkoutNotConfigured');
+    // C-06: never surface raw backend `detail` to the customer. Map the backend
+    // `code` through mapOrderApiError (known codes get their localized message;
+    // unmapped codes get the contextual fallback below) and fall back to the
+    // localized generic when there is no code at all.
+    const detail = data?.code
+      ? mapOrderApiError({ response: { data } }, t('cartPage.checkoutNotConfigured'))
+      : t('cartPage.checkoutNotConfigured');
     checkoutError.value = detail;
     toast.show(detail, 'info');
   } catch (err) {
@@ -2310,6 +2431,26 @@ const placeInAppOrder = async () => {
       },
     });
     const result = await order.placeOrder(buildPayload());
+    // idempotent_replay: an earlier attempt (whose response was lost) had already placed the
+    // order — don't announce a new one, say it had already gone through.
+    const replayed = result?.idempotent_replay === true;
+    // The order spent wallet balance and earned/redeemed loyalty points server-side —
+    // force-refresh the customer (fire-and-forget) so the next screen (order status,
+    // account, next checkout) never shows the stale pre-order balance.
+    if (customerStore.isAuthenticated) customerStore.fetchCustomer(true);
+    if (result?.replayed_previous_cart === true) {
+      // The lost attempt was for an EARLIER version of this cart, and the key was kept (its
+      // outcome was unknown) so it couldn't be charged twice. That order is the one that
+      // exists — show it — but it doesn't include the later edits. Say so and leave the
+      // edited cart untouched (not recorded as this order, not cleared) so nothing is lost.
+      try {
+        localStorage.setItem('lastOrderNumber', result.order_number);
+        localStorage.setItem('lastOrderAt', String(Date.now()));
+      } catch { /* best-effort: ignore failures */ }
+      toast.show(t('cartPage_order.orderAlreadyPlacedEditsKept'), 'warning', 9000);
+      router.push({ name: 'order-status', params: { orderNumber: result.order_number } });
+      return;
+    }
     // Save to recent orders BEFORE clearing the cart so we still have item data
     cart.pushRecentOrder({
       order_number: result.order_number,
@@ -2356,12 +2497,19 @@ const placeInAppOrder = async () => {
         });
       } catch { /* non-critical */ }
     }
-    toast.show(t('cartPage_order.placeOrderSuccess'), 'success');
+    if (replayed) {
+      toast.show(t('cartPage_order.orderAlreadyPlaced'), 'info');
+    } else {
+      toast.show(t('cartPage_order.placeOrderSuccess'), 'success');
+    }
     router.push({ name: 'order-status', params: { orderNumber: result.order_number } });
   } catch (err) {
     const detail = mapOrderApiError(err, t('cartPage_order.placeOrderError'));
     placeOrderError.value = detail;
     toast.show(detail, 'error');
+    // A promo window may have closed (or a cap been hit) while the cart was open — refresh
+    // the auto-promo preview so the retry quotes and wallet-gates on the right total.
+    fetchAutoPromos();
   } finally {
     placingOrder.value = false;
   }
@@ -2406,8 +2554,10 @@ const applyExpressCheckout = () => {
 
 onMounted(async () => {
   customerStore.fetchCustomer(); // no-op if layout already fetched it
+  branchStore.load(); // Phase 3 (D3): branch list for the storefront picker
   fetchSavedAddresses();
   fetchLoyaltyConfig();
+  fetchAutoPromos();
   // Express checkout (opt-in, or auto-on for returning customers) takes
   // precedence over the reorder-context restore.
   const expressDidApply = applyExpressCheckout();

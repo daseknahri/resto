@@ -36,6 +36,7 @@
           maxlength="80"
           autocomplete="name"
           class="ui-input flex-1 py-1.5 text-sm"
+          :aria-label="t('common.name')"
           :placeholder="t('customerAccount.namePlaceholder')"
           :disabled="savingName"
         />
@@ -108,7 +109,7 @@
               :placeholder="t('customerAccount.emailPlaceholder')"
               :aria-label="t('customerAccount.emailPlaceholder')"
               :aria-invalid="emailError ? 'true' : undefined"
-              aria-describedby="customer-account-email-error"
+              :aria-describedby="emailError ? 'customer-account-email-error' : undefined"
               :disabled="savingEmail"
               @keydown.enter.prevent="emit('save-email')"
               @keydown.escape.prevent="emit('cancel-email-input')"

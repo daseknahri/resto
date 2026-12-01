@@ -66,6 +66,7 @@ def _profile(marketplace_commission_pct="0.10"):
     p.cod_min_paid_orders = 3
     p.lat = None
     p.lng = None
+    p.delivery_minimum_order = None  # delivery path reads this; None → no minimum gate
     p.marketplace_commission_pct = (
         Decimal(marketplace_commission_pct) if marketplace_commission_pct is not None else None
     )
@@ -83,6 +84,21 @@ def _dish(slug="burger", price="10.00", currency="MAD", stock_qty=None):
     d.category.course = 0
     d.combo_components.all.return_value = []
     return d
+
+
+def _free_delivery_promo():
+    """A live free_delivery promo. In checkout its discount is modeled as
+    _promo_discount = delivery_fee (a fee waiver) — it must NOT shrink the
+    commission food base, since the restaurant keeps the full food revenue."""
+    p = MagicMock()
+    p.pk = 9
+    p.promo_type = "free_delivery"
+    p.discount_value = 0
+    p.max_uses = None
+    p.use_count = 0
+    p.min_order_amount = "0"
+    p.name = "Free Delivery"
+    return p
 
 
 def _customer(cid=7, wallet="1000"):
@@ -151,10 +167,14 @@ class MarketplaceCommissionRateTests(SimpleTestCase):
             force_authenticate(req, user=customer)
         return self.view(req)
 
-    def _run_order(self, *, profile, customer):
-        """Drive a marketplace pickup order to creation; return (response, order_cls)."""
+    def _run_order(self, *, profile, customer, promo=None, fulfillment="pickup", delivery_fee="15.00"):
+        """Drive a marketplace order to creation; return (response, order_cls).
+        Defaults to pickup/no-promo (the existing tests); pass promo= and
+        fulfillment="delivery" to exercise the free_delivery commission path."""
         dish = _dish()  # 10.00 each
         fake_menu, order_cls = _fake_menu_models(dish)
+        if promo is not None:
+            fake_menu.Promotion.objects.filter.return_value.order_by.return_value = [promo]
 
         created_order = MagicMock()
         created_order.order_number = "ORD-A5"
@@ -179,8 +199,12 @@ class MarketplaceCommissionRateTests(SimpleTestCase):
         payload = {
             "restaurant": "bistro",
             "items": [{"slug": "burger", "qty": 2}],  # food_subtotal = 20.00
-            "fulfillment_type": "pickup",
+            "fulfillment_type": fulfillment,
         }
+        if fulfillment == "delivery":
+            payload["delivery_address"] = "12 Rue Test, Casablanca"
+            payload["delivery_lat"] = 33.58
+            payload["delivery_lng"] = -7.62
 
         # Fake wallet_tx returned by debit_wallet — amount matches the order total.
         fake_wallet_tx = MagicMock()
@@ -196,6 +220,9 @@ class MarketplaceCommissionRateTests(SimpleTestCase):
                     patch("accounts.wallet_service.debit_wallet", return_value=fake_wallet_tx), \
                     patch("django.db.transaction.atomic", return_value=cm), \
                     patch("accounts.views._compute_is_open_now", return_value=True), \
+                    patch("accounts.views._is_promo_active_now", return_value=True), \
+                    patch("tenancy.delivery_pricing.compute_delivery_fee",
+                          return_value={"fee": Decimal(delivery_fee), "out_of_range": False}), \
                     patch("menu.views._cod_eligible", return_value=False), \
                     patch("menu.views._profile_now", return_value=None), \
                     patch("menu.pricing.get_active_happy_hours", return_value=[]), \
@@ -260,6 +287,26 @@ class MarketplaceCommissionRateTests(SimpleTestCase):
         kwargs = order_cls.objects.create.call_args.kwargs
         self.assertEqual(kwargs["commission_amount"], Decimal("1.50"))
         self.assertEqual(kwargs["commission_rate_applied"], Decimal("0.10"))
+
+    def test_free_delivery_promo_does_not_reduce_commission_food_base(self):
+        """A winning free_delivery promo waives the 15.00 delivery fee (modeled as
+        _promo_discount = delivery_fee), but commission must still bill the FULL food
+        revenue — the waiver doesn't reduce what the restaurant keeps on food. So the
+        food-promo discount threaded into commissionable_food_base is 0, and commission
+        = 10% × 20.00 food = 2.00, NOT 10% × (20 − 15) = 0.50 (the bug). Uses the real
+        commissionable_food_base."""
+        resp, order_cls = self._run_order(
+            profile=_profile(marketplace_commission_pct="0.10"),
+            customer=_customer(wallet="1000"),
+            promo=_free_delivery_promo(),
+            fulfillment="delivery",
+            delivery_fee="15.00",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        kwargs = order_cls.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["commission_amount"], Decimal("2.00"))
+        # The order still records the free-delivery waiver as its promotion discount.
+        self.assertEqual(kwargs["promotion_discount"], Decimal("15.00"))
 
 
 # ── Commission STATEMENT — tenant-local month bucketing ───────────────────────
@@ -400,6 +447,59 @@ class CommissionStatementBucketTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["orders"][0]["commission_rate_applied"], 0.15)
+
+    def test_tip_excluded_from_net_payout(self):
+        """R7-25: marketplace order total 120 (food 100 + tip 20), fee 10,
+        commission 10 → net_payout 80 (120 - 10 - 10 - 20); tips shown as their
+        own line. (The pack sketch said 90 / not-110 — off by 10 both ways:
+        the old formula gives 100, not 110.)"""
+        tenant = MagicMock()
+        tenant.id = 1
+        profile = MagicMock()
+        profile.timezone = "UTC"
+        profile.service_day_cutover_hour = 0
+        tenant.profile = profile
+
+        order = SimpleNamespace(
+            order_number="ORD-1",
+            created_at=datetime(2026, 6, 15, 12, 0, tzinfo=_tz.utc),
+            customer_name="Diner",
+            total=Decimal("120.00"),
+            delivery_fee=Decimal("10.00"),
+            commission_amount=Decimal("10.00"),
+            commission_rate_applied=Decimal("0.10"),
+            tip_amount=Decimal("20.00"),
+            currency="MAD",
+            status="completed",
+        )
+        qs = MagicMock()
+        qs.filter.return_value = qs
+        qs.order_by.return_value = qs
+        qs.only.return_value = qs
+        qs.aggregate.return_value = {
+            "order_count": 1,
+            "total_revenue": Decimal("120.00"),
+            "total_commission": Decimal("10.00"),
+        }
+        qs.__iter__ = lambda s: iter([order])
+
+        with patch("menu.views._is_tenant_owner", return_value=True), \
+                patch("menu.views.Order") as mock_order:
+            mock_order.Source.MARKETPLACE = "marketplace"
+            mock_order.Status.CANCELLED = "cancelled"
+            mock_order.objects.filter.return_value = qs
+            req = self.factory.get("/api/owner/commission-statement/?year=2026&month=6")
+            req.user = MagicMock(is_authenticated=True)
+            req.tenant = tenant
+            resp = self.view(req)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["orders"][0]["tip_amount"], 20.0)
+        self.assertEqual(resp.data["orders"][0]["net_payout"], 80.0)
+        self.assertEqual(resp.data["summary"]["net_payout"], 80.0)
+        self.assertEqual(resp.data["summary"]["total_tips"], 20.0)
+        self.assertEqual(resp.data["per_currency"][0]["net_payout"], 80.0)
+        self.assertEqual(resp.data["per_currency"][0]["total_tips"], 20.0)
 
 
 # ── PDF statement commission LABEL reflects the actual rate (not a literal 10%) ─
@@ -557,6 +657,10 @@ class AdminCanSetMarketplaceCommissionTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = AdminTenantDeliveryView.as_view()
+        # A successful PATCH writes an AdminAuditLog row — keep it off the DB.
+        log_patcher = patch("sales.views.log_admin_action")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
 
     @patch("tenancy.models.Profile")
     @patch("sales.views.schema_context", lambda *a, **k: _passthrough_cm())
@@ -586,3 +690,163 @@ class AdminCanSetMarketplaceCommissionTests(SimpleTestCase):
         force_authenticate(req, user=_admin())
         resp = self.view(req, tenant_id=1)
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+# ── R7-25: statement drift check ─────────────────────────────────────────────
+
+class CommissionStatementDriftTests(SimpleTestCase):
+    def _lines(self):
+        stmt = SimpleNamespace(id=1, year=2026, month=6, revision=1)
+        line1 = SimpleNamespace(statement=stmt, statement_id=1, order_id=1,
+                            order_number="ORD-1", status="completed",
+                            total=Decimal("100.00"),
+                            commission_amount=Decimal("10.00"))
+        line2 = SimpleNamespace(statement=stmt, statement_id=1, order_id=2,
+                            order_number="ORD-2", status="completed",
+                            total=Decimal("100.00"),
+                            commission_amount=Decimal("10.00"))
+        return [line1, line2]
+
+    def _run(self, cancelled_ids, live_rows=None, lines=None):
+        from menu.commission_statement import find_statement_drift
+        from menu.models import Order
+        lines = self._lines() if lines is None else lines
+        with patch("menu.commission_statement.CommissionStatementLine") as MockLine, \
+                patch("menu.views.Order") as MockOrder:
+            MockLine.objects.filter.return_value.select_related.return_value.order_by.return_value.__iter__.return_value = iter(lines)
+            MockOrder.objects.filter.return_value.values_list.return_value = cancelled_ids
+            # R9-06: the amount comparison reads live rows via .values(); the
+            # live-status comparison reads the real enum values (a bare
+            # MagicMock's str() would never equal a real status string).
+            MockOrder.objects.filter.return_value.values.return_value = live_rows or []
+            MockOrder.Status.CANCELLED = Order.Status.CANCELLED
+            MockOrder.Status.COMPLETED = Order.Status.COMPLETED
+            return find_statement_drift()
+
+    def test_cancelled_billed_order_is_listed(self):
+        """Issue a statement, cancel one billed order → the drift check lists it."""
+        drifted = self._run([1])
+        self.assertEqual(len(drifted), 1)
+        self.assertEqual(drifted[0]["order_number"], "ORD-1")
+        self.assertEqual(drifted[0]["statement_id"], 1)
+        self.assertEqual(drifted[0]["year"], 2026)
+        self.assertEqual(drifted[0]["month"], 6)
+        self.assertEqual(drifted[0]["revision"], 1)
+        self.assertEqual(drifted[0]["frozen_status"], "completed")
+        self.assertEqual(drifted[0]["current_status"], "cancelled")
+
+    def test_no_drift_when_nothing_cancelled(self):
+        self.assertEqual(self._run([]), [])
+
+    def test_void_reducing_live_commission_is_listed(self):
+        """R9-06: post-issue void drops the live commission 10 -> 5 — the
+        frozen line is flagged with frozen vs live figures."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("50.00"),
+             "commission_amount": Decimal("5.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        drifted = self._run([], live_rows=live)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["order_number"], "ORD-1")
+        self.assertEqual(row["reason"], "commission_changed")
+        self.assertEqual(row["frozen_commission_amount"], "10.00")
+        self.assertEqual(row["current_commission_amount"], "5.00")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "50.00")
+
+    def test_append_raising_live_commission_is_listed(self):
+        """R9-06: post-issue append raises the live commission 10 -> 15 —
+        the statement under-bills, and the drift run flags it."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("150.00"),
+             "commission_amount": Decimal("15.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        drifted = self._run([], live_rows=live)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["order_number"], "ORD-1")
+        self.assertEqual(row["reason"], "commission_changed")
+        self.assertEqual(row["frozen_commission_amount"], "10.00")
+        self.assertEqual(row["current_commission_amount"], "15.00")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "150.00")
+
+    def test_total_only_change_on_completed_order_is_listed(self):
+        """R9-06: with a zero commission rate the commission cannot move, but
+        a post-issue append still moves the total — the total comparison
+        flags it (reason total_changed)."""
+        stmt = SimpleNamespace(id=1, year=2026, month=6, revision=1)
+        lines = [SimpleNamespace(statement=stmt, statement_id=1, order_id=1,
+                                 order_number="ORD-1", status="completed",
+                                 total=Decimal("100.00"),
+                                 commission_amount=Decimal("0.00"))]
+        live = [{"id": 1, "status": "completed", "total": Decimal("150.00"),
+                 "commission_amount": Decimal("0.00")}]
+        drifted = self._run([], live_rows=live, lines=lines)
+        self.assertEqual(len(drifted), 1)
+        row = drifted[0]
+        self.assertEqual(row["reason"], "total_changed")
+        self.assertEqual(row["frozen_total"], "100.00")
+        self.assertEqual(row["current_total"], "150.00")
+        self.assertEqual(row["frozen_commission_amount"], "0.00")
+        self.assertEqual(row["current_commission_amount"], "0.00")
+
+    def test_no_drift_when_amounts_unchanged(self):
+        """R9-06: live figures equal to the frozen line -> no drift."""
+        live = [
+            {"id": 1, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+            {"id": 2, "status": "completed", "total": Decimal("100.00"),
+             "commission_amount": Decimal("10.00")},
+        ]
+        self.assertEqual(self._run([], live_rows=live), [])
+
+
+class CheckCommissionStatementDriftCommandTests(SimpleTestCase):
+    def _run_command(self, drifted):
+        from io import StringIO
+        from django.core.management import call_command
+        stdout = StringIO()
+        tenant = SimpleNamespace(schema_name="acme", slug="bistro")
+        with patch("menu.management.commands.check_commission_statement_drift.Tenant") as MockTenant, \
+                patch("menu.management.commands.check_commission_statement_drift.schema_context") as mock_schema, \
+                patch("menu.management.commands.check_commission_statement_drift.find_statement_drift") as mock_drift:
+            MockTenant.objects.filter.return_value.exclude.return_value.select_related.return_value = [tenant]
+            mock_schema.return_value.__enter__ = MagicMock(return_value=None)
+            mock_schema.return_value.__exit__ = MagicMock(return_value=False)
+            mock_drift.return_value = drifted
+            call_command("check_commission_statement_drift", stdout=stdout)
+        return stdout.getvalue()
+
+    def test_drift_listed(self):
+        out = self._run_command([{
+            "year": 2026, "month": 6, "revision": 1, "order_number": "ORD-9",
+            "frozen_status": "completed",
+        }])
+        self.assertIn("ORD-9", out)
+        self.assertIn("DRIFT", out)
+
+    def test_no_drift_is_clean(self):
+        out = self._run_command([])
+        self.assertIn("No commission-statement drift found.", out)
+
+    def test_amount_drift_lists_frozen_vs_live_figures(self):
+        """R9-06: an amount-drift row renders frozen -> live figures and is
+        never described as cancelled."""
+        out = self._run_command([{
+            "year": 2026, "month": 6, "revision": 1, "order_number": "ORD-9",
+            "frozen_status": "completed", "reason": "commission_changed",
+            "frozen_commission_amount": "10.00",
+            "current_commission_amount": "5.00",
+            "frozen_total": "100.00", "current_total": "50.00",
+        }])
+        self.assertIn("ORD-9", out)
+        self.assertIn("10.00", out)
+        self.assertIn("5.00", out)
+        self.assertIn("DRIFT", out)
+        self.assertNotIn("now cancelled", out)

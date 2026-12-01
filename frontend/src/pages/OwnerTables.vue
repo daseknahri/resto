@@ -12,6 +12,10 @@
               {{ t("ownerTables.activeTables") }}: {{ activeTablesCount }}
             </span>
             <span class="ui-data-strip tabular-nums">{{ t("ownerTables.disabledTables") }}: {{ Math.max(tables.length - activeTablesCount, 0) }}</span>
+            <span v-if="totalOpenOrders > 0" class="ui-data-strip tabular-nums">
+              <span class="inline-block h-2 w-2 rounded-full bg-amber-400/80" aria-hidden="true"></span>
+              {{ t("ownerTables.openOrdersTotal", { count: totalOpenOrders }) }}
+            </span>
             <svg v-if="updating" class="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.1-3.3M13.5 2v3.5H10"/>
             </svg>
@@ -54,10 +58,7 @@
           </label>
         </div>
         <div class="hidden ui-scroll-row min-w-0 md:flex">
-          <button class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="loading" @click="fetchTables">
-            <AppIcon name="refresh" class="owner-table-icon" aria-hidden="true" />
-            {{ loading ? t("ownerTables.refreshing") : t("common.refresh") }}
-          </button>
+          <!-- POS-UX-45: the header already has a Refresh button — no duplicate here. -->
           <button class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="!tables.length" @click="exportCsv">
             <AppIcon name="download" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.exportCsv") }}
@@ -109,7 +110,24 @@
       <p class="mt-1 text-xs text-slate-500">{{ t("ownerTables.generatedAt", { date: generatedAt }) }}</p>
     </div>
 
-    <article v-if="!tables.length && !loading" class="ui-empty-state space-y-4 text-center">
+    <!-- Load error (only when there's no cached data to fall back on — fetchTables
+         sets `error` only when the cache is empty). Without this, a failed fetch fell
+         through to the "create your first link" empty state below, making a network
+         failure indistinguishable from a genuinely empty account. Mirrors
+         OwnerReservations' list error state. -->
+    <article v-if="error && !tables.length && !loading" role="alert" class="ui-reveal flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/8 px-4 py-3.5">
+      <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor">
+        <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.75-9.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5zm.75 6a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+      </svg>
+      <p id="owner-tables-list-error" class="flex-1 text-sm text-red-300">{{ error }}</p>
+      <button
+        class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+        aria-describedby="owner-tables-list-error"
+        @click="fetchTables"
+      >{{ t('common.retry') }}</button>
+    </article>
+
+    <article v-else-if="!tables.length && !loading" class="ui-empty-state space-y-4 text-center">
       <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-700/60 bg-slate-900/80 text-slate-200 shadow-sm">
         <AppIcon name="qr" class="h-6 w-6" aria-hidden="true" />
       </div>
@@ -213,9 +231,6 @@
           <a :href="tableShortUrl(table)" target="_blank" rel="noopener noreferrer" class="block break-all font-medium text-[var(--color-secondary)] hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]">
             {{ tableShortUrl(table) }}
           </a>
-          <a :href="tableFullMenuUrl(table)" target="_blank" rel="noopener noreferrer" class="no-print block break-all text-slate-500 hover:text-slate-300 hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]">
-            <span class="text-slate-600">{{ t("ownerTables.fullLinkPrefix") }}:</span> {{ tableFullMenuUrl(table) }}
-          </a>
         </div>
 
         <!-- Status + print credit -->
@@ -227,6 +242,12 @@
             <span class="inline-block h-1.5 w-1.5 rounded-full" :class="table.is_active ? 'bg-emerald-400' : 'bg-slate-600'" aria-hidden="true"></span>
             {{ table.is_active ? t("ownerTables.active") : t("ownerTables.disabledState") }}
           </span>
+          <span
+            v-if="Number(table.open_orders) > 0"
+            class="ui-status-pill border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-300"
+          >
+            {{ t("ownerTables.openOrders", { count: table.open_orders }) }}
+          </span>
           <p class="print-only text-[10px] uppercase tracking-[0.15em] text-slate-600">{{ t("ownerTables.poweredBy", { name: tenantName }) }}</p>
         </div>
 
@@ -236,7 +257,7 @@
             <AppIcon name="link" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.copyShort") }}
           </button>
-          <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
+          <button v-if="table.is_active" class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
             <AppIcon name="download" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.downloadQr") }}
           </button>
@@ -246,10 +267,6 @@
         <details class="no-print rounded-xl border border-slate-800/80 bg-slate-950/45 p-2.5 sm:hidden">
           <summary class="cursor-pointer select-none text-xs font-semibold text-slate-300">{{ t("common.more") }}<span class="sr-only"> – {{ table.label }}</span></summary>
           <div class="mt-2.5 grid grid-cols-2 gap-2">
-            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="copyTableUrl(table)">
-              <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
-              {{ t("ownerTables.copyFull") }}
-            </button>
             <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="copyQrUrl(table)">
               <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
               {{ t("ownerTables.copyQr") }}
@@ -261,7 +278,13 @@
               <AppIcon name="print" class="owner-table-icon" aria-hidden="true" />
               {{ t("ownerTables.printSingle") }}
             </button>
-            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId === table.id" @click.stop="removeTable(table)">
+            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="openRename(table)">
+              {{ t("ownerTables.rename") }}
+            </button>
+          </div>
+          <!-- POS-UX-44: destructive action lives apart from the copy buttons. -->
+          <div class="mt-2.5 border-t border-slate-800/60 pt-2.5">
+            <button class="ui-btn-outline owner-table-btn w-full px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId === table.id" @click.stop="removeTable(table)">
               {{ t("ownerTables.delete") }}
             </button>
           </div>
@@ -273,15 +296,11 @@
             <AppIcon name="link" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.copyShort") }}
           </button>
-          <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="copyTableUrl(table)">
-            <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
-            {{ t("ownerTables.copyFull") }}
-          </button>
           <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="copyQrUrl(table)">
             <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.copyQr") }}
           </button>
-          <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
+          <button v-if="table.is_active" class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="downloadQrPng(table)">
             <AppIcon name="download" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.downloadQr") }}
           </button>
@@ -289,9 +308,15 @@
             <AppIcon name="print" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.printSingle") }}
           </button>
+          <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="openRename(table)">
+            {{ t("ownerTables.rename") }}
+          </button>
           <button class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60" :disabled="togglingId === table.id" @click.stop="toggleTable(table)">
             {{ togglingId === table.id ? t("ownerTables.loading") : table.is_active ? t("ownerTables.disable") : t("ownerTables.enable") }}
           </button>
+        </div>
+        <!-- POS-UX-44: destructive action lives apart from the copy buttons. -->
+        <div class="no-print mt-2 flex justify-end border-t border-slate-800/60 pt-2">
           <button class="ui-btn-outline px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId === table.id" @click.stop="removeTable(table)">
             {{ t("ownerTables.delete") }}
           </button>
@@ -312,7 +337,7 @@
             <div class="min-w-0 space-y-0.5">
               <p class="ui-kicker">{{ t("ownerTables.kicker") }}</p>
               <h2 id="owner-tables-setup-dialog-title" class="text-lg font-semibold leading-snug text-white">
-                {{ formMode === "create" ? t("ownerTables.createTable") : t("ownerTables.bulkGenerate") }}
+                {{ formMode === "create" ? t("ownerTables.createTable") : formMode === "bulk" ? t("ownerTables.bulkGenerate") : t("ownerTables.renameTable") }}
               </h2>
             </div>
             <button class="ui-btn-outline shrink-0 px-3 py-1.5 text-xs" @click="closeSetup">
@@ -396,7 +421,7 @@
                 </div>
               </template>
 
-              <template v-else>
+              <template v-else-if="formMode === 'bulk'">
                 <div class="space-y-1 pb-4 border-b border-slate-800/60">
                   <p class="ui-kicker">{{ t("ownerTables.bulk") }}</p>
                   <h3 class="text-base font-semibold text-slate-100">{{ t("ownerTables.bulkGenerate") }}</h3>
@@ -418,7 +443,7 @@
                     <input v-model.number="bulk.start" type="number" min="1" class="ui-input" />
                   </label>
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
-                    <span>{{ t("ownerTables.count") }}</span>
+                    <span>{{ t("ownerTables.count") }} <span class="font-normal text-slate-500">{{ t("ownerTables.countMax", { max: 120 }) }}</span></span>
                     <input v-model.number="bulk.count" type="number" min="1" max="120" class="ui-input" />
                   </label>
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
@@ -434,6 +459,33 @@
                   </label>
                   <button class="ui-btn-primary px-4 py-2 text-sm disabled:opacity-60" :disabled="generating" @click="generateTables">
                     {{ generating ? t("ownerTables.generating") : t("ownerTables.generate") }}
+                  </button>
+                </div>
+              </template>
+              <template v-else-if="formMode === 'rename'">
+                <div class="space-y-1 pb-4 border-b border-slate-800/60">
+                  <p class="ui-kicker">{{ t("ownerTables.rename") }}</p>
+                  <h3 class="text-base font-semibold text-slate-100">{{ t("ownerTables.renameTable") }}</h3>
+                  <p class="text-sm text-slate-400 leading-relaxed">{{ t("ownerTables.renameHint") }}</p>
+                </div>
+                <div class="mt-4 grid gap-3 sm:grid-cols-[1.5fr,auto] sm:items-end">
+                  <label class="space-y-1.5 text-sm font-medium text-slate-300">
+                    <span>{{ t("ownerTables.tableLabel") }}</span>
+                    <input
+                      ref="renameInputRef"
+                      v-model.trim="renameLabel"
+                      type="text"
+                      maxlength="40"
+                      class="ui-input"
+                      :class="error ? 'border-red-400 focus:border-red-400 focus:ring-red-400/30' : ''"
+                      :aria-invalid="error ? 'true' : 'false'"
+                      :placeholder="t('ownerTables.tableLabelPlaceholder')"
+                      @input="error = ''"
+                      @keydown.enter="renameTable"
+                    />
+                  </label>
+                  <button class="ui-btn-primary px-4 py-2 text-sm disabled:opacity-60" :disabled="renaming" @click="renameTable">
+                    {{ renaming ? t("ownerTables.loading") : t("common.save") }}
                   </button>
                 </div>
               </template>
@@ -455,7 +507,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useFocusTrap } from "../composables/useFocusTrap";
 import AppIcon from "../components/AppIcon.vue";
 import OwnerFloorSections from "../components/OwnerFloorSections.vue";
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
@@ -490,6 +542,10 @@ const statusFilter = ref("all");
 const { confirm } = useConfirmModal();
 const togglingId = ref(null);
 const deletingId = ref(null);
+const renameTarget = ref(null);
+const renameLabel = ref("");
+const renaming = ref(false);
+const renameInputRef = ref(null);
 const newTable = reactive({
   label: "",
   position: 0,
@@ -515,6 +571,9 @@ const generatedAt = computed(() =>
   new Intl.DateTimeFormat(currentLocale.value, { dateStyle: "medium", timeStyle: "short" }).format(new Date())
 );
 const activeTablesCount = computed(() => tables.value.filter((table) => table.is_active).length);
+// POS-UX-42: live open-order total across tables (per-table counts come from
+// the /tables/ list payload as open_orders).
+const totalOpenOrders = computed(() => tables.value.reduce((sum, table) => sum + (Number(table.open_orders) || 0), 0));
 const filteredTables = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
   return tables.value.filter((table) => {
@@ -526,26 +585,23 @@ const filteredTables = computed(() => {
       .some((value) => String(value).toLowerCase().includes(query));
   });
 });
-const parseError = (err, fallback = t("ownerTables.requestFailed")) => {
-  const data = err?.response?.data;
-  if (typeof data?.detail === "string") return data.detail;
-  if (data && typeof data === "object") {
-    const first = Object.values(data).find((v) => Array.isArray(v) && v.length);
-    if (first) return String(first[0]);
-  }
-  return fallback;
-};
+// Thin wrapper preserving OwnerTables' default fallback; delegates to the shared extractor.
+const parseError = (err, fallback = t("ownerTables.requestFailed")) => extractApiErrorMessage(err, fallback);
 
-const tableFullMenuUrl = (table) => {
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
-  const tableLabel = encodeURIComponent(table.label || "");
-  return `${origin}/browse?table=${tableLabel}`;
-};
+// R6-30: there is only one URL per table now (the short /t/<slug> link). The
+// old "full" URL (/browse?table=<label>) set no table context anywhere —
+// nothing reads a ?table= query param, and the label is unvalidated human text,
+// not the slug the backend resolves — so it was dropped from the card, the copy
+// buttons, the CSV export, the printable pack and the backend manifest.
 const tableShortUrl = (table) => `${typeof window === "undefined" ? "" : window.location.origin}/t/${encodeURIComponent(table.slug)}`;
 const tableQrSrc = (table) => qrDataUrls.value[table.id] || "";
 
 const generateQrForTable = async (table) => {
   if (!table?.id) return false;
+  // R9-17: an inactive table's code is dead (the table page 404s it) — never
+  // re-create it client-side, whatever called for it (download fallback,
+  // copy-QR, print).
+  if (!table.is_active) return false;
   const url = tableShortUrl(table);
   try {
     const QRCode = (await import("qrcode")).default;  // lazy — load the QR lib on demand
@@ -655,6 +711,14 @@ const generateTables = async () => {
     return;
   }
   const count = Number(bulk.count) || 1;
+  // B-29: the backend caps bulk generation at 120 (TableBulkGenerateInputSerializer
+  // max_value=120 in menu/views.py); reject larger counts here with the cap named
+  // instead of letting the request fail with a generic 400.
+  if (count > 120) {
+    error.value = t("ownerTables.bulkCountMaxExceeded", { max: 120 });
+    toast.show(error.value, "error");
+    return;
+  }
   const ok = await confirm({
     title: t("ownerTables.generateConfirm", { count, prefix: bulk.prefix.trim() }),
     confirmLabel: t("ownerTables.generate"),
@@ -710,8 +774,14 @@ const removeTable = async (table) => {
   if (deletingId.value === table.id) return;
   const ok = await confirm({
     title: t("ownerTables.deleteConfirm", { label: table.label }),
-    body: t("confirmModal.defaultBody"),
+    // POS-UX-47: the /tables/ list now carries open_orders per table, so the
+    // confirm names the live count instead of warning generically. Deleting
+    // the table does not cancel its orders — they stay on the Orders board.
+    body: Number(table.open_orders) > 0
+      ? t("ownerTables.deleteLiveOrdersWarningWithCount", { count: table.open_orders })
+      : `${t("confirmModal.defaultBody")} ${t("ownerTables.deleteLiveOrdersWarning")}`,
     confirmLabel: t("ownerTables.delete"),
+    danger: true,
   });
   if (!ok) return;
   deletingId.value = table.id;
@@ -727,6 +797,51 @@ const removeTable = async (table) => {
   }
 };
 
+// POS-UX-41 (Wave D): rename a table in place. The backend keeps the slug
+// immutable (TableLinkSerializer.update pops it), so the printed QR code and
+// short link keep working — only the label changes.
+const openRename = (table) => {
+  _setupTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  error.value = "";
+  formMode.value = "rename";
+  renameTarget.value = table;
+  renameLabel.value = table?.label || "";
+  setupOpen.value = true;
+  nextTick(() => renameInputRef.value?.focus());
+};
+
+const renameTable = async () => {
+  if (!renameTarget.value) return;
+  const label = renameLabel.value.trim();
+  if (!label) {
+    error.value = t("ownerTables.labelRequired");
+    nextTick(() => renameInputRef.value?.focus());
+    return;
+  }
+  if (label === renameTarget.value.label) {
+    closeSetup();
+    return;
+  }
+  renaming.value = true;
+  error.value = "";
+  try {
+    await api.put(`/tables/${renameTarget.value.id}/`, {
+      ...renameTarget.value,
+      label,
+    });
+    renameTarget.value.label = label;
+    writeCache(TABLES_CACHE_KEY, tables.value);
+    toast.show(t("ownerTables.renamed"), "success");
+    setupOpen.value = false;
+    renameTarget.value = null;
+  } catch (err) {
+    error.value = parseError(err, t("ownerTables.renameFailed"));
+    toast.show(error.value, "error");
+  } finally {
+    renaming.value = false;
+  }
+};
+
 const copyText = async (value, successText) => {
   try {
     await navigator.clipboard.writeText(value);
@@ -737,7 +852,6 @@ const copyText = async (value, successText) => {
 };
 
 const copyShortUrl = (table) => copyText(tableShortUrl(table), t("ownerTables.shortCopied"));
-const copyTableUrl = (table) => copyText(tableFullMenuUrl(table), t("ownerTables.fullCopied"));
 const copyQrUrl = async (table) => {
   if (!tableQrSrc(table)) {
     const ok = await generateQrForTable(table);
@@ -751,7 +865,17 @@ const copyQrUrl = async (table) => {
     toast.show(t("ownerTables.qrNotReady"), "error");
     return;
   }
-  copyText(src, t("ownerTables.qrCopied"));
+  // POS-UX-43: copy the QR as an image (pastes as a picture in WhatsApp),
+  // not the base64 data URL as text. Fall back to the text copy when the
+  // image write is unavailable (older browsers / non-secure contexts).
+  try {
+    if (typeof ClipboardItem === "undefined") throw new Error("no ClipboardItem");
+    const blob = await (await fetch(src)).blob();
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    toast.show(t("ownerTables.qrCopied"), "success");
+  } catch {
+    copyText(src, t("ownerTables.qrCopied"));
+  }
 };
 
 const safeFileBase = (value) =>
@@ -801,6 +925,10 @@ const downloadBlob = (filename, blob) => {
 
 const downloadQrPng = async (table) => {
   if (!table?.id) return;
+  // R9-17: the button is hidden for inactive rows; this is the backstop so a
+  // stale call can never download the dead code, server-side or client-side
+  // (the server 404s it too, and the fallback below would re-create it).
+  if (!table.is_active) return;
   try {
     const response = await api.get(`/tables/${table.id}/qr-image/`, {
       responseType: "blob",
@@ -848,12 +976,11 @@ const downloadFile = (filename, content, mimeType) => {
 const exportCsv = () => {
   if (!tables.value.length) return;
   const rows = [
-    ["label", "slug", "short_url", "full_menu_url", "is_active"],
+    ["label", "slug", "short_url", "is_active"],
     ...tables.value.map((table) => [
       table.label,
       table.slug,
       tableShortUrl(table),
-      tableFullMenuUrl(table),
       table.is_active ? "true" : "false",
     ]),
   ];
@@ -872,7 +999,6 @@ const buildHtmlPack = () => {
   const cards = tables.value
     .map((table) => {
       const short = tableShortUrl(table);
-      const full = tableFullMenuUrl(table);
       const qrSrc = tableQrSrc(table);
       return `
         <article class="card">
@@ -888,7 +1014,6 @@ const buildHtmlPack = () => {
           </div>
           <p class="hint">${escapeHtml(t("ownerTables.scanHintPlain"))}</p>
           <p class="url">${escapeHtml(short)}</p>
-          <p class="full">${escapeHtml(t("ownerTables.fullLinkPrefix"))}: ${escapeHtml(full)}</p>
           <p class="state">${escapeHtml(table.is_active ? t("ownerTables.active") : t("ownerTables.disabledState"))}</p>
         </article>
       `;
@@ -918,7 +1043,6 @@ const buildHtmlPack = () => {
     .qr-missing { width: 200px; height: 200px; border: 1px dashed #94a3b8; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 12px; }
     .hint { margin: 8px 0 0; font-size: 12px; color: #334155; }
     .url { margin: 4px 0 0; font-size: 11px; color: #0f172a; word-break: break-all; }
-    .full { margin: 4px 0 0; font-size: 10px; color: #64748b; word-break: break-all; }
     .state { margin: 8px 0 0; font-size: 10px; color: #334155; text-transform: uppercase; letter-spacing: .12em; }
     @media print {
       @page { size: A4; margin: 10mm; }
@@ -988,7 +1112,10 @@ const printSingleTable = async (table) => {
     "</body></html>",
   ].join("\n");
   const w = window.open("", "_blank", "width=400,height=600");
-  if (!w) return;
+  if (!w) {
+    toast.show(t("ownerTables.printPopupBlocked"), "error");
+    return;
+  }
   w.document.open();
   w.document.write(html);
   w.document.close();
@@ -1010,6 +1137,7 @@ const openSetup = (mode = "create") => {
 const closeSetup = () => {
   setupOpen.value = false;
   error.value = "";
+  renameTarget.value = null;
   // Restore focus to the element that triggered the dialog (keyboard a11y)
   nextTick(() => _setupTriggerEl?.focus());
 };

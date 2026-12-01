@@ -1,4 +1,4 @@
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
 import { slugify } from "../lib/slug";
 import { translate } from "../i18n/translate";
 import { bustCache } from "../lib/staleCache";
@@ -9,17 +9,7 @@ const MENU_CACHE = "menu.categories";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-const extractApiMessage = (err, fallback) => {
-  const data = err?.response?.data;
-  if (typeof data?.detail === "string") return data.detail;
-  if (Array.isArray(data?.non_field_errors) && data.non_field_errors.length) return String(data.non_field_errors[0]);
-  if (data && typeof data === "object") {
-    const firstList = Object.values(data).find((v) => Array.isArray(v) && v.length);
-    if (firstList) return String(firstList[0]);
-  }
-  if (typeof data === "string" && data.trim()) return data;
-  return fallback;
-};
+const extractApiMessage = extractApiErrorMessage;  // shared canonical extractor (lib/api)
 
 const extractFieldErrors = (err) => {
   const data = err?.response?.data;
@@ -85,11 +75,23 @@ const sanitizeProfilePayload = (payload) => {
     "secondary_color",
   ].forEach(trimString);
 
+  // Only normalize keys the caller actually SENT. profileApi.save() does a PUT
+  // (full update), so injecting an empty {}/"" for an absent key would WIPE that
+  // column: a partial save (e.g. OwnerProfile.saveOrderHandling / saveSchedule,
+  // StepPublish.saveDirectory — which each send only their own 2-7 fields) would
+  // erase the logo, hero, social/map links, translations, and weekly schedule on
+  // the live storefront. `key in next` keeps a partial payload partial; the
+  // full-profile savers (StepBrand/StepTheme, which send every key) are unaffected.
   ["tagline_i18n", "description_i18n", "address_i18n", "business_hours_i18n"].forEach((key) => {
-    next[key] = normalizeI18nMap(next[key]);
+    if (key in next) next[key] = normalizeI18nMap(next[key]);
   });
 
-  if (!next.business_hours_schedule || typeof next.business_hours_schedule !== "object" || Array.isArray(next.business_hours_schedule)) {
+  if (
+    "business_hours_schedule" in next &&
+    (!next.business_hours_schedule ||
+      typeof next.business_hours_schedule !== "object" ||
+      Array.isArray(next.business_hours_schedule))
+  ) {
     next.business_hours_schedule = {};
   }
 
@@ -102,7 +104,7 @@ const sanitizeProfilePayload = (payload) => {
     "logo_url",
     "hero_url",
   ].forEach((key) => {
-    next[key] = normalizeOptionalUrl(next[key]);
+    if (key in next) next[key] = normalizeOptionalUrl(next[key]);
   });
 
   if (typeof next.language === "string" && next.language) {
@@ -166,6 +168,14 @@ export const superCategoryApi = {
     const payload = {
       name: group.name || "",
       name_i18n: normalizeI18nMap(group.name_i18n),
+      // A3-04: description / description_i18n / image_url are editable in the
+      // StepSuperCategories editor and accepted by the backend, but this
+      // whitelist dropped them — edits were silently discarded on save and
+      // reverted on reload. (Mirrors categoryApi.upsert, which includes all
+      // three.)
+      description: group.description || "",
+      description_i18n: normalizeI18nMap(group.description_i18n),
+      image_url: normalizeOptionalUrl(group.image_url),
       position: Number(group.position) || 0,
       is_published: group.is_published ?? true,
       is_temporarily_disabled: group.is_temporarily_disabled === true,
@@ -220,6 +230,8 @@ export const categoryApi = {
       position: Number(cat.position) || 0,
       is_published: cat.is_published ?? true,
       course: Number(cat.course) || 0,
+      // Prep station (kitchen-screen filter) — free text, capped like the model (40).
+      station: String(cat.station || "").trim().slice(0, 40),
     };
     try {
       let result;
@@ -250,14 +262,55 @@ export const categoryApi = {
   },
 };
 
+// null/"" = unlimited stock; otherwise a non-negative integer (mirrors the editor input).
+const normalizeStockQty = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  return Math.max(0, Number.parseInt(value, 10) || 0);
+};
+
+// {days, time_start, time_end} or null (= always available). The server validates and
+// normalizes the rest (day tokens, HH:MM, both-or-neither times).
+const normalizeAvailabilitySchedule = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return {
+    days: Array.isArray(value.days) ? value.days.map((day) => String(day).trim().toLowerCase()).filter(Boolean) : [],
+    time_start: String(value.time_start || "").trim(),
+    time_end: String(value.time_end || "").trim(),
+  };
+};
+
 export const dishApi = {
   async list() {
     const { data } = await api.get("/dishes/");
     return data;
   },
-  async upsert(dish) {
+  /**
+   * Create or (full-PUT) update a dish.
+   *
+   * `baselineStockQty` is the stock_qty last loaded from / saved to the server for this
+   * dish (`undefined` = unknown). stock_qty is a LIVE counter — every order decrements it
+   * server-side — so echoing the editor's load-time value on every re-save would silently
+   * undo those decrements. It is therefore sent only when CREATING the dish, or when the
+   * owner changed it in this edit session (value differs from the known baseline). An
+   * unknown baseline on an update never sends it (fail safe: keep the live stock).
+   *
+   * `baselineIsAvailable` is the same discipline for is_available (A3-03, reconciled
+   * with the pre-existing contract in src/lib/__tests__/onboardingApi.test.js): sending
+   * it on every re-save would let a stale editor value flip availability the owner never
+   * touched, and would force availability when only the stock changed (to null / 0).
+   * Sent on create (default true), or on update when it differs from the known baseline;
+   * an unknown baseline on an update never sends it. The restock rule below still
+   * re-enables a sold-out dish (it spreads after this one, so it wins on a restock).
+   */
+  async upsert(dish, { baselineStockQty, baselineIsAvailable } = {}) {
     const baseSlug = slugify(dish.name || dish.slug || "dish");
     const categoryId = Number(dish.category);
+    const stockQty = normalizeStockQty(dish.stock_qty);
+    const sendStock = !dish.id
+      || (baselineStockQty !== undefined && stockQty !== normalizeStockQty(baselineStockQty));
+    const isAvailable = dish.is_available ?? true;
+    const sendAvailable = !dish.id
+      || (baselineIsAvailable !== undefined && isAvailable !== baselineIsAvailable);
     const payload = {
       category: Number.isFinite(categoryId) && categoryId > 0 ? categoryId : dish.category,
       name: String(dish.name || "").trim(),
@@ -272,6 +325,17 @@ export const dishApi = {
       position: Number(dish.position) || 0,
       is_published: dish.is_published ?? true,
       attributes: dish.attributes && typeof dish.attributes === 'object' ? dish.attributes : {},
+      availability_schedule: normalizeAvailabilitySchedule(dish.availability_schedule),
+      ...(sendStock && { stock_qty: stockQty }),
+      // A3-03: availability is an explicit owner choice (bulk mark
+      // available/unavailable, sold-out badge) — always send it, including
+      // `false`. It used to appear only in the restock branch below, so "mark
+      // unavailable" never reached the server and the badge could not survive
+      // a reload (normalize() also dropped it — fixed in StepDishes.vue).
+      ...(sendAvailable && { is_available: isAvailable }),
+      // A restock re-enables a dish the checkout auto-zeroed to "sold out" (same rule as
+      // OwnerInventory) — otherwise it would keep stock yet stay unorderable.
+      ...(sendStock && stockQty !== null && stockQty > 0 && { is_available: true }),
       ...(dish.low_stock_threshold !== undefined && { low_stock_threshold: dish.low_stock_threshold }),
       ...(Array.isArray(dish.combo_components) && { combo_components: dish.combo_components.map(c => ({ component_id: Number(c.component_id), qty: Math.max(1, Number(c.qty) || 1) })) }),
     };

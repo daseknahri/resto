@@ -198,10 +198,16 @@ TENANT_MODEL = "tenancy.Tenant"
 TENANT_DOMAIN_MODEL = "tenancy.Domain"
 PUBLIC_SCHEMA_NAME = "public"
 
+# CONN_MAX_AGE — how long (seconds) Django keeps a persistent DB connection open
+# for reuse. Env-tunable so the outage lever "release idle connections sooner"
+# (docs/INCIDENT_2026-09-18…) can be pulled without a code deploy: a lower value
+# frees Postgres slots faster (at the cost of more reconnect churn), a higher one
+# reduces reconnect overhead. Default 600 preserves the prior behaviour exactly.
+DB_CONN_MAX_AGE = int(os.getenv("DB_CONN_MAX_AGE", "600"))
 DATABASES = {
     "default": dj_database_url.config(
         default=os.getenv("DATABASE_URL", "postgres://user:pass@localhost:5432/resto"),
-        conn_max_age=600,
+        conn_max_age=DB_CONN_MAX_AGE,
     )
 }
 DATABASES["default"]["ENGINE"] = "django_tenants.postgresql_backend"
@@ -291,6 +297,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.tasks.write_beat_heartbeat",
         "schedule": 60.0,
     },
+    "write-worker-heartbeat": {
+        "task": "cron.write_worker_heartbeat",
+        # Wave M M-19: every 60s — proves a worker consumes the cron queue
+        # (health requires this stamp fresh <120s; see config/api.py).
+        "schedule": 60.0,
+    },
     "release-scheduled-orders": {
         "task": "cron.release_scheduled_orders",
         "schedule": 300.0,  # every 5 min
@@ -323,6 +335,13 @@ CELERY_BEAT_SCHEDULE = {
         "task": "cron.expire_charge_requests",
         "schedule": 600.0,  # every 10 min
     },
+    "sync-charged-request-bills": {
+        "task": "cron.sync_charged_request_bills",
+        # R8-05: hourly -- run _sync_charged_request_bills over every CHARGED +
+        # bill_synced=False request (including cancelled orders), so the R7-03
+        # orphan refund lands without owner action. Mirrors expire_charge_requests.
+        "schedule": 3600.0,  # hourly
+    },
     "sweep-delivery-jobs": {
         "task": "cron.sweep_delivery_jobs",
         # every 60s — advance ranked-offer cascades (60s offer window) + recover stuck jobs.
@@ -334,12 +353,36 @@ CELERY_BEAT_SCHEDULE = {
         # DELIVERED (idempotent; light scan, so a lower cadence than the 60s job sweep).
         "schedule": 900.0,
     },
+    "reconcile-profile-denorms": {
+        "task": "cron.reconcile_profile_denorms",
+        # Wave M M-17: hourly — recompute the denormalized Profile mirrors
+        # (rating_avg/count, marketplace_promos, closure_dates; RISK DATA-5).
+        # Fix-only and idempotent: a missed signal can never leave the public
+        # mirror silently drifted for more than an hour.
+        "schedule": 3600.0,
+    },
     "reconcile-wallet-balances": {
         "task": "cron.reconcile_wallet_balances",
         # every 6h — MONEY-1: assert denormalized wallet/float balances == their ledger head
         # and alert on drift. DETECT-ONLY here (no --fix): Beat must never auto-mutate money;
         # a flagged drift is repaired by a human running the command with --fix after triage.
         "schedule": 6 * 60 * 60.0,
+    },
+    "check-commission-statement-drift": {
+        "task": "cron.check_commission_statement_drift",
+        # R8-17: weekly -- the drift check existed but nothing ever ran it, so a
+        # billed-then-cancelled order stayed billed until someone remembered the
+        # command. Monday 06:00 UTC, alongside the reconcile jobs; the command
+        # logs drift on the payments channel for triage. Flags only.
+        "schedule": crontab(day_of_week=1, hour=6, minute=0),
+    },
+    "reconcile-topups": {
+        "task": "cron.reconcile_topups",
+        # R6-19: hourly — a missed Stripe webhook (secret rotation, transient
+        # 5xx, expired retries) must not strand a paid top-up forever. The
+        # command credits paid sessions from Stripe's own record (double-credit
+        # guards untouched) and alerts on the payments channel per credit.
+        "schedule": 3600.0,
     },
     "reconcile-order-refs": {
         "task": "cron.reconcile_order_refs",
@@ -372,8 +415,11 @@ CELERY_BEAT_SCHEDULE = {
     },
     "send-daily-summary": {
         "task": "cron.send_daily_summary",
-        # 23:30 UTC ≈ 00:30 Morocco (UTC+1) — after the last orders of the day have settled.
-        "schedule": crontab(hour=23, minute=30),
+        # 00:30 UTC = 00:30 Morocco (permanent UTC+0 since 2026-09-20) —
+        # after the last orders of the day have settled. Was 23:30 UTC on the
+        # pre-Sept-2026 premise that Morocco is UTC+1; that fired at 23:30
+        # local, before midnight, so every summary went out one day late.
+        "schedule": crontab(hour=0, minute=30),
     },
     "auto-reset-availability": {
         "task": "cron.auto_reset_availability",

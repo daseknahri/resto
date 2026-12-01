@@ -87,6 +87,10 @@
       </div>
     </header>
 
+    <!-- Phase 3 (D3): storefront branch (location) picker — renders only
+         when the tenant has more than one active branch. -->
+    <BranchPicker class="mx-3 mt-3" />
+
     <!-- ══ Active order tracking strip ══ -->
     <Transition name="ui-fade">
       <RouterLink
@@ -139,6 +143,26 @@
         <svg v-else aria-hidden="true" viewBox="0 0 16 16" fill="currentColor" class="inline-block h-3.5 w-3.5"><path d="M8 16a2 2 0 0 0 2-2H6a2 2 0 0 0 2 2ZM8 1.918l-.797.161A4.002 4.002 0 0 0 4 6c0 .628-.134 2.197-.459 3.742-.16.767-.376 1.566-.663 2.258h10.244c-.287-.692-.502-1.49-.663-2.258C12.134 8.197 12 6.628 12 6a4.002 4.002 0 0 0-3.203-3.92L8 1.917Z"/></svg>
         {{ callingWaiter ? t('menu.callingWaiter') : (waiterCooldown > 0 ? t('menu.waiterNotifiedCooldown', { sec: waiterCooldown }) : t('menu.callWaiter')) }}
       </button>
+    </div>
+
+    <!-- ══ QR-3: sign-in moment — link this order to the account now ══ -->
+    <p
+      v-if="tableContextBanner && !customerStore.isAuthenticated"
+      class="mx-3 mt-2 text-[11px] leading-relaxed text-slate-400 sm:mx-4"
+    >
+      {{ t('menu.tableSignInHint') }}
+      <RouterLink :to="{ name: 'customer-account' }" class="font-semibold text-slate-200 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('menu.tableSignInLink') }}</RouterLink>
+    </p>
+
+    <!-- ══ QR-2: dead table code — persistent, plain-language state ══ -->
+    <div
+      v-if="tableContextDead"
+      class="mx-3 mt-3 space-y-1 rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3 shadow-sm shadow-black/20 sm:mx-4"
+      role="alert"
+    >
+      <p class="text-sm font-semibold text-red-200">{{ t('menu.tableDeadTitle') }}</p>
+      <p class="text-xs leading-relaxed text-red-300/90">{{ t('menu.tableDeadBody') }}</p>
+      <p class="text-[11px] leading-relaxed text-slate-400">{{ t('menu.tableDeadHint') }}</p>
     </div>
 
     <!-- ══ Order-again quick chip ══ -->
@@ -363,7 +387,7 @@
           class="w-56 shrink-0 snap-start rounded-xl border border-slate-800/70 bg-slate-900/50 px-3 py-2.5 space-y-1"
         >
           <div class="flex items-center gap-0.5 text-amber-400 text-[11px]">
-            <span :aria-label="`${review.score} stars`">{{ '★'.repeat(review.score) }}<span class="opacity-25">{{ '★'.repeat(5 - review.score) }}</span></span>
+            <span :aria-label="review.score === 1 ? t('common.starsAria_one', { count: review.score }) : t('common.starsAria_other', { count: review.score })">{{ '★'.repeat(review.score) }}<span class="opacity-25">{{ '★'.repeat(5 - review.score) }}</span></span>
           </div>
           <p class="line-clamp-3 text-[11px] leading-relaxed text-slate-300">{{ review.comment }}</p>
         </div>
@@ -443,7 +467,7 @@
             <span
               v-if="sectionDishes(cat.slug).length"
               class="shrink-0 rounded-full border border-slate-800/80 bg-slate-900/70 px-2.5 py-0.5 text-[11px] font-medium text-slate-500 tabular-nums"
-              :aria-label="`${sectionDishes(cat.slug).length} items`"
+              :aria-label="sectionDishes(cat.slug).length === 1 ? t('common.item_one', { count: sectionDishes(cat.slug).length }) : t('common.item_other', { count: sectionDishes(cat.slug).length })"
             >{{ sectionDishes(cat.slug).length }}</span>
           </div>
 
@@ -546,6 +570,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon   from '../components/AppIcon.vue'
 import DishCard  from '../components/DishCard.vue'
+import BranchPicker from '../components/BranchPicker.vue'
 import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
 import { useReorder } from '../composables/useReorder'
@@ -558,11 +583,13 @@ import { useCustomerStore } from '../stores/customer'
 import { useMenuStore }     from '../stores/menu'
 import { useTenantStore }   from '../stores/tenant'
 import { useToastStore }    from '../stores/toast'
+import { useBranchStore }   from '../stores/branch'
 
 const menu           = useMenuStore()
 const tenant         = useTenantStore()
 const cart           = useCartStore()
 const toast          = useToastStore()
+const branchStore    = useBranchStore()
 const customerStore  = useCustomerStore()
 const route  = useRoute()
 const { currentLocale, formatPrice, t } = useI18n()
@@ -613,6 +640,9 @@ const props = defineProps({
 
 // ── Table QR context ─────────────────────────────────────────────────────────
 const tableContextBanner = ref('')
+// QR-2: persistent dead-QR state — the scanned table code no longer works
+// (unknown slug or disabled table). A toast alone is too easy to miss.
+const tableContextDead = ref(false)
 // ── Call waiter (dine-in, table context only) ────────────────────────────────
 const callingWaiter       = ref(false)
 const waiterCooldown      = ref(0)   // seconds remaining; >0 means "just notified, please wait"
@@ -650,7 +680,10 @@ const resolveTableContext = async () => {
       tableContextBanner.value = t('menu.tableContextSet', { table: data.label })
     }
   } catch (err) {
-    if (err?.response?.status === 404) toast.show(t('menu.tableNotFound'), 'error')
+    if (err?.response?.status === 404) {
+      tableContextDead.value = true
+      toast.show(t('menu.tableNotFound'), 'error')
+    }
   }
 }
 
@@ -698,8 +731,14 @@ const scrollReviewsCarousel = (direction) => {
   const el = reviewsCarouselRef.value
   if (!el) return
   // Scroll roughly one card width per keypress.
+  // RTL: scrollLeft is negative-based (Chrome) and the visual "forward"
+  // direction is reversed, so ArrowRight must scroll the opposite way from
+  // LTR. Flip the sign here — this helper serves the keyboard handler (the
+  // only caller in this page; there are no click-arrow buttons), so the one
+  // correction covers every scroll path.
+  const isRtl = (document.documentElement?.dir || document.dir) === 'rtl'
   const step = Math.max(160, Math.round(el.clientWidth * 0.6))
-  el.scrollBy({ left: direction * step, behavior: 'smooth' })
+  el.scrollBy({ left: (isRtl ? -1 : 1) * direction * step, behavior: 'smooth' })
 }
 const onReviewsCarouselKeydown = (e) => {
   if (e.key === 'ArrowRight') {
@@ -1009,6 +1048,7 @@ watch(selectedSuperCategorySlug, () => {
 
 onMounted(async () => {
   await resolveTableContext()
+  branchStore.load()  // Phase 3 (D3): branch list for the location picker
   if (!menuCategories.value.length) await menu.fetchCategories()
   fetchLoyaltyConfig()  // non-blocking — teaser fades in when data arrives
   // Server-source reorder history so "Order again" survives a device switch /

@@ -15,7 +15,26 @@ from tenancy.tiering import (
 )
 
 from .models import AdminAuditLog, Lead, ProvisioningJob, ReservationReminder, ReservationTimelineEvent, TierUpgradeRequest
+from .redaction import redact_tokens, redact_tokens_in
 from .sla import reservation_sla_snapshot
+
+
+def validate_reservation_booked_for(value):
+    """Reservation time sanity (only runs when a booking time is supplied — plain
+    acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
+    that would pollute the reservation list + reminder queue. Shared by the create path
+    (LeadSerializer) and the owner drag-to-reschedule path (OwnerReservationRescheduleSerializer)
+    so there is one rule, not two that can drift."""
+    if value is None:
+        return value
+    from datetime import timedelta as _td
+    from django.utils import timezone as _tz
+    now = _tz.now()
+    if value < now - _td(minutes=2):  # small grace for client/clock skew
+        raise serializers.ValidationError("Please choose a time in the future.")
+    if value > now + _td(days=180):
+        raise serializers.ValidationError("Reservations can be made up to 180 days ahead.")
+    return value
 
 
 class ReservationSlaSerializerMixin:
@@ -113,19 +132,7 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         read_only_fields = ("status", "archived_at", "onboarded_at", "created_at")
 
     def validate_booked_for(self, value):
-        """Reservation time sanity (only runs when a booking time is supplied — plain
-        acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
-        that would pollute the reservation list + reminder queue."""
-        if value is None:
-            return value
-        from datetime import timedelta as _td
-        from django.utils import timezone as _tz
-        now = _tz.now()
-        if value < now - _td(minutes=2):  # small grace for client/clock skew
-            raise serializers.ValidationError("Please choose a time in the future.")
-        if value > now + _td(days=180):
-            raise serializers.ValidationError("Reservations can be made up to 180 days ahead.")
-        return value
+        return validate_reservation_booked_for(value)
 
     def validate(self, attrs):
         if attrs.get("hp"):
@@ -203,7 +210,12 @@ class OwnerReservationUpdateSerializer(serializers.Serializer):
 
 
 class OwnerReservationRescheduleSerializer(serializers.Serializer):
-    booked_for = serializers.DateTimeField(required=True, allow_null=True)
+    # A reschedule always targets a concrete time — allow_null=False rejects a stray
+    # null that would silently un-schedule the reservation (the frontend never sends one).
+    booked_for = serializers.DateTimeField(required=True, allow_null=False)
+
+    def validate_booked_for(self, value):
+        return validate_reservation_booked_for(value)
 
 
 class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
@@ -294,7 +306,10 @@ class ReservationReminderResultSerializer(serializers.Serializer):
             ReservationReminder.Statuses.FAILED,
         )
     )
-    error = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    error = serializers.CharField(required=False, allow_blank=True)
+    # No max_length here on purpose: the view truncates to the 255-char
+    # storage limit (ReservationReminder.failure_reason) instead of
+    # rejecting over-long input with a 400 (Run 8 S1-D, B-07).
 
 
 class OwnerReservationBulkReminderResultItemSerializer(serializers.Serializer):
@@ -306,7 +321,10 @@ class OwnerReservationBulkReminderResultItemSerializer(serializers.Serializer):
             ReservationReminder.Statuses.FAILED,
         )
     )
-    error = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    error = serializers.CharField(required=False, allow_blank=True)
+    # No max_length here on purpose: the view truncates to the 255-char
+    # storage limit (ReservationReminder.failure_reason) instead of
+    # rejecting over-long input with a 400 (Run 8 S1-D, B-07).
 
 
 class OwnerReservationBulkReminderResultSerializer(serializers.Serializer):
@@ -316,16 +334,31 @@ class OwnerReservationBulkReminderResultSerializer(serializers.Serializer):
 class ProvisioningJobSerializer(serializers.ModelSerializer):
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     lead_name = serializers.CharField(source="lead.name", read_only=True)
+    # A2-47: the lead id the job belongs to — the console's Retry re-runs
+    # provision_lead for this lead (idempotent-safe, see services.py).
+    lead_id = serializers.ReadOnlyField()
+    # Logs are masked at write time; this also masks rows written before that
+    # (raw activation URLs / WhatsApp links) without rewriting stored data.
+    log = serializers.SerializerMethodField()
 
     class Meta:
         model = ProvisioningJob
-        fields = ["id", "lead_name", "tenant_slug", "status", "log", "created_at", "updated_at"]
+        fields = ["id", "lead_id", "lead_name", "tenant_slug", "status", "log", "created_at", "updated_at"]
+
+    def get_log(self, obj):
+        return redact_tokens(obj.log or "")
 
 
 class AdminAuditLogSerializer(serializers.ModelSerializer):
     actor_username = serializers.CharField(source="actor.username", read_only=True)
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     lead_name = serializers.CharField(source="lead.name", read_only=True)
+    # Same defensive mask for historical ACTIVATION_RESENT / ONBOARDING_PACKAGE_SENT
+    # rows, whose metadata stored the raw activation URL.
+    metadata = serializers.SerializerMethodField()
+
+    def get_metadata(self, obj):
+        return redact_tokens_in(obj.metadata or {})
 
     class Meta:
         model = AdminAuditLog

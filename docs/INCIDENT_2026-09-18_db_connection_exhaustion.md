@@ -46,7 +46,7 @@ data impact (they're stateless app containers; Postgres and its volume are untou
 2. **Give Postgres headroom + reduce hold time.** Raise `PG_MAX_CONNECTIONS` (50 → 100) with a matching
    `POSTGRES_MEM_LIMIT`, and/or lower `CONN_MAX_AGE` so idle persistent connections are released sooner.
    Sizing rule already documented in `backend/docker/entrypoint.sh`: `workers*4 + ~10` across **all**
-   services (api + admin + worker + beat). _(PR #379 — see its own note.)_
+   services (api + admin + worker + beat). ⚠️ The bump lifts the total compose memory floor to ~3.4 GB — **confirm the VPS has ≥ 4 GB and run a staging deploy before merging to prod** (override `PG_MAX_CONNECTIONS`/`POSTGRES_MEM_LIMIT` down if the VPS is smaller). _(PR #379 — see its own note.)_
 3. **Least-privilege DB role.** 🔶 **Drafted — [`infra/sql/least_privilege_app_role.sql`](../infra/sql/least_privilege_app_role.sql).**
    The app connects as the Postgres **superuser**, which let it consume the `superuser_reserved_connections`
    slots — leaving no emergency slot for diagnostics/recovery. The script creates a dedicated **non-superuser**

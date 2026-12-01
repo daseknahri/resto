@@ -80,6 +80,13 @@
         </div>
       </div>
 
+      <!-- Distribution basis: the bars above cover only the loaded page. When the
+           tenant has more ratings than one page, say so — otherwise the all-time
+           headline total would imply the bars span every rating. -->
+      <p v-if="sampleTruncated" class="text-[11px] leading-snug text-slate-500">
+        {{ t("ownerRatings.distributionNote", { n: ratings.length }) }}
+      </p>
+
       <!-- Score filter pills -->
       <div v-if="ratings.length" class="ui-scroll-row min-w-0 max-w-full" role="group" :aria-label="t('ownerRatings.filterAll')">
         <button
@@ -207,6 +214,7 @@
                 rows="3"
                 maxlength="1000"
                 :placeholder="t('ownerRatings.replyPlaceholder')"
+                :aria-label="t('ownerRatings.replyPlaceholder')"
                 class="ui-textarea w-full resize-none text-sm"
               />
               <div class="flex items-center gap-2">
@@ -247,6 +255,37 @@
         <AppIcon name="star" class="mx-auto mb-3 h-8 w-8 text-slate-700" aria-hidden="true" />
         <p class="text-sm font-semibold text-slate-100">{{ t("ownerRatings.noMatchFilter") }}</p>
       </div>
+
+      <!-- Pagination footer (B-05): the list endpoint paginates at 50, so say how
+           many of the server total are on screen and offer the next page — the
+           owner must be able to reach ratings beyond the first page. -->
+      <div class="py-2 text-center space-y-2">
+        <p class="text-xs text-slate-500">
+          {{ t("ownerRatings.showingCount", { loaded: ratings.length, total: serverCount ?? ratings.length }) }}
+        </p>
+        <button
+          v-if="hasMore"
+          type="button"
+          class="ui-btn-outline ui-press inline-flex items-center gap-2 px-5 py-2 text-sm"
+          :disabled="loadingMore"
+          :aria-busy="loadingMore"
+          @click="loadMoreRatings"
+        >
+          <span v-if="loadingMore" class="inline-block h-3.5 w-3.5 animate-spin rounded-full border border-current border-t-transparent" aria-hidden="true" />
+          {{ loadingMore ? t("ownerRatings.loadingMore") : t("ownerRatings.loadMore") }}
+        </button>
+        <p v-else-if="serverCount != null && serverCount > 0" class="text-xs text-slate-600">
+          {{ t("ownerRatings.allLoaded") }}
+        </p>
+        <div v-if="loadMoreError" class="mx-auto max-w-sm rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2" role="alert">
+          <p class="text-xs text-red-300">{{ t("ownerRatings.loadMoreError") }}</p>
+          <button
+            type="button"
+            class="mt-1.5 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+            @click="loadMoreRatings"
+          >{{ t("common.retry") }}</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -269,6 +308,19 @@ const RATINGS_CACHE_KEY = "owner.ratings";
 const RATINGS_TTL_MS = 5 * 60 * 1000; // 5 min
 
 const ratings = ref([]);
+// All-time aggregates come from the server (Count/Avg over the FULL rating set).
+// The list endpoint paginates at 50, so the headline total + average must NOT be
+// derived from `ratings` (that would cap the total at 50 and average only the
+// newest page). Null until the first successful load / cache read.
+const serverCount = ref(null);
+const serverAverage = ref(null);
+// B-05 pagination: the list endpoint paginates (?page=&page_size=, default 50)
+// and returns has_more — page 1 alone must never be presented as the whole set.
+const RATINGS_PAGE_SIZE = 50;
+const currentPage = ref(1);
+const hasMore = ref(false);
+const loadingMore = ref(false);
+const loadMoreError = ref(false);
 const loading = ref(false);
 const updating = ref(false); // silently revalidating stale cache
 const fetchError = ref(false); // first-load failure (no data to show)
@@ -380,12 +432,25 @@ const scorePercent = (s) => {
   return Math.round(((scoreCounts.value[s] || 0) / ratings.value.length) * 100);
 };
 
+// The distribution bars + filter-pill counts are derived from the loaded page —
+// the list endpoint returns no per-score histogram. When the tenant has more
+// ratings than the loaded page, the bars are a recent-sample view, so we caption
+// them as such (see distributionNote) and never pass them off as the all-time set.
+const sampleTruncated = computed(
+  () => serverCount.value != null && serverCount.value > ratings.value.length
+);
+
 const summary = computed(() => {
   if (!ratings.value.length) return null;
-  const total = ratings.value.length;
-  const avg = ratings.value.reduce((sum, r) => sum + r.score, 0) / total;
+  // Prefer the server's all-time aggregate (over the FULL set); fall back to the
+  // loaded page only if the response omitted count/average — defensive, so a
+  // malformed payload renders gracefully instead of throwing at render.
+  const count = serverCount.value ?? ratings.value.length;
+  const average =
+    serverAverage.value ?? (ratings.value.reduce((sum, r) => sum + r.score, 0) / ratings.value.length);
+  // No server aggregate exists for "with comments"; this stat reflects the loaded page.
   const comments = ratings.value.filter((r) => r.comment?.trim()).length;
-  return { count: total, average: avg, comments };
+  return { count, average, comments };
 });
 
 const formatDate = (iso) => {
@@ -397,22 +462,59 @@ const formatDate = (iso) => {
   }
 };
 
+// The cache historically stored a bare ratings array; current writes store
+// { ratings, count, average } so the all-time aggregate survives a cache hit.
+// (A fresh cache short-circuits the network, so the aggregate MUST be cached too,
+// or the headline would silently fall back to the 50-row sample.) Accept both
+// shapes so an entry written by the previous build still loads.
+const applyPayload = (payload) => {
+  if (Array.isArray(payload)) {
+    ratings.value = payload;
+    serverCount.value = null;
+    serverAverage.value = null;
+    currentPage.value = 1;
+    hasMore.value = false;
+  } else {
+    ratings.value = payload?.ratings ?? [];
+    serverCount.value = payload?.count ?? null;
+    serverAverage.value = payload?.average ?? null;
+    // Cache entries written before pagination carry no page/has_more: treat
+    // them as a single loaded page with unknown remainder (no Load more until
+    // the next network fetch reports has_more).
+    currentPage.value = payload?.page ?? 1;
+    hasMore.value = payload?.has_more ?? false;
+  }
+};
+
 const fetchRatings = async (force = false) => {
   if (force) bustCache(RATINGS_CACHE_KEY);
   const cached = readCache(RATINGS_CACHE_KEY);
   if (cached) {
-    ratings.value = cached;
+    applyPayload(cached);
     if (isFresh(RATINGS_CACHE_KEY, RATINGS_TTL_MS)) return;
     updating.value = true; // stale — revalidate silently
   } else {
     loading.value = true;
   }
   fetchError.value = false;
+  // A (re)load always starts back at page 1 — previously loaded extra pages
+  // are replaced by the fresh first page.
+  currentPage.value = 1;
+  hasMore.value = false;
+  loadMoreError.value = false;
   try {
-    const res = await api.get("/owner/ratings/");
-    const data = res.data?.ratings ?? res.data ?? [];
-    ratings.value = data;
-    writeCache(RATINGS_CACHE_KEY, data);
+    const res = await api.get("/owner/ratings/", {
+      params: { page: 1, page_size: RATINGS_PAGE_SIZE },
+    });
+    const payload = {
+      ratings: res.data?.ratings ?? res.data ?? [],
+      count: res.data?.count ?? null,
+      average: res.data?.average ?? null,
+      page: res.data?.page ?? 1,
+      has_more: res.data?.has_more ?? false,
+    };
+    applyPayload(payload);
+    writeCache(RATINGS_CACHE_KEY, payload);
   } catch {
     // First-load failure (nothing on screen) shows a dedicated error state with
     // Retry — otherwise it's indistinguishable from a genuine zero-ratings
@@ -427,6 +529,42 @@ const fetchRatings = async (force = false) => {
   } finally {
     loading.value = false;
     updating.value = false;
+  }
+};
+
+// B-05: fetch the next page and append it. A failure toasts AND keeps the
+// Load more button (plus an inline Retry) — a transient failure must never
+// silently drop the button or lose the already-loaded rows.
+const loadMoreRatings = async () => {
+  if (loadingMore.value || !hasMore.value) return;
+  loadingMore.value = true;
+  loadMoreError.value = false;
+  try {
+    const nextPage = currentPage.value + 1;
+    const res = await api.get("/owner/ratings/", {
+      params: { page: nextPage, page_size: RATINGS_PAGE_SIZE },
+    });
+    const page = res.data?.ratings ?? [];
+    const seen = new Set(ratings.value.map((r) => r.id));
+    ratings.value = [...ratings.value, ...page.filter((r) => !seen.has(r.id))];
+    currentPage.value = res.data?.page ?? nextPage;
+    hasMore.value = Boolean(res.data?.has_more);
+    if (res.data?.count != null) serverCount.value = res.data.count;
+    if (res.data?.average != null) serverAverage.value = res.data.average;
+    // Cache the merged list so a revisit within the TTL still shows every
+    // page the owner already loaded, not just page 1.
+    writeCache(RATINGS_CACHE_KEY, {
+      ratings: ratings.value,
+      count: serverCount.value,
+      average: serverAverage.value,
+      page: currentPage.value,
+      has_more: hasMore.value,
+    });
+  } catch {
+    loadMoreError.value = true;
+    toast.show(t("ownerRatings.loadMoreError"), "error");
+  } finally {
+    loadingMore.value = false;
   }
 };
 

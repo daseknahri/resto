@@ -17,9 +17,11 @@ rather than by making Customer.objects.get raise DoesNotExist.
 All tests are unit-level (SimpleTestCase + mocks — no real DB).
 """
 from contextlib import contextmanager
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -110,6 +112,8 @@ def _make_job(pk=1, status_val="assigned", driver=None, tenant_id=1, order_numbe
     j.code_locked_until = None
     j.failure_reason = ""
     j.failure_note = ""
+    j.offered_to_id = None
+    j.offer_expires_at = None
     return j
 
 
@@ -303,12 +307,18 @@ class DriverJobListViewTests(SimpleTestCase):
             # active jobs query
             active_qs = MagicMock()
             active_qs.select_related.return_value = [job_active]
-            # pending jobs query
+            # D G13: the pending fetch is now two queries — live exclusive offers
+            # first, then the rest. No live exclusive offer for this driver here.
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
             pending_qs = MagicMock()
-            pending_qs.select_related.return_value.__getitem__.return_value = [job_pending]
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = [job_pending]
 
             def _filter(**kwargs):
                 if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
                     return pending_qs
                 return active_qs
 
@@ -325,6 +335,132 @@ class DriverJobListViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("active", resp.data)
         self.assertIn("pending", resp.data)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2])
+
+    def test_exclusive_offer_is_listed_first(self):
+        """D G13: a live exclusive offer to this driver is listed BEFORE the open-pool
+        jobs — it must never fall off the [:20] cap under default ordering."""
+        customer = _make_customer()
+        from datetime import timedelta as _td
+        from django.utils import timezone as _tz
+        job_exclusive = _make_job(pk=9, status_val="searching", driver=None)
+        job_exclusive.offered_to_id = customer.id
+        job_exclusive.offer_expires_at = _tz.now() + _td(minutes=1)
+        pool_jobs = [
+            _make_job(pk=100 + i, status_val="searching", driver=None) for i in range(3)
+        ]
+
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            active_qs = MagicMock()
+            active_qs.select_related.return_value = []
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = [job_exclusive]
+            rest_qs = MagicMock()
+            (rest_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = pool_jobs
+
+            def _filter(**kwargs):
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return rest_qs
+                return active_qs
+
+            mock_dj.objects.filter.side_effect = _filter
+            mock_dj.Status.ASSIGNED = "assigned"
+            mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+            mock_dj.Status.PICKED_UP = "picked_up"
+            mock_dj.Status.SEARCHING = "searching"
+
+            with patch("accounts.views._serialize_delivery_job", side_effect=lambda j, **kw: {"id": j.id}):
+                req = self._get(customer=customer)
+                resp = self.view(req)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [9, 100, 101, 102])
+
+    def _list_with_summaries(self, customer, pending_jobs, summaries):
+        """Drive the list view with mocked DeliveryJob queries and a stubbed
+        batched order-summary read. Returns the response."""
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            active_qs = MagicMock()
+            active_qs.select_related.return_value = []
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
+            pending_qs = MagicMock()
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = pending_jobs
+
+            def _filter(**kwargs):
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return pending_qs
+                return active_qs
+
+            mock_dj.objects.filter.side_effect = _filter
+            mock_dj.Status.ASSIGNED = "assigned"
+            mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+            mock_dj.Status.PICKED_UP = "picked_up"
+            mock_dj.Status.SEARCHING = "searching"
+
+            with patch("accounts.views._serialize_delivery_job", side_effect=lambda j, **kw: {"id": j.id}), \
+                    patch("accounts.views._job_order_summaries", return_value=summaries):
+                req = self._get(customer=customer)
+                return self.view(req)
+
+    def test_scheduled_job_is_excluded_from_pending(self):
+        """R9-07: a SEARCHING job whose order still reads SCHEDULED must not
+        sit in the driver's pending list — drivers would tap it and get
+        409 order_scheduled (R8-24)."""
+        customer = _make_customer()
+        job_sched = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-SCHED")
+        job_live = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-LIVE")
+        resp = self._list_with_summaries(customer, [job_sched, job_live], {
+            "ORD-SCHED": {"status": "scheduled", "order_total": "50.00"},
+            "ORD-LIVE": {"status": "pending", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [3])
+
+    def test_live_jobs_still_listed(self):
+        """R9-07 control: two live jobs, same setup → both listed as today."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {
+            "ORD-A": {"status": "pending", "order_total": "50.00"},
+            "ORD-B": {"status": "confirmed", "order_total": "50.00"},
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+    def test_unreadable_summary_keeps_job_listed(self):
+        """R9-07 fail-open: no summary at all (read hiccup) → the job stays
+        listed; only a positive SCHEDULED read hides it."""
+        customer = _make_customer()
+        job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
+        job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
+        resp = self._list_with_summaries(customer, [job_a, job_b], {})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([d["id"] for d in resp.data["pending"]], [2, 3])
+
+
+# ── _order_summary_dict carries the order status (R9-07) ─────────────────────
+
+class OrderSummaryDictTests(SimpleTestCase):
+    def test_status_rides_along_for_the_pending_list_filter(self):
+        from accounts.views import _order_summary_dict
+        o = MagicMock()
+        o.items.all.return_value = []
+        o.total = "50.00"
+        o.currency = "MAD"
+        o.payment_status = "unpaid"
+        o.fulfillment_type = "delivery"
+        o.delivery_address = "123 St"
+        o.status = "scheduled"
+        d = _order_summary_dict(o)
+        self.assertEqual(d["status"], "scheduled")
 
 
 # ── DriverDeliveriesView ──────────────────────────────────────────────────────
@@ -627,6 +763,42 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         resp = self._post(1, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
 
+    @patch("accounts.views._serialize_driver_active_job", return_value={})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.views.Customer")
+    def test_accept_clears_owner_alert(self, mock_cust, mock_dj, mock_notify, mock_ser):
+        """Wave M M-10: accepting a job that was already escalated (owner_alerted_at
+        set, redispatch_count=3) clears the alert latch so a later idle stretch
+        past the SLA can alert the owner again."""
+        from django.utils import timezone as _tz
+        customer = _make_customer(is_driver_online=True)
+        customer.driver_position_updated_at = _tz.now()
+        customer.driver_lat = 35.7
+        customer.driver_lng = -5.8
+        job = MagicMock()
+        job.id = 9
+        job.is_open_pool = True
+        job.offered_to_id = None
+        job.offer_expires_at = None
+        job.business_type = "restaurant"
+        job.owner_alerted_at = _tz.now() - timedelta(minutes=30)
+        job.redispatch_count = 3
+        job.save = MagicMock()
+        mock_dj.Status.SEARCHING = "searching"
+        mock_dj.Status.ASSIGNED = "assigned"
+        mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+        mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.objects.filter.return_value.exists.return_value = False
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        mock_cust.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(9, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIsNone(job.owner_alerted_at)
+        _args, kwargs = job.save.call_args
+        self.assertIn("owner_alerted_at", kwargs["update_fields"])
+
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
     def test_active_ride_blocks_delivery_accept_409(self, mock_cust_objs, mock_dj):
@@ -667,6 +839,219 @@ class DriverJobAcceptViewTests(SimpleTestCase):
             mock_atomic.return_value.__exit__ = lambda s, *a: None
             resp = self._post(1, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+
+    def _wire_accept_job(self, mock_dj, mock_cust_objs, job):
+        """Wire the DeliveryJob/Customer mocks so the accept view reaches the job."""
+        mock_dj.Status.ASSIGNED = "assigned"
+        mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+        mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.Status.SEARCHING = "searching"
+        mock_dj.objects.filter.return_value.exists.return_value = False  # no active job
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+
+    def _fresh_customer(self):
+        customer = _make_customer(is_driver_online=True)
+        customer.driver_position_updated_at = timezone.now()
+        customer.driver_lat = 33.5731
+        customer.driver_lng = -7.5898
+        return customer
+
+    def _stale_customer(self):
+        customer = _make_customer(is_driver_online=True)
+        customer.driver_position_updated_at = timezone.now() - timedelta(hours=2)
+        customer.driver_lat = 33.5731
+        customer.driver_lng = -7.5898
+        return customer
+
+    def _pool_job(self):
+        job = _make_job(status_val="searching")
+        job.is_open_pool = True
+        job.offered_to_id = None
+        job.offer_expires_at = None
+        return job
+
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_stale_gps_cannot_claim_from_open_pool(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser):
+        """DEL-7: a driver whose GPS is hours stale cannot grab a pool job."""
+        customer = self._stale_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "stale_gps")
+        self.assertIsNone(job.driver)
+        job.save.assert_not_called()
+
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_fresh_gps_can_claim_from_open_pool(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser):
+        """DEL-7: a driver with a fresh GPS fix claims from the pool as before."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+        self.assertEqual(job.status, "assigned")
+        job.save.assert_called_once()
+
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_no_gps_cannot_claim_from_open_pool(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser):
+        """DEL-7: a driver who never shared a position cannot claim from the pool."""
+        customer = _make_customer(is_driver_online=True)  # no position fields set
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "stale_gps")
+        job.save.assert_not_called()
+
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_live_offeree_exempt_from_gps_gate(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser):
+        """DEL-7: the driver holding a live exclusive offer was ranked on a fresh
+        fix <=60s ago, so the pool gate must not block their claim even if the
+        principal's position has since gone stale."""
+        customer = self._stale_customer()
+        job = _make_job(status_val="searching")
+        job.is_open_pool = False
+        job.offered_to_id = customer.id
+        job.offer_expires_at = timezone.now() + timedelta(seconds=30)
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+
+    @patch("accounts.dispatch.offer_to_next_driver")
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_accept_clears_other_live_offers_and_advances_them(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_offer):
+        """R6-12: the driver holds a live exclusive offer on another SEARCHING
+        job (id 42) and accepts this one → the other offer is cleared
+        (offered_to/offer_expires_at → None) and its cascade re-rolls at once,
+        without waiting out the 60-s TTL."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        job.id = 9
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        mock_dj.objects.filter.return_value.exclude.return_value.values_list.return_value = [42]
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(9, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_dj.objects.filter.return_value.update.assert_called_once_with(
+            offered_to=None, offer_expires_at=None
+        )
+        mock_offer.assert_called_once_with(42)
+
+    # ── R8-24: accept refuses a job for a SCHEDULED order ─────────────────
+
+    @patch("accounts.views._read_admin_order_status", return_value="scheduled")
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_scheduled_order_accept_returns_409(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24: SCHEDULED order with an admin-created SEARCHING job → driver
+        accept → 409 order_scheduled; the job stays SEARCHING, driverless, and
+        the driver takes nothing."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "order_scheduled")
+        self.assertIsNone(job.driver)
+        self.assertEqual(job.status, "searching")
+        job.save.assert_not_called()
+        mock_read.assert_called_once_with(1, "ORD-001")
+
+    @patch("accounts.views._read_admin_order_status", return_value="pending")
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_live_order_accept_still_works(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24 control: a live PENDING order → accept behaves as today (200,
+        driver assigned)."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+        self.assertEqual(job.status, "assigned")
+
+    @patch("accounts.views._read_admin_order_status", return_value=None)
+    @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_unreadable_order_accept_fails_open(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
+        """R8-24 fail-open: the order read fails (None) → the accept is ALLOWED
+        (200), so a read hiccup never strands a live job. Deliberately opposite
+        to R8-20's fail-closed admin redispatch."""
+        customer = self._fresh_customer()
+        job = self._pool_job()
+        self._wire_accept_job(mock_dj, mock_cust_objs, job)
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(1, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(job.driver, customer)
+
+    @patch("accounts.views._serialize_driver_active_job", return_value={})
+    @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.views.Customer")
+    def test_accept_resets_arrival_flag(self, mock_cust, mock_dj, mock_notify, mock_ser):
+        """R7-29: a fresh accept starts a new approach — the arrival flag from
+        the previous driver's approach must not silence this driver's push."""
+        from django.utils import timezone as _tz
+        customer = _make_customer(is_driver_online=True)
+        customer.driver_position_updated_at = _tz.now()
+        customer.driver_lat = 35.7
+        customer.driver_lng = -5.8
+        job = MagicMock()
+        job.id = 9
+        job.is_open_pool = True
+        job.offered_to_id = None
+        job.offer_expires_at = None
+        job.business_type = "restaurant"
+        job.owner_alerted_at = None
+        job.redispatch_count = 0
+        job.pickup_arrival_notified = True
+        job.save = MagicMock()
+        mock_dj.Status.SEARCHING = "searching"
+        mock_dj.Status.ASSIGNED = "assigned"
+        mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+        mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.objects.filter.return_value.exists.return_value = False
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        mock_cust.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
+        with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
+            resp = self._post(9, customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(job.pickup_arrival_notified)
+        _args, kwargs = job.save.call_args
+        self.assertIn("pickup_arrival_notified", kwargs["update_fields"])
 
 
 # ── DriverJobStatusUpdateView ─────────────────────────────────────────────────
@@ -748,7 +1133,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         self._wire_status(mock_dj)
 
-        with patch("accounts.views._order_delivery_code", return_value=""):
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)):
             with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}):
                 with patch("accounts.views._batch_business_types", return_value={}):
                     with patch("django.utils.timezone.now", return_value=MagicMock()):
@@ -762,6 +1147,141 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         for _call in customer.save.call_args_list:
             self.assertNotIn("is_driver_online", (_call.kwargs.get("update_fields") or []))
         mock_complete.assert_called_once()
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_passes_cash_collected_through(self, mock_objs, mock_dj, mock_complete):
+        """R6-10: the driver-entered cash amount reaches _complete_delivered_order."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+
+        # R8-08: the guard now fails CLOSED when the outstanding cannot be
+        # computed, so this test must wire the tenant read (COD 150, nothing
+        # collected yet → outstanding 150, entered 100 passes) instead of
+        # relying on the old fail-open skip.
+        order = MagicMock()
+        order.total = Decimal("150")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 100}, customer=customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_complete.assert_called_once()
+        _args, _kwargs = mock_complete.call_args
+        self.assertEqual(_kwargs.get("cash_collected"), Decimal("100"))
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_with_negative_cash_is_rejected(self, mock_objs, mock_dj, mock_complete):
+        """R6-10: a negative cash_collected 400s before the job flips — the helper
+        is never called."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)):
+            resp = self._patch(1, {"status": "delivered", "cash_collected": -5}, customer=customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data.get("code"), "bad_cash_collected")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.models.DeliveryJob")
+    def test_at_restaurant_stamps_arrival(self, mock_dj):
+        """R6-06: the ASSIGNED → AT_RESTAURANT transition stamps at_restaurant_at —
+        the (c2) pickup-SLA wait is measured from arrival, not assignment."""
+        from datetime import datetime, timezone as _tz
+        _now = datetime(2026, 8, 12, 12, 0, tzinfo=_tz.utc)
+        customer = _make_customer()
+        job = _make_job(status_val="assigned", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+
+        with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "at_restaurant"}):
+            with patch("accounts.views._batch_business_types", return_value={}):
+                with patch("django.utils.timezone.now", return_value=_now):
+                    resp = self._patch(1, {"status": "at_restaurant"}, customer=customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(job.at_restaurant_at, _now)
+        _fields = job.save.call_args.kwargs.get("update_fields")
+        self.assertIn("at_restaurant_at", _fields)
+
+    # ── R9-16: pickup of a PENDING order advances it out for delivery ──
+
+    def _picked_up(self, *, order_status):
+        """Drive a driver PICKED_UP tap on an AT_RESTAURANT job whose tenant
+        order sits at `order_status` (real Order.Status value). Returns
+        (resp, order, broadcast)."""
+        from menu.models import Order as _RealOrder
+
+        customer = _make_customer()
+        job = _make_job(status_val="at_restaurant", driver=customer)
+        order = MagicMock()
+        order.order_number = "ORD-001"
+        order.status = order_status
+        order.save = MagicMock()
+        tenant = MagicMock()
+        tenant.schema_name = "schema1"
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+             patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}), \
+             patch("accounts.views._batch_business_types", return_value={}), \
+             patch("accounts.views._notify_customer_milestone") as milestone, \
+             patch("django.utils.timezone.now", return_value=MagicMock()), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.views._broadcast_order_change") as broadcast:
+            mock_dj.objects.select_for_update.return_value.get.return_value = job
+            self._wire_status(mock_dj)
+            mock_tenant.objects.filter.return_value.first.return_value = tenant
+            # The helper reads the status tuple off the patched Order class —
+            # pin the real enum values (mocked-enum trap: a bare mock's
+            # Status.PENDING would never equal the order's real status).
+            mock_order_m.Status.PENDING = _RealOrder.Status.PENDING
+            mock_order_m.Status.CONFIRMED = _RealOrder.Status.CONFIRMED
+            mock_order_m.Status.PREPARING = _RealOrder.Status.PREPARING
+            mock_order_m.Status.READY = _RealOrder.Status.READY
+            mock_order_m.Status.OUT_FOR_DELIVERY = _RealOrder.Status.OUT_FOR_DELIVERY
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            resp = self._patch(1, {"status": "picked_up"}, customer=customer)
+        return resp, order, broadcast
+
+    def test_picked_up_advances_pending_order_out_for_delivery(self):
+        """R9-16: a delivery order in PENDING (manual-confirm flow — checkout
+        dispatches before the owner confirms) advances to OUT_FOR_DELIVERY
+        when the driver picks it up, and the customer timeline is pinged."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.PENDING)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
+
+    def test_picked_up_advances_confirmed_order_as_before(self):
+        """R9-16 control: a CONFIRMED order advances exactly as today."""
+        from menu.models import Order as _RealOrder
+
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.CONFIRMED)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
+        broadcast.assert_called_once_with(order)
 
     @patch("accounts.views._on_job_failed")
     @patch("accounts.models.DeliveryJob")
@@ -814,6 +1334,182 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         for _call in customer.save.call_args_list:
             self.assertNotIn("is_driver_online", (_call.kwargs.get("update_fields") or []))
         mock_failed.assert_called_once()
+
+    @patch("accounts.views._on_job_failed")
+    @patch("accounts.models.DeliveryJob")
+    def test_failed_clears_stale_redispatch_resolution(self, mock_dj, mock_failed):
+        """R7-12: a job that fails a SECOND time (after redispatch) must re-enter
+        the undecided state — the FAILED transition clears a stale REDISPATCHED
+        resolution, or the hourly re-alert scan (resolution="") never sees it
+        again and the owner is never nudged about the second failure."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        job.resolution = "redispatched"
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "failed"}):
+            with patch("accounts.views._batch_business_types", return_value={}):
+                with patch("django.utils.timezone.now", return_value=MagicMock()):
+                    resp = self._patch(1, {"status": "failed", "failure_reason": "bad_address"},
+                                       customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(job.resolution, "")
+        _fields = job.save.call_args.kwargs.get("update_fields")
+        self.assertIn("resolution", _fields)
+        mock_failed.assert_called_once()
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_above_outstanding_is_rejected(self, mock_objs, mock_dj, mock_complete):
+        """R7-15: COD 150, driver enters 1500 (extra zero) → 400
+        cash_collected_exceeds_outstanding, job still PICKED_UP, no earning, no
+        cash recorded. The outstanding is total − _order_collected."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        order = MagicMock()
+        order.total = Decimal("150")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 1500},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data.get("code"), "cash_collected_exceeds_outstanding")
+        self.assertEqual(resp.data.get("outstanding"), "150")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_above_net_outstanding_is_rejected(self, mock_objs, mock_dj, mock_complete):
+        """R9-02: delivery order total 50 after a void (30W prepaid, 30
+        refunded by the void) — gross outstanding would be 20, but the NET
+        outstanding is 50. Driver enters 51 -> 400 with outstanding "50",
+        job still PICKED_UP, nothing recorded."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        order = MagicMock()
+        order.total = Decimal("50")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("30")), \
+             patch("menu.views._prior_wallet_refunds", return_value=Decimal("30")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 51},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data.get("code"), "cash_collected_exceeds_outstanding")
+        self.assertEqual(resp.data.get("outstanding"), "50")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_unreadable_outstanding_returns_503(self, mock_objs, mock_dj, mock_complete):
+        """R8-08: the tenant order read throws, so the outstanding cannot be
+        computed — the guard now fails CLOSED (503 order_unreadable) instead
+        of accepting the entered amount unchecked. Job still PICKED_UP, no
+        earning, nothing recorded; the driver retries."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.side_effect = Exception("db down")
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 150},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data.get("code"), "order_unreadable")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_missing_order_returns_503(self, mock_objs, mock_dj, mock_complete):
+        """R8-08: the tenant resolves but the order row is gone — the
+        outstanding is equally uncomputable, so the guard 503s the same way
+        instead of letting an unchecked amount through."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = None
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 150},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data.get("code"), "order_unreadable")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
+    def test_delivered_cash_equal_to_outstanding_passes_through(self, mock_objs, mock_dj, mock_complete):
+        """R7-15 control: cash == outstanding (150 of 150) is allowed — the
+        delivery completes and the entered amount reaches the helper."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        order = MagicMock()
+        order.total = Decimal("150")
+        order.wallet_amount_paid = Decimal("0")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 150},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_complete.assert_called_once()
+        _args, _kwargs = mock_complete.call_args
+        self.assertEqual(_kwargs.get("cash_collected"), Decimal("150"))
 
 
 class DriverProofPhotoOutsideLockTests(SimpleTestCase):
@@ -890,7 +1586,7 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
 
         # A REAL delivery code is issued but the driver supplies NONE — only the photo can
         # let this through, proving the anti-fraud photo-bypasses-code gate is intact.
-        with patch("accounts.views._order_delivery_code", return_value="SECRET7"), \
+        with patch("accounts.views._order_delivery_code", return_value=("code", "SECRET7")), \
              patch("accounts.views._serialize_delivery_job",
                    return_value={"id": 1, "status": "delivered"}), \
              patch("accounts.views._batch_business_types", return_value={}), \
@@ -924,7 +1620,7 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         mock_cust_objs.filter.return_value.exists.return_value = True
 
-        with patch("accounts.views._order_delivery_code", return_value="CODE99"), \
+        with patch("accounts.views._order_delivery_code", return_value=("code", "CODE99")), \
              patch("accounts.views._serialize_delivery_job",
                    return_value={"id": 1, "status": "delivered"}), \
              patch("accounts.views._batch_business_types", return_value={}), \
@@ -936,6 +1632,73 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
         mock_save.assert_not_called()  # no file -> no transcode/upload
         mock_complete.assert_called_once()
         self.assertEqual(mock_complete.call_args.kwargs.get("proof_photo_url"), "")
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.Customer.objects")
+    @patch("accounts.models.DeliveryJob")
+    def test_delivered_code_lookup_error_fails_closed(self, mock_dj, mock_cust_objs, mock_complete):
+        """Wave M M-13: the code cannot be read (lookup error) → 500, no settle.
+        The old "" return would have skipped the check and completed."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        self._wire_status(mock_dj)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        mock_cust_objs.filter.return_value.exists.return_value = True
+
+        with patch("accounts.views._order_delivery_code", return_value=("error", None)), \
+             patch("django.utils.timezone.now", return_value=MagicMock()):
+            resp = self._patch_multipart(1, {"status": "delivered", "code": "ANY123"}, customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(resp.data.get("code"), "delivery_code_unavailable")
+        mock_complete.assert_not_called()
+
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.Customer.objects")
+    @patch("accounts.models.DeliveryJob")
+    def test_delivered_legacy_order_completes_without_code(self, mock_dj, mock_cust_objs, mock_complete):
+        """Wave M M-13: a positively-identified legacy order (no code was ever
+        issued) still completes with no code supplied."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        self._wire_status(mock_dj)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        mock_cust_objs.filter.return_value.exists.return_value = True
+
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("accounts.views._serialize_delivery_job",
+                   return_value={"id": 1, "status": "delivered"}), \
+             patch("accounts.views._batch_business_types", return_value={}), \
+             patch("django.utils.timezone.now", return_value=MagicMock()):
+            resp = self._patch_multipart(1, {"status": "delivered"}, customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_complete.assert_called_once()
+
+    @patch("accounts.ride_views._save_driver_doc_image")
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.Customer.objects")
+    @patch("accounts.models.DeliveryJob")
+    def test_delivered_correct_code_completes_despite_bad_photo(self, mock_dj, mock_cust_objs, mock_complete, mock_save):
+        """Wave M M-13: a correct code completes the delivery even when the
+        photo upload failed (bad-photo 400 now sits after the code check)."""
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        self._wire_status(mock_dj)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        mock_cust_objs.filter.return_value.exists.return_value = True
+        mock_save.side_effect = ValueError("Could not decode image.")
+
+        with patch("accounts.views._order_delivery_code", return_value=("code", "RIGHT1")), \
+             patch("accounts.views._serialize_delivery_job",
+                   return_value={"id": 1, "status": "delivered"}), \
+             patch("accounts.views._batch_business_types", return_value={}), \
+             patch("django.utils.timezone.now", return_value=MagicMock()):
+            resp = self._patch_multipart(
+                1, {"status": "delivered", "code": "RIGHT1", "proof_photo": self._photo()}, customer)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_complete.assert_called_once()
 
     @patch("accounts.ride_views._save_driver_doc_image")
     @patch("accounts.views._complete_delivered_order")
@@ -952,7 +1715,7 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         mock_cust_objs.filter.return_value.exists.return_value = True
 
-        with patch("accounts.views._order_delivery_code", return_value="RIGHT1"), \
+        with patch("accounts.views._order_delivery_code", return_value=("code", "RIGHT1")), \
              patch("django.utils.timezone.now", return_value=MagicMock()):
             resp = self._patch_multipart(
                 1, {"status": "delivered", "code": "WRONG9"}, customer)
@@ -986,6 +1749,67 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
         mock_complete.assert_not_called()  # nothing settled on a rejected transition
 
 
+# ── Wave M M-13: _order_delivery_code helper ─────────────────────────────────
+
+class OrderDeliveryCodeHelperTests(SimpleTestCase):
+    """The helper fails closed except for positively-identified legacy orders."""
+
+    def _run(self, *, tenant=None, order=None, exc=None):
+        from types import SimpleNamespace
+        from django_tenants.utils import schema_context as _real_sc
+        import contextlib
+        job = SimpleNamespace(tenant_id=7, order_number="ORD-1")
+        with patch("tenancy.models.Tenant") as TM, \
+                patch("menu.models.Order") as OM, \
+                patch("django_tenants.utils.schema_context", return_value=contextlib.nullcontext()):
+            if exc is not None:
+                TM.objects.filter.side_effect = exc
+            else:
+                TM.objects.filter.return_value.first.return_value = tenant
+            OM.objects.filter.return_value.only.return_value.first.return_value = order
+            from accounts.views import _order_delivery_code
+            return _order_delivery_code(job)
+
+    def test_code_present_returns_code(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        order = SimpleNamespace(
+            delivery_code="AB12CD", created_at=datetime(2026, 7, 1, tzinfo=timezone.utc))
+        self.assertEqual(
+            self._run(tenant=SimpleNamespace(schema_name="resto7"), order=order),
+            ("code", "AB12CD"))
+
+    def test_legacy_order_returns_legacy(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        order = SimpleNamespace(
+            delivery_code="", created_at=datetime(2026, 6, 1, tzinfo=timezone.utc))
+        self.assertEqual(
+            self._run(tenant=SimpleNamespace(schema_name="resto7"), order=order),
+            ("legacy", None))
+
+    def test_post_feature_order_without_code_is_error(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        order = SimpleNamespace(
+            delivery_code="", created_at=datetime(2026, 7, 1, tzinfo=timezone.utc))
+        self.assertEqual(
+            self._run(tenant=SimpleNamespace(schema_name="resto7"), order=order),
+            ("error", None))
+
+    def test_missing_order_is_error(self):
+        from types import SimpleNamespace
+        self.assertEqual(
+            self._run(tenant=SimpleNamespace(schema_name="resto7"), order=None),
+            ("error", None))
+
+    def test_missing_tenant_is_error(self):
+        self.assertEqual(self._run(tenant=None, order=None), ("error", None))
+
+    def test_lookup_exception_is_error(self):
+        self.assertEqual(self._run(exc=RuntimeError("db down")), ("error", None))
+
+
 # ── Part A: business_type in delivery job payloads ────────────────────────────
 
 
@@ -1011,15 +1835,20 @@ class BusinessTypeInJobPayloadsTests(SimpleTestCase):
 
             active_qs = MagicMock()
             active_qs.select_related.return_value = [job_active]
+            # D G13: the pending fetch is now two queries — live exclusive offers
+            # first (none live here), then the rest.
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
             pending_qs = MagicMock()
-            pending_qs.filter.return_value.select_related.return_value.__getitem__ = (
-                lambda s, sl: [job_pending]
-            )
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = [job_pending]
 
             def _filter(**kwargs):
-                if not kwargs.get("driver__isnull"):
-                    return active_qs
-                return pending_qs
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return pending_qs
+                return active_qs
 
             mock_dj.objects.filter.side_effect = _filter
             mock_dj.Status.ASSIGNED = "assigned"
@@ -1058,15 +1887,20 @@ class BusinessTypeInJobPayloadsTests(SimpleTestCase):
 
             active_qs = MagicMock()
             active_qs.select_related.return_value = [job_active]
+            # D G13: the pending fetch is now two queries — live exclusive offers
+            # first (none live here), then the rest.
+            exclusive_qs = MagicMock()
+            exclusive_qs.select_related.return_value.__getitem__.return_value = []
             pending_qs = MagicMock()
-            pending_qs.filter.return_value.select_related.return_value.__getitem__ = (
-                lambda s, sl: [job_pending]
-            )
+            (pending_qs.filter.return_value.exclude.return_value
+                .select_related.return_value.__getitem__.return_value) = [job_pending]
 
             def _filter(**kwargs):
-                if not kwargs.get("driver__isnull"):
-                    return active_qs
-                return pending_qs
+                if kwargs.get("driver__isnull"):
+                    if "offered_to" in kwargs:
+                        return exclusive_qs
+                    return pending_qs
+                return active_qs
 
             mock_dj.objects.filter.side_effect = _filter
             mock_dj.Status.ASSIGNED = "assigned"

@@ -8,6 +8,7 @@ origin-patching intercepts the call), pinning the extracted control flow without
 This branch had NO through-the-view characterization test before extraction — these are the new
 coverage the STRUCT-1 scout called for alongside proving the seam is inert.
 """
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -19,12 +20,14 @@ from menu.order_service import (
     compute_order_delivery_fee,
     compute_order_tip,
     deplete_ingredients,
+    restock_ingredients,
     deplete_stock,
     price_line_options,
     resolve_available_dishes,
     resolve_option_map,
     resolve_prepay_and_wallet,
 )
+from menu.schedule_window import day_time_window_open
 
 
 class ComputeOrderDeliveryFeeTests(SimpleTestCase):
@@ -208,6 +211,93 @@ class ResolveItemsTests(SimpleTestCase):
         self.assertTrue(kwargs["is_available"])
         self.assertTrue(kwargs["category__is_published"])
         self.assertFalse(kwargs["category__is_temporarily_disabled"])
+        # ...and the parent SECTION must be published + not paused, exactly like the public menu
+        # (a dish under a hidden section was orderable by direct API / stale menu).
+        self.assertTrue(kwargs["category__super_category__is_published"])
+        self.assertFalse(kwargs["category__super_category__is_temporarily_disabled"])
+
+    @patch("menu.models.Dish")
+    def test_resolve_available_dishes_uses_the_public_menu_visibility_predicate(self, mock_dish):
+        from menu.visibility import CUSTOMER_VISIBLE_DISH_FILTER
+        (
+            mock_dish.objects.filter.return_value
+            .select_related.return_value
+            .prefetch_related.return_value
+        ) = []
+        resolve_available_dishes(["burger"])
+        kwargs = mock_dish.objects.filter.call_args.kwargs
+        for key, value in CUSTOMER_VISIBLE_DISH_FILTER.items():
+            self.assertEqual(kwargs.get(key), value, key)
+
+    @patch("menu.models.Dish")
+    def test_resolve_available_dishes_drops_combo_with_unavailable_component(self, mock_dish):
+        # A combo whose own row is available is still dropped when a component is 86'd
+        # (is_available=False) or a finite component is sold out — mirroring the menu display's
+        # get_combo_unavailable so a stale PWA menu / direct API call can't order an unmakeable
+        # combo (the view's `slug not in dishes_map` then rejects it as items_unavailable). A combo
+        # with all components available, and a standalone dish, must be UNAFFECTED.
+        def _combo(slug, components):
+            d = MagicMock(slug=slug)
+            d.combo_components.all.return_value = [SimpleNamespace(component=c) for c in components]
+            return d
+
+        def _avail():
+            return SimpleNamespace(is_available=True, stock_qty=None)
+
+        eighty_sixed = SimpleNamespace(is_available=False, stock_qty=None)  # component 86'd
+        sold_out = SimpleNamespace(is_available=True, stock_qty=0)          # finite stock exhausted
+
+        ok_combo = _combo("ok-combo", [_avail(), _avail()])
+        dead_combo = _combo("dead-combo", [_avail(), eighty_sixed])
+        soldout_combo = _combo("soldout-combo", [sold_out])
+        standalone = _combo("burger", [])  # no components → not a combo, always kept
+
+        (
+            mock_dish.objects.filter.return_value
+            .select_related.return_value
+            .prefetch_related.return_value
+        ) = [ok_combo, dead_combo, soldout_combo, standalone]
+
+        result = resolve_available_dishes(["ok-combo", "dead-combo", "soldout-combo", "burger"])
+
+        # Kept: the all-available combo and the standalone dish.
+        self.assertEqual(set(result.keys()), {"ok-combo", "burger"})
+        self.assertIs(result["ok-combo"], ok_combo)
+        # Dropped (→ items_unavailable): a component 86'd, and a finite sold-out component.
+        self.assertNotIn("dead-combo", result)
+        self.assertNotIn("soldout-combo", result)
+
+    @patch("menu.models.Dish")
+    def test_resolve_available_dishes_enforces_availability_schedule_window(self, mock_dish):
+        """M7: with a tenant-local ``now_local``, a dish whose ``availability_schedule``
+        window is CLOSED is dropped (→ items_unavailable); an OPEN-window dish and a
+        schedule-less dish are kept. With ``now_local=None`` (the default) schedule filtering
+        is OFF — the SAME closed-window dish is kept (backward-compat: opt-in only)."""
+        now_local = datetime(2024, 6, 3, 8, 0, tzinfo=timezone.utc)  # Mon 08:00
+
+        def _dish(slug, schedule):
+            d = MagicMock(slug=slug)
+            d.availability_schedule = schedule
+            d.combo_components.all.return_value = []  # not a combo → the combo gate is a no-op
+            return d
+
+        closed = _dish("brunch", {"days": ["mon"], "time_start": "09:00", "time_end": "22:00"})   # 08:00 < 09:00
+        open_now = _dish("earlybird", {"days": ["mon"], "time_start": "06:00", "time_end": "10:00"})  # 06:00<=08:00<10:00
+        always = _dish("burger", None)  # no schedule → always available
+        (
+            mock_dish.objects.filter.return_value
+            .select_related.return_value
+            .prefetch_related.return_value
+        ) = [closed, open_now, always]
+
+        # now_local provided → the closed-window dish is dropped; open + unscheduled kept.
+        gated = resolve_available_dishes(["brunch", "earlybird", "burger"], now_local=now_local)
+        self.assertEqual(set(gated.keys()), {"earlybird", "burger"})
+        self.assertNotIn("brunch", gated)
+
+        # now_local=None (default) → schedule filtering OFF → the SAME closed dish is kept.
+        ungated = resolve_available_dishes(["brunch", "earlybird", "burger"])
+        self.assertEqual(set(ungated.keys()), {"brunch", "earlybird", "burger"})
 
     @patch("menu.models.DishOption")
     def test_resolve_option_map_empty_short_circuits(self, mock_do):
@@ -295,6 +385,19 @@ class PriceLineOptionsTests(SimpleTestCase):
         o2 = self._opt(2, "burger")
         with patch("menu.views._validate_option_group_selections", return_value=None) as vogs:
             price_line_options(dish, [1, 2], {1: o1, 2: o2}, Decimal("10.00"))
+        vogs.assert_called_once_with(dish, [1, 2])
+
+    def test_repeated_option_id_is_charged_once(self):
+        # A replayed/malformed [1, 1, 2] must price + snapshot option 1 ONCE, and hand the
+        # group-select check the deduped ids (the API never treats a repeat as a quantity).
+        dish = self._dish()
+        o1 = self._opt(1, "burger", "1.50", "cheese")
+        o2 = self._opt(2, "burger", "0.50", "bacon")
+        with patch("menu.views._validate_option_group_selections", return_value=None) as vogs:
+            price, snaps, err = price_line_options(dish, [1, 1, 2], {1: o1, 2: o2}, Decimal("10.00"))
+        self.assertIsNone(err)
+        self.assertEqual(price, Decimal("12.00"))
+        self.assertEqual([s["id"] for s in snaps], [1, 2])
         vogs.assert_called_once_with(dish, [1, 2])
 
 
@@ -401,3 +504,99 @@ class DepleteIngredientsTests(SimpleTestCase):
         deplete_ingredients([{"dish_slug": "burger", "qty": 1}], dishes_map)
         mock_rl.objects.filter.assert_not_called()
         mock_ing.objects.filter.assert_not_called()
+
+
+class ScheduleWindowTests(SimpleTestCase):
+    """menu.schedule_window.day_time_window_open — the single day-of-week + time-of-day
+    windowing rule shared by promos (menu.promos.promo_is_active) AND the dish
+    availability_schedule display/enforcement (M7). Pure function: the tenant-local "now"
+    is passed in directly, so no DB and no clock-patching."""
+
+    # 2024-06-03 = Monday, 06-07 = Friday, 06-08 = Saturday.
+    _MON_14H = datetime(2024, 6, 3, 14, 30, tzinfo=timezone.utc)  # Mon 14:30
+    _MON_8H = datetime(2024, 6, 3, 8, 0, tzinfo=timezone.utc)     # Mon 08:00
+    _FRI_23H = datetime(2024, 6, 7, 23, 0, tzinfo=timezone.utc)   # Fri 23:00
+    _SAT_1H = datetime(2024, 6, 8, 1, 0, tzinfo=timezone.utc)     # Sat 01:00
+    _SAT_14H = datetime(2024, 6, 8, 14, 0, tzinfo=timezone.utc)   # Sat 14:00
+
+    # ── same-day window ──────────────────────────────────────────────────────
+    def test_same_day_open(self):
+        self.assertTrue(day_time_window_open(["mon"], "09:00", "22:00", now_local=self._MON_14H))
+
+    def test_same_day_closed_before_start(self):
+        self.assertFalse(day_time_window_open(["mon"], "09:00", "22:00", now_local=self._MON_8H))
+
+    def test_day_not_in_list_is_closed(self):
+        # Monday now, but only tue/wed allowed → closed even inside the time window.
+        self.assertFalse(day_time_window_open(["tue", "wed"], "09:00", "22:00", now_local=self._MON_14H))
+
+    # ── all-day (no / partial time window) ───────────────────────────────────
+    def test_all_day_when_no_time_window(self):
+        self.assertTrue(day_time_window_open(["mon"], "", "", now_local=self._MON_14H))
+        # Partial time window (only start) is treated as all-day too.
+        self.assertTrue(day_time_window_open(["mon"], "09:00", "", now_local=self._MON_14H))
+
+    def test_empty_days_means_every_day(self):
+        self.assertTrue(day_time_window_open([], "09:00", "22:00", now_local=self._MON_14H))
+        # A non-list days value is also treated as "no day restriction".
+        self.assertTrue(day_time_window_open(None, "", "", now_local=self._MON_14H))
+
+    # ── overnight window (time_start > time_end) ─────────────────────────────
+    def test_overnight_evening_open(self):
+        self.assertTrue(day_time_window_open([], "22:00", "02:00", now_local=self._FRI_23H))
+
+    def test_overnight_after_midnight_open(self):
+        self.assertTrue(day_time_window_open([], "22:00", "02:00", now_local=self._SAT_1H))
+
+    def test_overnight_daytime_closed(self):
+        self.assertFalse(day_time_window_open([], "22:00", "02:00", now_local=self._SAT_14H))
+
+    def test_overnight_evening_belongs_to_today_day(self):
+        # Fri 23:00 evening part belongs to TODAY (Fri): fri allowed, sat not.
+        self.assertTrue(day_time_window_open(["fri"], "22:00", "02:00", now_local=self._FRI_23H))
+        self.assertFalse(day_time_window_open(["sat"], "22:00", "02:00", now_local=self._FRI_23H))
+
+    def test_overnight_tail_belongs_to_yesterday_day(self):
+        # Sat 01:00 after-midnight tail belongs to YESTERDAY (Fri): fri allowed, sat not.
+        self.assertTrue(day_time_window_open(["fri"], "22:00", "02:00", now_local=self._SAT_1H))
+        self.assertFalse(day_time_window_open(["sat"], "22:00", "02:00", now_local=self._SAT_1H))
+
+class RestockIngredientsTests(SimpleTestCase):
+    """Gap-hunt 2026-11-22 (R P1-1): cancel/void must return the recipe ingredients
+    placement depleted, or ingredient stock silently shrinks on every cancellation."""
+
+    def _lines(self):
+        def _rl(dish_id, ing_id, qty):
+            return SimpleNamespace(dish_id=dish_id, ingredient_id=ing_id, quantity=Decimal(qty))
+        return [
+            _rl(1, 10, "2"),     # dish 1 needs 2 of ingredient 10 per unit
+            _rl(1, 11, "0.5"),   # dish 1 needs 0.5 of ingredient 11 per unit
+            _rl(2, 10, "1"),     # dish 2 needs 1 of ingredient 10 per unit
+        ]
+
+    @patch("menu.models.Ingredient")
+    @patch("menu.models.RecipeLine")
+    def test_restock_increments_by_recipe_qty_times_ordered_qty(self, MockRL, MockIng):
+        MockRL.objects.filter.return_value.only.return_value = self._lines()
+        restock_ingredients({1: 3, 2: 2})
+        # ingredient 10: 2*3 + 1*2 = 8 ; ingredient 11: 0.5*3 = 1.5
+        # Pair each filter(pk=<ing>) call with its update() call, in order, and read
+        # the delta off the F() + delta expression (CombinedExpression.rhs).
+        filter_pks = [c.kwargs.get("pk") for c in MockIng.objects.filter.call_args_list]
+        self.assertEqual(sorted(filter_pks), [10, 11])
+        def _unwrap(expr):
+            # F() + Decimal builds CombinedExpression(rhs=Value(Decimal)); unwrap it.
+            return getattr(expr.rhs, "value", expr.rhs)
+        rhs = {
+            pk: _unwrap(call.kwargs["stock_quantity"])
+            for pk, call in zip(filter_pks, MockIng.objects.filter.return_value.update.call_args_list)
+        }
+        self.assertEqual(rhs[10], Decimal("8"))
+        self.assertEqual(rhs[11], Decimal("1.5"))
+
+    @patch("menu.models.Ingredient")
+    @patch("menu.models.RecipeLine")
+    def test_empty_map_queries_nothing(self, MockRL, MockIng):
+        restock_ingredients({})
+        MockRL.objects.filter.assert_not_called()
+        MockIng.objects.filter.assert_not_called()

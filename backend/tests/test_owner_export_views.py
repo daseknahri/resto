@@ -150,6 +150,63 @@ class OwnerOrderExportViewTests(SimpleTestCase):
         self.assertEqual(resp.get("X-Kepoli-Export-Total"), "6000")
         self.assertEqual(resp.get("X-Kepoli-Export-Truncated"), "true")
 
+    def test_timestamps_render_in_tenant_local_time(self):
+        """R9-20: the orders CSV renders created_at / paid_at in the TENANT tz.
+
+        Order created 2026-11-29 00:30 UTC (= 01:30 Europe/Paris) and paid
+        01:00 UTC (= 02:00 local) must show 01:30+01:00 / 02:00+01:00 — the
+        on-screen report it exports is bucketed on the local day, so the CSV
+        timestamps must agree with it."""
+        from datetime import datetime as _dt, timezone as _utc
+        from decimal import Decimal as _D
+
+        item = SimpleNamespace(qty=1, dish_name="Burger", options=[], is_voided=False)
+        row = SimpleNamespace(
+            order_number="ORD-1",
+            created_at=_dt(2026, 11, 29, 0, 30, tzinfo=_utc.utc),
+            status="completed",
+            payment_status="paid",
+            fulfillment_type="pickup",
+            table_label="",
+            customer_name="Alice",
+            customer_phone="",
+            customer_note="",
+            owner_note="",
+            delivery_address="",
+            total=_D("10.00"),
+            delivery_fee=_D("0"),
+            tip_amount=_D("0"),
+            loyalty_discount=_D("0"),
+            promotion_discount=_D("0"),
+            wallet_amount_paid=_D("10.00"),
+            paid_at=_dt(2026, 11, 29, 1, 0, tzinfo=_utc.utc),
+            commission_amount=_D("0"),
+            currency="MAD",
+        )
+        row.items = MagicMock()
+        row.items.all.return_value = [item]
+        row.payments = MagicMock()
+        row.payments.all.return_value = []
+        tenant = SimpleNamespace(
+            id=1, slug="myrestaurant", schema_name="tenant1",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        with patch("menu.views.Order") as mock_order:
+            qs = MagicMock()
+            mock_order.objects.prefetch_related.return_value.order_by.return_value = qs
+            qs.filter.return_value = qs
+            qs.count.return_value = 1
+            qs.__getitem__ = lambda s, k: [row]
+            mock_order.Status = MagicMock()
+            mock_order.Status.__iter__ = lambda s: iter([])
+            resp = self._get(tenant=tenant)
+
+        content = b"".join(resp.streaming_content) if hasattr(resp, "streaming_content") else resp.content
+        self.assertIn(b"2026-11-29T01:30:00+01:00", content, "created_at must be tenant-local")
+        self.assertIn(b"2026-11-29T02:00:00+01:00", content, "paid_at must be tenant-local")
+        self.assertNotIn(b"00:30:00+00:00", content)
+        self.assertNotIn(b"01:00:00+00:00", content)
+
 
 # ── OwnerCommissionStatementView ──────────────────────────────────────────────
 

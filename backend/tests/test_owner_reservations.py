@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import ANY, Mock, patch
 
 from django.test import SimpleTestCase
@@ -6,6 +6,8 @@ from django.http import Http404
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from sales.models import ReservationTimelineEvent
+from sales.serializers import OwnerReservationRescheduleSerializer
 from sales.views import (
     OwnerReservationBulkReminderView,
     OwnerReservationBulkReminderResultView,
@@ -33,7 +35,7 @@ def _owner_user(tenant_id=10):
     return user
 
 
-def _lead_row(*, lead_id=7, status_value="new", created_at=None):
+def _lead_row(*, lead_id=7, status_value="new", created_at=None, booked_for=None):
     created = created_at or datetime(2026, 3, 7, tzinfo=timezone.utc)
     return type(
         "LeadRow",
@@ -47,6 +49,7 @@ def _lead_row(*, lead_id=7, status_value="new", created_at=None):
             "source": "table_reservation",
             "status": status_value,
             "notes": "Party size: 4",
+            "booked_for": booked_for,
             "tenant": type("TenantStub", (), {"slug": "demo"})(),
             "created_at": created,
             "updated_at": created,
@@ -143,6 +146,8 @@ class OwnerReservationListViewTests(SimpleTestCase):
             from_date=date(2026, 3, 1),
             to_date=date(2026, 3, 7),
             booked_for_date=None,
+            booked_for_from=None,
+            booked_for_to=None,
         )
         # ...while the pagination total is counted on the lean queryset (same filters).
         base_queryset_mock.assert_any_call(
@@ -153,6 +158,8 @@ class OwnerReservationListViewTests(SimpleTestCase):
             from_date=date(2026, 3, 1),
             to_date=date(2026, 3, 7),
             booked_for_date=None,
+            booked_for_from=None,
+            booked_for_to=None,
         )
 
     def test_returns_403_when_tenant_missing(self):
@@ -216,6 +223,8 @@ class OwnerReservationListViewTests(SimpleTestCase):
             from_date=None,
             to_date=None,
             booked_for_date=None,
+            booked_for_from=None,
+            booked_for_to=None,
         )
         base_queryset_mock.assert_any_call(
             10,
@@ -225,7 +234,46 @@ class OwnerReservationListViewTests(SimpleTestCase):
             from_date=None,
             to_date=None,
             booked_for_date=None,
+            booked_for_from=None,
+            booked_for_to=None,
         )
+
+    @patch("sales.views.schema_context")
+    @patch("sales.views._owner_reservations_queryset")
+    @patch("sales.views._owner_reservations_base_queryset")
+    def test_threads_booked_for_range_from_query_params(self, base_queryset_mock, queryset_builder_mock, schema_context_mock):
+        """The reservation CALENDAR filters by the date a table is booked FOR
+        (booked_for_from/to), not created_at — so an advance booking shows on the week
+        it's for. The view must thread those params through (created_at from/to stay None)."""
+        schema_context_mock.return_value = _passthrough_cm()
+        main_queryset = Mock()
+        main_queryset.order_by.return_value = []
+        queryset_builder_mock.return_value = main_queryset
+        lean = Mock()
+        lean.count.return_value = 0
+        lean.filter.return_value = lean
+        base_queryset_mock.return_value = lean
+
+        request = self.factory.get(
+            "/api/owner/reservations/?booked_for_from=2026-03-02&booked_for_to=2026-03-08"
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        _, kwargs = queryset_builder_mock.call_args
+        self.assertIsNone(kwargs["from_date"])
+        self.assertIsNone(kwargs["to_date"])
+        self.assertEqual(kwargs["booked_for_from"], date(2026, 3, 2))
+        self.assertEqual(kwargs["booked_for_to"], date(2026, 3, 8))
+
+    def test_rejects_invalid_booked_for_range(self):
+        request = self.factory.get("/api/owner/reservations/?booked_for_from=2026-13-02")
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
 class OwnerReservationDetailViewTests(SimpleTestCase):
@@ -267,6 +315,118 @@ class OwnerReservationDetailViewTests(SimpleTestCase):
         response = self.view(request, lead_id=7)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         get_object_or_404_mock.assert_not_called()
+
+    # -- patch() / drag-to-reschedule (M11 hardening) --------------------------------
+
+    @patch("sales.views._log_reservation_timeline_event")
+    @patch("sales.views.schema_context")
+    @patch("sales.views.get_object_or_404")
+    def test_reschedules_booked_for(self, get_object_or_404_mock, schema_context_mock, timeline_log_mock):
+        schema_context_mock.return_value = _passthrough_cm()
+        previous = datetime(2026, 3, 10, 18, 0, tzinfo=timezone.utc)
+        lead = _lead_row(status_value="won", booked_for=previous)
+        lead.save = Mock()
+        get_object_or_404_mock.return_value = lead
+
+        new_time = datetime.now(timezone.utc) + timedelta(days=2)
+        request = self.factory.patch(
+            "/api/owner/reservations/7/", {"booked_for": new_time.isoformat()}, format="json"
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request, lead_id=7)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        lead.save.assert_called_once_with(update_fields=["booked_for", "updated_at"])
+        timeline_log_mock.assert_called_once()
+        _, log_kwargs = timeline_log_mock.call_args
+        self.assertEqual(log_kwargs["action"], ReservationTimelineEvent.Actions.NOTE)
+        self.assertIn(str(previous), log_kwargs["note"])
+        get_object_or_404_mock.assert_called_once_with(
+            ANY,
+            pk=7,
+            tenant_id=10,
+            source__in=("table_reservation", "reservation", "reserve_table"),
+            archived_at__isnull=True,
+        )
+
+    @patch("sales.views._log_reservation_timeline_event")
+    @patch("sales.views.schema_context")
+    @patch("sales.views.get_object_or_404")
+    def test_reschedule_skips_timeline_log_when_time_unchanged(
+        self, get_object_or_404_mock, schema_context_mock, timeline_log_mock
+    ):
+        same_time = datetime.now(timezone.utc) + timedelta(days=2)
+        schema_context_mock.return_value = _passthrough_cm()
+        lead = _lead_row(status_value="won", booked_for=same_time)
+        lead.save = Mock()
+        get_object_or_404_mock.return_value = lead
+
+        request = self.factory.patch(
+            "/api/owner/reservations/7/", {"booked_for": same_time.isoformat()}, format="json"
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request, lead_id=7)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        timeline_log_mock.assert_not_called()
+
+    @patch("sales.views.get_object_or_404")
+    def test_reschedule_rejects_null_booked_for(self, get_object_or_404_mock):
+        # A stray null must not silently un-schedule the reservation.
+        request = self.factory.patch("/api/owner/reservations/7/", {"booked_for": None}, format="json")
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request, lead_id=7)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        get_object_or_404_mock.assert_not_called()
+
+    @patch("tenancy.capabilities.tenant_capability_enabled", return_value=False)
+    @patch("sales.views.get_object_or_404")
+    def test_reschedule_blocked_when_reservations_capability_disabled(self, get_object_or_404_mock, _cap_mock):
+        # Mirrors put()'s gate: rescheduling must not bypass the reservations capability.
+        new_time = datetime.now(timezone.utc) + timedelta(days=2)
+        request = self.factory.patch(
+            "/api/owner/reservations/7/", {"booked_for": new_time.isoformat()}, format="json"
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request, lead_id=7)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.data["code"], "reservations_unavailable")
+        get_object_or_404_mock.assert_not_called()
+
+
+class OwnerReservationRescheduleSerializerTests(SimpleTestCase):
+    """OwnerReservationRescheduleSerializer applies the same booked_for rule as the
+    create path (validate_reservation_booked_for) and — unlike the create path — never
+    accepts null; a reschedule always targets a concrete time (M11 hardening)."""
+
+    def test_rejects_past_datetime(self):
+        serializer = OwnerReservationRescheduleSerializer(
+            data={"booked_for": datetime.now(timezone.utc) - timedelta(hours=3)}
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("booked_for", serializer.errors)
+
+    def test_rejects_beyond_180_day_horizon(self):
+        serializer = OwnerReservationRescheduleSerializer(
+            data={"booked_for": datetime.now(timezone.utc) + timedelta(days=400)}
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("booked_for", serializer.errors)
+
+    def test_rejects_null(self):
+        serializer = OwnerReservationRescheduleSerializer(data={"booked_for": None})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("booked_for", serializer.errors)
+
+    def test_accepts_valid_near_future_datetime(self):
+        dt = datetime.now(timezone.utc) + timedelta(days=2)
+        serializer = OwnerReservationRescheduleSerializer(data={"booked_for": dt})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["booked_for"], dt)
 
 
 class OwnerReservationBulkStatusViewTests(SimpleTestCase):
@@ -310,6 +470,38 @@ class OwnerReservationBulkStatusViewTests(SimpleTestCase):
             source__in=("table_reservation", "reservation", "reserve_table"),
             archived_at__isnull=True,
         )
+
+    @patch("accounts.tasks.enqueue")
+    @patch("sales.views.schema_context")
+    @patch("sales.views.ReservationTimelineEvent.objects")
+    @patch("sales.views.Lead.objects")
+    def test_bulk_confirm_enqueues_email_only_for_won_transitions(
+        self, lead_objects, timeline_objects, schema_context_mock, enqueue_mock
+    ):
+        # Regression: the bulk-confirm path must email each customer whose reservation
+        # transitions to "won" (parity with single-item confirm), async via enqueue.
+        schema_context_mock.return_value = _passthrough_cm()
+        lead_a = Mock(id=1, status="new", email="a@x.com", cancel_token="tok-a")   # new→won, has email → enqueue
+        lead_b = Mock(id=2, status="won", email="b@x.com", cancel_token="tok-b")   # already won → not a transition
+        lead_c = Mock(id=3, status="new", email="", cancel_token="tok-c")          # no email → skip
+        queryset = Mock()
+        queryset.only.return_value = [lead_a, lead_b, lead_c]
+        queryset.filter.return_value = queryset
+        queryset.update.return_value = 2
+        lead_objects.filter.return_value = queryset
+
+        request = self.factory.post(
+            "/api/owner/reservations/bulk-status/",
+            {"ids": [1, 2, 3], "status": "won"},
+            format="json",
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        from accounts.tasks import reservation_confirmed_email
+        enqueue_mock.assert_called_once_with(reservation_confirmed_email, 1, 10)
 
     @patch("sales.views.Lead.objects")
     def test_bulk_status_rejects_invalid_payload(self, lead_objects):
@@ -524,6 +716,35 @@ class OwnerReservationExportViewTests(SimpleTestCase):
         force_authenticate(request, user=_owner_user(tenant_id=10))
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch("sales.views.schema_context")
+    @patch("sales.views._owner_reservations_base_queryset")
+    def test_created_at_renders_in_tenant_local_time(self, base_queryset_mock, schema_context_mock):
+        """R9-20: the reservations CSV renders created_at in the TENANT tz.
+
+        Lead created 2026-11-29 00:30 UTC (= 01:30 Europe/Paris) must show
+        01:30+01:00, not 00:30+00:00."""
+        from types import SimpleNamespace
+
+        schema_context_mock.return_value = _passthrough_cm()
+        queryset = Mock()
+        queryset.order_by.return_value = [
+            _lead_row(status_value="contacted", created_at=datetime(2026, 11, 29, 0, 30, tzinfo=timezone.utc)),
+        ]
+        base_queryset_mock.return_value = queryset
+
+        request = self.factory.get("/api/owner/reservations/export/")
+        request.tenant = SimpleNamespace(
+            id=10, slug="demo",
+            profile=SimpleNamespace(timezone="Europe/Paris"),
+        )
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        body = response.content.decode("utf-8")
+        self.assertIn("2026-11-29T01:30:00+01:00", body, "created_at must be tenant-local")
+        self.assertNotIn("00:30:00+00:00", body)
 
     def test_rejects_invalid_reminder_filter(self):
         request = self.factory.get("/api/owner/reservations/export/?reminder_status=bad")

@@ -330,6 +330,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "referral_reward_points",
             "default_prep_minutes",
             "auto_accept_orders",
+            "pending_sla_minutes",
+            "pending_auto_cancel_minutes",
             "orders_paused_until",
             "busy_extra_minutes",
             "busy_extra_until",
@@ -374,20 +376,19 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # menu page agrees with the marketplace card on a temp-disabled restaurant.
         if getattr(obj, "is_menu_temporarily_disabled", False):
             return False
-        # Check if today is an explicit closure date (lazy import avoids circular dep).
-        try:
-            from menu.models import ClosureDate
-            from django.utils import timezone as _tz
-            if ClosureDate.objects.filter(date=_tz.localdate()).exists():
-                return False
-        except Exception:
-            pass
-        # Evaluate the schedule in the restaurant's OWN timezone (was UTC — the bug:
-        # schedule open/close strings are tenant-local wall-clock). None → no schedule
-        # configured → fall back to the manual is_open boolean.
-        from .openstate import schedule_open_now, tenant_local_now
+        # Evaluate in the restaurant's OWN timezone (was UTC — the bug: schedule
+        # open/close strings AND the closure-date calendar day are tenant-local, not
+        # server/UTC). Compute "now" once so the closure check and the window rule agree.
+        from .openstate import closure_check_date, is_closure_date, schedule_open_now, tenant_local_now
+        now_local = tenant_local_now(obj)
         schedule = getattr(obj, "business_hours_schedule", None)
-        result = schedule_open_now(schedule, tenant_local_now(obj))
+        # R9-12: a closure date does NOT cut an in-flight overnight window — the
+        # tail belongs to yesterday's entry, so check the closure status of the
+        # date the current window started on (yesterday in the tail, else today).
+        if is_closure_date(closure_check_date(schedule, now_local)):
+            return False
+        # None → no schedule configured → fall back to the manual is_open boolean.
+        result = schedule_open_now(schedule, now_local)
         return bool(obj.is_open) if result is None else result
 
     def _prep_eta(self, obj):
@@ -562,13 +563,29 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         if publish_value:
             from menu.models import Category, Dish
 
-            category_count = Category.objects.filter(is_published=True).count()
-            dish_count = Dish.objects.filter(is_published=True, category__is_published=True).count()
+            # A FRESH publish (OFF→ON) must have content a customer can actually SEE: count
+            # with the public menu's own visibility predicate (menu.visibility), so a menu
+            # whose only section is unpublished/paused can't go "live" as an empty storefront.
+            # An already-published profile keeps the legacy row-flag check unchanged: the
+            # wizard PUTs the whole profile (is_menu_published=True round-trips), so the
+            # stricter count there would 400 every unrelated save after a section is paused.
+            was_published = bool(getattr(self.instance, "is_menu_published", False))
+            if was_published:
+                category_filter = {"is_published": True}
+                dish_filter = {"is_published": True, "category__is_published": True}
+            else:
+                from menu.visibility import (
+                    CUSTOMER_VISIBLE_CATEGORY_FILTER as category_filter,
+                    CUSTOMER_VISIBLE_DISH_FILTER as dish_filter,
+                )
+            category_count = Category.objects.filter(**category_filter).count()
+            dish_count = Dish.objects.filter(**dish_filter).count()
             if category_count < 1 or dish_count < 1:
                 raise serializers.ValidationError(
                     {
                         "is_menu_published": (
-                            "Add at least 1 published category and 1 published dish before publishing."
+                            "Add at least 1 published category and 1 published dish that customers "
+                            "can see (in a menu section that is published and not paused) before publishing."
                         )
                     }
                 )
@@ -593,7 +610,16 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # rule) — turning it on requires the data, but editing an unrelated field on an
         # already-listed profile isn't blocked. Runs AFTER coord normalization above, so a bad
         # (0,0)/out-of-range pair is treated as "no location".
-        if "directory_opt_in" in attrs and attrs.get("directory_opt_in"):
+        #
+        # Enforce only on a genuine OFF→ON transition. Since #402 a new Profile defaults to
+        # directory_opt_in=True, and the onboarding wizard (StepBrand/StepTheme/StepPublish)
+        # loads the whole profile and PUTs it back, so an already-stored True round-trips in
+        # every save. Gating on "present and truthy" therefore 400'd a brand-new tenant's very
+        # first wizard save (no city/coords yet) on a step that has no city field. A profile
+        # that is already listed but lacks a location simply sorts last in the marketplace
+        # (distance_km=None), so only an explicit opt-in needs the data.
+        _already_listed = bool(getattr(self.instance, "directory_opt_in", False)) if self.instance is not None else False
+        if "directory_opt_in" in attrs and attrs.get("directory_opt_in") and not _already_listed:
             from .delivery_pricing import valid_coord
             eff_city = attrs.get("city") if "city" in attrs else getattr(self.instance, "city", "")
             d_lat = attrs.get("lat") if "lat" in attrs else getattr(self.instance, "lat", None)
@@ -605,6 +631,33 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                 missing["lat"] = "Set your location on the map before listing in the public directory."
             if missing:
                 raise serializers.ValidationError(missing)
+        # R6-16: auto-cancel must exceed the escalation SLA to take effect (the
+        # sweep only cancels orders that were already escalated). Enforce only
+        # when one of the two fields is in THIS update, so an unrelated PATCH
+        # on a legacy profile is never blocked by a stale value.
+        if "pending_auto_cancel_minutes" in attrs or "pending_sla_minutes" in attrs:
+            from menu.management.commands.escalate_stale_pending_orders import (
+                DEFAULT_PENDING_SLA_MINUTES as _DEFAULT_SLA,
+            )
+
+            _sla = attrs.get("pending_sla_minutes")
+            if _sla is None and self.instance is not None:
+                _sla = getattr(self.instance, "pending_sla_minutes", None)
+            if not _sla:
+                _sla = _DEFAULT_SLA
+            _cancel = attrs.get("pending_auto_cancel_minutes")
+            if _cancel is None and self.instance is not None:
+                _cancel = getattr(self.instance, "pending_auto_cancel_minutes", None)
+            _cancel = _cancel or 0
+            if _cancel and _cancel <= _sla:
+                raise serializers.ValidationError(
+                    {
+                        "pending_auto_cancel_minutes": (
+                            "Auto-cancel must be more than the escalation time "
+                            f"({_sla} min) — or 0 to never auto-cancel."
+                        )
+                    }
+                )
         return attrs
 
     def update(self, instance, validated_data):

@@ -22,6 +22,9 @@
  *     timer leaks — afterEach unmount is plain hygiene.
  *   - onMounted → fetchAll() fires 4 GETs via Promise.allSettled:
  *       /tier-upgrade-targets/  /tier-upgrade-requests/  /dishes/  /owner/staff/
+ *     plus branchStore.load() → GET /branches/ for the statement branch filter
+ *     (Run 7 step 6). Default _routes return { data: {} } → no branches → the
+ *     filter stays hidden, so tests 1–2 are unaffected.
  *     Default: everything resolves empty ({ data: {} }) so the fresh-owner path
  *     renders. Test 2 sets _routes to drive the loaded (plan/usage/upgrade/invoice)
  *     path.
@@ -66,6 +69,7 @@ vi.mock("../../lib/api", () => ({
 }));
 
 import { useTenantStore } from "../../stores/tenant";
+import api from "../../lib/api";
 import OwnerBilling from "../OwnerBilling.vue";
 
 const mountBilling = () =>
@@ -194,5 +198,373 @@ describe("OwnerBilling — mount smoke", () => {
     expect(wrapper.text()).toContain("ownerBilling.upgradeTitle");
     // Approved request with invoice_amount → invoice-download button rendered.
     expect(wrapper.text()).toContain("ownerBilling.invoiceDownload");
+  });
+
+  // ── (3) multi-branch: filter renders, branch choice rides the PDF download ──
+  // The wiring's contract: a chosen branch must reach the backend as
+  // ?branch=<id> on GET /owner/commission-statement/?format=pdf (FO1 filters
+  // the live preview from it); "All locations" sends no branch param.
+  it("shows the branch filter with >1 branch and passes ?branch= on the PDF download", async () => {
+    _routes = {
+      "/branches/": {
+        data: {
+          branches: [
+            { id: 1, slug: "centre", name: "Centre", is_default: true },
+            { id: 2, slug: "nord", name: "Nord" },
+          ],
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountBilling();
+    }).not.toThrow();
+    await flushPromises();
+
+    const select = wrapper.find("#commission-branch");
+    expect(select.exists()).toBe(true);
+    expect(select.text()).toContain("ownerBilling.commissionBranchAll");
+    expect(select.text()).toContain("Centre");
+    expect(select.text()).toContain("Nord");
+    // Preview-only semantics are surfaced, not silent.
+    expect(wrapper.text()).toContain("ownerBilling.commissionBranchHint");
+
+    // jsdom has no URL.createObjectURL — stub it so the download completes.
+    const realCreate = URL.createObjectURL;
+    const realRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      await select.setValue("2");
+      const downloadBtn = wrapper
+        .findAll("button")
+        .find((b) => b.text() === "ownerBilling.commissionDownload");
+      expect(downloadBtn).toBeTruthy();
+      await downloadBtn.trigger("click");
+      await flushPromises();
+    } finally {
+      URL.createObjectURL = realCreate;
+      URL.revokeObjectURL = realRevoke;
+    }
+
+    // D-03: the mount-time preview GET (no format param) also hits
+    // commission-statement, so the PDF call must be picked by its param.
+    const stmtCall = api.get.mock.calls.find(
+      ([url, cfg]) =>
+        url.includes("commission-statement") && cfg?.params?.format === "pdf"
+    );
+    expect(stmtCall).toBeTruthy();
+    expect(stmtCall[1].params.branch).toBe("2");
+    expect(stmtCall[1].params.format).toBe("pdf");
+  });
+
+  // ── (5) statement preview (D-03): provisional summary + orders + COD pill ─
+  // The preview GET fires on mount; the mocked t returns keys verbatim, so the
+  // assertions target keys + the raw money strings fmtStatementMoney builds
+  // ("MAD 120.00" — currency + 2dp). The single-currency payload keeps the
+  // per-currency table hidden; the two orders exercise both Payment pills.
+  it("renders the statement preview (provisional badge + summary + orders + COD/Paid pills)", async () => {
+    _routes = {
+      "commission-statement": {
+        data: {
+          issued: false,
+          year: 2026,
+          month: 6,
+          branch_filter: { applied: true },
+          // Field names are the real GET envelope (menu/views.py
+          // OwnerCommissionStatementView.get): summary total_revenue /
+          // total_commission, orders total / commission_amount / created_at.
+          summary: {
+            order_count: 2,
+            total_revenue: "120.00",
+            total_commission: "12.00",
+            net_payout: "108.00",
+            currency: "MAD",
+          },
+          per_currency: [
+            {
+              currency: "MAD",
+              order_count: 2,
+              total_revenue: "120.00",
+              total_commission: "12.00",
+              net_payout: "108.00",
+            },
+          ],
+          orders: [
+            {
+              order_number: "ORD-1",
+              created_at: "2026-06-15T10:00:00Z",
+              total: "100.00",
+              commission_amount: "10.00",
+              net_payout: "90.00",
+              currency: "MAD",
+              payment_status: "unpaid",
+              is_cod: true,
+            },
+            {
+              order_number: "ORD-2",
+              created_at: "2026-06-16T10:00:00Z",
+              total: "20.00",
+              commission_amount: "2.00",
+              net_payout: "18.00",
+              currency: "MAD",
+              payment_status: "paid",
+              is_cod: false,
+            },
+          ],
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountBilling();
+    }).not.toThrow();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("ownerBilling.statementProvisional");
+    expect(text).toContain("MAD 120.00");
+    expect(text).toContain("MAD 12.00");
+    expect(text).toContain("MAD 108.00");
+    expect(text).toContain("ORD-1");
+    expect(text).toContain("ORD-2");
+    expect(text).toContain("2026-06-15"); // created_at sliced to the date
+    expect(text).toContain("ownerBilling.statementCod");
+    expect(text).toContain("ownerBilling.statementPaid");
+    // Not issued yet → the Issue action is offered.
+    expect(
+      wrapper.findAll("button").some((b) => b.text() === "ownerBilling.statementIssue")
+    ).toBe(true);
+  });
+
+  // ── (6) issue flow (D-04): past month → POST /issue/ → issued badge ──────
+  it("issues a past month from the preview (POST /issue/ → issued badge + rev)", async () => {
+    const year = new Date().getFullYear();
+    _routes = {
+      "commission-statement": {
+        data: {
+          issued: false,
+          year,
+          month: 6,
+          branch_filter: { applied: true },
+          summary: { order_count: 1, total_revenue: "50.00", total_commission: "5.00", net_payout: "45.00", currency: "MAD" },
+          per_currency: [],
+          orders: [],
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountBilling();
+    }).not.toThrow();
+    await flushPromises();
+
+    // Move off the current month (the default) so the issue goes straight
+    // through — the current month needs the inline confirm instead (test 7).
+    await wrapper.find("#commission-month").setValue("6");
+    await flushPromises();
+
+    api.post.mockResolvedValueOnce({
+      data: {
+        issued: true,
+        revision: 1,
+        issued_at: "2026-07-01T10:00:00Z",
+        year,
+        month: 6,
+        branch_filter: { applied: true },
+        summary: { order_count: 1, total_revenue: "50.00", total_commission: "5.00", net_payout: "45.00", currency: "MAD" },
+        per_currency: [],
+        orders: [],
+      },
+    });
+
+    const issueBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "ownerBilling.statementIssue");
+    expect(issueBtn).toBeTruthy();
+    await issueBtn.trigger("click");
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith("/owner/commission-statement/issue/", {
+      year,
+      month: 6,
+    });
+    expect(wrapper.text()).toContain('ownerBilling.statementIssuedBadge({"rev":1})');
+    expect(wrapper.text()).not.toContain("ownerBilling.statementProvisional");
+  });
+
+  // ── (7) current month (D-04 + D-09): inline confirm, then confirm_current ─
+  it("asks for inline confirmation on the current month and sends confirm_current", async () => {
+    const year = new Date().getFullYear();
+    const month = new Date().getMonth() + 1;
+    _routes = {
+      "commission-statement": {
+        data: {
+          issued: false,
+          year,
+          month,
+          branch_filter: { applied: true },
+          summary: { order_count: 0, total_revenue: "0.00", total_commission: "0.00", net_payout: "0.00", currency: "MAD" },
+          per_currency: [],
+          orders: [],
+        },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountBilling();
+    }).not.toThrow();
+    await flushPromises();
+
+    const issueBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "ownerBilling.statementIssue");
+    expect(issueBtn).toBeTruthy();
+    await issueBtn.trigger("click");
+    await flushPromises();
+
+    // No POST yet — the inline confirm strip is shown instead.
+    expect(api.post).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("ownerBilling.statementConfirmCurrent");
+
+    const anywayBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "ownerBilling.statementIssueAnyway");
+    expect(anywayBtn).toBeTruthy();
+    await anywayBtn.trigger("click");
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith("/owner/commission-statement/issue/", {
+      year,
+      month,
+      confirm_current: true,
+    });
+  });
+
+  // ── (4) single branch: no choice, no filter, download stays account-level ──
+  it("hides the branch filter with a single branch (no real choice)", async () => {
+    _routes = {
+      "/branches/": {
+        data: { branches: [{ id: 1, slug: "centre", name: "Centre", is_default: true }] },
+      },
+    };
+
+    expect(() => {
+      wrapper = mountBilling();
+    }).not.toThrow();
+    await flushPromises();
+
+    expect(wrapper.find("#commission-branch").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("ownerBilling.commissionBranchHint");
+  });
+});
+// ── G4b-F (B-40) — appended by Run 8 G4b, cluster F ──────────────────────────
+// Imports are hoisted, so these resolve to the same (mocked api / real
+// useConfirmModal) modules as the imports at the top of the file.
+import { useConfirmModal } from "../../composables/useConfirmModal";
+
+describe("OwnerBilling — G4b-F (B-40 upgrade confirm / statement years)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  // One requestable upgrade target; the request form appears after selecting it.
+  const _mountWithTarget = async () => {
+    _routes = {
+      "tier-upgrade-targets": {
+        data: {
+          targets: [
+            {
+              code: "premium",
+              name: "Premium",
+              can_request: true,
+              is_active: true,
+              can_checkout: true,
+              can_whatsapp_order: true,
+              max_languages: 5,
+            },
+          ],
+          current_tier_code: "pro",
+          current_tier_name: "Pro",
+          has_pending_request: false,
+        },
+      },
+    };
+    wrapper = mountBilling();
+    await flushPromises();
+
+    const targetBtn = wrapper.find('button[aria-label="Premium"]');
+    expect(targetBtn.exists()).toBe(true);
+    await targetBtn.trigger("click");
+    await flushPromises();
+
+    const submitBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "ownerBilling.submitRequest");
+    expect(submitBtn).toBeTruthy();
+    return submitBtn;
+  };
+
+  // B-40: the upgrade request must confirm first — a pending request blocks
+  // further requests, so a one-tap POST was too easy to fire by mistake.
+  it("B-40: upgrade request asks for confirmation (plan named, not danger) and posts only after approval", async () => {
+    const submitBtn = await _mountWithTarget();
+    await submitBtn.trigger("click");
+    await flushPromises();
+
+    // No POST before the owner approves the confirm dialog.
+    expect(api.post).not.toHaveBeenCalledWith("/tier-upgrade-requests/", expect.anything());
+    expect(useConfirmModal().visible.value).toBe(true);
+    const opts = useConfirmModal().options.value;
+    expect(opts.title).toContain("ownerBilling.upgradeConfirmTitle");
+    expect(opts.title).toContain("Premium");
+    expect(opts.danger).toBe(false);
+
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith("/tier-upgrade-requests/", {
+      target_plan_code: "premium",
+      customer_note: "",
+    });
+  });
+
+  it("B-40: declining the upgrade confirm posts nothing", async () => {
+    const submitBtn = await _mountWithTarget();
+    await submitBtn.trigger("click");
+    await flushPromises();
+
+    useConfirmModal()._settle(false);
+    await flushPromises();
+
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  // B-40: the statement year select used to go back only 3 years, so older
+  // statements were unreachable. It now reaches back 10 years.
+  it("B-40: commission year select reaches back 10 years", async () => {
+    wrapper = mountBilling();
+    await flushPromises();
+
+    const year = new Date().getFullYear();
+    const options = wrapper
+      .find("#commission-year")
+      .findAll("option")
+      .map((o) => o.text());
+    expect(options).toContain(String(year));
+    expect(options).toContain(String(year - 10));
+    expect(options).not.toContain(String(year - 11));
   });
 });

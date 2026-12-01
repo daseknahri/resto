@@ -102,6 +102,8 @@ class MarketplaceCancelConcurrencyTests(SimpleTestCase):
              patch("django_tenants.utils.schema_context", return_value=_noop_cm()), \
              patch("django.db.transaction.atomic", return_value=_noop_cm()), \
              patch("menu.views._customer_can_cancel", return_value=True), \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=False), \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund_m, \
              patch("menu.views._reverse_loyalty_for_cancelled_order") as revloy_m, \
              patch("menu.views._restock_cancelled_order") as restock_m, \
@@ -209,7 +211,7 @@ class DriverProofPhotoBypassTests(SimpleTestCase):
             {"status": "delivered", "proof_photo_url": "https://evil.example/x.jpg"},
             format="json",
         )
-        with patch("accounts.views._order_delivery_code", return_value="1234"), \
+        with patch("accounts.views._order_delivery_code", return_value=("code", "1234")), \
              patch("django.utils.timezone.now", return_value=MagicMock()):
             resp = self.view(self._authed(req, customer), job_id=1)
 
@@ -236,7 +238,7 @@ class DriverProofPhotoBypassTests(SimpleTestCase):
             format="multipart",
         )
         with patch("accounts.ride_views._save_driver_doc_image", return_value="https://app/media/proof.jpg"), \
-             patch("accounts.views._order_delivery_code", return_value="1234"), \
+             patch("accounts.views._order_delivery_code", return_value=("code", "1234")), \
              patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}), \
              patch("accounts.views._batch_business_types", return_value={}), \
              patch("django.utils.timezone.now", return_value=MagicMock()):
@@ -316,7 +318,12 @@ class PlatformAnalyticsRealizedBasisTests(SimpleTestCase):
              patch("accounts.models.RideRequest", Ride), \
              patch("accounts.models.WalletTransaction", WT), \
              patch("accounts.models.DriverPayout", DP):
-            resp = AdminPlatformAnalyticsView().get(MagicMock())
+            # A-15: the view reads request.query_params for period scoping; a bare
+            # MagicMock returns a mock for .get("period"), which fails validation
+            # (400). An empty dict = no params = historic all-time payload.
+            _req = MagicMock()
+            _req.query_params = {}
+            resp = AdminPlatformAnalyticsView().get(_req)
         return resp, DJ
 
     def test_cancelled_jobs_excluded_from_active(self):
@@ -331,7 +338,11 @@ class PlatformAnalyticsRealizedBasisTests(SimpleTestCase):
         for key in ("total_fees", "total_payouts"):
             expr = agg_kwargs[key]
             self.assertIsInstance(expr, Sum)
-            self.assertEqual(expr.filter, Q(status="delivered"))
+            # Django 6.1 wraps an aggregate's filter= in an AggregateFilter
+            # object; the Q lives on its .condition. Accept both shapes.
+            filt = expr.filter
+            condition = getattr(filt, "condition", filt)
+            self.assertEqual(condition, Q(status="delivered"))
 
 
 # ── Finding 5: marketplace order-status ETA payload ───────────────────────────

@@ -41,6 +41,7 @@
             class="ui-chip ui-press inline-flex items-center gap-1 transition-colors"
             :class="focusMode ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : ''"
             :aria-pressed="focusMode"
+            :title="t('ownerHome.focusHint')"
             @click="toggleFocusMode"
           >
             <span aria-hidden="true">🎯</span>
@@ -154,14 +155,15 @@
            who never open a drawer see nothing (default-preserving). -->
       <div
         v-if="drawerLoaded"
-        class="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 transition-colors"
+        class="space-y-3 rounded-2xl border px-4 py-3 transition-colors"
         :class="drawerOpen
           ? 'border-emerald-500/30 bg-emerald-500/5'
           : 'border-slate-700/50 bg-slate-950/30'"
         role="region"
         :aria-label="t('cashDrawer.cardTitle')"
       >
-        <div class="min-w-0 space-y-0.5">
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0 space-y-0.5">
           <p class="text-xs font-semibold" :class="drawerOpen ? 'text-emerald-200' : 'text-slate-400'">
             {{ drawerOpen ? t('cashDrawer.statusOpen') : t('cashDrawer.statusClosed') }}
           </p>
@@ -190,16 +192,50 @@
             {{ openingDrawer ? t('common.loading') : t('cashDrawer.openDrawer') }}
           </button>
         </div>
+        </div>
+        <!-- B-02: opening float is entered here (was hardcoded "0.00" in the
+             POST). Prefilled with the last session's float; the hint shows the
+             recommended float (same source — see recommendedFloat). -->
+        <div v-if="!drawerOpen" class="space-y-1 border-t border-slate-800/70 pt-3">
+          <label for="drawer-opening-float" class="block text-xs font-semibold text-slate-400">{{ t('cashDrawer.openingFloat') }}</label>
+          <input
+            id="drawer-opening-float"
+            v-model="openingFloatInput"
+            type="number"
+            min="0"
+            step="0.01"
+            inputmode="decimal"
+            :aria-label="t('cashDrawer.openingFloat')"
+            :disabled="openingDrawer"
+            class="ui-input w-40 text-sm tabular-nums"
+            @keyup.enter="handleOpenDrawer"
+          />
+          <p v-if="recommendedFloat !== null" class="text-[11px] text-slate-500 tabular-nums">{{ t('cashDrawer.recommendedFloatHint', { amount: fmtDrawerMoney(recommendedFloat) }) }}</p>
+        </div>
       </div>
 
-      <!-- Today's snapshot — live from the order store (no heavy fetch) ─────── -->
-      <!-- Skeleton while the first orders load -->
-      <div v-if="order.ordersLoading && !order.orders.length" class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" aria-hidden="true">
+      <!-- Today's snapshot — realized figures from the /owner/dashboard/ aggregate ─ -->
+      <!-- Skeleton until the aggregate loads, so we never flash a stale/zero figure -->
+      <div v-if="revenueSummaryLoading" class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" aria-hidden="true">
         <div v-for="i in 4" :key="i" class="animate-pulse space-y-2.5 bg-slate-950/60 px-4 py-3.5">
           <div class="h-2.5 w-16 rounded bg-slate-700/60" />
           <div class="h-7 w-20 rounded-lg bg-slate-700/40" />
         </div>
       </div>
+
+      <!-- B-03: a failed /owner/dashboard/ shows Retry instead of a false
+           0 / MAD 0 day (same tileError button as the ratings/reservations
+           tiles). The v-else strip below is unchanged, so a genuinely empty
+           day still renders exactly as before. -->
+      <button
+        v-else-if="revenueSummaryError"
+        type="button"
+        class="flex w-full items-center gap-2.5 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-start transition hover:bg-red-500/10"
+        @click="fetchDashboardSummary"
+      >
+        <AppIcon name="info" class="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+        <span class="text-xs font-semibold text-red-300">{{ t('ownerHome.tileError') }}</span>
+      </button>
 
       <!-- Today's snapshot — unified stat strip with hairline dividers -->
       <div v-else class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" role="region" :aria-label="t('ownerHome.todayOrders')">
@@ -227,6 +263,7 @@
               :class="todayStats.revenueRaw >= yesterdayStats.revenue ? 'text-emerald-500' : 'text-slate-500'"
             >{{ todayStats.revenueRaw >= yesterdayStats.revenue ? '+' : '' }}{{ Math.round((todayStats.revenueRaw - yesterdayStats.revenue) / yesterdayStats.revenue * 100) }}%</span>
           </div>
+          <p v-if="todayStats.cashLabel !== null" class="text-[10px] tabular-nums text-slate-400">{{ t("ownerHome.todayCashCollected") }} {{ todayStats.cashLabel }} · {{ t("ownerHome.todayWalletCollected") }} {{ todayStats.walletLabel }}</p>
         </div>
 
         <!-- Avg ticket today -->
@@ -256,6 +293,35 @@
           <p class="ui-stat-value text-slate-100">0</p>
           <p class="text-[10px] text-emerald-400/70">{{ t("ownerHome.allClear") }}</p>
         </div>
+      </div>
+
+      <!-- Marketplace commission (D-10) — the dashboard aggregate already
+           ships revenue_summary.marketplace / .statement on every load; render
+           them instead of throwing them away. 7-day window (days=7 fetch). -->
+      <div v-if="marketplaceStats" class="rounded-2xl border border-slate-800 bg-slate-950/40 px-4 py-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <p class="ui-stat-label">{{ t('ownerHome.marketplaceTitle') }}</p>
+          <span class="text-[11px] text-slate-500">{{ t('ownerHome.marketplacePeriod') }}</span>
+        </div>
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div>
+            <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceOrders') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ marketplaceStats.order_count }}</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceRevenue') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceStats.revenue) }}</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceCommission') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceStats.commission_total) }}</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceNet') }}</p>
+            <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceNet) }}</p>
+          </div>
+        </div>
+        <p v-if="!marketplaceStats.order_count" class="text-xs text-slate-500">{{ t('ownerHome.marketplaceEmpty') }}</p>
       </div>
 
       <!-- Daily revenue goal -->
@@ -288,6 +354,7 @@
             v-model.number="goalInput"
             type="number"
             min="0"
+            :aria-label="t('ownerHome.goalTitle')"
             step="100"
             :placeholder="t('ownerHome.goalPlaceholder')"
             class="ui-input flex-1 text-sm"
@@ -304,7 +371,7 @@
       </div>
       <button
         v-else
-        class="flex w-full items-center justify-between gap-3 rounded-2xl border border-dashed border-slate-800 bg-transparent px-4 py-2.5 text-left transition hover:border-slate-700 ui-press"
+        class="flex w-full items-center justify-between gap-3 rounded-2xl border border-dashed border-slate-800 bg-transparent px-4 py-2.5 text-start transition hover:border-slate-700 ui-press"
         @click="startGoalEdit"
       >
         <span class="text-xs text-slate-600">{{ t('ownerHome.goalNone') }}</span>
@@ -350,6 +417,15 @@
           <span class="text-xs text-slate-600">{{ t("ownerHome.noRatingsYet") }}</span>
         </div>
       </template>
+      <button
+        v-else-if="ratingsError"
+        type="button"
+        class="flex w-full items-center gap-2.5 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-start transition hover:bg-red-500/10"
+        @click="fetchRatings"
+      >
+        <AppIcon name="info" class="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+        <span class="text-xs font-semibold text-red-300">{{ t('ownerHome.tileError') }}</span>
+      </button>
       <div v-else class="h-11 animate-pulse rounded-2xl bg-slate-800/30" aria-hidden="true" />
 
       <!-- Today's reservations — lazy-fetched after ratings ───────────────── -->
@@ -381,6 +457,15 @@
           <AppIcon name="chevronRight" class="h-3.5 w-3.5 rtl:scale-x-[-1]" aria-hidden="true" />
         </span>
       </RouterLink>
+      <button
+        v-else-if="reservationsError"
+        type="button"
+        class="flex w-full items-center gap-2.5 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-start transition hover:bg-red-500/10"
+        @click="fetchTodayReservations"
+      >
+        <AppIcon name="info" class="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+        <span class="text-xs font-semibold text-red-300">{{ t('ownerHome.tileError') }}</span>
+      </button>
       <div v-else-if="todayReservations === null" class="h-11 animate-pulse rounded-2xl bg-slate-800/30" aria-hidden="true" />
 
       <!-- Quick actions (Analytics lives in the top nav now, so it's not duplicated here) -->
@@ -405,9 +490,9 @@
           <AppIcon name="refresh" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("common.refresh") }}
         </button>
-        <!-- High-frequency daily destination kept here: Availability. Kitchen, Tables & QR,
-             and Z-Report are reachable via OwnerLayout nav/dock/settings, so they are not
-             duplicated in this quick-actions grid. -->
+        <!-- High-frequency daily destinations kept here: Availability, Kitchen,
+             Tables & QR, and Z-Report — the three taps an owner reaches for
+             every shift. -->
         <button
           class="ui-btn-outline ui-press col-span-2 w-full gap-2 px-4 py-2 text-xs sm:w-auto"
           @click="openAvailabilityPanel"
@@ -415,6 +500,18 @@
           <AppIcon name="eye" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerHome.dishAvailability") }}
         </button>
+        <RouterLink :to="{ name: 'owner-kitchen' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+          <AppIcon name="food" class="owner-home-btn-icon" aria-hidden="true" />
+          {{ t("ownerLayout.kitchen") }}
+        </RouterLink>
+        <RouterLink :to="{ name: 'owner-tables' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+          <AppIcon name="table" class="owner-home-btn-icon" aria-hidden="true" />
+          {{ t("ownerLayout.tablesQr") }}
+        </RouterLink>
+        <RouterLink :to="{ name: 'owner-z-report' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+          <AppIcon name="chart" class="owner-home-btn-icon" aria-hidden="true" />
+          {{ t("zReport.navLabel") }}
+        </RouterLink>
       </div>
     </article>
 
@@ -453,6 +550,7 @@
           </span>
           <p class="flex-1 text-sm font-semibold text-amber-200">{{ t('ownerHome.newOrderArrived') }}</p>
           <RouterLink :to="{ name: 'owner-orders' }" class="text-xs font-semibold text-amber-300 underline hover:no-underline">{{ t('ownerHome.viewAllOrders') }}</RouterLink>
+          <button type="button" class="shrink-0 rounded-full px-2 py-0.5 text-sm font-semibold text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-200" :aria-label="t('common.dismiss')" @click="newOrderFlash = false">✕</button>
         </div>
       </Transition>
 
@@ -598,6 +696,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled } from "../lib/ownerLiveFocus";
 import api from "../lib/api";
+import { formatCurrencyString } from "../lib/intlFormatters";
 import { bustCache } from "../lib/staleCache";
 import { useOrderStore } from "../stores/order";
 import { useTenantStore } from "../stores/tenant";
@@ -637,22 +736,35 @@ const onReadinessLoaded = ({ soldOutCount: n, dishesData }) => {
 
 // ── Ratings — fetched independently after first paint ────────────────────────
 const ratingsSummary = ref(null); // null = loading, {} = loaded
+// Flag a failed fetch instead of faking { count: 0 } (which rendered the "no ratings
+// yet" empty tile — indistinguishable from a genuinely rating-less restaurant).
+const ratingsError = ref(false);
 
 const fetchRatings = async () => {
+  ratingsError.value = false;
   try {
     const { data } = await api.get("/owner/ratings/", { timeout: 5000 });
     ratingsSummary.value = { count: data?.count ?? 0, average: data?.average ?? null };
   } catch {
-    ratingsSummary.value = { count: 0, average: null };
+    ratingsError.value = true;
   }
 };
 
 // ── Today's reservations — fetched lazily after ratings ──────────────────────
 const todayReservations = ref(null);   // null = loading skeleton
 const todayReservationsNew = ref(0);
+// Flag a failed fetch instead of showing a real-looking "0" reservations tile.
+const reservationsError = ref(false);
 
 const fetchTodayReservations = async () => {
-  const today = new Date().toISOString().slice(0, 10);
+  // B-31: bucket "today" in the TENANT timezone (Contract E), not UTC — the
+  // UTC date was off by one near midnight local time. _tenantDayStr is defined
+  // below; this runs after setup, so the reference is live. Its no-timezone
+  // fallback is the UTC date (R6-26, YYYY-MM-DD) — the guard below stays as a
+  // safety net for any non-YYYY-MM-DD value.
+  let today = _tenantDayStr(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) today = new Date().toISOString().slice(0, 10);
+  reservationsError.value = false;
   try {
     const { data } = await api.get("/owner/reservations/", {
       params: { booked_for_date: today, page_size: 1 },
@@ -661,7 +773,38 @@ const fetchTodayReservations = async () => {
     todayReservations.value = data?.pagination?.total ?? 0;
     todayReservationsNew.value = data?.counts?.new ?? 0;
   } catch {
-    todayReservations.value = 0;
+    reservationsError.value = true;
+  }
+};
+
+// ── Today's realized revenue — from the /owner/dashboard/ aggregate ───────────
+// The active-order store (`order.orders`) only holds NON-terminal orders — a
+// COMPLETED order (the normal end state) drops out within ~30s — and includes
+// still-PENDING orders that may cancel, so today/yesterday figures derived from
+// it decay toward zero through service and disagree with OwnerAnalytics. The
+// authoritative source is revenue_summary.daily from GET /owner/dashboard/: a
+// per-day, tenant-tz-bucketed series over the billable/committed statuses
+// (incl. COMPLETED) — the exact same aggregate OwnerAnalytics reads.
+const revenueSummary = ref(null);
+const revenueSummaryLoading = ref(true);
+// B-03: flag a failed /owner/dashboard/ instead of rendering a real-looking
+// zero-revenue day — mirrors ratingsError / reservationsError above.
+const revenueSummaryError = ref(false);
+
+const fetchDashboardSummary = async () => {
+  revenueSummaryError.value = false;
+  revenueSummaryLoading.value = true;
+  try {
+    // days:7 comfortably spans today + yesterday in any tenant timezone and
+    // matches OwnerAnalytics' default period window.
+    const { data } = await api.get("/owner/dashboard/", { params: { days: 7 }, timeout: 8000 });
+    if (data?.revenue_summary) revenueSummary.value = data.revenue_summary;
+  } catch {
+    // Leave revenueSummary as-is; the snapshot strip shows the Retry tile
+    // instead of the stale/zero figures.
+    revenueSummaryError.value = true;
+  } finally {
+    revenueSummaryLoading.value = false;
   }
 };
 
@@ -682,7 +825,7 @@ const editingGoal = ref(false);
 const savingGoal = ref(false);
 
 const goalValue = computed(() => parseFloat(profile.value.daily_revenue_goal || 0) || 0);
-const goalCurrency = computed(() => order.orders.find((o) => o.currency)?.currency || "MAD");
+const goalCurrency = computed(() => revenueSummary.value?.currency || "MAD");
 const goalProgress = computed(() => {
   if (!goalValue.value) return 0;
   return (todayStats.value.revenueRaw / goalValue.value) * 100;
@@ -784,36 +927,70 @@ const toggleMenu = async () => {
   }
 };
 
+// R6-26: UTC day key — toISOString() is UTC by definition. The NaN guard
+// keeps the old toDateString() no-throw property for unparseable input.
+const _utcDayStr = (d) => {
+  const dt = new Date(d);
+  return Number.isNaN(dt.getTime()) ? "" : dt.toISOString().slice(0, 10);
+};
+
 // Bucket "today"/"yesterday" by the TENANT's timezone (not the owner's device),
 // so the dashboard headline numbers match the orders board — which already uses
 // tenant tz (Contract E). Same shape as OwnerOrders._tenantDateStr.
 const _tenantDayStr = (d) => {
   const tz = tenant.resolvedMeta?.profile?.timezone;
-  if (!tz) return new Date(d).toDateString();
+  // R6-26: a blank (or unparseable) tenant timezone buckets in UTC on the
+  // backend, so the frontend must look up the UTC date — not the owner's
+  // device-local date — or "today" disagrees near midnight.
+  if (!tz) return _utcDayStr(d);
   try {
     return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(d));
   } catch {
-    return new Date(d).toDateString();
+    return _utcDayStr(d);
   }
 };
 
-// ── Today's order stats — derived from the order store ────────────────────────
+// Look up a day's realized figures in the /owner/dashboard/ daily breakdown.
+// `_tenantDayStr` yields the same YYYY-MM-DD the backend emits (both bucket in
+// the tenant timezone — Contract E), so the date keys line up exactly. A day
+// with no billable orders is simply absent → callers fall back to 0.
+const _dailyEntry = (dateStr) => (revenueSummary.value?.daily || []).find((d) => d.date === dateStr);
+
+// ── Today's order stats — realized figures from the server aggregate ──────────
+// count / revenue / avg-ticket come from revenue_summary.daily (authoritative
+// for every order today regardless of terminal status); only `pending` — which
+// the billable aggregate excludes — is read from the live order store.
 const todayStats = computed(() => {
-  const today = _tenantDayStr(new Date());
-  const todayOrders = order.orders.filter((o) => _tenantDayStr(o.created_at) === today);
-  const revenue = todayOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
-  const currency = todayOrders.find((o) => o.currency)?.currency || "MAD";
+  const entry = _dailyEntry(_tenantDayStr(new Date()));
+  const revenue = Number(entry?.revenue) || 0;
+  const count = Number(entry?.orders) || 0;
+  const currency = revenueSummary.value?.currency || "MAD";
   let revenueLabel;
   try {
-    revenueLabel = formatNumber(revenue, { style: "currency", currency, notation: "compact", maximumFractionDigits: 0 });
+    // POS-UX-10 (Wave D): exact figure, not compact — "MAD 1.2K" hid the real
+    // total from an owner counting the day's money. POS-UX-49 checked here too:
+    // the cashier-modal total was already exact (no compact notation there),
+    // so only this Home figure changes.
+    revenueLabel = formatNumber(revenue, { style: "currency", currency, maximumFractionDigits: 2 });
   } catch {
-    revenueLabel = `${currency} ${Math.floor(revenue)}`;
+    revenueLabel = `${currency} ${revenue.toFixed(2)}`;
   }
+  // POS-UX-11 (Wave C): cash/wallet collected today, from the dashboard
+  // aggregate's today_payment_split (PAID orders only, paid today). Exact
+  // figures — like the revenue total above since POS-UX-10 (Wave D).
+  const split = revenueSummary.value?.today_payment_split || null;
+  const fmtSplit = (val) => {
+    const n = Number(val) || 0;
+    try { return formatNumber(n, { style: "currency", currency, maximumFractionDigits: 2 }); }
+    catch { return `${currency} ${n.toFixed(2)}`; }
+  };
   return {
-    count: todayOrders.length,
+    count,
     revenue: revenueLabel,
     revenueRaw: revenue,
-    pending: todayOrders.filter((o) => o.status === "pending").length,
+    cashLabel: split ? fmtSplit(split.cash) : null,
+    walletLabel: split ? fmtSplit(split.wallet) : null,
+    pending: order.orders.filter((o) => o.status === "pending").length,
   };
 });
 
@@ -822,19 +999,40 @@ const avgTicketLabel = computed(() => {
   const { count, revenueRaw } = todayStats.value;
   if (!count) return "—";
   const avg = revenueRaw / count;
-  const currency = order.orders.find((o) => o.currency)?.currency || "MAD";
+  const currency = revenueSummary.value?.currency || "MAD";
   try { return formatNumber(avg, { style: "currency", currency, maximumFractionDigits: 0 }); }
   catch { return `${currency} ${Math.round(avg)}`; }
 });
 
+// ── Marketplace commission (D-10) ───────────────────────────────────────────
+// The dashboard aggregate already ships revenue_summary.marketplace
+// (order_count / revenue / commission_total — marketplace-only, same billable
+// statuses as the owner statement) and revenue_summary.statement (gross /
+// tips / commission / net). Render the marketplace figures instead of
+// fetching anything new; the net is marketplace revenue minus commission.
+const marketplaceStats = computed(() => revenueSummary.value?.marketplace || null)
+const marketplaceNet = computed(() => {
+  const m = marketplaceStats.value
+  if (!m) return 0
+  return (Number(m.revenue) || 0) - (Number(m.commission_total) || 0)
+})
+const fmtMarketplaceMoney = (val) => {
+  const curr = revenueSummary.value?.currency || 'MAD'
+  const n = Number(val) || 0
+  try {
+    return formatNumber(n, { style: 'currency', currency: curr, maximumFractionDigits: 2 })
+  } catch {
+    return `${curr} ${n.toFixed(2)}`
+  }
+}
+
 const yesterdayStats = computed(() => {
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
-  const yStr = _tenantDayStr(yesterday);
-  const yOrders = order.orders.filter((o) => _tenantDayStr(o.created_at) === yStr);
+  const entry = _dailyEntry(_tenantDayStr(yesterday));
   return {
-    count: yOrders.length,
-    revenue: yOrders.reduce((s, o) => s + (Number(o.total) || 0), 0),
+    count: Number(entry?.orders) || 0,
+    revenue: Number(entry?.revenue) || 0,
   };
 });
 
@@ -853,7 +1051,7 @@ const watchHomeOrders = (orders) => {
   if (hasNew) {
     newOrderFlash.value = true;
     if (newOrderFlashTimer) clearTimeout(newOrderFlashTimer);
-    newOrderFlashTimer = setTimeout(() => { newOrderFlash.value = false; }, 6000);
+    newOrderFlashTimer = setTimeout(() => { newOrderFlash.value = false; }, 15000);
   }
 };
 watch(() => order.orders, watchHomeOrders, { deep: false });
@@ -1022,8 +1220,8 @@ const formatTimeAgo = (iso) => {
   if (!iso) return "";
   const diffMin = Math.floor((Date.now() - new Date(iso)) / 60000);
   if (diffMin < 1) return t("ownerOrders.justNow");
-  if (diffMin < 60) return `${diffMin}m`;
-  if (diffMin < 1440) return `${Math.floor(diffMin / 60)}h`;
+  if (diffMin < 60) return t("ownerOrders.minutesAgo", { n: diffMin });
+  if (diffMin < 1440) return t("ownerOrders.hoursAgo", { n: Math.floor(diffMin / 60) });
   return new Intl.DateTimeFormat(currentLocale.value, { dateStyle: "short" }).format(new Date(iso));
 };
 
@@ -1035,15 +1233,23 @@ const drawerLoaded = ref(false);
 const drawerOpen = ref(false);
 const drawerSession = ref(null);
 const openingDrawer = ref(false);
+// B-02: the opening float the owner types (was hardcoded "0.00" in the POST).
+const openingFloatInput = ref("0.00");
+// Most recent session's opening float, from /owner/drawer/history/ (today's
+// sessions, newest first). Null until that best-effort fetch returns one.
+const lastFloat = ref(null);
+// Recommended float for the hint: the drawer endpoints expose no separate
+// `expected_float` field (_drawer_session_dict carries opening_float /
+// expected_total / counted_total only), so the recommendation IS the last
+// session's opening float — reuse what the drawer ran on before.
+const recommendedFloat = computed(() => {
+  const v = Number(lastFloat.value);
+  return Number.isFinite(v) && v >= 0 ? v : null;
+});
 
 const fmtDrawerMoney = (val) => {
-  const n = Number(val) || 0;
   const curr = order.orders.find((o) => o.currency)?.currency || "MAD";
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency: curr, minimumFractionDigits: 2 }).format(n);
-  } catch {
-    return `${curr} ${n.toFixed(2)}`;
-  }
+  return formatCurrencyString(currentLocale.value, val, curr, { minimumFractionDigits: 2 });
 };
 
 const fetchDrawerState = async () => {
@@ -1059,13 +1265,37 @@ const fetchDrawerState = async () => {
   } catch {
     // Silently ignore — the drawer card simply won't appear (no regression).
   }
+  // B-02 (best-effort, non-fatal): prefill the opening-float input with the
+  // last session's float so a new day starts from what the drawer ran on.
+  // History is today's sessions newest-first; a failure leaves the "0.00"
+  // default untouched. A value the owner already typed is never overwritten.
+  try {
+    const { data } = await api.get("/owner/drawer/history/", { timeout: 5000 });
+    const last = data?.sessions?.[0];
+    const v = Number(last?.opening_float);
+    if (Number.isFinite(v) && v >= 0) {
+      lastFloat.value = v;
+      if (openingFloatInput.value === "0.00") openingFloatInput.value = v.toFixed(2);
+    }
+  } catch {
+    // Non-fatal: the input keeps its default and no hint is shown.
+  }
 };
 
 const handleOpenDrawer = async () => {
   if (openingDrawer.value) return;
+  // B-02: post the float the owner entered (was hardcoded "0.00"). A
+  // non-numeric / negative value is refused client-side — the backend 400s
+  // it too — instead of posting a wrong float. Everything else below is
+  // unchanged.
+  const floatVal = Number(openingFloatInput.value);
+  if (!Number.isFinite(floatVal) || floatVal < 0) {
+    toast.show(t("cashDrawer.openFloatInvalid"), "error");
+    return;
+  }
   openingDrawer.value = true;
   try {
-    const { data } = await api.post("/owner/drawer/open/", { opening_float: "0.00" });
+    const { data } = await api.post("/owner/drawer/open/", { opening_float: floatVal.toFixed(2) });
     drawerOpen.value = true;
     drawerSession.value = data;
     drawerLoaded.value = true;
@@ -1106,6 +1336,7 @@ const manualRefresh = () => {
   void fetchRatings();
   void fetchTodayReservations();
   void fetchDrawerState();
+  void fetchDashboardSummary();
   // Re-fetch readiness data (counts, sold-out count) so the readiness card and
   // the alerts that depend on it stay in sync.
   readinessRef.value?.load();
@@ -1136,6 +1367,7 @@ onMounted(async () => {
     void fetchRatings();
     void fetchTodayReservations();
     void fetchDrawerState();
+    void fetchDashboardSummary();
   });
 
   // 3. Background poll setup

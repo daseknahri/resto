@@ -2,9 +2,11 @@
   <div class="space-y-4">
     <!-- First-run welcome (one-time, dismissible) (RISK FE-2) -->
     <WaiterFirstRunBanner v-if="!waiterFirstRunSeen" @dismiss="dismissWaiterFirstRun" />
-    <!-- Install-the-app banner — waiters work from the installed app (RISK FE-2) -->
+    <!-- Install-the-app banner — waiters work from the installed app (RISK FE-2).
+         POS-UX-8: waits until the first-run welcome is gone, so the two
+         banners never stack above the work area on first use. -->
     <WaiterInstallBanner
-      v-if="!isStandalone && !installDismissed"
+      v-if="!isStandalone && !installDismissed && waiterFirstRunSeen"
       :can-install="canInstall"
       @install="install"
       @dismiss="installDismissed = true"
@@ -71,6 +73,24 @@
           >{{ sec }}</button>
         </div>
 
+        <!-- Auto-dirty on settle toggle (B-34) — the waiter can turn off the
+             automatic table → dirty flip when a table's last order settles. -->
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-slate-700/60 bg-slate-900/60 px-3 py-2">
+          <div class="min-w-0">
+            <p class="text-xs font-semibold text-slate-200">{{ t('waiterPage.autoDirtyLabel') }}</p>
+            <p class="text-[11px] leading-snug text-slate-500">{{ t('waiterPage.autoDirtyHint') }}</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="autoDirtyOnSettle"
+            :aria-label="t('waiterPage.autoDirtyLabel')"
+            class="ui-press shrink-0 rounded-full border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none"
+            :class="autoDirtyOnSettle ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-slate-600/70 bg-slate-800/60 text-slate-400'"
+            @click="autoDirtyOnSettle = !autoDirtyOnSettle"
+          >{{ autoDirtyOnSettle ? t('waiterPage.autoDirtyOn') : t('waiterPage.autoDirtyOff') }}</button>
+        </div>
+
         <!-- Idle table alert banner — tables waiting >= 20 min (RISK FE-2) -->
         <Transition name="fade">
           <WaiterIdleTableAlert
@@ -129,7 +149,7 @@
                   @click="markTableStatus(expandedFloorTileData, 'dirty')"
                 >{{ t('waiterPage.markDirty') }}</button>
                 <button
-                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && canManageOrders"
+                  v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && expandedFloorTileData.orders.length === 0 && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
                   class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'open')"
@@ -325,7 +345,10 @@
       :waiter="waiter"
       :show-shift-revenue="showShiftRevenue"
       :shift-revenue="shiftRevenue"
+      :shift-load-error="shiftLoadError"
+      :shift-loading="shiftLoading"
       @refresh="loadShiftSummary"
+      @retry-shift="loadMyShift"
       @submit-password="submitPasswordChange"
     />
 
@@ -364,7 +387,7 @@
                 @click="markTableStatus(group, 'dirty')"
               >{{ t('waiterPage.markDirty') }}</button>
               <button
-                v-if="group.tableId && group.tableStatus === 'dirty' && canManageOrders"
+                v-if="group.tableId && group.tableStatus === 'dirty' && group.orders.length === 0 && canManageOrders"
                 :disabled="markingTableId === group.tableId"
                 class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'open')"
@@ -619,7 +642,7 @@
             :seat-group-label="seatGroupLabel"
             @close="settleChooser = null"
             @load-seat-groups="loadSeatGroups(settleChooser)"
-            @pay-cash="payCash(settleChooser)"
+            @pay-cash="payCash(settleChooser, $event)"
             @pay-wallet="payWallet(settleChooser)"
             @pay-cash-for-seat="payCashForSeat(settleChooser, $event)"
             @pay-wallet-for-seat="payWalletForSeat(settleChooser, $event)"
@@ -749,6 +772,7 @@
         <div
           role="dialog"
           aria-modal="true"
+          :aria-label="t('waiterPage.transferTitle')"
           class="w-full max-w-md rounded-2xl bg-slate-900 shadow-2xl overflow-hidden"
         >
           <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-slate-800">
@@ -777,6 +801,7 @@
               <p class="text-[11px] text-slate-400 uppercase tracking-wide font-semibold">{{ t('waiterPage.transferDestLabel') }}</p>
               <select
                 v-model="transferDestId"
+                :aria-label="t('waiterPage.transferDestLabel')"
                 class="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="">{{ t('waiterPage.transferSelectDest') }}</option>
@@ -818,6 +843,7 @@
         <div
           role="dialog"
           aria-modal="true"
+          :aria-label="t('waiterPage.mergeTitle')"
           class="w-full max-w-sm rounded-2xl bg-slate-900 shadow-2xl overflow-hidden"
         >
           <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-slate-800">
@@ -832,6 +858,7 @@
               <p class="text-[11px] text-slate-400 uppercase tracking-wide font-semibold">{{ t('waiterPage.mergeSrcLabel') }}</p>
               <select
                 v-model="mergeSrcId"
+                :aria-label="t('waiterPage.mergeSrcLabel')"
                 class="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
               >
                 <option value="">{{ t('waiterPage.transferSelectDest') }}</option>
@@ -874,8 +901,9 @@
           class="ui-panel w-full max-w-sm space-y-2 p-4"
           role="dialog"
           aria-modal="true"
+          aria-labelledby="waiter-overflow-title"
         >
-          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
+          <p id="waiter-overflow-title" class="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
             #{{ overflowOrder.order_number }} · {{ orderHeadline(overflowOrder) }}
           </p>
           <!-- Transfer items -->
@@ -946,6 +974,7 @@
           <input
             v-if="voidPickedPreset === 'voidReasonOther'"
             v-model="voidCustomReason"
+            :aria-label="t('waiterPage.voidReasonOtherPlaceholder')"
             type="text"
             maxlength="120"
             class="ui-input w-full text-sm"
@@ -1011,6 +1040,7 @@
           <input
             v-if="compPickedPreset === 'compReasonOther'"
             v-model="compCustomReason"
+            :aria-label="t('waiterPage.compReasonOtherPlaceholder')"
             type="text"
             maxlength="120"
             class="ui-input w-full text-sm"
@@ -1068,6 +1098,7 @@ import WaiterCustomerRatingForm from "../components/WaiterCustomerRatingForm.vue
 import WaiterSettleSheet from "../components/WaiterSettleSheet.vue";
 import api from "../lib/api";
 import { chipClass as _statusChipClass } from "../lib/orderStatusMeta";
+import { loadQRCode } from "../lib/qr";
 import { useNowTicker } from "../composables/useNowTicker";
 import { useWakeLock } from "../composables/useWakeLock";
 import { useConfirmModal } from "../composables/useConfirmModal";
@@ -1099,7 +1130,7 @@ const shiftElapsed = computed(() => {
   const totalMin = Math.floor(ms / 60000);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return h > 0 ? t("waiterPage.shiftElapsedHours", { h, m }) : t("waiterPage.shiftElapsedMinutes", { m });
 });
 
 const toast = useToastStore();
@@ -1123,10 +1154,13 @@ const showTableQR = async (slug, label) => {
   qrDataUrl.value = '';
   const url = window.location.origin + '/t/' + encodeURIComponent(slug);
   try {
-    const { default: QRCode } = await import('qrcode');
+    const QRCode = await loadQRCode();
     qrDataUrl.value = await QRCode.toDataURL(url, { width: 220, margin: 2, color: { dark: '#1e293b', light: '#f8fafc' } });
   } catch {
     qrDataUrl.value = '';
+    // B-10: a failed generation used to be a silent no-op (the modal only
+    // renders when qrDataUrl is set) — surface it like OwnerTables does.
+    toast.show(t('ownerTables.qrGenerateFailed'), 'error', 3000);
   }
 };
 
@@ -1153,10 +1187,8 @@ const openNewOrderForTable = async (tile) => {
   // Same clock-in guard as the toolbar "+ New order" (onNewOrderClick): a
   // not-clocked-in staff member is blocked from every new-order entry point
   // with the identical toast, not just the toolbar one.
-  if (!currentShift.value) {
-    toast.show(t('waiterPage.mustClockInFirst'), 'warning');
-    return;
-  }
+  // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
+  if (!(await ensureShiftForAction())) return;
   if (tile.orders?.length > 0) {
     const ok = await confirm({
       title: t('waiterPage.dupOrderConfirmTitle'),
@@ -1294,16 +1326,26 @@ const submitVoid = async () => {
   if (!voidSheet.value) return;
   if (!voidReasonValid.value) return;
   const { order, item } = voidSheet.value;
+  // B-13: send the preset KEY, not the localized label. The backend stores
+  // the posted string verbatim (menu/views.py StaffVoidOrderItemView:5585),
+  // so a localized label would record the same reason in FR/EN/AR depending
+  // on the waiter's locale. Labels apply only at display time (cf.
+  // OwnerOrders CANCEL_REASON_CODES / cancelReasonLabel). "Other" stays
+  // free text.
   const reason = voidPickedPreset.value === 'voidReasonOther'
     ? voidCustomReason.value.trim()
-    : voidPickedPreset.value
-      ? t(`waiterPage.${voidPickedPreset.value}`)
-      : '';
+    : voidPickedPreset.value || '';
   voidSheet.value = null;
   voidingItemId.value = item.id;
   try {
-    await api.post(`/staff/orders/${order.id}/items/${item.id}/void/`, { reason });
-    toast.show(t('waiterPage.itemVoided'), 'success');
+    const voidRes = await api.post(`/staff/orders/${order.id}/items/${item.id}/void/`, { reason });
+    // R7-02: the void response surfaces overpay_cash — show it so staff see the
+    // cash excess instead of discovering it at settle time.
+    if (voidRes?.data?.overpay_cash) {
+      toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(voidRes.data.overpay_cash, order.currency) }), 'warning');
+    } else {
+      toast.show(t('waiterPage.itemVoided'), 'success');
+    }
     await waiter.fetchOrders({ silent: true });
   } catch (err) {
     // Backstop for the already-paid-in-cash case: the void button is normally
@@ -1332,16 +1374,25 @@ const submitComp = async () => {
   if (!compSheet.value) return;
   if (!compReasonValid.value) return;
   const { order, item } = compSheet.value;
+  // B-13: send the preset KEY, not the localized label. The backend stores
+  // the posted string verbatim (menu/views.py StaffCompOrderItemView:5944),
+  // so a localized label would record the same reason in FR/EN/AR depending
+  // on the waiter's locale. Labels apply only at display time (cf.
+  // OwnerOrders CANCEL_REASON_CODES / cancelReasonLabel). "Other" stays
+  // free text.
   const reason = compPickedPreset.value === 'compReasonOther'
     ? compCustomReason.value.trim()
-    : compPickedPreset.value
-      ? t(`waiterPage.${compPickedPreset.value}`)
-      : '';
+    : compPickedPreset.value || '';
   compSheet.value = null;
   compingItemId.value = item.id;
   try {
-    await api.post(`/staff/orders/${order.id}/items/${item.id}/comp/`, { reason });
-    toast.show(t('waiterPage.itemComped'), 'success');
+    const compRes = await api.post(`/staff/orders/${order.id}/items/${item.id}/comp/`, { reason });
+    // R7-02: same overpay_cash surfacing as the void path.
+    if (compRes?.data?.overpay_cash) {
+      toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(compRes.data.overpay_cash, order.currency) }), 'warning');
+    } else {
+      toast.show(t('waiterPage.itemComped'), 'success');
+    }
     await waiter.fetchOrders({ silent: true });
   } catch (err) {
     // Backstop for the already-paid-in-cash case: the comp button is normally
@@ -1580,16 +1631,55 @@ const currentShift = ref(null);
 const clockBusy = ref(false);
 const { confirm } = useConfirmModal();
 
+// B-08: shift-load state. A transient /staff/my-shift/ failure must not read
+// as "not clocked in": shiftLoadError holds the failure (cleared on success)
+// and the clock-in guards re-fetch once before refusing an action.
+const shiftLoadError = ref('');
+const shiftLoading = ref(false);
+
 const loadMyShift = async () => {
+  shiftLoading.value = true;
   try {
     const { data } = await api.get('/staff/my-shift/');
     currentShift.value = data || null;
+    shiftLoadError.value = '';
   } catch (e) {
+    // Surfaced with Retry in the shift panel; a stale null would otherwise
+    // block every new-order/payment entry point with "must clock in first".
+    shiftLoadError.value = t('waiterPage.shiftLoadError');
     void e;
+  } finally {
+    shiftLoading.value = false;
   }
 };
 
+// B-08: re-check shift state before refusing an action with "must clock in
+// first". When the last shift fetch failed, currentShift is a stale null and
+// the waiter may in fact be clocked in — one re-fetch first; refuse only
+// when the state is known (fetch succeeded) or the re-fetch still shows
+// no shift.
+const ensureShiftForAction = async () => {
+  if (currentShift.value) return true;
+  if (shiftLoadError.value) await loadMyShift();
+  if (currentShift.value) return true;
+  toast.show(t('waiterPage.mustClockInFirst'), 'warning');
+  // Point at the control: scroll the tab bar to the Clock in button and
+  // focus it so the waiter lands on the action, not just the message.
+  const clockInBtn = document.getElementById('waiter-clock-in-btn');
+  clockInBtn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  clockInBtn?.focus({ preventScroll: true });
+  return false;
+};
+
 const doClock = async (direction) => {
+  // B-08: if the shift state is unknown (last load failed), re-check before
+  // clocking in — the waiter may already be clocked in and a second
+  // clock-in would 409. After a successful re-fetch the tab bar already
+  // shows the true state, so there is nothing left to do.
+  if (direction === 'in' && shiftLoadError.value) {
+    await loadMyShift();
+    if (currentShift.value) return;
+  }
   if (direction === 'out') {
     const ok = await confirm({
       title: t('waiterPage.clockOutConfirmTitle'),
@@ -1620,7 +1710,13 @@ const doClock = async (direction) => {
   }
 };
 
-// Groups active table orders by table_label. Returns:
+// Grouping key for a table order: the table slug when the payload carries one
+// (tableStatusMap is keyed by slug), falling back to the normalised label for
+// payloads without a slug. Two sections with a table "T1" must not merge into
+// one group (B-33) — their slugs differ even when their labels match.
+const tableGroupKey = (order) => (order.table_slug || '').trim() || order.table_label.trim().toLowerCase();
+
+// Groups active table orders by table slug (label fallback). Returns:
 //   { tableGroups: [{ tableKey, tableLabel, tableId, tableStatus, orders, totalOutstanding }], nonTableOrders }
 const tableGrouping = computed(() => {
   // Only group when activeTab is 'all' or one of the active status tabs and not 'recent'/'shift'.
@@ -1635,7 +1731,7 @@ const tableGrouping = computed(() => {
       ACTIVE_TABLE_STATUSES.has(order.status);
 
     if (isActiveTable) {
-      const key = order.table_label.trim().toLowerCase();
+      const key = tableGroupKey(order);
       if (!tableMap.has(key)) {
         tableMap.set(key, { tableKey: key, tableLabel: order.table_label, orders: [] });
       }
@@ -1701,18 +1797,23 @@ const markTableStatus = async (group, newStatus) => {
 // tracked with zero extra taps. The waiter overrides via the existing
 // mark-clean (→ open) button. No-op (today's behavior) unless the table is
 // tracked in the table-state feature (has a tableId) — see store guard.
-const autoDirtyOnSettle = ref(true);
+// B-34: persisted like waiterSoundOn (localStorage, per-host) so the waiter's
+// choice survives reloads; default ON preserves the previous behaviour.
+const AUTO_DIRTY_KEY = typeof window === 'undefined' ? 'waiter:auto-dirty' : `waiter:auto-dirty:${window.location.hostname}`;
+const autoDirtyOnSettle = ref((() => { try { return localStorage.getItem(AUTO_DIRTY_KEY) !== 'off'; } catch { return true; } })());
+watch(autoDirtyOnSettle, (v) => { try { localStorage.setItem(AUTO_DIRTY_KEY, v ? 'on' : 'off'); } catch { /* ignore */ } });
 
 const maybeAutoDirtyTable = async (order) => {
   if (!autoDirtyOnSettle.value) return;
   if (order?.fulfillment_type !== 'table' || !order?.table_label) return;
-  const key = order.table_label.trim().toLowerCase();
+  const key = tableGroupKey(order);
   const tInfo = tableStatusMap.value.get(key);
   const tableId = tInfo?.id || null;
   if (!tableId) return; // table-state feature not in use for this table → no change
   const dirtied = await waiter.autoDirtyTableIfEmpty(order, {
     tableId,
     enabled: autoDirtyOnSettle.value,
+    tableSlug: order.table_slug || null,
   });
   if (dirtied) {
     // Reflect the new state locally so the floor badge flips to 'dirty' at once.
@@ -1801,14 +1902,18 @@ const openMerge = (order) => {
 
 const closeMerge = () => { mergeModal.value = false; mergeDestOrder.value = null; };
 
-// All active table orders except the destination — candidates to merge IN
+// All active table orders except the destination — candidates to merge IN.
+// Paid or partially-paid sources are ineligible: the backend rejects a paid
+// merge with 409 already_paid and any collected source payment with 409
+// source_has_payment (menu/views.py StaffMergeOrdersView) — the same exclusion
+// the transfer flow applies to paid destinations (B-32).
 const mergeSrcOptions = computed(() => {
   const dstId = mergeDestOrder.value?.id;
   const allGroups = tableGrouping.value.tableGroups;
   const opts = [];
   for (const g of allGroups) {
     for (const o of g.orders) {
-      if (o.id !== dstId) opts.push({ id: o.id, label: `#${o.order_number} · ${o.table_label}` });
+      if (o.id !== dstId && o.payment_status !== 'paid' && !Number(o.amount_paid) && !Number(o.wallet_amount_paid)) opts.push({ id: o.id, label: `#${o.order_number} · ${o.table_label}` });
     }
   }
   return opts;
@@ -1827,8 +1932,18 @@ const submitMerge = async () => {
     toast.show(t('waiterPage.mergeSuccess'), 'success', 2500);
     waiter.fetchOrders({ silent: true });
   } catch (e) {
-    void e;
-    mergeError.value = t('waiterPage.mergeFailed');
+    // B-32: map the backend's merge rejections like the transfer flow maps
+    // dest_already_paid, instead of the generic mergeFailed for every failure.
+    const code = e?.response?.data?.code;
+    const key =
+      code === 'already_paid' ? 'waiterPage.mergeSrcAlreadyPaid'
+      : code === 'source_has_payment' ? 'waiterPage.mergeSrcHasPayment'
+      : code === 'bad_status' ? 'waiterPage.mergeBadStatus'
+      : code === 'not_table' ? 'waiterPage.mergeNotTable'
+      : code === 'same_order' ? 'waiterPage.mergeSameOrder'
+      : 'waiterPage.mergeFailed';
+    mergeError.value = t(key);
+    if (key !== 'waiterPage.mergeFailed') toast.show(t(key), 'error');
   } finally {
     mergeBusy.value = false;
   }
@@ -1874,15 +1989,37 @@ const seatGroupLabel = (seat) => {
     : t('waiterPage.seatSubtotal', { n: seat.seat, amount });
 };
 
+// R9-09: "fully paid" is decoupled from "completed" (R8-11 redefined
+// `completed` as status == COMPLETED). A READY tab can be fully paid while
+// guests are still eating — the settle feedback must say so, but the order
+// stays on the board, no rating prompt opens, and no table is dirtied:
+// those stay keyed on `data.completed`.
+const isFullyPaid = (data) =>
+  data?.payment_status === "paid" || Number(data?.outstanding) === 0;
+
+// Shared settle feedback for the four postPayment paths (seat/full,
+// cash/wallet): completed → close out (dirty + rating or settledFull toast);
+// fully paid but not completed → settledFull toast only; otherwise →
+// partialPaid with the remaining balance.
+const showSettleFeedback = async (data, order) => {
+  if (data.completed) {
+    await maybeAutoDirtyTable(order);
+    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
+    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
+  } else if (isFullyPaid(data)) {
+    toast.show(t('waiterPage.settledFull'), 'success');
+  } else {
+    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
+  }
+};
+
 // Pay cash for a specific seat's subtotal (uses the existing split-bill path).
 const payCashForSeat = async (order, seat) => {
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
   // take payments (owner decision #11). This is an independent payment path, so
   // it needs the guard too. Stop before the confirm() dialog.
-  if (!currentShift.value) {
-    toast.show(t('waiterPage.mustClockInFirst'), 'warning');
-    return;
-  }
+  // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
+  if (!(await ensureShiftForAction())) return;
   const amount = parseFloat(seat.subtotal);
   if (!amount || amount <= 0) return;
   const ok = await confirm({
@@ -1895,21 +2032,16 @@ const payCashForSeat = async (order, seat) => {
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
   splitBySeatMode.value = false;
-  const { data, errorCode } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
 // Pay via wallet for a specific seat's subtotal — mirrors payCashForSeat.
@@ -1918,10 +2050,8 @@ const payWalletForSeat = async (order, seat) => {
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
   // take payments (owner decision #11). This is an independent payment path, so
   // it needs the guard too. Stop before the confirm() dialog.
-  if (!currentShift.value) {
-    toast.show(t('waiterPage.mustClockInFirst'), 'warning');
-    return;
-  }
+  // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
+  if (!(await ensureShiftForAction())) return;
   const amount = parseFloat(seat.subtotal);
   if (!amount || amount <= 0) return;
   const ok = await confirm({
@@ -1934,8 +2064,9 @@ const payWalletForSeat = async (order, seat) => {
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
   splitBySeatMode.value = false;
-  const { data, errorCode } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     if (errorCode === 'insufficient_wallet') { toast.show(t('waiterPage.insufficientWallet'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
@@ -1943,21 +2074,41 @@ const payWalletForSeat = async (order, seat) => {
   }
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
-// If the backend provides `outstanding` (new ledger), use it; otherwise fall back to total-wallet.
-const settleOutstanding = (order) => {
+// Outstanding balance for an order — the single source of truth for both the
+// bill view (billOutstanding) and the settle flow (settleOutstanding), so the
+// two can no longer disagree on partial payments (B-48).
+//
+// Backend-verified semantics (menu/views.py _staff_order_payload, ~4975-5035):
+// `amount_paid` is the OrderPayment ledger total ONLY — it misses legacy
+// one-shot wallet settles (which bump wallet_amount_paid with no ledger row),
+// while split-bill wallet payments write BOTH a WALLET ledger row AND
+// wallet_amount_paid (adding amount_paid + wallet_amount_paid would
+// double-count those). The server `outstanding` field already reconciles both
+// signals (and is 0 once paid), so it wins whenever present. Fallback, for
+// list payloads that carry neither `outstanding` nor `payments`: total −
+// ledger − wallet-not-already-in-the-ledger; with no payments array that
+// reduces to total − the larger of the two signals, so what is owed is never
+// understated by double-crediting a wallet payment.
+const orderOutstanding = (order) => {
+  if (!order) return 0;
   if (order.outstanding !== undefined && order.outstanding !== null)
     return Math.max(0, +Number(order.outstanding).toFixed(2));
-  return Math.max(0, +((Number(order.total) || 0) - (Number(order.wallet_amount_paid) || 0)).toFixed(2));
+  const total = Number(order.total) || 0;
+  const ledger = Number(order.amount_paid) || 0;
+  const wallet = Number(order.wallet_amount_paid) || 0;
+  if (Array.isArray(order.payments)) {
+    const walletInLedger = order.payments.reduce(
+      (sum, p) => sum + (p.method === 'wallet' ? Number(p.amount) || 0 : 0), 0);
+    return Math.max(0, +(total - ledger - Math.max(0, wallet - walletInLedger)).toFixed(2));
+  }
+  return Math.max(0, +(total - Math.max(ledger, wallet)).toFixed(2));
 };
+
+// Settle path reads the same helper as the bill view (B-48).
+const settleOutstanding = (order) => orderOutstanding(order);
 // Tracks the amount the user typed in the settle-chooser input (empty string = full amount).
 const splitAmount = ref('');
 
@@ -1972,13 +2123,13 @@ const cashChange = computed(() => {
   return (received - due).toFixed(2);
 });
 
-// Outstanding amount on the open bill (total minus any wallet already applied).
+// Outstanding amount on the open bill — same helper as the settle flow (B-48).
+// The old formula (total − (amount_paid OR wallet_amount_paid)) overstated what
+// was owed whenever a cash partial and a legacy wallet settle coexisted.
 const billOutstanding = computed(() => {
   if (!billOrder.value) return 0;
   if (billOrder.value.payment_status === 'paid') return 0;
-  const total = Number(billOrder.value.total) || 0;
-  const paid = Number(billOrder.value.amount_paid) || Number(billOrder.value.wallet_amount_paid) || 0;
-  return Math.max(0, +(total - paid).toFixed(2));
+  return orderOutstanding(billOrder.value);
 });
 
 const openCharge = (ctx = { amount: '', orderNumber: '' }) => {
@@ -2213,11 +2364,18 @@ const loadShiftSummary = () => {
 };
 
 // ── Password change ────────────────────────────────────────────────────────────
-const pwForm = ref({ current: "", next: "", loading: false, error: "" });
+// B-09: confirm mirrors WaiterJoin's forced-change form (current/next/confirm).
+const pwForm = ref({ current: "", next: "", confirm: "", loading: false, error: "" });
 
 const submitPasswordChange = async () => {
   pwForm.value.error = "";
-  if (!pwForm.value.current || !pwForm.value.next) return;
+  if (!pwForm.value.current || !pwForm.value.next || !pwForm.value.confirm) return;
+  // B-09: mirror WaiterJoin's forced-change form — a typo in the new
+  // password must not lock the waiter out.
+  if (pwForm.value.next !== pwForm.value.confirm) {
+    pwForm.value.error = t("staffPassword.confirmMismatch");
+    return;
+  }
   pwForm.value.loading = true;
   try {
     await api.post("/staff/change-password/", {
@@ -2226,6 +2384,7 @@ const submitPasswordChange = async () => {
     });
     pwForm.value.current = "";
     pwForm.value.next = "";
+    pwForm.value.confirm = "";
     toast.show(t("staffPassword.successMsg"), "success");
   } catch (err) {
     const data = err?.response?.data;
@@ -2284,19 +2443,29 @@ watch(activeTab, (tab) => {
 // Arrow-key navigation within the tablist (ARIA APG tab pattern).
 // Only moves focus — activation stays on click/Enter to match existing behavior.
 // New-order button (in WaiterStatusTabBar) — guard on an open shift before opening.
-const onNewOrderClick = () => {
-  if (currentShift.value) showNewOrder.value = true;
-  else toast.show(t('waiterPage.mustClockInFirst'), 'warning');
+// B-08: async so the guard can re-fetch shift state before refusing.
+const onNewOrderClick = async () => {
+  if (await ensureShiftForAction()) showNewOrder.value = true;
 };
 
 // ── Polling ────────────────────────────────────────────────────────────────────
 let pollTimer = null;
 let prevPendingIds = new Set();
 
+// B-35: ONE shared AudioContext for every alert — constructing a new one per
+// alert leaked contexts and hit the browser's per-page limit on long shifts.
+let _alertAudioCtx = null;
+
 const playAlert = () => {
   if (!waiterSoundOn.value) return; // respect the 🔕 mute toggle (was unguarded → mute did nothing)
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!_alertAudioCtx) _alertAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = _alertAudioCtx;
+    if (ctx.state === "suspended") {
+      // A context created outside a user gesture starts suspended; resume it
+      // so later alerts are heard (a rejected resume stays silent, as before).
+      try { const r = ctx.resume(); if (r && typeof r.catch === "function") r.catch(() => {}); } catch { /* ignore */ }
+    }
     [0, 0.18].forEach((delay) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -2423,14 +2592,21 @@ const _finishSettle = async (order) => {
   // so the settle-intent key must be cleared here too on success.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (res.completed) {
+  if (res.completed && !res.table_dirtied) {
     // Settle & close → auto-mark the table dirty when no checks remain.
+    // R7-21: the server already dirtied the table for this settle
+    // (table_dirtied) — the FE hook would PATCH the same value twice.
     await maybeAutoDirtyTable(order);
   }
   if (res.completed && eligibleToRate) {
     openCustomerRating(order);
   } else if (res.completed) {
     toast.show(t("waiterPage.orderSettled"), "success");
+  } else if (isFullyPaid(res)) {
+    // R9-09: paid in full but not closed (e.g. the first mark-paid call on a
+    // stale PREPARING store status) — say so. The order stays on the board
+    // and no rating prompt opens until it actually completes.
+    toast.show(t("waiterPage.settledFull"), "success");
   }
 };
 
@@ -2445,19 +2621,22 @@ const _resolvedSplitAmount = (order) => {
 };
 
 // Cash: POST to payments endpoint; partial stays open, full settles.
-const payCash = async (order) => {
+const payCash = async (order, mode) => {
   // Same clock-in guard as the new-order entry points (onNewOrderClick /
   // openNewOrderForTable): a not-clocked-in waiter must not take payments
   // either (owner decision). A clocked-in waiter is unaffected.
-  if (!currentShift.value) {
-    toast.show(t('waiterPage.mustClockInFirst'), 'warning');
-    return;
-  }
+  // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
+  if (!(await ensureShiftForAction())) return;
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
-  const amount = _resolvedSplitAmount(order);
-  const { data, errorCode } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  // Wave M M-21: mode 'full' (big Cash-full button) posts a FULL settle
+  // (amount null) even if a stale splitAmount is still typed from an earlier
+  // split attempt. No mode (split-section Cash) keeps the typed partial.
+  // _resolvedSplitAmount (incl. its rounding) is untouched.
+  const amount = mode === 'full' ? null : _resolvedSplitAmount(order);
+  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
   if (!data) {
+    if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
@@ -2465,13 +2644,7 @@ const payCash = async (order) => {
   // Clear the intent key on success so the next settle gets a fresh key.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
-  if (data.completed) {
-    await maybeAutoDirtyTable(order);
-    const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-    if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-  } else {
-    toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-  }
+  await showSettleFeedback(data, order);
 };
 
 // Wallet: charge the customer's wallet via their pay-code, then close out.
@@ -2479,17 +2652,16 @@ const payWallet = async (order) => {
   // Same clock-in guard as the new-order entry points (onNewOrderClick /
   // openNewOrderForTable): a not-clocked-in waiter must not take payments
   // either (owner decision). A clocked-in waiter is unaffected.
-  if (!currentShift.value) {
-    toast.show(t('waiterPage.mustClockInFirst'), 'warning');
-    return;
-  }
+  // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
+  if (!(await ensureShiftForAction())) return;
   const intentKey = settleIntentKey.value;
   settleChooser.value = null;
   const amount = _resolvedSplitAmount(order);
   // If a specific partial amount is requested, try to post directly.
   if (amount !== null) {
-    const { data, errorCode } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+    const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
     if (!data) {
+      if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
       if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
       if (errorCode === 'insufficient_wallet') { toast.show(t('waiterPage.insufficientWallet'), 'error'); return; }
       toast.show(t('waiterPage.markPaidFailed'), 'error');
@@ -2498,13 +2670,7 @@ const payWallet = async (order) => {
     // Clear on success.
     settleIntentKey.value = null;
     settleIntentOrderId.value = null;
-    if (data.completed) {
-      await maybeAutoDirtyTable(order);
-      const eligibleToRate = order.customer_id && order.handled_by_me && !order.my_customer_rating;
-      if (eligibleToRate) { openCustomerRating(order); } else { toast.show(t('waiterPage.settledFull'), 'success'); }
-    } else {
-      toast.show(t('waiterPage.partialPaid', { left: fmtOrderPrice(data.outstanding, order.currency) }), 'success');
-    }
+    await showSettleFeedback(data, order);
     return;
   }
   // Full amount: use the existing wallet charge-sheet flow (pay-code entry).
@@ -2597,6 +2763,8 @@ const waiterDjChipLabel = (dj) => {
   if (status === "at_restaurant") return driver_name ? `${t("kitchen.driverAtDoor")} · ${driver_name}` : t("kitchen.driverAtDoor");
   if (status === "picked_up")     return t("kitchen.driverPickedUp");
   if (status === "failed")        return t("kitchen.driverFailed");
+  if (status === "delivered")     return t("kitchen.driverDelivered");
+  if (status === "cancelled")     return t("kitchen.driverCancelled");
   return status;
 };
 

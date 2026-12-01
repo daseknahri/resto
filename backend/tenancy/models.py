@@ -20,6 +20,11 @@ class Plan(models.Model):
         default=0,
         help_text="Maximum number of staff accounts allowed. 0 means unlimited.",
     )
+    # Phase 3 multi-branch: wired but defaulted unlimited (decision D5).
+    max_branches = models.PositiveIntegerField(
+        default=0,
+        help_text="Maximum number of branches (locations) allowed. 0 means unlimited.",
+    )
     # Pricing — set by the owner before going live; null = "price TBD" on the marketing page.
     price_monthly = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
@@ -122,9 +127,10 @@ class Profile(models.Model):
     business_hours_i18n = models.JSONField(default=dict, blank=True)
     business_hours_schedule = models.JSONField(default=dict, blank=True)
     timezone = models.CharField(
-        max_length=64, blank=True,
+        max_length=64, blank=True, default="Africa/Casablanca",
         help_text="IANA timezone (e.g. 'Africa/Casablanca') used to evaluate the business-hours "
-                  "schedule for auto open/close. Blank falls back to the platform default.",
+                  "schedule for auto open/close. New profiles default to Africa/Casablanca; "
+                  "blank falls back to the platform default (UTC).",
     )
     phone = models.CharField(max_length=50, blank=True)
     whatsapp = models.CharField(max_length=50, blank=True)
@@ -286,8 +292,14 @@ class Profile(models.Model):
     )
     # ── Platform directory & marketplace ─────────────────────────────────────
     directory_opt_in = models.BooleanField(
-        default=False,
-        help_text="Show this restaurant in the platform's public directory. Off by default.",
+        default=True,
+        help_text=(
+            "Show this restaurant in the platform's public marketplace. ON by default "
+            "(opt-out): a new business is listed once it publishes its menu "
+            "(the marketplace query also requires is_menu_published=True, so an "
+            "unpublished/incomplete business never appears prematurely). The owner can "
+            "opt out by unchecking the directory toggle."
+        ),
     )
     cuisine_type = models.CharField(
         max_length=60,
@@ -587,6 +599,23 @@ class Profile(models.Model):
         help_text=(
             "Minutes a 'pending' order may wait before the server sends an SLA "
             "escalation push to owner/manager devices. Null = platform default."
+        ),
+    )
+
+    # ── Pending auto-cancel (Wave M M-22) ──────────────────────────────────
+    # After this many minutes, a still-'pending' order that was ALREADY escalated
+    # (the owner was pushed first) is auto-refunded & cancelled by
+    # escalate_stale_pending_orders, reusing the same idempotent path as the
+    # owner's manual "refund & cancel". 0 = never (OFF, the default — today's
+    # behaviour). Must exceed pending_sla_minutes to take effect: an order is
+    # only auto-cancelled after it has been escalated, so the owner is always
+    # warned before money moves.
+    pending_auto_cancel_minutes = models.PositiveIntegerField(
+        default=0,
+        help_text=(
+            "Minutes a 'pending' order may wait after being escalated before the "
+            "platform auto-refunds & cancels it. 0 = never auto-cancel (OFF, the "
+            "default). Must exceed pending_sla_minutes to take effect."
         ),
     )
 

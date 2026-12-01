@@ -1,6 +1,11 @@
 import { defineStore } from "pinia";
 import api from "../lib/api";
-import { newIdempotencyKey } from "../lib/idempotency";
+import {
+  afterFailedCheckout,
+  checkoutSnapshot,
+  isSameSnapshot,
+  keyForCheckoutSnapshot,
+} from "../lib/checkoutIdempotency";
 
 export const useOrderStore = defineStore("order", {
   state: () => ({
@@ -9,8 +14,9 @@ export const useOrderStore = defineStore("order", {
     placing: false,
     placeError: null,
     placeFieldErrors: {},
-    // Idempotency key for the in-flight/retryable checkout attempt (null between attempts)
-    _checkoutIdemKey: null,
+    // Idempotency state of the retryable checkout attempt: { key, fingerprint, outcomeUnknown }
+    // (null between orders). See lib/checkoutIdempotency.
+    _checkoutIdem: null,
 
     // Owner order list — ACTIVE (hot poll path, ?mode=active, no pagination)
     orders: [],
@@ -49,25 +55,36 @@ export const useOrderStore = defineStore("order", {
     // -------------------------------------------------------
     // Customer: place order
     // -------------------------------------------------------
-    // Idempotency: reuse the same key across retries of one checkout attempt
-    // (e.g. a timeout-then-resubmit) so the backend replays the existing order
-    // instead of double-charging the wallet. Reset after a confirmed success so
-    // the next order mints a fresh key.
+    // Idempotency (lib/checkoutIdempotency, L14): a retry of the SAME cart reuses the key, so
+    // the backend replays the existing order instead of double-charging the wallet. After an
+    // attempt with an UNKNOWN outcome (no response / 5xx) the key is kept even if the cart was
+    // edited — that attempt may have placed and charged an order. Only after definitive 4xx
+    // rejections does an edited cart get a new key. Reset after a confirmed success.
+    //
+    // The returned data carries `replayed_previous_cart: true` when the server replayed an
+    // order placed for an EARLIER version of the cart (a lost success, then an edit): that
+    // order does not contain the later edits, and the caller must say so.
     async placeOrder(payload) {
       this.placing = true;
       this.placeError = null;
       this.placeFieldErrors = {};
       this.placedOrderNumber = null;
-      if (!this._checkoutIdemKey) this._checkoutIdemKey = newIdempotencyKey();
+      const snapshot = checkoutSnapshot(payload);
+      this._checkoutIdem = keyForCheckoutSnapshot(this._checkoutIdem, snapshot);
+      const sameCart = isSameSnapshot(this._checkoutIdem, snapshot);
       try {
         const res = await api.post("/place-order/", {
           ...payload,
-          idempotency_key: this._checkoutIdemKey,
+          idempotency_key: this._checkoutIdem.key,
         });
         this.placedOrderNumber = res.data.order_number;
-        this._checkoutIdemKey = null;
-        return res.data;
+        this._checkoutIdem = null;
+        return {
+          ...res.data,
+          replayed_previous_cart: res.data?.idempotent_replay === true && !sameCart,
+        };
       } catch (err) {
+        this._checkoutIdem = afterFailedCheckout(this._checkoutIdem, err);
         const data = err?.response?.data || {};
         if (typeof data === "object" && !data.detail) {
           this.placeFieldErrors = data;
@@ -94,6 +111,12 @@ export const useOrderStore = defineStore("order", {
       if (this._ordersInFlight) return this.orders;
       this._ordersInFlight = true;
       if (!silent) this.ordersLoading = true;
+      // Was an error already surfaced before this fetch cleared it? Background
+      // polls call fetchOrders({ silent: true }) every 15–60s; a transient blip
+      // must NOT paint the error banner over a still-correct live list. Capture
+      // this so a silent poll only re-surfaces the error if one was already
+      // showing (mirrors stores/waiter.js).
+      const hadPriorError = this.ordersError !== null;
       this.ordersError = null;
       this.ordersStatusFilter = statusFilter;
       try {
@@ -108,7 +131,13 @@ export const useOrderStore = defineStore("order", {
         this.ordersHasMore = Boolean(res.data?.has_more);
         return this.orders;
       } catch (err) {
-        this.ordersError = err?.response?.data?.detail || "Failed to load orders.";
+        // Surface on any non-silent load, and on a silent poll only when an error
+        // was already showing or there is nothing good to display (orders empty).
+        // A silent blip while orders are populated stays quiet so the live board
+        // never flickers to a false error banner.
+        if (!silent || hadPriorError || this.orders.length === 0) {
+          this.ordersError = err?.response?.data?.detail || "Failed to load orders.";
+        }
       } finally {
         this._ordersInFlight = false;
         if (!silent) this.ordersLoading = false;

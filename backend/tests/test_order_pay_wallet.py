@@ -10,6 +10,7 @@ before ownership, and the non-owner 403 IS the sign-in prompt an anonymous calle
 meant to get, so IsCustomer would 401 ahead of both.
 """
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -106,12 +107,26 @@ class PayWalletTests(SimpleTestCase):
         # OPS-5g: idempotency key tied to the order AND tenant-schema-namespaced (the
         # shared-schema ledger makes the key a GLOBAL namespace, so a bare order_number
         # could collide cross-tenant). A double-tap still never double-charges.
+        # W P2-8: the key is ALSO bound to the outstanding amount (45.00 here).
         from django.db import connection as _c
         _key = debit.call_args.kwargs.get("idempotency_key")
-        self.assertEqual(_key, f"order-pay-{_c.schema_name}-ORD-1")
+        self.assertEqual(_key, f"order-pay-{_c.schema_name}-ORD-1-45.00")
         # Bill bumped and the order settled.
         self.assertEqual(order.wallet_amount_paid, Decimal("45.00"))
         order.mark_paid.assert_called_once()
+
+    @patch("accounts.wallet_service.debit_wallet")
+    @patch("menu.views.Order.objects")
+    def test_cancelled_order_is_409_and_never_debited(self, om, debit):
+        """Gap-hunt 2026-11-22 (W P1-6): a CANCELLED order cannot be paid from the
+        wallet -- the old code checked only payment_status and would flip it PAID.
+        """
+        om.filter.return_value.first.return_value = _order(order_status="cancelled")
+        om.select_for_update.return_value = om
+        resp = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "order_cancelled")
+        debit.assert_not_called()
 
     @patch("accounts.models.Customer")
     @patch("accounts.wallet_service.debit_wallet")
@@ -148,3 +163,76 @@ class PayWalletTests(SimpleTestCase):
         self.assertEqual(resp.data["amount_paid"], "40.00")            # NOT 100
         self.assertEqual(debit.call_args.args[1], Decimal("40.00"))    # only the reconciled remainder
         self.assertEqual(order.wallet_amount_paid, Decimal("40.00"))
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R8-01 — CustomerOrderPayWalletView must mirror the R7-02 staff guards: an
+# over-collected order 409s overpay_cash instead of flipping PAID with no money
+# moving; exact cover still flips silently (existing reconcile behaviour).
+# Setup mirrors the R7-02 chain: tab 100 (30W row + 70C row), void 50 -> total
+# 50, wallet refunded 30 (counter 30 -> 0), net collected 70, overpay 20.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class PayWalletOverpayTests(SimpleTestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = CustomerOrderPayWalletView.as_view()
+        import contextlib
+        _atomic = patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext())
+        _atomic.start()
+        self.addCleanup(_atomic.stop)
+        _op = patch("menu.models.OrderPayment")
+        self.MockOP = _op.start()
+        self.addCleanup(_op.stop)
+        self.MockOP.objects.filter.return_value = []
+        self.MockOP.Method.WALLET = "wallet"
+
+    def _post(self, session):
+        req = self.factory.post("/api/orders/ORD-1/pay-wallet/")
+        req.session = session
+        cid = session.get("customer_id")
+        if cid is not None:
+            principal = Customer(id=cid)
+            principal.save = MagicMock()
+            force_authenticate(req, user=principal)
+        req.tenant = MagicMock(id=7)
+        return req
+
+    def _rows(self):
+        return [
+            SimpleNamespace(amount=Decimal("30.00"), method="wallet"),
+            SimpleNamespace(amount=Decimal("70.00"), method="cash"),
+        ]
+
+    @patch("accounts.wallet_service.debit_wallet")
+    @patch("menu.views.Order.objects")
+    def test_over_collected_pay_wallet_409_overpay_cash(self, om, debit):
+        """Tab 100 (30W + 70C), void 50 -> total 50, net collected 70 ->
+        POST pay-wallet 409s overpay_cash 20.00, stays UNPAID, wallet untouched."""
+        order = _order(total="50.00", paid="0.00")
+        om.filter.return_value.first.return_value = order
+        om.select_for_update.return_value = om  # locked re-read resolves to same order
+        self.MockOP.objects.filter.return_value = self._rows()
+        with patch("menu.views._prior_wallet_refunds", return_value=Decimal("30.00")):
+            resp = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data.get("code"), "overpay_cash")
+        self.assertEqual(resp.data.get("overpay_cash"), "20.00")
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        order.mark_paid.assert_not_called()
+        debit.assert_not_called()
+
+    @patch("accounts.wallet_service.debit_wallet")
+    @patch("menu.views.Order.objects")
+    def test_exact_cover_pay_wallet_still_flips_paid_no_debit(self, om, debit):
+        """Tab 100 fully covered exactly by ledger rows, still UNPAID ->
+        POST pay-wallet 200 paid, no debit (existing reconcile behaviour)."""
+        order = _order(total="100.00", paid="30.00")
+        om.filter.return_value.first.return_value = order
+        om.select_for_update.return_value = om
+        self.MockOP.objects.filter.return_value = self._rows()
+        with patch("menu.views._prior_wallet_refunds", return_value=Decimal("0")):
+            resp = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["status"], "paid")
+        debit.assert_not_called()
+        order.mark_paid.assert_called_once()

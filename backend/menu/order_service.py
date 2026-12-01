@@ -131,33 +131,109 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
     return requires_prepay, cod_order, use_wallet, wallet_deduction, None
 
 
-def resolve_available_dishes(slugs):
+def resolve_available_dishes(slugs, *, now_local=None):
     """Return ``{slug: Dish}`` for the currently-orderable dishes among ``slugs`` (RISK STRUCT-1,
     slice 2 — item resolution).
 
     Filters to published + available dishes in a published, non-temporarily-disabled category, with
     the combo-component and option-group relations prefetched (the pipeline needs them downstream).
-    This is byte-identical in the storefront (``PlaceOrderView``) and marketplace
-    (``MarketplacePlaceOrderView``) order paths. Schema-agnostic — it runs against whatever tenant
-    schema the caller has already established (ambient for the storefront, ``schema_context`` for the
-    marketplace). The caller compares the returned keys against ``slugs`` to build its own
-    ``items_unavailable`` response, keeping the DRF response contract in the view.
+    A combo dish whose own row is available is ALSO dropped when a component makes it unmakeable
+    (a 86'd or sold-out component) — mirroring the menu display so the server can't accept a combo
+    the menu already hides. This is byte-identical in the storefront (``PlaceOrderView``) and
+    marketplace (``MarketplacePlaceOrderView``) order paths. Schema-agnostic — it runs against
+    whatever tenant schema the caller has already established (ambient for the storefront,
+    ``schema_context`` for the marketplace). The caller compares the returned keys against ``slugs``
+    to build its own ``items_unavailable`` response, keeping the DRF response contract in the view.
+
+    ``now_local`` (M7): when a tenant-LOCAL tz-aware "now" is passed, a dish whose
+    ``availability_schedule`` window is currently CLOSED is ALSO dropped — enforcing the
+    time-limited-dish window at order time, not just hiding it in the menu display
+    (``DishSerializer.get_is_schedule_available``). When ``None`` (the default) NO schedule
+    filtering happens, so every existing caller / test stays byte-identical.
     """
     # Function-local import (codebase menu↔accounts cycle-avoidance convention) — also keeps the
     # order paths' existing `menu.models`-patching tests valid after this extraction.
     from menu.models import Dish
-    return {
+    from menu.visibility import CUSTOMER_VISIBLE_DISH_FILTER
+    # Orderable = what the public menu SHOWS (menu.visibility — incl. the parent section's
+    # published/paused flags, which a direct API call or stale menu could otherwise bypass)
+    # AND available.
+    resolved = {
         d.slug: d
         for d in Dish.objects.filter(
             slug__in=slugs,
-            is_published=True,
             is_available=True,
-            category__is_published=True,
-            category__is_temporarily_disabled=False,
+            **CUSTOMER_VISIBLE_DISH_FILTER,
         )
         .select_related("category")
         .prefetch_related("combo_components__component", "option_groups__options")
     }
+    # A combo's own row can pass the availability gate above yet still be unmakeable because a
+    # component dish is 86'd (``is_available=False``) or a finite component is sold out. The menu
+    # display already hides it (``MenuItemSerializer.get_combo_unavailable``) and the client blocks
+    # it, but a stale PWA menu / a direct API call could still POST it. Drop it here with the SAME
+    # predicate so the caller's existing ``slug not in dishes_map`` check rejects it as
+    # ``items_unavailable`` — no view change, no drift between what the menu shows and what we accept.
+    # The same reasoning applies to a time-limited dish outside its availability window (M7).
+    return {
+        slug: d
+        for slug, d in resolved.items()
+        if not _combo_component_unavailable(d) and not _dish_schedule_closed(d, now_local)
+    }
+
+
+def _combo_component_unavailable(dish) -> bool:
+    """True when ``dish`` is a combo made unorderable by one of its components — ANY component with
+    ``is_available=False`` or finite ``stock_qty <= 0``.
+
+    Byte-for-byte the predicate of ``menu.serializers.MenuItemSerializer.get_combo_unavailable`` (the
+    display flag the client blocks on), so the order path and the menu agree on what a combo's
+    components make available. Relies on the ``combo_components__component`` prefetch done in
+    ``resolve_available_dishes`` (adds no queries), and degrades to "available" on any error exactly
+    as the display does, so it never rejects a combo the menu showed as orderable.
+    """
+    try:
+        comps = dish.combo_components.all()
+        if not comps:
+            return False
+        for cc in comps:
+            comp = cc.component
+            if not comp.is_available:
+                return True
+            if comp.stock_qty is not None and comp.stock_qty <= 0:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _dish_schedule_closed(dish, now_local) -> bool:
+    """True when ``dish`` has a time-limited ``availability_schedule`` whose window is
+    currently CLOSED at the tenant-local ``now_local`` — so the order path drops it exactly
+    as the menu display (``DishSerializer.get_is_schedule_available``) hides it (M7).
+
+    ``now_local is None`` → schedule filtering is OFF (returns False), keeping every caller
+    that hasn't opted in byte-identical. Uses the SINGLE shared windowing rule
+    (``schedule_window.day_time_window_open``) so the display and order-time verdicts can't
+    drift. Reuses the already-loaded dish (no extra query) and degrades to "available"
+    (returns False) on ANY error — a malformed schedule must never reject an otherwise
+    orderable dish, mirroring ``_combo_component_unavailable``.
+    """
+    if now_local is None:
+        return False  # opt-in only: no now_local → legacy behavior, no schedule gate
+    try:
+        schedule = getattr(dish, "availability_schedule", None)
+        if not isinstance(schedule, dict):
+            return False  # no (usable) schedule → always available by schedule
+        from menu.schedule_window import day_time_window_open  # stdlib-only, no cycle
+        return not day_time_window_open(
+            schedule.get("days"),
+            schedule.get("time_start"),
+            schedule.get("time_end"),
+            now_local=now_local,
+        )
+    except Exception:
+        return False
 
 
 def resolve_option_map(option_ids):
@@ -207,7 +283,9 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
 
     invalid_option_ids = []
     bound_options = []
-    for oid in option_ids:
+    # An option is selected or not — a repeated id ([5, 5]) must not charge its price_delta
+    # twice, nor count twice against max_select. Dedupe, keeping selection order.
+    for oid in dict.fromkeys(option_ids):
         opt = options_map.get(int(oid)) if str(oid).isdigit() else None
         opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
         if opt is None or opt_dish_slug != dish.slug:
@@ -318,3 +396,106 @@ def deplete_ingredients(order_items_data, dishes_map):
         _ing_depletion[_rl.ingredient_id] = _ing_depletion.get(_rl.ingredient_id, Decimal("0")) + _delta
     for _ing_pk, _delta in _ing_depletion.items():
         Ingredient.objects.filter(pk=_ing_pk).update(stock_quantity=F("stock_quantity") - _delta)
+
+
+def restock_ingredients(dish_qty_map):
+    """Return recipe-linked ingredient stock for cancelled/voided items (gap-hunt
+    2026-11-22, R P1-1). Mirror of deplete_ingredients with the sign flipped: for
+    every ``RecipeLine`` on the given dishes, increments ``Ingredient.stock_quantity``
+    by ``recipe_qty x ordered_qty`` via an ``F()`` update. MUST run inside the caller's
+    atomic block. Only TOP-LEVEL dishes belong here -- combo components' ingredients
+    were never depleted at placement (deplete_ingredients sees only order_items_data),
+    so component pks must NOT be passed in, or stock would be over-credited.
+    """
+    from django.db.models import F  # function-local
+    from menu.models import Ingredient, RecipeLine
+
+    if not dish_qty_map:
+        return
+    _recipe_lines = RecipeLine.objects.filter(
+        dish_id__in=list(dish_qty_map.keys())
+    ).only("dish_id", "ingredient_id", "quantity")
+    _ing_restock = {}
+    for _rl in _recipe_lines:
+        _delta = _rl.quantity * dish_qty_map[_rl.dish_id]
+        _ing_restock[_rl.ingredient_id] = _ing_restock.get(_rl.ingredient_id, Decimal("0")) + _delta
+    for _ing_pk, _delta in _ing_restock.items():
+        Ingredient.objects.filter(pk=_ing_pk).update(stock_quantity=F("stock_quantity") + _delta)
+
+
+class BranchUnavailableError(ValueError):
+    """Raised by resolve_order_branch when the order cannot be stamped to an
+    ACTIVE branch (R6-17 explicit slug; R7-18 table chain / no active branch
+    at all). Callers map it to a 400 ``branch_unavailable`` — silently
+    substituting another branch (or stamping to a closed one) would fulfil
+    the order at a location the customer did not choose."""
+
+
+def resolve_order_branch(*, table_slug=None, branch_slug=None):
+    """Multi-branch (Phase 3): decide which Branch a new order belongs to.
+
+    Precedence: the explicit branch slug (storefront picker selection,
+    decision D3) → the dine-in table's section's branch → the tenant's
+    default branch → the first ACTIVE branch (defensive; the backfill
+    guarantees a default exists). An INACTIVE branch is unavailable on
+    every chain (R7-18): the table chain raises when the section's branch
+    is inactive, and the default/fallback chains filter is_active=True.
+    Returns None only when the tenant has no branches at all — callers
+    treat None as "unstamped", never as an error. Raises
+    BranchUnavailableError when an explicit branch_slug matches no ACTIVE
+    branch, when the table yields no branch or its branch is inactive, or when branches exist
+    but none is active: only a MISSING slug falls through silently to
+    the table/default chain.
+    """
+    from .models import Branch, TableLink
+
+    if branch_slug:
+        branch = Branch.objects.filter(slug=branch_slug, is_active=True).first()
+        if branch is not None:
+            return branch
+        # R6-17: an explicit slug that names no active branch is an error,
+        # not "no preference". Falling back to the default would cook the
+        # order at a location the customer did not choose, with no signal.
+        raise BranchUnavailableError(branch_slug)
+    if table_slug:
+        link = (
+            TableLink.objects.filter(slug=table_slug)
+            .select_related("section__branch")
+            .first()
+        )
+        if link is not None:
+            # R8-31: the caller asked for a specific table, so a link
+            # that yields no branch (no section, or a section with no
+            # branch) is an error, not "no preference" — falling
+            # through would cook the order at the default branch with
+            # no signal. A missing link (unknown slug) still falls
+            # through to the default chain as today.
+            if link.section_id is None:
+                raise BranchUnavailableError(table_slug)
+            branch = getattr(link.section, "branch", None)
+            if branch is None:
+                raise BranchUnavailableError(table_slug)
+            # R7-18: an inactive branch is unavailable, not a silent
+            # fallback — a QR order at a closed location's table must
+            # 400, not cook at the closed branch.
+            if not branch.is_active:
+                raise BranchUnavailableError(branch.slug)
+            return branch
+    # R7-18: the default chain and the fallback both consider ACTIVE
+    # branches only — a deactivated default must not keep receiving
+    # orders through either chain.
+    branch = Branch.objects.filter(is_default=True, is_active=True).first()
+    if branch is not None:
+        return branch
+    branch = Branch.objects.filter(is_active=True).order_by("sort_order", "id").first()
+    if branch is not None:
+        return branch
+    # No ACTIVE branch exists at all. If the tenant has branches they are
+    # all closed — the order cannot be fulfilled anywhere, so this is a
+    # 400 (branch_unavailable), not an unstamped order at a closed
+    # location. A tenant with NO branches at all keeps the legacy None
+    # (unstamped, never an error — the backfill guarantees a branch, so
+    # this is defensive only).
+    if Branch.objects.exists():
+        raise BranchUnavailableError("no-active-branch")
+    return None

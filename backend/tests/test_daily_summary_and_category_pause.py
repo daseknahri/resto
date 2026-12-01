@@ -209,6 +209,49 @@ class SendDailySummaryZeroOrdersTests(SimpleTestCase):
         self.assertIn("500.00", out)
 
 
+class SendDailySummaryFailureTests(SimpleTestCase):
+    """Wave M M-23: a failed run clears the claimed key so the next run re-sends."""
+
+    def _run(self, tenant, summary, *, push_side_effect=None):
+        stdout = io.StringIO()
+        with (
+            patch("menu.management.commands.send_daily_summary.Tenant") as MockTenant,
+            patch("menu.management.commands.send_daily_summary.cache") as mock_cache,
+            patch("menu.management.commands.send_daily_summary.schema_context") as mock_ctx,
+            patch("menu.management.commands.send_daily_summary._compute_summary", return_value=summary),
+            patch("menu.management.commands.send_daily_summary._tenant_yesterday",
+                  return_value=(MagicMock(), MagicMock(), MagicMock())),
+            patch("menu.management.commands.send_daily_summary._send_owner_push") as mock_push,
+            patch("menu.management.commands.send_daily_summary._send_owner_email"),
+        ):
+            MockTenant.objects.filter.return_value.exclude.return_value.select_related.return_value = [tenant]
+            mock_cache.add.return_value = True
+            mock_ctx.return_value.__enter__ = MagicMock(return_value=None)
+            mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
+            if push_side_effect is not None:
+                mock_push.side_effect = push_side_effect
+
+            from django.core.management import call_command
+            call_command("send_daily_summary", stdout=stdout)
+        return stdout.getvalue(), mock_cache, mock_push
+
+    def test_send_failure_clears_cache_key_and_next_run_resends(self):
+        tenant = MagicMock()
+        tenant.slug = "cafe-flaky"
+        tenant.schema_name = "cafe_flaky"
+        summary = {
+            "order_count": 4, "total_revenue": 120.0,
+            "wallet_revenue": 20.0, "cash_revenue": 100.0, "top_dishes": [],
+        }
+        # Run 1: the push raises mid-delivery → key cleared.
+        _, mock_cache, mock_push = self._run(
+            tenant, summary, push_side_effect=Exception("push down"))
+        mock_cache.delete.assert_called_once()
+        # Run 2: the push works → the digest is sent (not skipped as a duplicate).
+        _, _, mock_push2 = self._run(tenant, summary)
+        mock_push2.assert_called_once()
+
+
 class SendDailySummaryIdempotencyTests(SimpleTestCase):
     """Re-running the command the same day must not double-send."""
 
@@ -287,6 +330,95 @@ class SendDailySummaryCashWalletMathTests(SimpleTestCase):
         self.assertIn("150.00", out)
         self.assertIn("40.00", out)
         self.assertIn("110.00", out)  # cash = 150 - 40
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 1b. _tenant_yesterday — service-day window (R9-22)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TenantYesterdayServiceDayTests(SimpleTestCase):
+    """The daily digest covers yesterday's SERVICE day, built from date
+    components (via service_day_window) — DST-safe and following the cutover
+    hour, so it reports exactly the same day the Z-report reports."""
+
+    def _fixed_dt_cls(self, fixed_utc):
+        import datetime as _dm
+
+        class _FixedDt(_dm.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return fixed_utc.replace(tzinfo=None)
+                return fixed_utc.astimezone(tz)
+
+        return _FixedDt
+
+    def _yesterday(self, tenant, fixed_utc):
+        from menu.management.commands.send_daily_summary import _tenant_yesterday
+
+        with patch(
+            "menu.management.commands.send_daily_summary.datetime",
+            self._fixed_dt_cls(fixed_utc),
+        ):
+            return _tenant_yesterday(tenant)
+
+    def test_dst_spring_forward_day_is_exactly_23_hours(self):
+        """R9-22: Paris, H=0, run on 2026-03-30 00:30 UTC (= 01:30 CEST).
+
+        Yesterday is the DST spring-forward day 2026-03-29: the digest window
+        must be exactly [Mar 29 00:00 CET, Mar 30 00:00 CEST) — 23 h, no hour
+        missed. The old today_midnight - timedelta(days=1) arithmetic landed
+        an hour late here."""
+        from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _utc
+        from zoneinfo import ZoneInfo
+
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(profile=SimpleNamespace(timezone="Europe/Paris", service_day_cutover_hour=0))
+        start, end, local_date = self._yesterday(
+            tenant, _dt(2026, 3, 30, 0, 30, tzinfo=_utc.utc),
+        )
+        self.assertEqual(local_date, _date(2026, 3, 29))
+        self.assertEqual(start, _dt(2026, 3, 29, 0, 0, tzinfo=paris).astimezone(_utc.utc))
+        self.assertEqual(end, _dt(2026, 3, 30, 0, 0, tzinfo=paris).astimezone(_utc.utc))
+        self.assertEqual(end - start, _td(hours=23))
+
+    def test_cutover_h3_late_night_orders_belong_to_previous_service_day(self):
+        """R9-22 cutover decision: the digest FOLLOWS the cutover hour.
+
+        Paris tenant with H=3, run on 2026-11-30 00:30 UTC (= 01:30 CET): the
+        digest covers the service day [Nov 29 03:00, Nov 30 03:00), so an order
+        at 01:00 local on Nov 30 is inside it (previous service day's digest)
+        while an order at 04:00 local is outside it (new service day)."""
+        from datetime import date as _date, datetime as _dt, timezone as _utc
+        from zoneinfo import ZoneInfo
+
+        paris = ZoneInfo("Europe/Paris")
+        tenant = SimpleNamespace(profile=SimpleNamespace(timezone="Europe/Paris", service_day_cutover_hour=3))
+        start, end, local_date = self._yesterday(
+            tenant, _dt(2026, 11, 30, 0, 30, tzinfo=_utc.utc),
+        )
+        self.assertEqual(local_date, _date(2026, 11, 29))
+        self.assertEqual(start, _dt(2026, 11, 29, 3, 0, tzinfo=paris).astimezone(_utc.utc))
+        self.assertEqual(end, _dt(2026, 11, 30, 3, 0, tzinfo=paris).astimezone(_utc.utc))
+        late_order = _dt(2026, 11, 30, 1, 0, tzinfo=paris)
+        self.assertTrue(start <= late_order.astimezone(_utc.utc) < end)
+        new_day_order = _dt(2026, 11, 30, 4, 0, tzinfo=paris)
+        self.assertFalse(start <= new_day_order.astimezone(_utc.utc) < end)
+
+    def test_casablanca_h0_unchanged(self):
+        """R9-22 control: a Casablanca tenant with H=0 keeps the calendar-
+        midnight window exactly as before."""
+        from datetime import date as _date, datetime as _dt, timezone as _utc
+        from zoneinfo import ZoneInfo
+
+        casablanca = ZoneInfo("Africa/Casablanca")
+        tenant = SimpleNamespace(profile=SimpleNamespace(timezone="Africa/Casablanca", service_day_cutover_hour=0))
+        start, end, local_date = self._yesterday(
+            tenant, _dt(2026, 11, 30, 0, 30, tzinfo=_utc.utc),
+        )
+        self.assertEqual(local_date, _date(2026, 11, 29))
+        self.assertEqual(start, _dt(2026, 11, 29, 0, 0, tzinfo=casablanca).astimezone(_utc.utc))
+        self.assertEqual(end, _dt(2026, 11, 30, 0, 0, tzinfo=casablanca).astimezone(_utc.utc))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

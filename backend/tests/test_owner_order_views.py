@@ -214,6 +214,125 @@ class OwnerOrderListViewTests(SimpleTestCase):
             self.assertIn(present_field, result)
         self.assertEqual(result["delivery_address"], "5 Rue de Paris")
 
+    @patch("accounts.models.DeliveryJob")
+    @patch("menu.views.Order.objects")
+    def test_direct_delivery_order_is_considered_for_delivery_job(self, objects_mock, dj_mock):
+        """A DIRECT-storefront delivery order (source != 'marketplace') must be included
+        in the DeliveryJob lookup — previously only source=='marketplace' orders were, so
+        a stuck direct delivery showed a permanent 'Awaiting driver' with no driver panel.
+        We assert the job query runs with the direct order's number; the job set is empty
+        here (own-driver tenant → no DeliveryJob), which must not change the outcome."""
+        order = _make_order(number="ORD-DIRECT-1", fulfillment_type="delivery")
+        order.source = "direct"
+        qs_mock = MagicMock()
+        qs_mock.filter.return_value = qs_mock
+        qs_mock.__iter__ = lambda s: iter([order])
+        qs_mock.__getitem__ = lambda s, sl: [order][sl.start:sl.stop] if isinstance(sl, slice) else [order][sl]
+        objects_mock.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
+
+        dj_filter = dj_mock.objects.select_related.return_value.filter
+        dj_filter.return_value = []  # no DeliveryJob (own-driver tenant)
+
+        with patch("menu.models.OrderPayment") as MockOP:
+            MockOP.objects.filter.return_value.values.return_value = []
+            resp = self._get()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # The delivery-job lookup was performed for the DIRECT delivery order's number
+        # (the fix: gate on fulfillment_type == delivery, not source == marketplace).
+        self.assertTrue(dj_filter.called)
+        self.assertIn("ORD-DIRECT-1", dj_filter.call_args.kwargs.get("order_number__in", []))
+
+    @patch("accounts.models.DeliveryJob")
+    @patch("menu.views.Order.objects")
+    def test_picked_up_silent_driver_flagged(self, objects_mock, dj_mock):
+        """R6-11: a PICKED_UP job whose driver hasn't updated position for 70 min is
+        flagged driver_silent on the owner orders list (a distinct state, not just
+        'picked up')."""
+        from datetime import timedelta
+        from django.utils import timezone
+        order = _make_order(number="ORD-1", fulfillment_type="delivery")
+        qs_mock = MagicMock()
+        qs_mock.filter.return_value = qs_mock
+        qs_mock.__iter__ = lambda s: iter([order])
+        qs_mock.__getitem__ = lambda s, sl: [order][sl.start:sl.stop] if isinstance(sl, slice) else [order][sl]
+        objects_mock.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
+
+        # The driver_silent helper reads the (mocked) DeliveryJob enum through
+        # accounts.models — give it the real value, as the sweep tests do.
+        dj_mock.Status.PICKED_UP = "picked_up"
+        job = MagicMock()
+        job.order_number = "ORD-1"
+        job.status = "picked_up"
+        job.picked_up_at = timezone.now() - timedelta(minutes=70)
+        job.driver = MagicMock(driver_position_updated_at=timezone.now() - timedelta(minutes=70))
+        dj_mock.objects.select_related.return_value.filter.return_value = [job]
+
+        with patch("menu.models.OrderPayment") as MockOP:
+            MockOP.objects.filter.return_value.values.return_value = []
+            resp = self._get()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["results"][0]["delivery_job"]["driver_silent"])
+
+    @patch("accounts.models.DeliveryJob")
+    @patch("menu.views.Order.objects")
+    def test_picked_up_live_driver_not_flagged(self, objects_mock, dj_mock):
+        """R6-11 control: PICKED_UP 20 min ago with a fresh fix is not silent."""
+        from datetime import timedelta
+        from django.utils import timezone
+        order = _make_order(number="ORD-1", fulfillment_type="delivery")
+        qs_mock = MagicMock()
+        qs_mock.filter.return_value = qs_mock
+        qs_mock.__iter__ = lambda s: iter([order])
+        qs_mock.__getitem__ = lambda s, sl: [order][sl.start:sl.stop] if isinstance(sl, slice) else [order][sl]
+        objects_mock.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
+
+        dj_mock.Status.PICKED_UP = "picked_up"
+        job = MagicMock()
+        job.order_number = "ORD-1"
+        job.status = "picked_up"
+        job.picked_up_at = timezone.now() - timedelta(minutes=20)
+        job.driver = MagicMock(driver_position_updated_at=timezone.now() - timedelta(minutes=1))
+        dj_mock.objects.select_related.return_value.filter.return_value = [job]
+
+        with patch("menu.models.OrderPayment") as MockOP:
+            MockOP.objects.filter.return_value.values.return_value = []
+            resp = self._get()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data["results"][0]["delivery_job"]["driver_silent"])
+
+    @patch("accounts.models.DeliveryJob")
+    @patch("menu.views.Order.objects")
+    def test_failed_post_pickup_job_flags_food_picked_up(self, objects_mock, dj_mock):
+        """R8-02 board surface: a FAILED job whose food already left carries
+        food_picked_up=True on the owner orders list, so the failed-job board
+        shows the food is gone instead of offering redispatch blind."""
+        from datetime import timedelta
+        from django.utils import timezone
+        order = _make_order(number="ORD-1", fulfillment_type="delivery")
+        qs_mock = MagicMock()
+        qs_mock.filter.return_value = qs_mock
+        qs_mock.__iter__ = lambda s: iter([order])
+        qs_mock.__getitem__ = lambda s, sl: [order][sl.start:sl.stop] if isinstance(sl, slice) else [order][sl]
+        objects_mock.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
+
+        dj_mock.Status.PICKED_UP = "picked_up"
+        job = MagicMock()
+        job.order_number = "ORD-1"
+        job.status = "failed"
+        job.picked_up_at = timezone.now() - timedelta(minutes=25)
+        job.driver = MagicMock(driver_position_updated_at=timezone.now() - timedelta(minutes=70))
+        dj_mock.objects.select_related.return_value.filter.return_value = [job]
+
+        with patch("menu.models.OrderPayment") as MockOP:
+            MockOP.objects.filter.return_value.values.return_value = []
+            resp = self._get()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["results"][0]["delivery_job"]["food_picked_up"])
+
     @patch("menu.views.Order.objects")
     def test_status_filter_applied_when_valid(self, objects_mock):
         # OPS-4 A: when ?status=pending the view calls qs.filter(status="pending")
@@ -265,6 +384,50 @@ class OwnerOrderListViewTests(SimpleTestCase):
         # OPS-4 A: chain is select_related → prefetch_related → order_by (no annotate)
         order_by_arg = objects_mock.select_related.return_value.prefetch_related.return_value.order_by.call_args[0][0]
         self.assertEqual(order_by_arg, "-created_at")
+
+    def _list_with_payments(self, objects_mock, order, payment_rows):
+        """Wire the mocked Order queryset + OrderPayment rows, then GET the list."""
+        qs_mock = MagicMock()
+        qs_mock.filter.return_value = qs_mock
+        qs_mock.__iter__ = lambda s: iter([order])
+        qs_mock.__getitem__ = lambda s, sl: [order][sl.start:sl.stop] if isinstance(sl, slice) else [order][sl]
+        objects_mock.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
+        with patch("menu.models.OrderPayment") as MockOP:
+            MockOP.objects.filter.return_value.values.return_value = payment_rows
+            return self._get()
+
+    @patch("menu.views.Order.objects")
+    def test_list_includes_payment_methods_from_ledger(self, objects_mock):
+        """POS-UX-20: the list payload carries the payment methods, so the card
+        can show them without a lazy per-order fetch."""
+        resp = self._list_with_payments(objects_mock, _make_order(), [
+            {"order_id": 1, "method": "cash", "amount": "10.00"},
+            {"order_id": 1, "method": "wallet", "amount": "15.00"},
+        ])
+        result = resp.data["results"][0]
+        self.assertEqual(result["payment_methods"], ["cash", "wallet"])
+        self.assertEqual(result["amount_paid"], "25.00")
+
+    @patch("menu.views.Order.objects")
+    def test_list_payment_methods_legacy_wallet_settle(self, objects_mock):
+        """POS-UX-20: a legacy one-shot wallet settle (no ledger rows, but
+        wallet_amount_paid > 0) reports ["wallet"]."""
+        order = _make_order()
+        order.wallet_amount_paid = Decimal("25.00")
+        resp = self._list_with_payments(objects_mock, order, [])
+        self.assertEqual(resp.data["results"][0]["payment_methods"], ["wallet"])
+
+    @patch("menu.views.Order.objects")
+    def test_list_payment_methods_legacy_cash_settle(self, objects_mock):
+        """POS-UX-20: a paid order with no rows and no wallet money implies cash."""
+        resp = self._list_with_payments(objects_mock, _make_order(), [])
+        self.assertEqual(resp.data["results"][0]["payment_methods"], ["cash"])
+
+    @patch("menu.views.Order.objects")
+    def test_list_payment_methods_unpaid_no_payments(self, objects_mock):
+        """POS-UX-20: an unpaid order with no payments reports []."""
+        resp = self._list_with_payments(objects_mock, _make_order(payment_status="unpaid"), [])
+        self.assertEqual(resp.data["results"][0]["payment_methods"], [])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -373,6 +536,14 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._restock_mock = _restock_patcher.start()
         self.addCleanup(_restock_patcher.stop)
 
+        # R8-07: the CANCELLED branch now re-checks under the job lock via
+        # is_job_picked_up_locked — pin it False here so cancel-success
+        # tests never hit the real DeliveryJob table.
+        _locked_patcher = _patch("accounts.delivery_service.is_job_picked_up_locked",
+                                 return_value=False)
+        self._locked_mock = _locked_patcher.start()
+        self.addCleanup(_locked_patcher.stop)
+
     def _patch(self, order_id=1, data=None, user=None, tenant=None):
         req = self.factory.patch(
             f"/api/owner/orders/{order_id}/status/",
@@ -472,6 +643,70 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         resp = self._patch(data={"status": "completed"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["status"], "completed")
+
+    # ── R8-13: status PATCH completion auto-dirties the table ─────────────
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_ready_to_completed_dirties_table_when_last_active(self, objects_mock, tz_mock):
+        """Table order READY + PAID, owner PATCHes status COMPLETED ->
+        order COMPLETED and the table flips dirty (same rule, same
+        table_slug keying as MarkPaid's R7-21 hook)."""
+        from menu.models import TableLink
+
+        order = _make_order(
+            order_status="ready",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            tl_mock.filter.return_value.update.return_value = 1
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "completed")
+        tl_mock.filter.assert_called_once_with(slug="table-3")
+        tl_mock.filter.return_value.update.assert_called_once_with(status=TableLink.Status.DIRTY)
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_ready_to_completed_keeps_table_open_with_second_active_order(self, objects_mock, tz_mock):
+        """A second active order on the same table -> the table stays
+        as-is (no dirty)."""
+        order = _make_order(
+            order_status="ready",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        objects_mock.filter.return_value.exclude.return_value.exists.return_value = True
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "completed")
+        tl_mock.filter.assert_not_called()
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_already_completed_patch_does_not_redirty_table(self, objects_mock, tz_mock):
+        """No double-dirty: PATCHing status COMPLETED on an order that is
+        already COMPLETED is an already_at_target no-op — the dirty helper
+        must not fire a second time (the original completion dirtied once)."""
+        order = _make_order(
+            order_status="completed",
+            fulfillment_type="table",
+            total="25.00",
+            payment_status=Order.PaymentStatus.PAID,
+        )
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        with patch("menu.views.TableLink.objects") as tl_mock:
+            resp = self._patch(data={"status": "completed"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["code"], "already_at_target")
+        tl_mock.filter.assert_not_called()
 
     # ── K-2: payment guard on the ->COMPLETED transition ──────────────────────
 
@@ -819,3 +1054,45 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._patch(data={"status": "completed"})
 
         enqueue_mock.assert_not_called()
+class OwnerOrderStatusCancelPickedUpTests(SimpleTestCase):
+    """R7-06: PATCH status CANCELLED on an OUT_FOR_DELIVERY order whose job is
+    PICKED_UP → 409 already_picked_up, no refund, order untouched."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderStatusUpdateView.as_view()
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+
+        _refund_patcher = patch("menu.views._refund_wallet_for_cancelled_order")
+        self._refund_mock = _refund_patcher.start()
+        self.addCleanup(_refund_patcher.stop)
+
+    @patch("menu.views.timezone")
+    @patch("menu.views.Order.objects")
+    def test_cancel_picked_up_order_returns_409(self, objects_mock, tz_mock):
+        order = _make_order(order_status="out_for_delivery",
+                            fulfillment_type="delivery")
+        objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
+        req = self.factory.patch("/api/owner/orders/1/status/",
+                                 {"status": "cancelled"}, format="json")
+        req.user = _user()
+        req.tenant = _tenant()
+        # R8-07: the view now reads the LOCKED seam (under the order lock).
+        with patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=True):
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_picked_up")
+        self.assertEqual(order.status, "out_for_delivery")  # untouched
+        order.save.assert_not_called()
+        self._refund_mock.assert_not_called()

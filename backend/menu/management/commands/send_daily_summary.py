@@ -1,7 +1,7 @@
 """
 Management command: send_daily_summary
 
-Designed to run once per day (e.g. 23:30 UTC). For each ACTIVE tenant, computes
+Designed to run once per day (e.g. 00:30 UTC). For each ACTIVE tenant, computes
 YESTERDAY's order totals in the tenant's local timezone and delivers a brief digest
 to the owner via:
   - Owner web push (via accounts.tasks.web_push_tenant)
@@ -9,10 +9,16 @@ to the owner via:
   - record_notification for audit trail
 
 Idempotent: uses cache.add with a 2-day TTL keyed on (schema_name, date) so
-re-running the same UTC day does not double-send.
+re-running the same UTC day does not double-send. Wave M M-23: if a tenant's
+run FAILS after claiming the key, the key is cleared in the except path so the
+next run re-sends — a failed run used to leave the key set and the digest was
+silently skipped forever. Trade-off (accepted): a crash between the send and
+the claim could double-send one digest; a duplicate digest is far less
+harmful than a silently missing one. cache.add is deliberately NOT moved to
+after delivery: claim-before-send is what makes overlapping runs safe.
 
-Cron (Coolify / crontab) — once per day at 23:30 UTC:
-    30 23 * * * cd /app && python manage.py send_daily_summary >> /var/log/daily_summary.log 2>&1
+Cron (Coolify / crontab) — once per day at 00:30 UTC:
+    30 0 * * * cd /app && python manage.py send_daily_summary >> /var/log/daily_summary.log 2>&1
 
 Usage:
     python manage.py send_daily_summary
@@ -56,9 +62,23 @@ def _cache_key(schema_name: str, day: date) -> str:
 
 def _tenant_yesterday(tenant) -> tuple[datetime, datetime, date]:
     """
-    Return (day_start_utc, day_end_utc, local_date) for *yesterday* in the
-    tenant's configured timezone, using the same _profile_now / ZoneInfo pattern
-    as menu/views.py business-hours logic.
+    Return (day_start_utc, day_end_utc, local_date) for *yesterday's service day*
+    in the tenant's configured timezone.
+
+    R9-22: the window is the service day that started yesterday, built via
+    service_day_window(profile, date=yesterday) — the SAME window definition
+    the Z-report uses — so the digest and the Z-report never disagree about
+    which day a late-night order belongs to. The old code built yesterday's
+    midnight as today_midnight - timedelta(days=1) on an aware datetime,
+    which is absolute-time arithmetic: on a spring-forward day it landed an
+    hour late (the 00:00-01:00 hour was never summarised) and on a fall-back
+    day an hour early (the 23:00-00:00 hour was summarised twice).
+
+    CUTOVER DECISION (recorded explicitly): the digest FOLLOWS the cutover
+    hour — yes, it is the "end-of-day" summary of the same service day the
+    Z-report reports. For a tenant with cutover H=3, orders placed 00:00-03:00
+    local belong to the PREVIOUS service day's digest and the same day's
+    Z-report, never to the new day's digest.
     """
     try:
         from zoneinfo import ZoneInfo
@@ -70,13 +90,15 @@ def _tenant_yesterday(tenant) -> tuple[datetime, datetime, date]:
         tz = _stdlib_tz.utc
 
     now_local = datetime.now(tz)
-    today_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    from datetime import timedelta
-    yesterday_midnight = today_midnight - timedelta(days=1)
+    from datetime import timedelta as _td
+    local_date = now_local.date() - _td(days=1)
 
-    local_date = yesterday_midnight.date()
-    day_start_utc = yesterday_midnight.astimezone(_tz.utc)
-    day_end_utc = today_midnight.astimezone(_tz.utc)
+    # Same window the Z-report reports for this service day (date-param path
+    # builds both bounds from date components — DST-safe by construction).
+    from menu.views import service_day_window
+    day_start, day_end = service_day_window(profile, date=local_date)
+    day_start_utc = day_start.astimezone(_tz.utc)
+    day_end_utc = day_end.astimezone(_tz.utc)
     return day_start_utc, day_end_utc, local_date
 
 
@@ -94,7 +116,7 @@ def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: dat
     # This is the management-accounting view (total business done yesterday) and
     # intentionally includes in-flight PREPARING/READY/CONFIRMED orders because
     # for a restaurant that closed last night these all represent real revenue.
-    # For a 23:30 UTC run on a just-closed venue, every in-flight order should
+    # For a 00:30 UTC run on a just-closed venue, every in-flight order should
     # already be COMPLETED, so the practical difference is small. We keep this
     # behaviour to match the dashboard statement.gross semantics.
     gross_statuses = [
@@ -241,6 +263,7 @@ class Command(BaseCommand):
         total_skipped_duplicate = 0
 
         for tenant in tenants:
+            cache_key = None
             try:
                 day_start_utc, day_end_utc, local_date = _tenant_yesterday(tenant)
                 cache_key = _cache_key(tenant.schema_name, local_date)
@@ -286,6 +309,15 @@ class Command(BaseCommand):
                 total_sent += 1
 
             except Exception:
+                # Wave M M-23: clear the claimed key so the next run re-sends
+                # this tenant's digest instead of skipping it forever (the key
+                # was claimed before compute/send). Same one-liner as the
+                # zero-orders branch above.
+                if not dry_run and cache_key:
+                    try:
+                        cache.delete(cache_key)
+                    except Exception:
+                        pass
                 logger.exception("send_daily_summary: error processing tenant %s", tenant.slug)
 
         label = "would send" if dry_run else "sent"

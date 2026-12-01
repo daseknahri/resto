@@ -84,6 +84,15 @@ class Customer(models.Model):
         ),
     )
     is_driver_online = models.BooleanField(default=False)
+    # Run 8 G3b A2-31: admin suspension flag. No active/suspended flag existed
+    # on Customer before this — the admin panel had no way to suspend a customer.
+    # MIGRATION: generate on the laptop at staging with makemigrations (do NOT
+    # hand-write the migration file). NOTE: this is a flag only — customer login
+    # and order placement do NOT yet enforce it; enforcement is a follow-up.
+    is_suspended = models.BooleanField(
+        default=False, db_index=True,
+        help_text="Suspended by a platform admin (fraud/abuse). Flagged in the admin panel; not yet enforced at login / ordering.",
+    )
     driver_lat = models.FloatField(null=True, blank=True)
     driver_lng = models.FloatField(null=True, blank=True)
     driver_position_updated_at = models.DateTimeField(null=True, blank=True)
@@ -256,6 +265,43 @@ class WalletTransaction(models.Model):
         return f"{self.get_type_display()} {self.amount} — {self.customer}"
 
 
+class CustomerTopUpAttempt(models.Model):
+    """Local record of a Stripe Checkout Session created for a wallet top-up.
+
+    Wave K F-08: the only copy of the session id used to be the redirect URL,
+    so a closed tab / failed redirect left no trace of the top-up. The intent
+    view creates one row per session; the webhook marks it credited (or
+    failed, for async_payment_failed) and the status endpoint + Wallet tab
+    read it. The ledger stays the truth for money — this row is confirmation
+    UX state only, never a credit source.
+    """
+
+    class Status(models.TextChoices):
+        CREATED = "created", "Created"
+        CREDITED = "credited", "Credited"
+        FAILED = "failed", "Failed"
+
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        related_name="topup_attempts",
+    )
+    session_id = models.CharField(max_length=100, unique=True)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=8, default="MAD")
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.CREATED
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"top-up {self.session_id} {self.amount} {self.status} — {self.customer}"
+
+
 class DriverPayout(models.Model):
     """Records a settlement paid by the platform to a delivery driver.
 
@@ -315,6 +361,17 @@ class DriverCashoutRequest(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [models.Index(fields=("status", "expires_at"))]
+        # Wave M M-09: at most ONE live (PENDING) request per code. Two drivers
+        # (or one driver twice) must never hold the same 6-digit code — a
+        # confirm would otherwise pay the wrong request. Expired/paid rows may
+        # reuse a code, so the constraint is partial on PENDING only.
+        constraints = [
+            models.UniqueConstraint(
+                fields=["code"],
+                condition=models.Q(status="pending"),
+                name="uniq_pending_cashout_code",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"Cashout {self.amount} ({self.status}) driver {self.driver_id}"
@@ -343,6 +400,9 @@ class CustomerOrderRef(models.Model):
     total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     currency = models.CharField(max_length=8, default="MAD")
     order_created_at = models.DateTimeField(db_index=True)
+    # Mirrors Order.scheduled_for (null for ASAP orders) so "My Orders" can show when a
+    # prepaid advance order is due — the list reads this index, never the tenant Order.
+    scheduled_for = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     # Compact items snapshot for re-order: [{slug, name, qty, unit_price}]
     items_snapshot = models.JSONField(default=list, blank=True)
@@ -407,6 +467,13 @@ class WalletChargeRequest(models.Model):
     # tenant-schema Order. The owner's poll (in tenant context) applies the bill update
     # once and flips this, so repeated polls don't double-count it.
     bill_synced = models.BooleanField(default=False)
+    # R7-03: True once an orphaned CHARGED request (order cancelled/completed/
+    # settled before the first sync) has been REFUNDED to the customer's wallet.
+    # The refund is the fix; this flag is the visible "refunded" state.
+    charge_refunded = models.BooleanField(
+        default=False,
+        help_text="R7-03: True once an orphaned CHARGED request (order cancelled/completed/settled before the first sync) has been REFUNDED to the customer's wallet.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(db_index=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
@@ -542,6 +609,9 @@ class WalletVoucher(models.Model):
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     note = models.CharField(max_length=200, blank=True)
     is_used = models.BooleanField(default=False, db_index=True)
+    # Run 8 G3a A-20: an admin can revoke a voucher (e.g. a leaked batch) so it
+    # can never be redeemed. Revoked is distinct from used/expired.
+    is_revoked = models.BooleanField(default=False, db_index=True)
     used_by = models.ForeignKey(
         Customer,
         on_delete=models.SET_NULL,
@@ -733,9 +803,24 @@ class PasswordResetToken(models.Model):
             expires_at=timezone.now() + timedelta(hours=hours_valid),
         )
 
-    def mark_used(self):
-        self.used_at = timezone.now()
-        self.save(update_fields=["used_at"])
+    def consume(self) -> bool:
+        """Atomically claim this token (compare-and-set on ``used_at``) — the
+        password-reset twin of ``sales.models.ActivationToken.consume``.
+
+        Returns True for exactly ONE caller — the one whose UPDATE flips
+        ``used_at`` from NULL while the token is unexpired — and then revokes the
+        user's other unused reset tokens. A concurrent or replayed submit gets
+        False and must not touch the password.
+        """
+        now = timezone.now()
+        claimed = type(self).objects.filter(
+            pk=self.pk, used_at__isnull=True, expires_at__gt=now,
+        ).update(used_at=now)
+        if claimed != 1:
+            return False
+        self.used_at = now
+        type(self).objects.filter(user_id=self.user_id, used_at__isnull=True).update(used_at=now)
+        return True
 
     def is_valid(self) -> bool:
         return self.used_at is None and timezone.now() < self.expires_at
@@ -854,12 +939,28 @@ class DeliveryZone(models.Model):
         """Return the delivery fee for a given distance using this zone's fee_tiers."""
         if not self.fee_tiers:
             return 0.0
-        for tier in sorted(
-            self.fee_tiers,
-            key=lambda t: t.get("km_up_to") if t.get("km_up_to") is not None else float("inf"),
+        # Run 8 G3a A2-11: skip malformed tiers instead of raising — a legacy
+        # zone row with a bad tier (missing/non-numeric fee) must not 500 the
+        # fee lookup at admin job creation. New tiers are validated at write
+        # time by _validate_fee_tiers; this is the read-side belt.
+        valid = []
+        for tier in self.fee_tiers:
+            if not isinstance(tier, dict):
+                continue
+            try:
+                km_up_to = tier.get("km_up_to")
+                km_up_to = None if km_up_to is None else float(km_up_to)
+                fee = float(tier.get("fee"))
+            except (TypeError, ValueError):
+                continue
+            if (km_up_to is not None and km_up_to <= 0) or fee < 0:
+                continue
+            valid.append((km_up_to, fee))
+        for km_up_to, fee in sorted(
+            valid, key=lambda t: t[0] if t[0] is not None else float("inf")
         ):
-            if tier.get("km_up_to") is None or distance_km <= float(tier["km_up_to"]):
-                return float(tier.get("fee", 0))
+            if km_up_to is None or distance_km <= km_up_to:
+                return fee
         return 0.0
 
 
@@ -896,6 +997,11 @@ class DeliveryJob(models.Model):
         REDISPATCHED = "redispatched", "Re-dispatched"
         REFUNDED_CANCELLED = "refunded_cancelled", "Refunded & cancelled"
         NOSHOW_PAID = "noshow_paid", "Driver paid (no-show)"
+        # R7-31: the owner completed the order themselves (FAILED job, or
+        # driverless SEARCHING — the R6-04 case). The job carries its own
+        # resolution instead of every guard depending on a live cross-schema
+        # order read.
+        FULFILLED_BY_OWNER = "fulfilled_by_owner", "Fulfilled by owner"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")
@@ -941,6 +1047,15 @@ class DeliveryJob(models.Model):
     delivery_commission_rate_applied = models.DecimalField(
         max_digits=7, decimal_places=4, default=0
     )
+    # D G2 — COD cash ledger: cash collected by the driver on a cash-on-delivery
+    # handover. Set when the delivery completes (see _complete_delivered_order) to the
+    # order's outstanding at delivery time (total − already collected); 0 for prepaid
+    # orders. This field only RECORDS what was collected — the driver remittance policy
+    # (when/how the cash is handed in) is an owner decision, not built here.
+    cash_collected = models.DecimalField(
+        max_digits=8, decimal_places=2, default=0,
+        help_text="Cash collected by the driver on a cash-on-delivery handover (0 for prepaid orders). The COD ledger — see _complete_delivered_order.",
+    )
     # Snapshot of the tenant's business_type at job creation. Avoids a cross-schema
     # Profile query every time a single-job endpoint serializes the job.
     business_type = models.CharField(max_length=40, blank=True, default="restaurant")
@@ -956,6 +1071,13 @@ class DeliveryJob(models.Model):
 
     # Timestamps
     assigned_at = models.DateTimeField(null=True, blank=True)
+    # R6-06: when the driver arrived at the restaurant (ASSIGNED → AT_RESTAURANT).
+    # The (c2) pickup-SLA wait is measured from here; null on legacy rows, which
+    # fall back to the assignment clock.
+    at_restaurant_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="When the driver arrived at the restaurant (ASSIGNED → AT_RESTAURANT). The (c2) pickup-SLA wait is measured from here; null on legacy rows, which fall back to the assignment clock.",
+    )
     picked_up_at = models.DateTimeField(null=True, blank=True)
     delivered_at = models.DateTimeField(null=True, blank=True)
     failed_at = models.DateTimeField(null=True, blank=True)

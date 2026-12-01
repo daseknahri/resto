@@ -93,9 +93,16 @@
         <h3 class="text-lg font-semibold text-white leading-tight">{{ t("stepPublish.publishSectionTitle") }}</h3>
       </div>
 
-      <div v-if="!canPublish" role="alert" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2.5">
+      <!-- A3-09: the readiness list above can show brand "missing" while the
+           Publish button stays enabled — the brand gate below disables it, and
+           the v-else-if block says why instead of the menu requirement. -->
+      <div v-if="!menuReady" role="alert" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2.5">
         <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" fill="currentColor"><path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
         <p class="flex-1 text-xs text-amber-200">{{ t("stepPublish.publishRequirement") }}</p>
+      </div>
+      <div v-else-if="!hasBrand" role="alert" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2.5">
+        <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" fill="currentColor"><path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
+        <p class="flex-1 text-xs text-amber-200">{{ t("stepPublish.publishBrandRequirement") }}</p>
       </div>
 
       <!-- Price-0 warning (non-blocking) -->
@@ -123,12 +130,12 @@
         <button
           class="ui-btn-primary w-full justify-center sm:w-auto disabled:opacity-60"
           :disabled="publishing || !canPublish"
-          :title="!canPublish ? t('stepPublish.publishDisabledHint') : undefined"
+          :title="publishDisabledTitle"
           @click="publish"
         >
-          {{ publishing ? t("stepPublish.publishing") : published ? t("stepPublish.published") : t("stepPublish.publishMenu", { catalog }) }}
+          {{ publishing ? t("stepPublish.publishing") : published ? t("stepPublish.republishMenu", { catalog }) : t("stepPublish.publishMenu", { catalog }) }}
         </button>
-        <button class="ui-btn-outline w-full justify-center sm:w-auto disabled:opacity-60" :disabled="loadingChecks" @click="refreshChecks">
+        <button class="ui-btn-outline w-full justify-center sm:w-auto disabled:opacity-60" :disabled="loadingChecks" @click="refreshChecks()">
           {{ loadingChecks ? t("stepPublish.refreshingChecks") : t("stepPublish.refreshChecks") }}
         </button>
         <RouterLink v-if="published" to="/owner/launch" class="ui-btn-outline w-full justify-center sm:w-auto">
@@ -382,7 +389,12 @@
                 maxlength="80"
                 :placeholder="t('stepPublish.cityPlaceholder')"
                 class="w-full ui-input"
+                :class="errors.city ? 'border-red-400' : ''"
+                :aria-invalid="errors.city ? 'true' : undefined"
+                :aria-describedby="errors.city ? 'step-publish-city-error' : undefined"
+                @input="clearError('city')"
               />
+              <p v-if="errors.city" id="step-publish-city-error" class="text-xs text-red-300" role="alert">{{ errors.city }}</p>
             </div>
           </div>
 
@@ -403,7 +415,7 @@
                 :aria-label="t(`stepPublish.priceTier${tier}`)"
                 @click="form.price_tier = tier"
               >
-                {{ '€'.repeat(tier) }}
+                {{ '●'.repeat(tier) }}
               </button>
             </div>
           </div>
@@ -427,7 +439,7 @@
                   :checked="form.tags.includes(tag)"
                   @change="toggleTag(tag)"
                 />
-                {{ tag }}
+                {{ tagLabel(tag) }}
               </label>
             </div>
           </div>
@@ -453,9 +465,14 @@
                   v-model.number="form.lat"
                   type="number"
                   step="0.0001"
-                  placeholder="e.g. 48.8566"
+                  :placeholder="t('stepPublish.latPlaceholder')"
                   class="w-full ui-input tabular-nums"
+                  :class="errors.lat ? 'border-red-400' : ''"
+                  :aria-invalid="errors.lat ? 'true' : undefined"
+                  :aria-describedby="errors.lat ? 'step-publish-lat-error' : undefined"
+                  @input="clearError('lat')"
                 />
+                <p v-if="errors.lat" id="step-publish-lat-error" class="text-xs text-red-300" role="alert">{{ errors.lat }}</p>
               </div>
               <div class="space-y-0.5">
                 <label for="sp-lng" class="text-[10px] text-slate-500">{{ t("stepPublish.lngLabel") }}</label>
@@ -464,9 +481,14 @@
                   v-model.number="form.lng"
                   type="number"
                   step="0.0001"
-                  placeholder="e.g. 2.3522"
+                  :placeholder="t('stepPublish.lngPlaceholder')"
                   class="w-full ui-input tabular-nums"
+                  :class="errors.lng ? 'border-red-400' : ''"
+                  :aria-invalid="errors.lng ? 'true' : undefined"
+                  :aria-describedby="errors.lng ? 'step-publish-lng-error' : undefined"
+                  @input="clearError('lng')"
                 />
+                <p v-if="errors.lng" id="step-publish-lng-error" class="text-xs text-red-300" role="alert">{{ errors.lng }}</p>
               </div>
             </div>
           </div>
@@ -597,7 +619,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useToastStore } from "../stores/toast";
-import { categoryApi, dishApi, profileApi } from "../lib/onboardingApi";
+import { categoryApi, dishApi, profileApi, superCategoryApi } from "../lib/onboardingApi";
+import { countCustomerVisible } from "../lib/menuVisibility";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useTenantStore } from "../stores/tenant";
@@ -677,6 +700,11 @@ const MARKETPLACE_TAGS = [
   "Gluten-Free", "Seafood", "BBQ", "Pizza", "Burgers", "Sushi",
 ];
 
+// The tag VALUE stored on form.tags stays the canonical English string (the backend
+// directory matches on it); only the chip LABEL is localized. Normalise to a key so
+// "Gluten-Free" -> stepPublish.tag_gluten_free, "BBQ" -> stepPublish.tag_bbq.
+const tagLabel = (tag) => t(`stepPublish.tag_${String(tag).toLowerCase().replace(/[^a-z0-9]+/g, "_")}`);
+
 const gettingLocation = ref(false);
 
 const form = reactive({
@@ -704,7 +732,10 @@ const form = reactive({
   max_covers_per_slot: 0,
   slot_duration_minutes: 60,
   business_type: "restaurant",
-  directory_opt_in: false,
+  // Opt-out marketplace default: a new business is listed by default (once its menu is
+  // published — the marketplace query also requires is_menu_published). Mirrors the
+  // Profile.directory_opt_in model default; the owner unchecks to opt out.
+  directory_opt_in: true,
   cuisine_type: "",
   city: "",
   lat: null,
@@ -729,13 +760,24 @@ const canWhatsappOrder = computed(() => tenant.entitlements?.can_whatsapp_order 
 const isBrowseOnlyPlan = computed(() => tenant.isBrowseOnlyPlan === true);
 const sectionPanelClass = computed(() => "ui-panel space-y-4 p-5");
 
-const checks = computed(() => {
+// Brand readiness — the same definition the readiness list shows (A3-46: tagline
+// AND a contact channel; tagline alone is a nameless listing, contact alone is
+// an unbranded one). Extracted so the publish gate and the list can never
+// disagree again (A3-09).
+const hasBrand = computed(() => {
   const p = profileSnapshot.value || {};
   const hasContact = Boolean((p.phone || "").trim() || (p.whatsapp || "").trim());
-  const hasBrand = Boolean((p.tagline || "").trim() || hasContact);
-  const hasTheme = Boolean((p.logo_url || "").trim() || (p.hero_url || "").trim() || p.primary_color || p.secondary_color);
+  return Boolean((p.tagline || "").trim() && hasContact);
+});
+
+const checks = computed(() => {
+  const p = profileSnapshot.value || {};
+  // A3-46: colours alone must not pass — primary/secondary always carry model
+  // defaults, so they made this check true for every tenant from birth. Only a
+  // real logo or hero image counts as a configured theme.
+  const hasTheme = Boolean((p.logo_url || "").trim() || (p.hero_url || "").trim());
   const items = [
-    { key: "brand", label: t("stepPublish.checkBrandContact"), ok: hasBrand },
+    { key: "brand", label: t("stepPublish.checkBrandContact"), ok: hasBrand.value },
     { key: "categories", label: t("stepPublish.checkCategories", { count: categoriesCount.value, group: groupPlural.value }), ok: categoriesCount.value > 0 },
     { key: "dishes", label: t("stepPublish.checkDishes", { count: dishesCount.value, item: itemPlural.value }), ok: dishesCount.value > 0 },
     { key: "theme", label: t("stepPublish.checkTheme"), ok: hasTheme },
@@ -751,11 +793,32 @@ const checks = computed(() => {
 // Single source of truth for "is the menu ready to publish". Drives the readiness
 // warning, the disabled publish button, and (via the can-publish event) the parent
 // wizard's forward-progression guard on the Publish step.
-const canPublish = computed(() => categoriesCount.value > 0 && dishesCount.value > 0);
+// A3-09: this was menu-only (categories + dishes) even though the wizard comment
+// calls the gate "menu non-empty + brand/profile essentials" — so a menu could go
+// live with no tagline, no contact details, no logo while the readiness list
+// above showed brand "missing". The gate now also requires the brand check, the
+// same definition the list shows, so the button and the list agree.
+const menuReady = computed(() => categoriesCount.value > 0 && dishesCount.value > 0);
+const canPublish = computed(() => menuReady.value && hasBrand.value);
+const publishDisabledTitle = computed(() => {
+  if (canPublish.value) return undefined;
+  return !menuReady.value
+    ? t("stepPublish.publishDisabledHint")
+    : t("stepPublish.publishBrandDisabledHint");
+});
 const standalone = computed(() => props.standalone);
 
 // Keep the parent wizard's forward-progression guard in sync with readiness.
 watch(canPublish, (value) => emit("can-publish", value), { immediate: true });
+
+// A3-33: 0 is a valid, meaningful value ("always auto-confirm regardless of
+// timing", tenancy/models.py) — Number(...) || 24 silently turned it into 24.
+// Only null/undefined/blank/non-numeric fall back to the 24h default.
+const normalizeAutoConfirmHours = (value) => {
+  if (value === null || value === undefined || value === "") return 24;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 24;
+};
 
 const clearErrors = () => {
   Object.keys(errors).forEach((key) => delete errors[key]);
@@ -779,7 +842,7 @@ const load = async () => {
     form.cod_enabled = data?.cod_enabled === true;
     form.cod_min_paid_orders = Number(data?.cod_min_paid_orders ?? 3) || 3;
     form.auto_confirm_reservations = data?.auto_confirm_reservations === true;
-    form.auto_confirm_min_hours = Number(data?.auto_confirm_min_hours ?? 24) || 24;
+    form.auto_confirm_min_hours = normalizeAutoConfirmHours(data?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = data?.reservation_reminders_enabled === true;
     form.menu_card_layout = data?.menu_card_layout || "row";
     form.delivery_enabled = data?.delivery_enabled !== false;
@@ -801,22 +864,31 @@ const load = async () => {
     form.lng = data?.lng ?? null;
     form.price_tier = Number(data?.price_tier ?? 2) || 2;
     form.tags = Array.isArray(data?.tags) ? [...data.tags] : [];
+    return data || {};
   } catch {
     toast.show(t("stepPublish.loadFailed"), "error");
+    return null;
   }
 };
 
-const refreshChecks = async () => {
+// A3-45: accepts a profile already fetched by load() so the initial refresh
+// does not issue a second profile GET. The Refresh button (no argument) and a
+// failed load (null) still fetch fresh.
+const refreshChecks = async (existingProfile = null) => {
   loadingChecks.value = true;
   try {
-    const [profile, categories, dishes] = await Promise.all([
-      profileApi.get(),
+    const [profile, superCategories, categories, dishes] = await Promise.all([
+      existingProfile ?? profileApi.get(),
+      superCategoryApi.list(),
       categoryApi.list(),
       dishApi.list(),
     ]);
     profileSnapshot.value = profile || {};
-    categoriesCount.value = Array.isArray(categories) ? categories.length : 0;
-    dishesCount.value = Array.isArray(dishes) ? dishes.length : 0;
+    // The owner's lists include hidden rows (preview mode) — count only what a customer
+    // would see, matching the server's publish gate (menu.visibility).
+    const visible = countCustomerVisible({ superCategories, categories, dishes });
+    categoriesCount.value = visible.categories;
+    dishesCount.value = visible.dishes;
   } catch {
     toast.show(t("stepPublish.refreshChecksFailed"), "error");
   } finally {
@@ -837,7 +909,7 @@ const saveProfile = async (publishFlag = null) => {
     cod_enabled: Boolean(form.cod_enabled),
     cod_min_paid_orders: Math.max(1, Number(form.cod_min_paid_orders) || 3),
     auto_confirm_reservations: form.auto_confirm_reservations,
-    auto_confirm_min_hours: Number(form.auto_confirm_min_hours) || 24,
+    auto_confirm_min_hours: normalizeAutoConfirmHours(form.auto_confirm_min_hours),
     reservation_reminders_enabled: form.reservation_reminders_enabled,
     menu_card_layout: form.menu_card_layout,
     business_type: form.business_type,
@@ -872,8 +944,12 @@ const saveStatus = async () => {
     form.receipt_message = saved?.receipt_message || "";
     form.menu_theme = saved?.menu_theme || "dark";
     form.sms_notifications_enabled = saved?.sms_notifications_enabled === true;
+    // A3-31: re-sync the COD fields too — saveProfile clamps a typed 0 to 3, so
+    // without this the UI kept showing the pre-save 0 until reload.
+    form.cod_enabled = saved?.cod_enabled === true;
+    form.cod_min_paid_orders = Math.max(1, Number(saved?.cod_min_paid_orders ?? 3) || 3);
     form.auto_confirm_reservations = saved?.auto_confirm_reservations === true;
-    form.auto_confirm_min_hours = Number(saved?.auto_confirm_min_hours ?? 24) || 24;
+    form.auto_confirm_min_hours = normalizeAutoConfirmHours(saved?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = saved?.reservation_reminders_enabled === true;
     form.menu_card_layout = saved?.menu_card_layout || "row";
     form.delivery_enabled = saved?.delivery_enabled !== false;
@@ -890,16 +966,25 @@ const saveStatus = async () => {
     form.business_type = saved?.business_type || "restaurant";
     await tenant.fetchMeta();
     toast.show(t("stepPublish.statusSaved"), "success");
+    return true;
   } catch (e) {
     Object.assign(errors, e?.fieldErrors || {});
     toast.show(e?.message || t("stepPublish.statusSaveFailed"), "error");
+    return false;
   } finally {
     savingStatus.value = false;
   }
 };
 
+// Exposed so a parent (e.g. the onboarding Wizard's "Save & exit") can persist
+// this step's edits before navigating away. saveStatus saves the whole step form
+// (availability, settings, theme/layout fields) via saveProfile and returns a
+// boolean so the caller knows whether leaving is safe.
+defineExpose({ save: saveStatus, saveStatus });
+
 const saveDirectory = async () => {
   savingDirectory.value = true;
+  clearErrors();
   try {
     const saved = await profileApi.save({
       directory_opt_in: form.directory_opt_in,
@@ -918,8 +1003,12 @@ const saveDirectory = async () => {
     form.price_tier = Number(saved?.price_tier ?? 2) || 2;
     form.tags = Array.isArray(saved?.tags) ? [...saved.tags] : [];
     toast.show(t("stepPublish.directorySaved"), "success");
-  } catch {
-    toast.show(t("stepPublish.directorySaveFailed"), "error");
+  } catch (e) {
+    // A3-12: the server 400s the directory OFF->ON transition when city/coords
+    // are missing — surface the field errors like saveStatus does instead of
+    // swallowing them behind the generic toast.
+    Object.assign(errors, e?.fieldErrors || {});
+    toast.show(e?.message || t("stepPublish.directorySaveFailed"), "error");
   } finally {
     savingDirectory.value = false;
   }
@@ -998,8 +1087,12 @@ const publish = async () => {
     form.receipt_message = saved?.receipt_message || "";
     form.menu_theme = saved?.menu_theme || "dark";
     form.sms_notifications_enabled = saved?.sms_notifications_enabled === true;
+    // A3-31: re-sync the COD fields too — saveProfile clamps a typed 0 to 3, so
+    // without this the UI kept showing the pre-save 0 until reload.
+    form.cod_enabled = saved?.cod_enabled === true;
+    form.cod_min_paid_orders = Math.max(1, Number(saved?.cod_min_paid_orders ?? 3) || 3);
     form.auto_confirm_reservations = saved?.auto_confirm_reservations === true;
-    form.auto_confirm_min_hours = Number(saved?.auto_confirm_min_hours ?? 24) || 24;
+    form.auto_confirm_min_hours = normalizeAutoConfirmHours(saved?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = saved?.reservation_reminders_enabled === true;
     form.menu_card_layout = saved?.menu_card_layout || "row";
     form.delivery_enabled = saved?.delivery_enabled !== false;
@@ -1042,7 +1135,7 @@ const copyMenuUrl = async () => {
 };
 
 onMounted(async () => {
-  await load();
-  await refreshChecks();
+  const profile = await load();
+  await refreshChecks(profile);
 });
 </script>

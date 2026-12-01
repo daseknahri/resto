@@ -9,7 +9,7 @@ Contracts covered:
   A – service_day_window() math + Profile.service_day_cutover_hour field
   B – OwnerZReportView shape (collected/refunds/voids/by_staff predicates)
   C – Revenue-truth fix: payment_split uses payment_status=PAID only
-  D – StaffPaymentMethodCorrectionView: audit fields, no money movement
+  D – StaffPaymentMethodCorrectionView: audit fields; wallet→cash reverses the debit (M-03), cash→wallet rejected
   E – TruncDate tzinfo bucketing (confirmed in sales/views.py code review)
   F – OwnerOrderDetailView payments list + void fields (in test_owner_*.py)
   G – StaffShiftSummaryView single-query avg-prep + cash/wallet (test_staff_*.py)
@@ -311,7 +311,7 @@ def _z_report_patches(cash=Decimal("100.00"), wallet=Decimal("50.00"),
     mock_oi_objs.filter.return_value = food_cost_chain
 
     # OrderPayment.objects: by_staff (empty).
-    # The by_staff filter now uses order__paid_at instead of created_at; the mock
+    # The by_staff filter now uses order__status_updated_at (R7-08) instead of created_at; the mock
     # still returns an empty iterable via _make_empty_op_qs() which chains .values()
     # and .annotate() — shape unchanged.
     mock_op_objs = MagicMock()
@@ -921,12 +921,13 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
             "without PAID status could inflate the drawer total."
         )
 
-    def test_by_staff_uses_order_paid_at_not_created_at(self):
-        """OrderPayment.objects.filter in by_staff must use order__paid_at, not created_at.
+    def test_by_staff_uses_order_status_updated_at_not_created_at(self):
+        """OrderPayment.objects.filter in by_staff must use order__status_updated_at, not created_at.
 
-        Filtering by OrderPayment.created_at (instead of the parent order's paid_at)
-        causes split-bill instalments to land in a different service day from the
-        collected header, breaking Sum(by_staff) == collected.total reconciliation.
+        Filtering by OrderPayment.created_at (instead of the parent order's
+        completion stamp) causes split-bill instalments to land in a different
+        service day from the collected header, breaking Sum(by_staff) ==
+        collected.total reconciliation (R7-08: the header is completion-day now).
         """
         op_filter_kwargs_list = []
 
@@ -978,18 +979,22 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
 
         all_op_keys = {k for call_kwargs in op_filter_kwargs_list for k in call_kwargs}
         self.assertIn(
-            "order__paid_at__gte", all_op_keys,
-            "by_staff OrderPayment filter must use order__paid_at__gte (not created_at__gte) "
+            "order__status_updated_at__gte", all_op_keys,
+            "by_staff OrderPayment filter must use order__status_updated_at__gte (not created_at__gte) "
             "so that staff totals reconcile with the collected header."
         )
         self.assertIn(
-            "order__paid_at__lt", all_op_keys,
-            "by_staff OrderPayment filter must use order__paid_at__lt (not created_at__lt)"
+            "order__status_updated_at__lt", all_op_keys,
+            "by_staff OrderPayment filter must use order__status_updated_at__lt (not created_at__lt)"
+        )
+        self.assertNotIn(
+            "order__paid_at__gte", all_op_keys,
+            "by_staff must NOT filter on order__paid_at__gte — R7-08 moved the population to the completion stamp."
         )
         self.assertNotIn(
             "created_at__gte", all_op_keys,
             "by_staff must NOT filter on OrderPayment.created_at__gte — "
-            "use order__paid_at__gte instead."
+            "use order__status_updated_at__gte instead."
         )
 
 
@@ -1069,22 +1074,49 @@ class RevenueTruthPaymentSplitTests(SimpleTestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CONTRACT D — Payment method correction
+# CONTRACT D — Payment method correction (Wave M M-03)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class PaymentMethodCorrectionTests(SimpleTestCase):
-    """StaffPaymentMethodCorrectionView — relabels method, writes audit fields,
-    does NOT touch wallet balance, WalletTransaction, or wallet_amount_paid."""
+    """StaffPaymentMethodCorrectionView — Wave M M-03 contract.
+
+    wallet → cash: reverses the wallet debit (credit_wallet REFUND) and
+    decrements Order.wallet_amount_paid under the order lock, so
+    _order_collected stays exact (one 30 payment counts once, not twice).
+    cash → wallet: rejected 400 — no wallet money moved, so relabelling would
+    fabricate a wallet payment.
+    """
 
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = StaffPaymentMethodCorrectionView.as_view()
 
-    def _make_payment(self, method="cash", original_method="", order_tenant_id=1):
+        # Make transaction.atomic a passthrough (SimpleTestCase, no DB).
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+        # R8-14: the staff user is clocked in by default (an open Shift
+        # exists), as in the other staff-view test files; individual
+        # tests flip exists to False to prove the gate.
+        _shift_patcher = patch("menu.models.Shift")
+        self._shift_mock = _shift_patcher.start()
+        self.addCleanup(_shift_patcher.stop)
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+
+    def _make_payment(self, method="wallet", original_method="", order_tenant_id=1,
+                      wallet_amount_paid="30.00", customer_id=7):
         payment = MagicMock()
         payment.id = 99
         payment.order_id = 10
-        payment.amount = Decimal("50.00")
+        payment.amount = Decimal("30.00")
         payment.method = method
         payment.original_method = original_method
         payment.recorded_by_name = "Alice"
@@ -1093,8 +1125,11 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         payment.corrected_at = None
         payment.corrected_by_name = ""
         order = MagicMock()
+        order.id = 10
         order.order_number = "ORD-010"
         order.tenant_id = order_tenant_id
+        order.wallet_amount_paid = Decimal(wallet_amount_paid)
+        order.customer_id = customer_id
         payment.order = order
         return payment
 
@@ -1108,33 +1143,76 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         req.tenant = tenant or _tenant()
         return req
 
-    def _patch_payment_lookup(self, payment):
-        """Patch OrderPayment.objects so the view finds our mock payment."""
+    def _lookups(self, payment):
+        """(OrderPayment.objects mock, Order.objects mock) for the early fetch,
+        the locked re-fetch, and the locked order row."""
         mock_objs = MagicMock()
         mock_objs.select_related.return_value.filter.return_value.first.return_value = payment
-        return patch("menu.views.OrderPayment.objects", mock_objs)
+        mock_objs.select_for_update.return_value.filter.return_value.first.return_value = payment
+        mock_order_qs = MagicMock()
+        mock_order_qs.select_for_update.return_value.filter.return_value.first.return_value = payment.order
+        return mock_objs, mock_order_qs
 
-    def test_method_updated_on_success(self):
-        """POST with valid new_method updates the payment.method field."""
-        payment = self._make_payment(method="cash")
-        with self._patch_payment_lookup(payment):
-            req = self._req({"method": "wallet"})
+    def test_wallet_to_cash_reverses_wallet_and_decrements_counter(self):
+        """WALLET row 30 → cash: wallet credited back 30, counter 30 → 0."""
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
             resp = self.view(req, order_id=10, payment_id=99)
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
-        self.assertEqual(payment.method, "wallet")
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_called_once()
+        args, kwargs = mock_credit.call_args
+        self.assertEqual(args[1], Decimal("30.00"))
+        self.assertIn("correct:", kwargs["idempotency_key"])
+        self.assertIn(":99:wallet-reversal", kwargs["idempotency_key"])
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+        payment.order.save.assert_called_once()
+
+    def test_cash_to_wallet_rejected(self):
+        """A cash row cannot become a wallet row (400) — no wallet money moved."""
+        payment = self._make_payment(method="cash")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "wallet"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST, resp.data)
+        self.assertEqual(resp.data.get("code"), "cash_to_wallet_not_allowed")
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_not_called()
+        payment.save.assert_not_called()
 
     def test_original_method_captured_on_first_correction(self):
         """original_method must be set to the old method on first correction only."""
-        payment = self._make_payment(method="cash", original_method="")
-        with self._patch_payment_lookup(payment):
-            req = self._req({"method": "wallet"})
+        payment = self._make_payment(method="wallet", original_method="")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet"),
+        ):
+            req = self._req({"method": "cash"})
             self.view(req, order_id=10, payment_id=99)
-        self.assertEqual(payment.original_method, "cash")
+        self.assertEqual(payment.original_method, "wallet")
 
     def test_original_method_not_overwritten_on_second_correction(self):
         """If original_method is already set, it must not be changed again."""
         payment = self._make_payment(method="wallet", original_method="cash")
-        with self._patch_payment_lookup(payment):
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet"),
+        ):
             req = self._req({"method": "cash"})
             self.view(req, order_id=10, payment_id=99)
         # original_method must still be "cash", not "wallet"
@@ -1142,31 +1220,45 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
 
     def test_corrected_at_and_by_name_written(self):
         """corrected_at and corrected_by_name must be written."""
-        payment = self._make_payment(method="cash")
+        payment = self._make_payment(method="wallet")
         user = _staff_user()
         user.get_full_name.return_value = "Bob Smith"
-        with self._patch_payment_lookup(payment):
-            req = self._req({"method": "wallet"}, user=user)
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet"),
+        ):
+            req = self._req({"method": "cash"}, user=user)
             self.view(req, order_id=10, payment_id=99)
         self.assertIsNotNone(payment.corrected_at)
         self.assertIn("Bob", payment.corrected_by_name)
 
-    def test_wallet_balance_not_touched(self):
-        """WalletTransaction must never be called from this endpoint."""
-        payment = self._make_payment(method="cash")
+    def test_no_double_credit_when_counter_already_zero(self):
+        """Row whose wallet money was already refunded (counter 0): the
+        correction still relabels, but no second credit is issued."""
+        payment = self._make_payment(method="wallet", wallet_amount_paid="0.00")
+        mock_objs, mock_order_qs = self._lookups(payment)
         with (
-            self._patch_payment_lookup(payment),
-            patch("accounts.models.WalletTransaction") as mock_wt,
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
         ):
-            req = self._req({"method": "wallet"})
-            self.view(req, order_id=10, payment_id=99)
-        mock_wt.objects.create.assert_not_called()
-        mock_wt.objects.filter.assert_not_called()
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_not_called()
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
 
     def test_invalid_method_returns_400(self):
         """A method value other than cash/wallet returns 400."""
         payment = self._make_payment(method="cash")
-        with self._patch_payment_lookup(payment):
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+        ):
             req = self._req({"method": "bitcoin"})
             resp = self.view(req, order_id=10, payment_id=99)
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1174,7 +1266,11 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
     def test_same_method_returns_409(self):
         """Correcting to the same method as currently recorded returns 409 Conflict."""
         payment = self._make_payment(method="cash")
-        with self._patch_payment_lookup(payment):
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+        ):
             req = self._req({"method": "cash"})
             resp = self.view(req, order_id=10, payment_id=99)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -1186,22 +1282,120 @@ class PaymentMethodCorrectionTests(SimpleTestCase):
         outsider.is_superuser = False
         outsider.is_staff = False
         outsider.is_platform_admin = False
-        with self._patch_payment_lookup(payment):
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+        ):
             req = self._req({"method": "wallet"}, user=outsider)
             resp = self.view(req, order_id=10, payment_id=99)
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_response_includes_audit_fields(self):
         """Response payload must include original_method, corrected_at, corrected_by_name."""
-        payment = self._make_payment(method="cash", original_method="")
+        payment = self._make_payment(method="wallet", original_method="")
         user = _staff_user()
         user.get_full_name.return_value = "Alice"
-        with self._patch_payment_lookup(payment):
-            req = self._req({"method": "wallet"}, user=user)
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet"),
+        ):
+            req = self._req({"method": "cash"}, user=user)
             resp = self.view(req, order_id=10, payment_id=99)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         for field in ("original_method", "corrected_at", "corrected_by_name"):
             self.assertIn(field, resp.data, f"Missing audit field: {field}")
+
+    def test_capped_reversal_zeroes_row_amount(self):
+        """R8-18: tab 100 (50W row + 50C row), void 60 → counter 0, total 40.
+        Correcting the wallet row to cash must NOT flip the full 50 to cash
+        (phantom cash): the row amount is reduced to the reversal (0), so
+        ledger cash stays 50, not 100."""
+        payment = self._make_payment(method="wallet", wallet_amount_paid="0.00")
+        payment.amount = Decimal("50.00")
+        cash_row = MagicMock()
+        cash_row.method = "cash"
+        cash_row.amount = Decimal("50.00")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        self.assertEqual(payment.amount, Decimal("0.00"))
+        self.assertEqual(resp.data["amount"], "0.00")
+        mock_credit.assert_not_called()
+        # Ledger cash for the order: the 50 cash row + this zeroed row = 50.
+        rows = [cash_row, payment]
+        cash_total = sum((r.amount for r in rows if r.method == "cash"), Decimal("0"))
+        self.assertEqual(cash_total, Decimal("50.00"))
+
+    def test_partial_reversal_reduces_row_to_reversal(self):
+        """R8-18: row 50 wallet, counter 20 (30 already refunded) → the row
+        flips to cash at the live 20 only; the refunded 30 never becomes cash."""
+        payment = self._make_payment(method="wallet", wallet_amount_paid="20.00")
+        payment.amount = Decimal("50.00")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        self.assertEqual(payment.amount, Decimal("20.00"))
+        self.assertEqual(resp.data["amount"], "20.00")
+        mock_credit.assert_called_once()
+        args, _kwargs = mock_credit.call_args
+        self.assertEqual(args[1], Decimal("20.00"))
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+
+    def test_not_clocked_in_returns_409_and_moves_no_money(self):
+        """R8-14: a staff user with no open shift cannot correct a payment
+        method — 409 not_clocked_in, wallet balance and row untouched."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = False
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT, resp.data)
+        self.assertEqual(resp.data.get("code"), "not_clocked_in")
+        self.assertEqual(payment.method, "wallet")
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("30.00"))
+        mock_credit.assert_not_called()
+        payment.save.assert_not_called()
+
+    def test_clocked_in_correction_still_works(self):
+        """R8-14: the same user clocked in → 200, wallet credited back,
+        counter decremented (the gate passes, the M-03 flow is unchanged)."""
+        self._shift_mock.objects.filter.return_value.exists.return_value = True
+        payment = self._make_payment(method="wallet")
+        mock_objs, mock_order_qs = self._lookups(payment)
+        with (
+            patch("menu.views.OrderPayment.objects", mock_objs),
+            patch("menu.views.Order.objects", mock_order_qs),
+            patch("accounts.wallet_service.credit_wallet") as mock_credit,
+        ):
+            req = self._req({"method": "cash"})
+            resp = self.view(req, order_id=10, payment_id=99)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(payment.method, "cash")
+        mock_credit.assert_called_once()
+        self.assertEqual(payment.order.wallet_amount_paid, Decimal("0.00"))
+        self._shift_mock.objects.filter.assert_called()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1236,14 +1430,16 @@ class ServiceDayCutoverHourValidatorTests(SimpleTestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CONTRACT B — Z-report collected predicate uses paid_at, not created_at
+# CONTRACT B — Z-report collected predicate uses status_updated_at (completion day), not paid_at or created_at
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class ZReportCollectedPredicateTests(SimpleTestCase):
-    """The collected queryset must filter on paid_at (not created_at or status_updated_at)."""
+    """R7-08: the collected queryset must filter on status_updated_at (the
+    completion day), not paid_at or created_at — a prepaid order paid late on
+    Day 1 and completed after midnight must land in exactly one day's report."""
 
-    def test_filter_uses_paid_at_field(self):
-        """Order.objects.filter(...) must be called with paid_at__gte and paid_at__lt."""
+    def test_filter_uses_status_updated_at_field(self):
+        """Order.objects.filter(...) must be called with status_updated_at__gte/lt."""
         factory = APIRequestFactory()
         view = OwnerZReportView.as_view()
 
@@ -1292,9 +1488,264 @@ class ZReportCollectedPredicateTests(SimpleTestCase):
             req.path = "/api/owner/z-report/"
             view(req)
 
-        self.assertIn("paid_at__gte", called_with,
-                      "collected_qs filter must use paid_at__gte (not created_at)")
-        self.assertIn("paid_at__lt", called_with,
-                      "collected_qs filter must use paid_at__lt (not created_at)")
+        self.assertIn("status_updated_at__gte", called_with,
+                      "collected_qs filter must use status_updated_at__gte (completion day, R7-08)")
+        self.assertIn("status_updated_at__lt", called_with,
+                      "collected_qs filter must use status_updated_at__lt (completion day, R7-08)")
+        self.assertNotIn("paid_at__gte", called_with,
+                         "collected_qs must NOT filter on paid_at__gte — the payment day drops prepaid orders completed after midnight")
         self.assertNotIn("created_at__gte", called_with,
                          "collected_qs must NOT filter on created_at__gte")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# R6-B — by-staff non-ledger wallet (R6-09) + net refund scoping (R6-14)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ZReportR6Tests(SimpleTestCase):
+    """R6-09: by-staff must carry non-ledger wallet money so the table sums to
+    the collected header. R6-14: net only subtracts refunds on collected orders."""
+
+    def _run_report(self, *, cash, wallet, order_values, order_numbers,
+                    refund_agg, refund_rows, op_filter_fn, user_rows=None):
+        order_qs = MagicMock()
+        order_qs.filter.return_value = order_qs
+        order_qs.aggregate.side_effect = [
+            {"tips": Decimal("0")},
+            {"promo": Decimal("0"), "loyalty": Decimal("0")},
+        ]
+        order_qs.count.return_value = len(order_values)
+        order_qs.values.return_value = order_values
+        order_qs.values_list.return_value = order_numbers
+
+        wt_qs = MagicMock()
+        wt_qs.filter.return_value = wt_qs
+        wt_qs.aggregate.return_value = refund_agg
+        wt_qs.values.return_value = refund_rows
+        mock_wt_class = MagicMock()
+        mock_wt_class.Type.REFUND = "REFUND"
+        mock_wt_class.objects.filter.return_value = wt_qs
+
+        oi_qs = MagicMock()
+        oi_qs.__iter__ = lambda s: iter([])
+        food_cost_chain = MagicMock()
+        food_cost_chain.annotate.return_value = food_cost_chain
+        food_cost_chain.filter.return_value = food_cost_chain
+        food_cost_chain.aggregate.return_value = {"total": None}
+        mock_oi_objs = MagicMock()
+        mock_oi_objs.select_related.return_value.filter.return_value = oi_qs
+        mock_oi_objs.filter.return_value = food_cost_chain
+
+        mock_op_objs = MagicMock()
+        mock_op_objs.filter.side_effect = op_filter_fn
+
+        shift_qs = MagicMock()
+        shift_qs.__iter__ = lambda s: iter([])
+        mock_shift_class = MagicMock()
+        mock_shift_class.objects.filter.return_value.order_by.return_value = shift_qs
+
+        mock_user_class = MagicMock()
+        mock_user_class.objects.filter.return_value.values.return_value = user_rows or []
+
+        req = APIRequestFactory().get("/api/owner/z-report/", {"date": "2026-06-10"})
+        req.user = _owner_user()
+        t = _tenant()
+        t.profile = _profile(tz="UTC", cutover=0)
+        req.tenant = t
+        req.path = "/api/owner/z-report/"
+
+        with (
+            patch("menu.revenue.split_revenue_for_orders",
+                  return_value={"cash": Decimal(cash), "wallet": Decimal(wallet)}),
+            patch("menu.views.Order.objects") as mock_order_objs,
+            patch("menu.views.OrderItem.objects", mock_oi_objs),
+            patch("menu.views.OrderPayment.objects", mock_op_objs),
+            patch("accounts.models.WalletTransaction", mock_wt_class),
+            patch("menu.models.Shift", mock_shift_class),
+            patch("accounts.models.User", mock_user_class),
+        ):
+            mock_order_objs.filter.return_value = order_qs
+            resp = OwnerZReportView.as_view()(req)
+        return resp
+
+    @staticmethod
+    def _empty_op_filter(**kwargs):
+        return _make_empty_op_qs()
+
+    def test_by_staff_carries_non_ledger_wallet(self):
+        """R6-09: wallet-only 80 (no ledger rows) + mixed order (30 non-ledger
+        wallet + 70 cash row, both handled by Sam) → by-staff sums to the header
+        (cash 70 + wallet 110 = 180) and the wallet column carries the 110."""
+        def op_filter(**kwargs):
+            m = MagicMock()
+            if "order__status_updated_at__gte" in kwargs:
+                # Ledger by-staff rows: Sam's cash 70 on the mixed order.
+                rows = MagicMock()
+                rows.__iter__ = lambda s: iter([{
+                    "recorded_by_name": "Sam",
+                    "cash_sum": Decimal("70.00"),
+                    "wallet_sum": Decimal("0"),
+                    "order_count": 1,
+                }])
+                m.values.return_value.annotate.return_value = rows
+            else:
+                # Ledger-wallet-per-order query: no WALLET ledger rows at all.
+                rows = MagicMock()
+                rows.__iter__ = lambda s: iter([])
+                m.values.return_value.annotate.return_value = rows
+            return m
+
+        resp = self._run_report(
+            cash="70.00", wallet="110.00",
+            order_values=[
+                {"id": 1, "handled_by_user_id": 7, "wallet_amount_paid": Decimal("80.00")},
+                {"id": 2, "handled_by_user_id": 7, "wallet_amount_paid": Decimal("30.00")},
+            ],
+            order_numbers=["ORD-1", "ORD-2"],
+            refund_agg={"refund_count": 0, "refund_total": Decimal("0.00")},
+            refund_rows=[],
+            op_filter_fn=op_filter,
+            user_rows=[{"id": 7, "first_name": "Sam", "last_name": "",
+                        "username": "sam", "email": ""}],
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        by_staff = resp.data["by_staff"]
+        self.assertEqual(len(by_staff), 1)
+        row = by_staff[0]
+        self.assertEqual(row["name"], "Sam")
+        self.assertEqual(Decimal(row["collected_cash"]), Decimal("70.00"))
+        self.assertEqual(Decimal(row["collected_wallet"]), Decimal("110.00"))
+        staff_total = sum(
+            Decimal(r["collected_cash"]) + Decimal(r["collected_wallet"]) for r in by_staff
+        )
+        self.assertEqual(staff_total, Decimal(resp.data["collected"]["total"]))
+
+    def test_by_staff_unattributed_wallet_row(self):
+        """R6-09: an order with non-ledger wallet and NO handler lands on an
+        explicit '(unattributed wallet)' row so the table still sums to the header."""
+        resp = self._run_report(
+            cash="0.00", wallet="80.00",
+            order_values=[
+                {"id": 1, "handled_by_user_id": None, "wallet_amount_paid": Decimal("80.00")},
+            ],
+            order_numbers=["ORD-1"],
+            refund_agg={"refund_count": 0, "refund_total": Decimal("0.00")},
+            refund_rows=[],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        by_staff = resp.data["by_staff"]
+        self.assertEqual(len(by_staff), 1)
+        self.assertEqual(by_staff[0]["name"], "(unattributed wallet)")
+        self.assertEqual(Decimal(by_staff[0]["collected_wallet"]), Decimal("80.00"))
+
+    def test_net_excludes_refunds_for_never_collected_orders(self):
+        """R6-14: prepaid 150 cancelled + wallet-refunded the same day, plus one
+        completed 200 order → collected.total 200, refunds.total 150,
+        net 200 (not 50), with the 150 on its own uncollected line."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("150.00")},
+            refund_rows=[{"reference": "ORD-CANCELLED", "amount": Decimal("150.00")}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["collected"]["total"]), Decimal("200.00"))
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("150.00"))
+        self.assertEqual(
+            Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("150.00")
+        )
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
+
+    def test_net_still_subtracts_refunds_on_collected_orders(self):
+        """R6-14: a 30 refund on the collected order DOES reduce net (200 − 30 = 170).
+        R9-04: the refund is a void refund (voiditem: key) — a refund of
+        collected money, so it still reduces net."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": "voiditem:public:1"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("30.00"))
+        self.assertEqual(
+            Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
+        )
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+
+    def test_net_excludes_wallet_to_cash_correction_reversal(self):
+        """R9-04: WALLET row 50 corrected to cash, order completes the same
+        day -> collected.cash 50, refund_total still shows 50, but net is 50
+        (not 0): the correction reversal refunds money that never entered
+        collected (the row was flipped to cash)."""
+        resp = self._run_report(
+            cash="50.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-1"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("50.00")},
+            refund_rows=[{"reference": "ORD-1", "amount": Decimal("50.00"),
+                          "idempotency_key": "correct:public:7:wallet-reversal"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["collected"]["cash"]), Decimal("50.00"))
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("50.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("50.00"))
+
+    def test_net_excludes_orphan_charge_refund(self):
+        """R9-04: charge 60 approved, order completes via cash, the sweep
+        orphan-refunds the 60 the same day -> net excludes the 60 (it was
+        never applied to the bill)."""
+        resp = self._run_report(
+            cash="60.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-1"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("60.00")},
+            refund_rows=[{"reference": "ORD-1", "amount": Decimal("60.00"),
+                          "idempotency_key": "chargeorphan:public:1"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("60.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("60.00"))
+
+    def test_net_still_subtracts_comp_refund_on_collected_order(self):
+        """R9-04 (regression): a comp refund (compitem: key) on a collected
+        order still reduces net, like the void refund in the R6-14 test."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": "compitem:public:3"}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(
+            Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
+        )
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+
+    def test_net_excludes_refund_row_without_idempotency_key(self):
+        """R9-04: a REFUND row on a collected order with no idempotency key
+        cannot be shown to be a refund of collected money, so it must not
+        reduce net (fail closed toward the true revenue)."""
+        resp = self._run_report(
+            cash="200.00", wallet="0.00",
+            order_values=[],
+            order_numbers=["ORD-DONE"],
+            refund_agg={"refund_count": 1, "refund_total": Decimal("30.00")},
+            refund_rows=[{"reference": "ORD-DONE", "amount": Decimal("30.00"),
+                          "idempotency_key": None}],
+            op_filter_fn=self._empty_op_filter,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("30.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
