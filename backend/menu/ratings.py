@@ -18,6 +18,27 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _resolve_tenant_row(tenant, schema_name):
+    """Return a real Tenant row usable in a public-schema Profile filter.
+
+    Callers usually pass connection.tenant, which is a django-tenants
+    FakeTenant (schema_name only, no pk) whenever the current code runs
+    inside schema_context() — e.g. the TEST seeder creating ratings/promos,
+    or a checkout redemption hitting the promo cap. Filtering Profile by a
+    FakeTenant raises TypeError ("Field 'id' expected a number but got
+    <FakeTenant object>"); the best-effort handler used to swallow it and
+    leave the denormalized columns stale (production seed run, 1 Dec 2026:
+    3 rating + 1 promo tracebacks, Profile left stale). A real Tenant row
+    (normal request path, via set_tenant) already carries its pk, so use it
+    as-is and skip the extra query.
+    """
+    if getattr(tenant, "pk", None) is not None:
+        return tenant
+    from tenancy.models import Tenant
+
+    return Tenant.objects.get(schema_name=schema_name)
+
+
 def recompute_tenant_rating(tenant) -> None:
     """Recompute and persist the denormalized rating summary for one tenant.
 
@@ -45,7 +66,12 @@ def recompute_tenant_rating(tenant) -> None:
 
         with schema_context(get_public_schema_name()):
             from tenancy.models import Profile
-            Profile.objects.filter(tenant=tenant).update(
+
+            # Resolve the real row first: `tenant` may be a FakeTenant
+            # (schema_context callers — seeder, cap redemption) which cannot
+            # be used in a Profile filter (TypeError on the FK).
+            real_tenant = _resolve_tenant_row(tenant, schema_name)
+            Profile.objects.filter(tenant=real_tenant).update(
                 rating_avg=avg,
                 rating_count=cnt,
             )
@@ -59,9 +85,14 @@ def recompute_tenant_rating(tenant) -> None:
         _bust_public_list_cache()
         # The PUBLIC marketplace-menu body (MarketplaceMenuView) caches this tenant's
         # rating_avg / rating_count + recent reviews; drop it so a new rating shows on the
-        # menu page immediately instead of waiting out the 60s TTL.
+        # menu page immediately instead of waiting out the 60s TTL. The slug comes
+        # off the RESOLVED row: a FakeTenant caller carries no slug, and busting
+        # with "" would silently skip the menu cache (the function early-returns
+        # on a falsy slug).
         from accounts.views import _bust_marketplace_menu_cache
-        _bust_marketplace_menu_cache(getattr(tenant, "slug", ""))
+        _bust_marketplace_menu_cache(
+            getattr(real_tenant, "slug", "") or getattr(tenant, "slug", "")
+        )
     except Exception:
         # Denormalization is best-effort — never break a rating save/delete over it.
         logger.exception(
