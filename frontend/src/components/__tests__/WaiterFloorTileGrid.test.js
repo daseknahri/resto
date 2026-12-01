@@ -86,4 +86,43 @@ describe("WaiterFloorTileGrid", () => {
     const w = mountGrid({ tiles: [tile({ tableKey: "a" }), tile({ tableKey: "b" }), tile({ tableKey: "c" })] });
     expect(w.findAll("button").length).toBe(3);
   });
+
+  // ── R10-06: reserved hint ─────────────────────────────────────────────────
+  // A tile with today's bookings shows the first reservation's time + party
+  // size (the mock t echoes "key:params"); without bookings there is no hint.
+
+  it("shows the reserved hint with time and party size when a table has a booking", () => {
+    const w = mountGrid({
+      tiles: [tile({
+        orders: [],
+        totalOutstanding: "0",
+        reservations: [{ id: 5, booked_for: "2026-12-01T19:00:00+00:00", party_size: 2, name: "Guest" }],
+      })],
+    });
+    expect(w.text()).toContain("waiterPage.floorReservedAt");
+    expect(w.text()).toContain('waiterPage.floorReservedParty:{"count":2}');
+  });
+
+  it("shows only the time when the booking has no party size", () => {
+    const w = mountGrid({
+      tiles: [tile({
+        orders: [],
+        totalOutstanding: "0",
+        reservations: [{ id: 5, booked_for: "2026-12-01T19:00:00+00:00", party_size: null, name: "Guest" }],
+      })],
+    });
+    expect(w.text()).toContain("waiterPage.floorReservedAt");
+    expect(w.text()).not.toContain("waiterPage.floorReservedParty");
+  });
+
+  it("hides the reserved hint when there are no bookings", () => {
+    const w = mountGrid({ tiles: [tile({ reservations: [] })] });
+    expect(w.text()).not.toContain("waiterPage.floorReservedAt");
+    expect(w.text()).not.toContain("waiterPage.floorReservedParty");
+  });
+
+  it("hides the reserved hint when the tile carries no reservations field", () => {
+    const w = mountGrid();
+    expect(w.text()).not.toContain("waiterPage.floorReservedAt");
+  });
 });

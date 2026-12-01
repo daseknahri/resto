@@ -43,6 +43,24 @@ class Lead(models.Model):
         blank=True,
         help_text="Number of guests in the reservation.",
     )
+    # R10-06: the table this reservation is booked for, as a denormalised
+    # slug + label snapshot (same convention as Order.table_slug/table_label).
+    # An FK is impossible: Lead lives in the PUBLIC schema, TableLink in the
+    # tenant schema -- there is no cross-schema FK. The "table detected"
+    # banner in the reservation notes stays as a human-readable fallback,
+    # not the record.
+    table_slug = models.CharField(
+        max_length=55,
+        blank=True,
+        default="",
+        help_text="Slug of the TableLink this reservation holds (empty = no specific table).",
+    )
+    table_label = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="Label snapshot of the table at booking/assignment time.",
+    )
     reminder_sent_at = models.DateTimeField(
         null=True,
         blank=True,

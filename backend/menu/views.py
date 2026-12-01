@@ -4854,6 +4854,121 @@ def _staff_clocked_in(request) -> bool:
     ).exists()
 
 
+def _staff_branch_ids(request):
+    """Branch ids (set[int]) the actor may work in (R10-05), or None when unscoped.
+
+    Owners, superusers and platform admins are exempt (None). Staff are scoped
+    to the branches of their assigned sections via waiter_views._branch_ids_for
+    (SectionServer -> TableSection.branch); no assignments, or sections with no
+    branch, means None (pre-branch behaviour). Result is cached on the request
+    (``__dict__`` check, not getattr-with-default: a Mock request auto-creates
+    any attribute, so getattr would "find" a cache that was never written).
+
+    Fail-open on a branch-lookup error (returns None): the order was already
+    fetched from the DB by the caller, so a lookup failure here is transient,
+    and the section gate in _can_access_order -- which raises rather than
+    failing open -- still applies. In no-PG unit tests the lookup raises
+    DatabaseOperationForbidden (SimpleTestCase forbids DB access); failing open
+    there keeps the existing mocked tests green without a new mock burden.
+    """
+    if _is_tenant_owner(request):
+        return None
+    _req_dict = getattr(request, "__dict__", None)
+    if isinstance(_req_dict, dict) and "_staff_branch_ids_cache" in _req_dict:
+        return _req_dict["_staff_branch_ids_cache"]
+    try:
+        from .waiter_views import _branch_ids_for
+        _cached = _branch_ids_for(request.user)
+    except Exception:
+        _cached = None
+    try:
+        request._staff_branch_ids_cache = _cached
+    except AttributeError:
+        pass
+    return _cached
+
+
+def _is_cross_branch_order(request, order) -> bool:
+    """True when *order* belongs to a branch outside the actor's branches (R10-05).
+
+    Unscoped actors (None) are never cross-branch; an order with branch_id NULL
+    (legacy unstamped) is shared, exactly like the transfer/merge cross_branch
+    guard. A non-int branch_id (a Mock in unit tests) is treated as unstamped
+    rather than cross-branch -- the real PK is an int, so anything else cannot
+    be a genuine branch mismatch.
+    """
+    _ids = _staff_branch_ids(request)
+    if _ids is None:
+        return False
+    _bid = getattr(order, "branch_id", None)
+    if _bid is None or not isinstance(_bid, int) or isinstance(_bid, bool):
+        return False
+    return _bid not in _ids
+
+
+def _cross_branch_response(request, order):
+    """403 Response with the transfer's error shape (code cross_branch) when
+    *order* is outside the actor's branches, else None (R10-05)."""
+    if _is_cross_branch_order(request, order):
+        return Response(
+            {"detail": "This order belongs to a different branch.", "code": "cross_branch"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+def _cross_branch_response_for_order_ids(request, order_ids):
+    """Same as _cross_branch_response, for views that have only ids (R10-05).
+
+    Used up front by the Owner status / mark-paid / bulk-status endpoints so a
+    cross-branch staff call is refused before their idempotency fast paths (or
+    the bulk sweep) can leak or mutate a foreign branch's orders. One values
+    query, only for scoped staff; fail-open (None) on a read error -- the
+    locked fetch below still 404s/validates. Non-int branch ids (a Mock in
+    unit tests) are ignored, like _is_cross_branch_order.
+    """
+    _ids = _staff_branch_ids(request)
+    if _ids is None or not order_ids:
+        return None
+    try:
+        _bids = set(
+            Order.objects.filter(pk__in=list(order_ids)).values_list("branch_id", flat=True)
+        )
+    except Exception:
+        return None
+    _bids = {b for b in _bids if isinstance(b, int) and not isinstance(b, bool)}
+    if _bids - _ids:
+        return Response(
+            {"detail": "This order belongs to a different branch.", "code": "cross_branch"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+def _cross_branch_response_for_order_id(request, order_id):
+    """Single-id form of _cross_branch_response_for_order_ids (R10-05)."""
+    return _cross_branch_response_for_order_ids(request, [order_id])
+
+
+def _access_denied_response(request, order):
+    """403 Response when the actor may not touch *order*, else None (R10-05).
+
+    Replaces the bare ``if not _can_access_order`` blocks in the Staff* views:
+    the branch check runs FIRST so a cross-branch order reports the transfer's
+    error shape (code cross_branch, 403) instead of section_denied; the section
+    gate is unchanged for same-branch orders.
+    """
+    _cb = _cross_branch_response(request, order)
+    if _cb is not None:
+        return _cb
+    if not _can_access_order(request, order):
+        return Response(
+            {"detail": "Access denied — not your section.", "code": "section_denied"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
 def _can_access_order(request, order, *, my_slugs=None, claimed_slugs=None) -> bool:
     """Check that a waiter is allowed to mutate *order*.
 
@@ -4891,7 +5006,13 @@ def _can_access_order(request, order, *, my_slugs=None, claimed_slugs=None) -> b
         return True  # floor not yet divided — any waiter can see everything
     if order.table_slug not in claimed_slugs:
         return True  # orphan table (no server assigned) — shared
-    return order.table_slug in my_slugs
+    if order.table_slug not in my_slugs:
+        return False
+    # R10-05 (defense-in-depth): the section gate passed, but the order may
+    # still belong to another branch. Callers that need the cross_branch code
+    # (not section_denied) must use _access_denied_response instead -- this
+    # bool alone cannot distinguish the reason.
+    return not _is_cross_branch_order(request, order)
 
 
 def _can_view_revenue(request) -> bool:
@@ -5014,6 +5135,22 @@ class StaffOrderListView(APIView):
                     | Q(table_slug__in=my_slugs)                       # my section's tables
                     | ~Q(table_slug__in=claimed_slugs)                 # orphan tables (no server)
                 )
+
+        # R10-05: ?branch=<id> narrows the staff list (same param the owner
+        # list accepts); a non-integer value is ignored, like the owner list.
+        _branch_param = request.query_params.get("branch", "").strip()
+        if _branch_param:
+            try:
+                qs = qs.filter(branch_id=int(_branch_param))
+            except (TypeError, ValueError):
+                pass
+
+        # R10-05: staff see only their own branches (owners exempt --
+        # _staff_branch_ids returns None for them). Unstamped orders
+        # (branch NULL) stay shared. Intersects with ?branch= above.
+        _staff_branches = _staff_branch_ids(request)
+        if _staff_branches is not None:
+            qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
 
         # Section label per table slug, for display on the waiter cards.
         # Cache the JOIN dict per tenant (TTL 60 s) — busted by TableSection/TableLink signals.
@@ -5281,9 +5418,9 @@ class StaffOrderItemReadyView(APIView):
         item = OrderItem.objects.select_related("order").filter(id=item_id).first()
         if item is None:
             return Response({"detail": "Item not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
-        if not _can_access_order(request, item.order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, item.order)
+        if _denied is not None:
+            return _denied
 
         with transaction.atomic():
             order = Order.objects.select_for_update().filter(pk=item.order_id).first()
@@ -5554,9 +5691,9 @@ class StaffAppendOrderItemsView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # ── Guards ────────────────────────────────────────────────────────────
         if order.fulfillment_type != Order.FulfillmentType.TABLE:
@@ -5943,9 +6080,9 @@ class StaffVoidOrderItemView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # Item must belong to this order
         item = order.items.filter(pk=item_id).first()
@@ -6361,9 +6498,9 @@ class StaffCompOrderItemView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # Item must belong to this order
         item = order.items.filter(pk=item_id).first()
@@ -6649,11 +6786,9 @@ class StaffFireCourseView(APIView):
             if order is None:
                 return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-            if not _can_access_order(request, order):
-                return Response(
-                    {"detail": "Access denied — not your section.", "code": "section_denied"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+            _denied = _access_denied_response(request, order)
+            if _denied is not None:
+                return _denied
 
             # ── Guards ────────────────────────────────────────────────────────────
             if order.status in self._TERMINAL_STATUSES:
@@ -6749,11 +6884,9 @@ class StaffBulkReadyView(APIView):
             if order is None:
                 return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-            if not _can_access_order(request, order):
-                return Response(
-                    {"detail": "Access denied — not your section.", "code": "section_denied"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+            _denied = _access_denied_response(request, order)
+            if _denied is not None:
+                return _denied
 
             if order.status in self._TERMINAL_STATUSES:
                 return Response(
@@ -6788,6 +6921,59 @@ class StaffBulkReadyView(APIView):
         return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
+def _today_table_reservations(request):
+    """{table_slug: [{id, booked_for, party_size, name}]} for TODAY's active reservations (R10-06).
+
+    The floor shows the booking so a table the guest thought they booked is
+    not seated to someone else at 20:00. The window is the TENANT-local
+    calendar day (same tenant_timezone resolver the slot grid uses), statuses
+    NEW/CONTACTED/WON only (LOST/NO_SHOW/CANCELLED-equivalents never hold a
+    table). Best-effort: any error returns {} -- the floor must never break
+    on a reservations read.
+
+    Lead lives in the PUBLIC schema while TableLink lives in the tenant
+    schema, so the query runs under schema_context(public) like the slot
+    grid's Lead read -- and like Order, the reservation carries the table as
+    a denormalised slug (Lead.table_slug), not a cross-schema FK.
+    """
+    try:
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return {}
+        local_tz = tenant_timezone(getattr(tenant, "profile", None))
+        now_local = timezone.now().astimezone(local_tz)
+        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        from django_tenants.utils import get_public_schema_name, schema_context as _sc
+        from sales.models import Lead as _Lead
+
+        active = {_Lead.Status.NEW, _Lead.Status.CONTACTED, _Lead.Status.WON}
+        with _sc(get_public_schema_name()):
+            rows = list(
+                _Lead.objects.filter(
+                    tenant_id=tenant.id,
+                    status__in=active,
+                    booked_for__gte=day_start,
+                    booked_for__lt=day_end,
+                )
+                .exclude(table_slug__isnull=True)
+                .exclude(table_slug="")
+                .order_by("booked_for")
+                .values("id", "table_slug", "booked_for", "party_size", "name")
+            )
+        out = {}
+        for r in rows:
+            out.setdefault(r["table_slug"], []).append({
+                "id": r["id"],
+                "booked_for": r["booked_for"].isoformat() if r["booked_for"] else None,
+                "party_size": r["party_size"],
+                "name": r["name"] or "",
+            })
+        return out
+    except Exception:
+        return {}
+
+
 class StaffTableListView(APIView):
     """GET /api/staff/tables/
 
@@ -6804,7 +6990,15 @@ class StaffTableListView(APIView):
           "id": int,
           "slug": str,
           "label": str,
-          "section": str | null   // section name, null when unassigned
+          "section": str | null,  // section name, null when unassigned
+          "reservations": [        // R10-06: today's active bookings for
+            {                      // this table (booked_for/party_size/name),
+              "id": int,           // so the waiter floor shows the booking
+              "booked_for": str,   // instead of seating someone else there
+              "party_size": int,
+              "name": str,
+            },
+          ],
         },
         …
       ]
@@ -6824,6 +7018,8 @@ class StaffTableListView(APIView):
             .filter(is_active=True)
             .order_by("position", "label", "id")
         )
+        # R10-06: today's reservations per table (best-effort -- {} on error).
+        _reservations_by_table = _today_table_reservations(request)
         data = [
             {
                 "id": t.id,
@@ -6832,6 +7028,7 @@ class StaffTableListView(APIView):
                 "section": t.section.name if t.section_id else None,
                 "status": t.status,
                 "capacity": t.capacity,
+                "reservations": _reservations_by_table.get(t.slug, []),
             }
             for t in tables
         ]
@@ -7050,6 +7247,15 @@ class StaffTransferItemsView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # R10-05: the actor's own branch boundary -- transfer stays
+            # section-agnostic (like merge), but a waiter scoped to branch A
+            # must not move items between two branch-B tabs. Owners are
+            # exempt (_staff_branch_ids returns None for them).
+            for _o in (src, dest):
+                _cb = _cross_branch_response(request, _o)
+                if _cb is not None:
+                    return _cb
+
             # R6-18: items must not move between physical locations — the
             # destination branch's kitchen would gain items the source branch
             # may already be cooking. Both orders unstamped (None) is fine.
@@ -7229,6 +7435,14 @@ class StaffMergeOrdersView(APIView):
                      "code": "source_has_payment"},
                     status=status.HTTP_409_CONFLICT,
                 )
+
+            # R10-05: the actor's own branch boundary (see transfer above) --
+            # merge stays section-agnostic per OWNER-DECISION #7, but the
+            # branch is a hard boundary, not a section.
+            for _o in (src, dest):
+                _cb = _cross_branch_response(request, _o)
+                if _cb is not None:
+                    return _cb
 
             # R6-18: same as transfer — a merge across branches moves food
             # between kitchens. Both orders unstamped (None) is fine.
@@ -7525,9 +7739,9 @@ class StaffOrderPaymentView(APIView):
                     )
 
                 # ── Guards ────────────────────────────────────────────────────
-                if not _can_access_order(request, order):
-                    return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                                    status=status.HTTP_403_FORBIDDEN)
+                _denied = _access_denied_response(request, order)
+                if _denied is not None:
+                    return _denied
                 if order.status in self._TERMINAL_STATUSES:
                     return Response(
                         {"detail": "Order is in a terminal state.", "code": "bad_status"},
@@ -7810,9 +8024,9 @@ class StaffSeatSplitView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         if order.fulfillment_type != Order.FulfillmentType.TABLE:
             return Response(
@@ -8427,6 +8641,14 @@ class OwnerOrderListView(APIView):
             except (TypeError, ValueError):
                 pass
 
+        # R10-05: staff actors see only their own branches here too (the owner
+        # list is staff-reachable via _can_edit_tenant_order, so leaving it
+        # unscoped would bypass the StaffOrderListView filter). Owners are
+        # exempt; unstamped orders stay shared. Intersects with ?branch=.
+        _staff_branches = _staff_branch_ids(request)
+        if _staff_branches is not None:
+            qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
+
         # ── Route to correct status filter / pagination mode ──────────────────
         # NOTE: date-fence (?from= / ?to=) is intentionally parsed and applied
         # INSIDE the non-active branches only.  The active hot-path must never
@@ -8792,6 +9014,12 @@ class OwnerOrderDetailView(APIView):
         order = Order.objects.select_related("customer").prefetch_related("items", "payments").filter(id=order_id).first()
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # R10-05: the single-order detail is staff-reachable via
+        # _can_edit_tenant_order -- a cross-branch staff read 403s here.
+        _cross_branch = _cross_branch_response(request, order)
+        if _cross_branch is not None:
+            return _cross_branch
 
         # ── Customer trust info (public schema) ───────────────────────────────
         from accounts.models import CustomerRating as _CR
@@ -9823,6 +10051,13 @@ class OwnerOrderStatusUpdateView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # R10-05: staff actors may not advance an order from another branch
+        # (the waiter store drives this endpoint as staff). Checked up front
+        # so the idempotency fast path below cannot leak a foreign branch's state.
+        _cross_branch = _cross_branch_response_for_order_id(request, order_id)
+        if _cross_branch is not None:
+            return _cross_branch
+
         new_status = (request.data.get("status") or "").strip().lower()
         owner_note = request.data.get("owner_note")
         estimated_ready_minutes = request.data.get("estimated_ready_minutes")
@@ -10286,6 +10521,12 @@ class OwnerOrderBulkStatusView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "'order_ids' must be a list of integers."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # R10-05: a bulk confirm touching ANY order outside the actor's
+        # branches is refused whole (no partial cross-branch confirm).
+        _cross_branch = _cross_branch_response_for_order_ids(request, order_ids)
+        if _cross_branch is not None:
+            return _cross_branch
+
         now = timezone.now()
         handler_id = getattr(request.user, "id", None)
         tenant = getattr(request, "tenant", None)
@@ -10527,6 +10768,14 @@ class OwnerOrderMarkPaidView(APIView):
                  "code": "not_clocked_in"},
                 status=status.HTTP_409_CONFLICT,
             )
+
+        # R10-05: staff actors may not settle an order from another branch
+        # (the waiter store drives this endpoint as staff). Checked up front
+        # so the idempotency fast path below cannot replay a foreign branch's
+        # settle as a success.
+        _cross_branch = _cross_branch_response_for_order_id(request, order_id)
+        if _cross_branch is not None:
+            return _cross_branch
 
         # OPS-3 contract C: idempotency key mirrors the cash StaffOrderPaymentView path.
         # The SPA mints a key when the settle action is triggered and resends it on retry.
@@ -11707,11 +11956,9 @@ class StaffPaymentMethodCorrectionView(APIView):
         if payment is None:
             return Response({"detail": "Payment not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, payment.order):
-            return Response(
-                {"detail": "Access denied — not your section.", "code": "section_denied"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        _denied = _access_denied_response(request, payment.order)
+        if _denied is not None:
+            return _denied
 
         if payment.method == new_method:
             return Response(

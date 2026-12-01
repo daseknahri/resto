@@ -59,7 +59,7 @@ from .serializers import (
     ReservationTimelineCreateSerializer,
     ReservationTimelineEventSerializer,
     OwnerReservationUpdateSerializer,
-    OwnerReservationRescheduleSerializer,
+    OwnerReservationPatchSerializer,
     ProvisioningJobSerializer,
     TierUpgradeDecisionSerializer,
     TenantLifecycleUpdateSerializer,
@@ -747,6 +747,23 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
+        # R10-06: a table_slug from the QR context (ReservationPage sends
+        # cart.tableSlug) is resolved to a real, active table and stored as
+        # the reservation's table (slug + label snapshot). Unknown/inactive
+        # slug -> 400: the booking must not silently lose the table the guest
+        # thought they booked. No table context -> no table stored (existing
+        # behaviour preserved). Only reservation sources carry a table.
+        _table_slug = str(request.data.get("table_slug") or "").strip().lower()
+        _table = None
+        if _is_reservation and _table_slug:
+            with schema_context(tenant_for_lead.schema_name):
+                _table = TableLink.objects.filter(slug=_table_slug, is_active=True).first()
+            if _table is None:
+                return Response(
+                    {"detail": "Unknown table.", "code": "unknown_table"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         from django.db import transaction as _txn
         with _txn.atomic():
             if _is_reservation:
@@ -763,6 +780,10 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
                 if _oversell is not None:
                     return Response(_oversell, status=status.HTTP_409_CONFLICT)
             lead = serializer.save(status=Lead.Status.NEW, tenant=tenant_for_lead)
+            if _table is not None:
+                lead.table_slug = _table.slug
+                lead.table_label = _table.label
+                lead.save(update_fields=["table_slug", "table_label", "updated_at"])
         headers = self.get_success_headers(serializer.data)
 
         if tenant_for_lead is not None and lead.source in RESERVATION_SOURCES:
@@ -2063,7 +2084,17 @@ class OwnerReservationDetailView(APIView):
         return Response(payload)
 
     def patch(self, request, lead_id):
-        """PATCH /api/owner/reservations/<id>/ — update booked_for for drag-to-reschedule."""
+        """PATCH /api/owner/reservations/<id>/ — update booked_for for drag-to-reschedule,
+        and/or assign (or clear) the table (R10-06).
+
+        Either field may be sent alone. The booked_for path is unchanged
+        (same serializer rules, same save fields, same timeline note) so the
+        reschedule tests keep passing verbatim. A table assignment resolves
+        the slug against the tenant's active tables -- the Lead lookup below
+        runs in the public schema, but TableLink lives in the tenant schema,
+        so the resolution runs in its own tenant-schema block first.
+        Unknown slug -> 400 unknown_table; "" / null clears the assignment.
+        """
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
@@ -2075,8 +2106,23 @@ class OwnerReservationDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        serializer = OwnerReservationRescheduleSerializer(data=request.data)
+        serializer = OwnerReservationPatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+
+        # R10-06: resolve the table first (tenant schema), before the Lead
+        # lookup (public schema) below.
+        _table = None
+        _table_provided = "table_slug" in serializer.validated_data
+        if _table_provided:
+            _slug = serializer.validated_data.get("table_slug") or ""
+            if _slug:
+                with schema_context(tenant.schema_name):
+                    _table = TableLink.objects.filter(slug=_slug, is_active=True).first()
+                if _table is None:
+                    return Response(
+                        {"detail": "Unknown table.", "code": "unknown_table"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
         with schema_context(get_public_schema_name()):
             lead = get_object_or_404(
@@ -2087,15 +2133,34 @@ class OwnerReservationDetailView(APIView):
                 archived_at__isnull=True,
             )
             previous_booked_for = lead.booked_for
-            lead.booked_for = serializer.validated_data["booked_for"]
-            lead.save(update_fields=["booked_for", "updated_at"])
-            if lead.booked_for != previous_booked_for:
+            previous_table_slug = getattr(lead, "table_slug", "") or ""
+            update_fields = []
+            note_parts = []
+            if "booked_for" in serializer.validated_data:
+                lead.booked_for = serializer.validated_data["booked_for"]
+                update_fields.append("booked_for")
+                if lead.booked_for != previous_booked_for:
+                    note_parts.append(
+                        f"Reservation time changed from {previous_booked_for} to {lead.booked_for}."
+                    )
+            if _table_provided:
+                lead.table_slug = _table.slug if _table else ""
+                lead.table_label = _table.label if _table else ""
+                update_fields.extend(["table_slug", "table_label"])
+                if lead.table_slug != previous_table_slug:
+                    if _table:
+                        note_parts.append(f"Table assigned: {_table.label}.")
+                    else:
+                        note_parts.append("Table assignment cleared.")
+            update_fields.append("updated_at")
+            lead.save(update_fields=update_fields)
+            if note_parts:
                 _log_reservation_timeline_event(
                     lead=lead,
                     tenant=tenant,
                     actor=request.user,
                     action=ReservationTimelineEvent.Actions.NOTE,
-                    note=f"Reservation time changed from {previous_booked_for} to {lead.booked_for}.",
+                    note=" ".join(note_parts),
                 )
             payload = OwnerReservationSerializer(lead).data
 

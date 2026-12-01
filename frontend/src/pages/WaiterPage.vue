@@ -1453,7 +1453,8 @@ const loadTableStatuses = async () => {
     const { data } = await api.get('/staff/tables/');
     const m = new Map();
     for (const t of Array.isArray(data) ? data : []) {
-      m.set(t.slug, { id: t.id, status: t.status, capacity: t.capacity });
+      // R10-06: today's reservations ride along so the floor tiles show them.
+      m.set(t.slug, { id: t.id, status: t.status, capacity: t.capacity, reservations: Array.isArray(t.reservations) ? t.reservations : [] });
     }
     tableStatusMap.value = m;
     tableStatusesStale.value = false;
@@ -1502,6 +1503,7 @@ const allFloorTiles = computed(() => {
       totalOutstanding: 0,
       longestElapsedLabel: null,
       longestElapsedClass: '',
+      reservations: info.reservations || [], // R10-06: today's bookings for this table
     });
   }
 
@@ -1521,6 +1523,7 @@ const allFloorTiles = computed(() => {
         totalOutstanding: group.totalOutstanding,
         longestElapsedLabel: null,
         longestElapsedClass: '',
+        reservations: [], // no table record loaded, so no reservations known
       });
     } else {
       const tile = tilesMap.get(key);
@@ -1693,6 +1696,16 @@ const doClock = async (direction) => {
     if (direction === 'in') {
       const { data } = await api.post('/staff/clock-in/', {});
       currentShift.value = data;
+      // R10-07: ops kept by flushQueue on a clock-in 409 retry now -- the
+      // waiter is clocked in again, so the kept advances can land.
+      if (waiter.offlineQueue.length) {
+        const cbs = waiter._flushCallbacks || {};
+        await waiter.flushQueue({
+          onPermError: cbs.onPermError,
+          onConflict: cbs.onConflict,
+          onClockInRequired: cbs.onClockInRequired,
+        });
+      }
     } else {
       const { data } = await api.post('/staff/clock-out/', {});
       currentShift.value = null;
@@ -2515,6 +2528,12 @@ onMounted(async () => {
     onConflict: () => {
       // Already handled in onPermError for 409; no extra action needed here.
     },
+    // R10-07: a queued op hit a clock-in 409 -- the op is KEPT for retry
+    // after clock-in, so this is a "clock in first" warning, NOT a conflict
+    // toast (the order was never advanced by anyone).
+    onClockInRequired: () => {
+      toast.show(t('waiterPage.mustClockInFirst'), 'warning', 4000);
+    },
   });
 
   // Prefetch menu categories so WaiterNewOrder opens instantly on first use.
@@ -2539,7 +2558,15 @@ const reload = () => waiter.fetchOrders();
 // ── Actions ────────────────────────────────────────────────────────────────────
 const advance = async (orderId) => {
   const ok = await waiter.advanceStatus(orderId);
-  if (!ok) toast.show(t('waiterPage.updateFailed'), 'error');
+  if (!ok) {
+    // R10-07: advanceStatus does not enqueue a 409 not_clocked_in -- the
+    // waiter is off-shift, so say so instead of a generic "update failed".
+    if (waiter.lastAdvanceError?.code === 'not_clocked_in') {
+      toast.show(t('waiterPage.mustClockInFirst'), 'warning');
+    } else {
+      toast.show(t('waiterPage.updateFailed'), 'error');
+    }
+  }
 };
 
 // Customer trust rating — only the server who handled the order may submit it.

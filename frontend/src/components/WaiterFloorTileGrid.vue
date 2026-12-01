@@ -40,6 +40,13 @@
       <!-- Capacity badge -->
       <span v-if="tile.tableCapacity" class="text-[10px] text-slate-400 tabular-nums">{{ tile.tableCapacity === 1 ? t('waiterPage.floorCapacity_one', { n: tile.tableCapacity }) : t('waiterPage.floorCapacity_other', { n: tile.tableCapacity }) }}</span>
 
+      <!-- R10-06: today's reservation for this table (first one), so the floor
+           shows the booking instead of seating someone else there. -->
+      <span
+        v-if="tile.reservations && tile.reservations.length > 0"
+        class="rounded-full border border-violet-400/40 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-300 tabular-nums"
+      >{{ t('waiterPage.floorReservedAt', { time: reservedTime(tile.reservations[0]) }) }}<template v-if="tile.reservations[0].party_size"> · {{ t('waiterPage.floorReservedParty', { count: tile.reservations[0].party_size }) }}</template></span>
+
       <!-- Status label -->
       <span
         class="mt-auto rounded-full border px-2 py-0.5 text-[10px] font-semibold"
@@ -82,6 +89,18 @@
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
+
+// R10-06: HH:MM in the device's local time (the waiter is on-site, so the
+// device clock is the restaurant clock -- same convention as the other
+// device-local time displays on this page).
+const reservedTime = (reservation) => {
+  if (!reservation?.booked_for) return "";
+  try {
+    return new Date(reservation.booked_for).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+};
 
 defineProps({
   /** The floor tiles to render (parent's filteredFloorTiles). */

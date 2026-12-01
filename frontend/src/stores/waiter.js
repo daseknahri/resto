@@ -99,6 +99,7 @@ export const useWaiterStore = defineStore("waiter", {
     isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
     updatingOrderIds: new Set(),
     lastMarkPaidError: null,   // { detail, code, collected, total } from the last failed markPaid() call
+    lastAdvanceError: null,    // { detail, code } from the last failed advanceStatus() call (R10-07)
     shiftSummary: null,        // { orders_handled, total_revenue, currency, average_prep_time_minutes, since, period_hours }
     shiftSummaryLoading: false,
     shiftSummaryError: null,
@@ -107,7 +108,11 @@ export const useWaiterStore = defineStore("waiter", {
     _flushTimer: null,
     // Optional callbacks set by the page (WaiterPage.vue) so the store can
     // surface permanent errors as toasts without coupling to the UI layer.
-    // Shape: { onPermError: (entry, err) => void, onConflict: (entry) => void }
+    // Shape: { onPermError: (entry, err) => void, onConflict: (entry) => void,
+    //          onClockInRequired: (entry, err) => void } (R10-07: the last
+    //          fires when a queued op hits a clock-in 409 -- the op is KEPT,
+    //          not dropped, so the page must tell the waiter to clock in
+    //          rather than report a conflict).
     _flushCallbacks: null,
   }),
 
@@ -142,7 +147,7 @@ export const useWaiterStore = defineStore("waiter", {
       // Resume flushing on init (in case we're already online with a persisted queue)
       if (this.isOnline && this.offlineQueue.length) {
         const cbs = this._flushCallbacks || {};
-        this.flushQueue({ onPermError: cbs.onPermError, onConflict: cbs.onConflict });
+        this.flushQueue({ onPermError: cbs.onPermError, onConflict: cbs.onConflict, onClockInRequired: cbs.onClockInRequired });
       }
     },
 
@@ -160,13 +165,13 @@ export const useWaiterStore = defineStore("waiter", {
       this.isOnline = true;
       this._flushDelay = FLUSH_BASE_DELAY_MS; // reset backoff on reconnect
       const cbs = this._flushCallbacks || {};
-      this.flushQueue({ onPermError: cbs.onPermError, onConflict: cbs.onConflict });
+      this.flushQueue({ onPermError: cbs.onPermError, onConflict: cbs.onConflict, onClockInRequired: cbs.onClockInRequired });
     },
 
     // Register UI-layer callbacks so the store can surface errors as toasts.
     // Call once from WaiterPage.vue (or any consumer) after store init.
-    setFlushCallbacks({ onPermError = null, onConflict = null } = {}) {
-      this._flushCallbacks = { onPermError, onConflict };
+    setFlushCallbacks({ onPermError = null, onConflict = null, onClockInRequired = null } = {}) {
+      this._flushCallbacks = { onPermError, onConflict, onClockInRequired };
     },
 
     _onOffline() {
@@ -271,10 +276,19 @@ export const useWaiterStore = defineStore("waiter", {
           this.orders = this.orders.filter((o) => o.id !== orderId);
         }
         success = true;
-      } catch {
-        // Revert optimistic update and queue for retry
+        this.lastAdvanceError = null;
+      } catch (err) {
+        // R10-07: a 409 not_clocked_in is NOT a retryable failure -- the
+        // waiter is off-shift, so queueing it would only replay a 409 on
+        // flush and drop it as a "conflict". Revert the optimistic update,
+        // stash the error so the caller (WaiterPage) can toast "clock in
+        // first" instead of a generic failure, and do NOT enqueue. Every
+        // other failure keeps the old behaviour (revert + queue for retry).
+        this.lastAdvanceError = err?.response?.data ?? null;
         order.status = prev;
-        this._enqueue(orderId, next);
+        if (err?.response?.data?.code !== "not_clocked_in") {
+          this._enqueue(orderId, next);
+        }
       } finally {
         this.updatingOrderIds = new Set([...this.updatingOrderIds].filter((id) => id !== orderId));
       }
@@ -510,13 +524,20 @@ export const useWaiterStore = defineStore("waiter", {
     // Error classification:
     //   permanent 4xx (400/403/404/409/422) → drop op + call onPermError(entry, err)
     //   409 specifically → also refetch orders (self-heal on conflict)
+    //   409 not_clocked_in (R10-07) → KEEP the op + call onClockInRequired,
+    //     do NOT drop, do NOT refetch, do NOT schedule a backoff retry. The
+    //     waiter is off-shift: every further op would 409 the same way, so
+    //     the flush stops here and the kept ops retry after clock-in
+    //     (WaiterPage re-runs flushQueue from doClock). Classified by error
+    //     CODE, not status -- a bare 409 is still a genuine sync conflict.
     //   transient (network/5xx/429) → re-queue + schedule retry with backoff
     //
     // Callers may pass callbacks:
     //   onPermError(entry, err) — called when an op is permanently dropped
     //   onConflict(entry)       — called on 409 (before refetch)
+    //   onClockInRequired(entry, err) — called on a clock-in 409 (op kept)
     // -------------------------------------------------------
-    async flushQueue({ onPermError = null, onConflict = null } = {}) {
+    async flushQueue({ onPermError = null, onConflict = null, onClockInRequired = null } = {}) {
       if (this.isSyncing || !this.offlineQueue.length) return;
       this.isSyncing = true;
 
@@ -525,9 +546,12 @@ export const useWaiterStore = defineStore("waiter", {
       this._persistQueue();
 
       let hadTransient = false;
+      let hadClockOut = false;
+      const keptClockOut = [];
 
       try {
-        for (const entry of toFlush) {
+        for (let idx = 0; idx < toFlush.length; idx++) {
+          const entry = toFlush[idx];
           try {
             await api.patch(`/owner/orders/${entry.orderId}/status/`, {
               status: entry.newStatus,
@@ -542,6 +566,19 @@ export const useWaiterStore = defineStore("waiter", {
             }
           } catch (err) {
             const status = err?.response?.status;
+            const code = err?.response?.data?.code;
+
+            if (status === 409 && code === "not_clocked_in") {
+              // Clocked out mid-queue: keep this op AND every op not yet
+              // attempted (they would all 409 the same way while off-shift),
+              // in original order after any transient re-queues. No refetch
+              // (nothing changed on the server), no drop, no backoff retry.
+              keptClockOut.push(entry, ...toFlush.slice(idx + 1));
+              hadClockOut = true;
+              if (onClockInRequired) onClockInRequired(entry, err);
+              break;
+            }
+
             const isPermanent = status && PERMANENT_4XX.has(status);
 
             if (isPermanent) {
@@ -565,6 +602,9 @@ export const useWaiterStore = defineStore("waiter", {
           }
         }
       } finally {
+        // Kept clock-out ops go back after any transient re-queues, preserving
+        // the original relative order (transients were earlier in toFlush).
+        if (keptClockOut.length) this.offlineQueue.push(...keptClockOut);
         this._persistQueue();
         this.isSyncing = false;
 
@@ -575,12 +615,13 @@ export const useWaiterStore = defineStore("waiter", {
           if (this._flushTimer) clearTimeout(this._flushTimer);
           this._flushTimer = setTimeout(() => {
             this._flushTimer = null;
-            this.flushQueue({ onPermError, onConflict });
+            this.flushQueue({ onPermError, onConflict, onClockInRequired });
           }, delay);
-        } else if (!hadTransient) {
+        } else if (!hadTransient && !hadClockOut) {
           // All succeeded or permanently dropped — reset backoff
           this._flushDelay = FLUSH_BASE_DELAY_MS;
         }
+        // hadClockOut: no backoff retry -- the retry is clock-in driven.
       }
     },
   },
