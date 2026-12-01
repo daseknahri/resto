@@ -165,11 +165,14 @@
 
     <!-- Action button -->
     <div class="mt-auto space-y-2 px-4 pb-4 pt-4">
+      <!-- U3 (R10-J): KDS action buttons carry ui-touch-target (44px min-height) —
+           ui-btn-outline only guarantees 44px under the <=640px media query,
+           and the KDS also runs on wall tablets wider than that. -->
       <!-- Fire course button (owner/expediter) -->
       <button
         v-if="lowestHeldCourse(order) !== null"
         type="button"
-        class="ui-btn-outline ui-press w-full gap-1.5 border-amber-500/30 text-amber-300/90 hover:border-amber-400/50 hover:text-amber-200 text-xs"
+        class="ui-btn-outline ui-press ui-touch-target w-full gap-1.5 border-amber-500/30 text-amber-300/90 hover:border-amber-400/50 hover:text-amber-200 text-xs"
         :disabled="firingCourseOrderId === order.id"
         @click="emit('fireCourse', order)"
       >{{ firingCourseOrderId === order.id ? t('waiterPage.firingCourse') : t('waiterPage.fireCourse', { n: lowestHeldCourse(order) }) }}</button>
@@ -177,7 +180,7 @@
       <button
         v-if="hasUnreadyItems(order)"
         type="button"
-        class="ui-btn-outline ui-press w-full gap-1.5 border-emerald-500/30 text-emerald-300/90 hover:border-emerald-400/50 hover:text-emerald-200 text-xs disabled:opacity-50"
+        class="ui-btn-outline ui-press ui-touch-target w-full gap-1.5 border-emerald-500/30 text-emerald-300/90 hover:border-emerald-400/50 hover:text-emerald-200 text-xs disabled:opacity-50"
         :disabled="markingAllOrderIds.has(order.id)"
         :aria-label="`${t('kitchen.markAllReady')} — #${order.order_number}`"
         @click="emit('markAllReady', order)"
@@ -202,7 +205,7 @@
       </button>
       <p v-else class="text-center text-xs italic text-slate-500">{{ t("kitchen.handedOff") }}</p>
       <button
-        class="ui-btn-outline ui-press w-full gap-1.5"
+        class="ui-btn-outline ui-press ui-touch-target w-full gap-1.5"
         :aria-label="`${t('ownerOrders.printTicket')} — #${order.order_number}`"
         @click="emit('printTicket', order)"
       >

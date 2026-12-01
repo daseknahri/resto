@@ -486,9 +486,12 @@
           </label>
 
           <!-- ── Tip (compact row) ── -->
+          <!-- U7 (R10-J): labelled "Tip (optional)" — the 10% pre-select
+               (tipPercent ref(10)) is UNCHANGED; the default is the owner's
+               undecided call, this wave only labels it optional. -->
           <div class="space-y-2">
             <div class="flex items-center gap-2">
-              <span class="shrink-0 text-xs text-slate-400">{{ t('cartPage.tipLabel') }}</span>
+              <span class="shrink-0 text-xs text-slate-400">{{ t('cartPage.tipLabelOptional') }}</span>
               <div class="flex flex-1 gap-1">
                 <button
                   v-for="opt in TIP_OPTIONS"

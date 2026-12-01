@@ -165,4 +165,43 @@ describe("WaiterSettleSheet", () => {
     expect(w.text()).toContain("Seat 2 \u2014 60.00 MAD");
     expect(w.text()).not.toContain("waiterPage.compedBadge");
   });
+
+  // ── R10-J (R10-10): a fully-comped (0.00) seat must not offer a payable action ──
+  // DISABLE chosen over toast: the Comped badge already explains the 0.00, and a
+  // disabled button is visible BEFORE the tap instead of failing after it. The
+  // parent's early return (amount <= 0) stays as the backstop for other callers.
+  it("R10-10: disables both seat pay buttons for a fully-comped 0.00 seat and emits nothing on click", async () => {
+    const seats = [{ seat: 1, subtotal: "0.00", items: [{ id: 1, is_comped: true }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    const cashBtn = byText(w, "waiterPage.payCash")[0];
+    const walletBtn = byText(w, "waiterPage.payWalletForSeat")[0];
+    expect(cashBtn.attributes("disabled")).toBeDefined();
+    expect(walletBtn.attributes("disabled")).toBeDefined();
+    await cashBtn.trigger("click");
+    await walletBtn.trigger("click");
+    expect(w.emitted("payCashForSeat")).toBeUndefined();
+    expect(w.emitted("payWalletForSeat")).toBeUndefined();
+  });
+
+  it("R10-10: keeps both seat pay buttons enabled for a payable seat (control)", async () => {
+    const seats = [{ seat: 2, subtotal: "60.00", items: [{ id: 2, is_comped: false }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    const cashBtn = byText(w, "waiterPage.payCash")[0];
+    const walletBtn = byText(w, "waiterPage.payWalletForSeat")[0];
+    expect(cashBtn.attributes("disabled")).toBeUndefined();
+    expect(walletBtn.attributes("disabled")).toBeUndefined();
+    await cashBtn.trigger("click");
+    await walletBtn.trigger("click");
+    expect(w.emitted("payCashForSeat")[0]).toEqual([seats[0]]);
+    expect(w.emitted("payWalletForSeat")[0]).toEqual([seats[0]]);
+  });
+
+  it("R10-10: disables the seat pay buttons when no subtotal rides along but every item is comped (fallback path)", async () => {
+    // seatPayableAmount falls back to summing non-comped item subtotals when the
+    // seat carries no subtotal (older seat-group shapes).
+    const seats = [{ seat: 1, items: [{ id: 1, subtotal: 40, is_comped: true }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    expect(byText(w, "waiterPage.payCash")[0].attributes("disabled")).toBeDefined();
+    expect(byText(w, "waiterPage.payWalletForSeat")[0].attributes("disabled")).toBeDefined();
+  });
 });

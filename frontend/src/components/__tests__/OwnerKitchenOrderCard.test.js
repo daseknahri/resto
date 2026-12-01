@@ -150,4 +150,19 @@ describe("OwnerKitchenOrderCard", () => {
     await btn.trigger("click");
     expect(w.emitted("printTicket")[0]).toEqual([o]);
   });
+
+  // ── U3 (R10-J): KDS action buttons are 44px tap targets ──────────────────
+  // ui-btn-* is only ~38px tall above 640px (the 44px min-height applies under
+  // max-width:640px), so the shared ui-touch-target class carries the gate on
+  // wall tablets too. The advance button already had it (control).
+  it("U3: fire-course, mark-all-ready, print and advance buttons all carry ui-touch-target", () => {
+    const o = order();
+    const w = mountCard({ order: o, lowestHeldCourse: () => 2, hasUnreadyItems: () => true });
+    const find = (text) => w.findAll("button").find((b) => b.text().includes(text));
+    for (const text of ["waiterPage.fireCourse", "kitchen.markAllReady", "ownerOrders.printTicket", "Start cooking"]) {
+      const btn = find(text);
+      expect(btn).toBeTruthy();
+      expect(btn.classes()).toContain("ui-touch-target");
+    }
+  });
 });

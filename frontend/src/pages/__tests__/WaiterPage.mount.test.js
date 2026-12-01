@@ -1067,3 +1067,109 @@ describe("WaiterPage R9-09 — settle feedback decoupled from completed", () => 
     expect(toast.message).not.toBe("waiterPage.settledFull");
   });
 });
+
+// ── U3 (R10-J): floor-tile header actions are 44px tap targets ─────────────
+// The tile itself already carried ui-touch-target (min-h 120px); the sub-44px
+// targets were the expanded-tile header buttons (Mark Dirty / Mark Open /
+// Mark Reserved, menu link, QR — px-2 py-1 text-[10px], ~24px), the list-view
+// group-header copies of the same buttons, the New-order button, and the
+// auto-dirty switch (~26px). Mark Reserved shares the exact class string of
+// Mark Dirty / Mark Open (one replace-all in the fix), so the two cases below
+// cover the class on every button.
+describe("WaiterPage S3-A — U3 (R10-J) floor tap targets", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const openFloorView = async () => {
+    const tabBar = wrapper.findComponent({ name: "WaiterStatusTabBar" });
+    expect(tabBar.exists()).toBe(true);
+    await tabBar.vm.$emit("update:floor-view", true);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  const expandFirstTile = async () => {
+    const grid = wrapper.findComponent({ name: "WaiterFloorTileGrid" });
+    expect(grid.exists()).toBe(true);
+    const tiles = grid.props("tiles");
+    expect(tiles.length).toBeGreaterThan(0);
+    await grid.vm.$emit("toggle", tiles[0]);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+  };
+
+  const buttonWithText = (text) =>
+    wrapper.findAll("button").find((b) => b.text().includes(text));
+
+  it("occupied table: list header + expanded tile actions and the auto-dirty switch carry ui-touch-target", async () => {
+    _routes = {
+      "/staff/orders/": {
+        data: {
+          count: 1,
+          results: [
+            tableOrder({ id: 1, order_number: "A100", status: "pending", table_label: "Table 5", table_slug: "t1" }),
+          ],
+        },
+      },
+      // /staff/tables/ returns a BARE ARRAY (loadTableStatuses iterates `data`).
+      "/staff/tables/": { data: [{ id: 9, slug: "t1", status: "occupied", capacity: 4 }] },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+
+    // List view (default): the group header's Mark Dirty, menu link and
+    // New-order buttons are the second occurrence of each fixed class.
+    const listDirty = buttonWithText("waiterPage.markDirty");
+    expect(listDirty).toBeTruthy();
+    expect(listDirty.classes()).toContain("ui-touch-target");
+    const listLink = wrapper.find('a[aria-label="waiterPage.openMenuLink"]');
+    expect(listLink.exists()).toBe(true);
+    expect(listLink.classes()).toContain("ui-touch-target");
+    const newOrder = buttonWithText("waiterPage.floorNewOrder");
+    expect(newOrder).toBeTruthy();
+    expect(newOrder.classes()).toContain("ui-touch-target");
+
+    // Floor view, tile expanded: the same Mark Dirty + menu link + QR, and
+    // the auto-dirty switch.
+    await openFloorView();
+    await expandFirstTile();
+    const tileDirty = buttonWithText("waiterPage.markDirty");
+    expect(tileDirty).toBeTruthy();
+    expect(tileDirty.classes()).toContain("ui-touch-target");
+    const tileLink = wrapper.find('a[aria-label="waiterPage.openMenuLink"]');
+    expect(tileLink.exists()).toBe(true);
+    expect(tileLink.classes()).toContain("ui-touch-target");
+    const qrBtn = wrapper.find('button[aria-label="waiterPage.showQR"]');
+    expect(qrBtn.exists()).toBe(true);
+    expect(qrBtn.classes()).toContain("ui-touch-target");
+    const dirtySwitch = wrapper.find('button[role="switch"]');
+    expect(dirtySwitch.exists()).toBe(true);
+    expect(dirtySwitch.classes()).toContain("ui-touch-target");
+  });
+
+  it("dirty table with no orders: the Mark Open button carries ui-touch-target", async () => {
+    _routes = {
+      "/staff/orders/": { data: { count: 0, results: [] } },
+      "/staff/tables/": { data: [{ id: 9, slug: "t1", status: "dirty", capacity: 4 }] },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    await openFloorView();
+    await expandFirstTile();
+    const markOpen = buttonWithText("waiterPage.markOpen");
+    expect(markOpen).toBeTruthy();
+    expect(markOpen.classes()).toContain("ui-touch-target");
+  });
+});

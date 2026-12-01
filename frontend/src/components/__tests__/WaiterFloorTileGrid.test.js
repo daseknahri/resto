@@ -125,4 +125,12 @@ describe("WaiterFloorTileGrid", () => {
     const w = mountGrid();
     expect(w.text()).not.toContain("waiterPage.floorReservedAt");
   });
+
+  // ── U3 (R10-J) control: the tile itself already met the 44px gate ─────────
+  // (ui-touch-target + min-h-[120px]); this guards the shared class on the tile
+  // while the header-action fixes live in WaiterPage.mount.test.js.
+  it("U3: the tile button carries ui-touch-target (44px min-height)", () => {
+    const w = mountGrid();
+    expect(w.find("button").classes()).toContain("ui-touch-target");
+  });
 });

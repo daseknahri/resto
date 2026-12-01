@@ -128,8 +128,29 @@
           <AppIcon name="chevronRight" class="h-4 w-4 shrink-0 text-slate-500 rtl:scale-x-[-1]" aria-hidden="true" />
         </button>
 
-        <!-- Actions: edit · delete (delete asks first: the backend cascade-deletes the group's categories and dishes) -->
+        <!-- Actions: publish switch · edit · delete (delete asks first: the backend cascade-deletes the group's categories and dishes) -->
         <div class="flex shrink-0 items-center gap-1.5">
+            <!-- U4 (R10-J): inline publish/unpublish switch — the row showed the
+                 Enabled/Soon state (dot + text) but the only way to change it
+                 was the editor's visibility select. Mirrors the dish switch in
+                 StepDishes (same stepPublish labels); persistence mirrors
+                 StepCategories.togglePublish (see togglePublish). -->
+            <label
+              class="inline-flex cursor-pointer items-center"
+              :title="row.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
+            >
+              <input
+                :checked="row.is_published"
+                type="checkbox"
+                class="peer sr-only"
+                role="switch"
+                :disabled="publishingRowId === row.id"
+                :aria-checked="row.is_published ? 'true' : 'false'"
+                :aria-label="row.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
+                @change="togglePublish(row)"
+              />
+              <span class="relative h-5 w-9 rounded-full bg-slate-700 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-emerald-500/80 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
+            </label>
           <button
             class="ui-press flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 text-slate-300 transition hover:border-slate-500 hover:text-white"
             type="button" :aria-label="t('common.edit')" @click="openEditor(row.local_id)"
@@ -412,6 +433,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
+import api from "../lib/api";
 import { categoryApi, dishApi, superCategoryApi } from "../lib/onboardingApi";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
@@ -428,6 +450,7 @@ const saving = ref(false);
 // delete) — the delete button is disabled while set so a double-click cannot
 // queue the same destructive delete twice.
 const deletingLocalId = ref("");
+const publishingRowId = ref(null);
 const status = ref("");
 const search = ref("");
 const quickModalOpen = ref(false);
@@ -813,6 +836,36 @@ const removeByLocalId = async (localId) => {
     renumberRows(orderedRows.value);
   } finally {
     deletingLocalId.value = "";
+  }
+};
+
+
+// U4 (R10-J): inline publish/unpublish for a super-category row — wired to
+// the EXISTING is_published flag (SuperCategorySerializer + SuperCategory-
+// ViewSet accept it on PATCH, same as the editor's PUT; no new publish
+// model). Same persistence contract as StepCategories.togglePublish: a saved
+// row PATCHes immediately (optimistic update, revert + toast on failure, and
+// rememberSaved() re-baselines the snapshot — is_published IS in
+// rowSnapshot), an unsaved row flips locally only and the page Save persists
+// it via upsert. Unpublishing can trip the R10-03 backstop, same as the
+// editor select, by design.
+const togglePublish = async (row) => {
+  if (publishingRowId.value === row.id) return;
+  const next = !row.is_published;
+  if (!row.id) {
+    row.is_published = next;
+    return;
+  }
+  row.is_published = next;
+  publishingRowId.value = row.id;
+  try {
+    await api.patch(`/super-categories/${row.id}/`, { is_published: next });
+    rememberSaved(row);
+  } catch {
+    row.is_published = !next;
+    toast.show(t("stepPublish.publishFailed"), "error");
+  } finally {
+    publishingRowId.value = null;
   }
 };
 

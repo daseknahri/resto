@@ -54,11 +54,13 @@
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60"
+            class="ui-press ui-touch-target shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60 disabled:opacity-50"
+            :disabled="seatPayableAmount(seat) <= 0"
             @click="emit('payCashForSeat', seat)"
           >{{ t('waiterPage.payCash') }}</button>
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
+            class="ui-press ui-touch-target shrink-0 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 disabled:opacity-50"
+            :disabled="seatPayableAmount(seat) <= 0"
             @click="emit('payWalletForSeat', seat)"
           >{{ t('waiterPage.payWalletForSeat') }}</button>
         </div>
@@ -235,6 +237,24 @@ const emit = defineEmits([
 // the real gap was the gross figure + the missing free marker.)
 const isSeatFullyComped = (seat) =>
   Array.isArray(seat?.items) && seat.items.length > 0 && seat.items.every((i) => i.is_comped);
+// R10-10 (W10-J): a fully-comped (0.00) seat still showed enabled Pay Cash /
+// Pay Wallet buttons; tapping one silently did nothing (the parent's
+// payCashForSeat/payWalletForSeat return early on amount <= 0). CHOICE:
+// DISABLE the buttons (not a "nothing to pay" toast) — the Comped badge
+// already explains the 0.00, and a disabled button is visible before the
+// tap instead of failing after it. The parent's early-return stays as the
+// backstop for any other caller. The payable figure is the same one the
+// parent guards on: seat.subtotal (the backend R10-02 net figure); when a
+// seat carries no subtotal, fall back to summing its non-comped lines.
+const seatPayableAmount = (seat) => {
+  const subtotal = Number(seat?.subtotal);
+  if (Number.isFinite(subtotal)) return subtotal;
+  return (seat?.items || []).reduce(
+    (sum, item) => sum + (item?.is_comped ? 0 : Number(item?.subtotal ?? (item?.unit_price ?? 0) * (item?.qty ?? 0)) || 0),
+    0,
+  );
+};
+
 
 // Preserve the parent's inline toggle handler verbatim: flip the mode, and when
 // turning it ON, ask the parent to (re)load the seat groups.
