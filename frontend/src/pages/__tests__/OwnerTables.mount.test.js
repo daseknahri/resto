@@ -358,3 +358,63 @@ describe("OwnerTables R9-17 — single-QR download gated on active tables", () =
     expect(useToastStore().message).toContain("ownerTables.downloadSuccess");
   });
 });
+
+
+// ── W10-G (U6) ──────────────────────────────────────────────────────────────
+// Owner Tables rows surface the stored operational status (open/occupied/
+// dirty/reserved, the R10-04 source of truth) — a dirty table must be
+// visible with zero live orders, and rows from a stale cache (no status
+// field yet) must render without a crash and without a guessed pill.
+
+describe("OwnerTables W10-G (U6) — operational status on table rows", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountRows = async (rows) => {
+    _routes = { "/tables/": { data: rows } };
+    wrapper = mountTables();
+    await flushPromises();
+    await flushPromises(); // drain applyTables -> generateQrBatch (async qrcode import)
+  };
+
+  it("renders the stored status per row (occupied, dirty, open, reserved)", async () => {
+    await mountRows([
+      makeTable({ id: 1, label: "Table 1", slug: "table-1", status: "occupied", open_orders: 1 }),
+      makeTable({ id: 2, label: "Table 2", slug: "table-2", status: "dirty", open_orders: 0 }),
+      makeTable({ id: 3, label: "Table 3", slug: "table-3", status: "open", open_orders: 0 }),
+      makeTable({ id: 4, label: "Table 4", slug: "table-4", status: "reserved", open_orders: 0 }),
+    ]);
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_occupied");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_open");
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_reserved");
+  });
+
+  it("a dirty table with zero open orders still shows dirty (U6)", async () => {
+    await mountRows([
+      makeTable({ id: 2, label: "Table 2", slug: "table-2", status: "dirty", open_orders: 0 }),
+    ]);
+    expect(wrapper.text()).toContain("waiterPage.tableStatus_dirty");
+    // The open-orders pill is absent (0) — the dirty pill is the only signal.
+    expect(wrapper.text()).not.toContain("ownerTables.openOrders");
+  });
+
+  it("rows without a status (stale cache) render without a status pill or crash", async () => {
+    await mountRows([makeTable({ id: 1, label: "Table 1", slug: "table-1" })]);
+    expect(wrapper.exists()).toBe(true);
+    expect(wrapper.text()).toContain("Table 1");
+    expect(wrapper.text()).not.toContain("waiterPage.tableStatus_");
+  });
+});

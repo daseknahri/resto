@@ -598,14 +598,22 @@ class PublishAccessMixin:
     # ── B3: auto-unpublish on empty menu ────────────────────────────────────────
 
     def _auto_unpublish_if_menu_empty(self) -> None:
-        """After a dish/category/super-category delete, flip is_menu_published back
-        to False if the tenant menu is now empty (mirrors the exact publish-readiness
-        check in tenancy.serializers.ProfileSerializer.validate: 0 published categories
-        OR 0 published dishes). Without this, deleting the last dish/category leaves a
-        live-but-empty storefront stuck "published".
+        """After a dish/category/super-category delete OR a visibility-affecting
+        update (unpublish / pause — see _maybe_auto_unpublish_after_visibility_update),
+        flip is_menu_published back to False if the tenant menu is now empty.
+
+        R10-03: the emptiness count uses the exact customer-visibility predicate
+        (menu.visibility — the same filters the public menu applies and the
+        fresh-publish gate in tenancy.serializers.ProfileSerializer.validate
+        counts with). The old row-flag count (Category.is_published /
+        Dish.is_published + category.is_published) was blind to the
+        super-category leg: pausing/unpublishing the only super-category left
+        the storefront "published" with nothing a customer could see.
+        A category/dish counts only when it AND its parent super-category are
+        published and not temporarily paused.
 
         Best-effort and defensive: never let this secondary side-effect break the
-        primary delete response. Under SimpleTestCase-based unit tests (mocked
+        primary delete/update response. Under SimpleTestCase-based unit tests (mocked
         tenant/no real DB) the queries below raise, which the except swallows —
         matching the existing _send_owner_email / notification try/except style
         elsewhere in this module.
@@ -614,8 +622,12 @@ class PublishAccessMixin:
             profile = self._profile()
             if profile is None or not profile.is_menu_published:
                 return
-            category_count = Category.objects.filter(is_published=True).count()
-            dish_count = Dish.objects.filter(is_published=True, category__is_published=True).count()
+            from menu.visibility import (
+                CUSTOMER_VISIBLE_CATEGORY_FILTER,
+                CUSTOMER_VISIBLE_DISH_FILTER,
+            )
+            category_count = Category.objects.filter(**CUSTOMER_VISIBLE_CATEGORY_FILTER).count()
+            dish_count = Dish.objects.filter(**CUSTOMER_VISIBLE_DISH_FILTER).count()
             if category_count >= 1 and dish_count >= 1:
                 return
             profile.is_menu_published = False
@@ -723,9 +735,33 @@ class PublishAccessMixin:
         super().perform_create(serializer)
         self._bust_current_tenant_menu_cache()
 
+    # R10-03: the update keys that can hide menu content from customers.
+    # is_published / is_temporarily_disabled toggle a row's own visibility;
+    # super_category / category re-parent a row under a (possibly hidden)
+    # parent. Any other key (rename, reorder, price, stock) cannot empty the
+    # visible menu, so it must not pay for the backstop counts.
+    _VISIBILITY_AFFECTING_UPDATE_KEYS = frozenset(
+        {"is_published", "is_temporarily_disabled", "super_category", "category"}
+    )
+
+    def _maybe_auto_unpublish_after_visibility_update(self, serializer) -> None:
+        """R10-03: run the B3 backstop after a menu update that could hide the
+        last visible content (super-category/category/dish unpublish or pause).
+        Delete-only was the blind spot: pausing the only super-category left a
+        published-but-empty storefront because no destroy ever ran. Gated on
+        the visibility-affecting keys so renames/reorders/prices never pay for
+        the counts. Best-effort: the backstop itself swallows DB errors."""
+        try:
+            changed = set(getattr(serializer, "validated_data", {}) or {})
+        except Exception:
+            return
+        if changed & self._VISIBILITY_AFFECTING_UPDATE_KEYS:
+            self._auto_unpublish_if_menu_empty()
+
     def perform_update(self, serializer):
         super().perform_update(serializer)
         self._bust_current_tenant_menu_cache()
+        self._maybe_auto_unpublish_after_visibility_update(serializer)
 
     def perform_destroy(self, instance):
         super().perform_destroy(instance)
@@ -1027,6 +1063,10 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
         Also busts the tenant menu cache (mirroring PublishAccessMixin.perform_update)
         since this override calls serializer.save() directly instead of
         super().perform_update(serializer), which would otherwise skip the bust.
+
+        R10-03: this override also bypasses PublishAccessMixin.perform_update, so
+        the B3 backstop hook lives here too — a dish unpublish/pause (or a move
+        to a hidden category) runs the same visibility-gated check.
         """
         from django.db import transaction
         with transaction.atomic():
@@ -1036,6 +1076,7 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
                 # so use a direct .update() call rather than serializer.save() kwargs.
                 Dish.objects.filter(pk=instance.pk).update(stock_auto_zeroed=False)
         self._bust_current_tenant_menu_cache()
+        self._maybe_auto_unpublish_after_visibility_update(serializer)
 
     def destroy(self, request, *args, **kwargs):
         """Delete a dish. Returns 409 if the dish is a component of a combo
@@ -7076,6 +7117,13 @@ class StaffTransferItemsView(APIView):
                     src.save(update_fields=["total", "updated_at"])
                     dest.save(update_fields=["total", "updated_at"])
 
+        # R10-04 (inverse): a full transfer cancels the source order — if it
+        # was the table's last live order, release the table back to OPEN.
+        # Best-effort (the helper never raises); no-op when items remain or
+        # the destination keeps the table live.
+        if not remaining_active:
+            _release_table_for_cancelled_order(src)
+
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
         # commit is recorded for audit so WHO moved WHAT is reconstructable after the
@@ -7215,6 +7263,12 @@ class StaffMergeOrdersView(APIView):
             # loyalty_discount reaches dest.total.
             _recompute_order_totals(dest)
             dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+
+        # R10-04 (inverse): merge cancels the source order — if it was the
+        # table's last live order, release the table back to OPEN. Best-effort
+        # (the helper never raises); no-op when the destination order keeps
+        # the same table live.
+        _release_table_for_cancelled_order(src)
 
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
@@ -10069,6 +10123,16 @@ class OwnerOrderStatusUpdateView(APIView):
         if new_status == Order.Status.COMPLETED:
             _maybe_dirty_table_for_completed_order(order)
 
+        # R10-04: Confirm occupies the table; Cancel releases it (see the
+        # helpers' docstrings for the transition evidence). Both are
+        # best-effort and idempotent, and both are skipped by the
+        # already_at_target early return above — the original transition
+        # already ran them.
+        if new_status == Order.Status.CONFIRMED:
+            _mark_table_occupied(order)
+        if new_status == Order.Status.CANCELLED:
+            _release_table_for_cancelled_order(order)
+
         # Real-time ping so other connected owner/kitchen screens refresh immediately
         # (no-op if WS not configured). Low-sensitivity signal only.
         try:
@@ -10273,6 +10337,10 @@ class OwnerOrderBulkStatusView(APIView):
                     enqueue(order_status_email, order.order_number, tenant.id, Order.Status.CONFIRMED)
             except Exception:
                 pass
+            # R10-04: bulk confirm is the second Confirm path into
+            # CONFIRMED — occupy each confirmed table order's table the same
+            # way the single-order PATCH does. Best-effort, never raises.
+            _mark_table_occupied(order)
             # Wave M M-04: bulk confirm never ran the status-view mirror, so
             # every bulk-confirmed delivery order lost its ready time. Stamp it
             # here (CONFIRMED → tenant default / 20, or the explicit ETA).
@@ -10361,6 +10429,71 @@ def _table_is_dirty(order):
             return False
         _status = TableLink.objects.filter(slug=_slug).values_list("status", flat=True).first()
         return _status == TableLink.Status.DIRTY
+    except Exception:
+        return False
+
+
+def _mark_table_occupied(order):
+    """R10-04: Confirm occupies the table — the stored TableLink.status source
+    of truth for the owner Tables page (U6) and the waiter floor.
+
+    DECISION (pilot G7, confirmed in code): Confirm — PENDING → CONFIRMED —
+    is the transition that occupies a table. Evidence: TABLE orders are never
+    auto-accepted (``_auto_accept_now`` returns False for TABLE; PlaceOrderView
+    creates them PENDING, or SCHEDULED for advance orders), and the only
+    transitions into CONFIRMED are OwnerOrderStatusUpdateView.patch (single)
+    and OwnerOrderBulkStatusView.post (bulk) — both call this helper. The
+    release sweep only moves SCHEDULED → PENDING, which occupies nothing in
+    the stored status (PENDING shows through the live-order / open_orders
+    derivation until Confirm). The waiter FE derivation (live orders per
+    slug) stays as a fallback, not the source of truth.
+
+    The flip is unconditional on the prior status: a confirmed live order
+    means the table is in service, so even a DIRTY table becomes OCCUPIED —
+    the dirty marker means "needs cleaning before the NEXT seating", and once
+    guests are seated the table is occupied; the settle path re-marks it
+    dirty on completion (_maybe_dirty_table_for_completed_order). Non-TABLE
+    orders and orders without a table_slug are no-ops. Best-effort, never
+    raises — a failed occupy must not break the status change. Returns True
+    only when this call flipped the table to OCCUPIED.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        return TableLink.objects.filter(slug=_slug).exclude(
+            status=TableLink.Status.OCCUPIED
+        ).update(status=TableLink.Status.OCCUPIED) > 0
+    except Exception:
+        return False
+
+
+def _release_table_for_cancelled_order(order):
+    """R10-04 (inverse of _mark_table_occupied): a cancelled TABLE order
+    releases its table back to OPEN — but only when no other live order
+    remains for the slug (same _TABLE_LIVE_ORDER_STATUSES set the auto-dirty
+    helper uses) and only from OCCUPIED, so a DIRTY table keeps its cleaning
+    marker and a RESERVED table keeps its reservation. Without this, every
+    cancelled dine-in order left a permanently-occupied table on the floor.
+    Called from the owner status PATCH cancel path and from the staff
+    transfer/merge paths, which cancel a TABLE order directly. Best-effort,
+    never raises. Returns True only when this call flipped the table to OPEN.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        if Order.objects.filter(
+            table_slug=_slug, status__in=_TABLE_LIVE_ORDER_STATUSES
+        ).exclude(pk=order.pk).exists():
+            return False
+        return TableLink.objects.filter(
+            slug=_slug, status=TableLink.Status.OCCUPIED
+        ).update(status=TableLink.Status.OPEN) > 0
     except Exception:
         return False
 

@@ -242,6 +242,21 @@
             <span class="inline-block h-1.5 w-1.5 rounded-full" :class="table.is_active ? 'bg-emerald-400' : 'bg-slate-600'" aria-hidden="true"></span>
             {{ table.is_active ? t("ownerTables.active") : t("ownerTables.disabledState") }}
           </span>
+          <!-- U6 / R10-04: operational floor status from the stored TableLink.status
+               (open/occupied/dirty/reserved) — the server source of truth, set at
+               Confirm and on settle; never re-derived here from open_orders, so a
+               dirty table stays visible with zero live orders. Hidden when the
+               payload predates the field (stale 5-min cache) rather than guessed.
+               Labels reuse waiterPage.tableStatus_* (all locales, same words as
+               the waiter floor tiles). -->
+          <span
+            v-if="table.status"
+            class="ui-status-pill text-[11px]"
+            :class="tableStatusPillClass(table.status)"
+          >
+            <span class="inline-block h-1.5 w-1.5 rounded-full" :class="tableStatusDotClass(table.status)" aria-hidden="true"></span>
+            {{ t(`waiterPage.tableStatus_${table.status}`) }}
+          </span>
           <span
             v-if="Number(table.open_orders) > 0"
             class="ui-status-pill border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-300"
@@ -593,6 +608,25 @@ const parseError = (err, fallback = t("ownerTables.requestFailed")) => extractAp
 // nothing reads a ?table= query param, and the label is unvalidated human text,
 // not the slug the backend resolves — so it was dropped from the card, the copy
 // buttons, the CSV export, the printable pack and the backend manifest.
+// U6 / R10-04: operational-status pill colours for the stored TableLink.status.
+// open = free (neutral), occupied = in service (amber), dirty = needs cleaning
+// (red — the U6 case: a dirty table must be impossible to miss), reserved =
+// booked (violet). Unknown values fall back to neutral, never crash.
+const TABLE_STATUS_PILL_CLASSES = {
+  open: "border-slate-600/70 bg-slate-800/50 text-slate-300",
+  occupied: "border-amber-500/30 bg-amber-500/15 text-amber-300",
+  dirty: "border-red-500/40 bg-red-500/15 text-red-300",
+  reserved: "border-violet-500/30 bg-violet-500/15 text-violet-300",
+};
+const TABLE_STATUS_DOT_CLASSES = {
+  open: "bg-slate-400",
+  occupied: "bg-amber-400",
+  dirty: "bg-red-400",
+  reserved: "bg-violet-400",
+};
+const tableStatusPillClass = (status) => TABLE_STATUS_PILL_CLASSES[status] || TABLE_STATUS_PILL_CLASSES.open;
+const tableStatusDotClass = (status) => TABLE_STATUS_DOT_CLASSES[status] || TABLE_STATUS_DOT_CLASSES.open;
+
 const tableShortUrl = (table) => `${typeof window === "undefined" ? "" : window.location.origin}/t/${encodeURIComponent(table.slug)}`;
 const tableQrSrc = (table) => qrDataUrls.value[table.id] || "";
 

@@ -835,6 +835,14 @@ class TableLinkSerializer(serializers.ModelSerializer):
     # TableLinkViewSet.get_queryset. Read-only; default 0 so a fresh
     # (unannotated) instance — e.g. a create response — still serializes.
     open_orders = serializers.IntegerField(read_only=True, default=0)
+    # R10-04 / U6: the stored operational status (open/occupied/dirty/
+    # reserved) — the source of truth the owner Tables page renders. READ-ONLY
+    # on purpose: the sanctioned mutation path is StaffTableStatusView
+    # (PATCH /staff/tables/<id>/status/), whose live-order guard refuses
+    # open/reserved while live orders exist. Letting the generic tables
+    # endpoint write status would bypass that guard and let a table be
+    # marked clean under a live order.
+    status = serializers.CharField(read_only=True)
 
     class Meta:
         model = TableLink
@@ -844,6 +852,7 @@ class TableLinkSerializer(serializers.ModelSerializer):
             "slug",
             "position",
             "is_active",
+            "status",
             "open_orders",
             "created_at",
             "updated_at",
