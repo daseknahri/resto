@@ -271,7 +271,11 @@ class ValidateChargeRequestOrderNetTests(SimpleTestCase):
 
     def test_unreadable_order_fails_open(self):
         """The approve-time fail-open stays: a net-read failure returns None
-        (the sync re-checks before applying) instead of wedging approval."""
+        instead of wedging approval. R10 M4: the justification is now that
+        the sync fails CLOSED on an unreadable outstanding (it defers
+        without applying and leaves the request unsynced for retry) — a
+        transient read failure at approve time can only delay the bill
+        application, never land the charge blind."""
         resp, _, _ = self._run(self._cr("5.00"), net_raises=True)
         self.assertIsNone(resp)
 

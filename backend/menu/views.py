@@ -5323,7 +5323,6 @@ def _staff_order_payload(order, tenant_id=None):
             (Decimal(str(p.amount)) for p in payment_rows if p.method == OrderPayment.Method.WALLET),
             Decimal("0"),
         )
-        credited = ledger_paid + max(Decimal("0"), wallet_paid - wallet_in_ledger)
         # R10 M1: net off prior void/comp wallet refunds — the ledger rows
         # are never reversed by a void/comp refund, so without this the
         # gross figure can clear the total while net money is still owed
@@ -5332,8 +5331,16 @@ def _staff_order_payload(order, tenant_id=None):
         # toasted "fully paid" and hid the pay-with-wallet button). Same
         # netting the settle doors use (_order_collected_net /
         # _prior_wallet_refunds, R8-04 predicate).
-        credited -= _prior_wallet_refunds(
-            getattr(order, "order_number", None), tenant_id
+        # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+        # — the refund is already reflected in the decremented
+        # wallet_amount_paid counter, so subtracting the full refund
+        # double-subtracts for legacy/mixed orders (legacy pay-wallet 100,
+        # void 50: gross-minus-refunds credits 0, the true net is 50).
+        credited = _net_collected_from_parts(
+            ledger_paid,
+            wallet_in_ledger,
+            wallet_paid,
+            _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
         )
         outstanding = max(Decimal("0"), Decimal(str(order.total or "0")) - credited).quantize(_CENT)
     _items = list(order.items.all())
@@ -5862,8 +5869,14 @@ class StaffVoidOrderItemView(APIView):
       by the clawback so a subsequent full cancel via _reverse_loyalty_for_cancelled_order
       naturally claws only the remaining balance (no double-claw).
 
-      MVP boundary: redeemed_loyalty_points is order-level and is NOT touched
-      here.  Redemption reversal happens only on full cancel.
+      R10 M5: redeemed_loyalty_points IS touched here when this void empties
+      the order — _restore_redeemed_loyalty_for_emptied_order credits the
+      redeemed points back and zeroes redeemed_loyalty_points +
+      loyalty_discount. A partial void still leaves the redemption alone
+      (the discount applies to the remaining food); only the last live item
+      triggers the restore. The old "reversal happens only on full cancel"
+      boundary stranded the points: a voided-out order settles PAID on
+      outstanding 0 and is never cancelled.
 
     Returns the refreshed staff-list payload for the order.
     """
@@ -6149,14 +6162,18 @@ class StaffVoidOrderItemView(APIView):
             # R7-09: net off refunds already issued for this order — the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # money on the second void/comp and overstates overpay_cash.
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — the refund is already reflected in the decremented
+            # wallet_amount_paid counter, so the old formula understated the
+            # collected figure on the second void/comp for legacy/mixed
+            # orders (legacy pay-wallet 100, void 50, second void 20: old
+            # collected 0 → no refund owed; true collected 50 → 20 refund).
             _prior_refunds = _prior_wallet_refunds(
                 order.order_number,
                 getattr(getattr(request, "tenant", None), "id", None),
             )
-            _collected_before = (
-                _ledger_paid
-                + max(Decimal("0"), wallet_paid - _ledger_wallet)
-                - _prior_refunds
+            _collected_before = _net_collected_from_parts(
+                _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
@@ -6194,6 +6211,12 @@ class StaffVoidOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # R10 M5: a void that empties the order restores a redeemed loyalty
+            # discount (points back, discount zeroed) — otherwise the points
+            # stay debited on a zero-total order that settles PAID and is
+            # never cancelled. No-op unless this was the last live item.
+            _restore_redeemed_loyalty_for_emptied_order(order)
 
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
@@ -6268,6 +6291,14 @@ class StaffCompOrderItemView(APIView):
       credit_wallet(..., tx_type=REFUND, idempotency_key=f"compitem:{schema}:{item_id}").
       UNPAID orders with an overpaying wallet ledger: same overpay-refund +
       auto-flip-to-PAID handling as void.
+
+    R10 M5: the REDEEMED side is restored when this comp empties the order —
+    _restore_redeemed_loyalty_for_emptied_order credits the redeemed points
+    back and zeroes redeemed_loyalty_points + loyalty_discount. The EARNED
+    side still keeps the points by owner policy (difference (3) above); only
+    the spent discount comes back, because the customer paid points for a
+    discount on a meal that ended up free. A partial comp leaves the
+    redemption alone.
 
     Returns the refreshed staff-list payload for the order.
     """
@@ -6420,14 +6451,16 @@ class StaffCompOrderItemView(APIView):
             # R7-09: net off refunds already issued for this order — the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # money on the second void/comp and overstates overpay_cash.
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — same double-subtraction as the void path (legacy pay-wallet
+            # 100, comp 50, second comp 20: old collected 0 → no refund owed;
+            # true collected 50 → 20 refund).
             _prior_refunds = _prior_wallet_refunds(
                 order.order_number,
                 getattr(getattr(request, "tenant", None), "id", None),
             )
-            _collected_before = (
-                _ledger_paid
-                + max(Decimal("0"), wallet_paid - _ledger_wallet)
-                - _prior_refunds
+            _collected_before = _net_collected_from_parts(
+                _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
@@ -6459,6 +6492,11 @@ class StaffCompOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # R10 M5: a comp that empties the order restores a redeemed loyalty
+            # discount too — the customer paid points for a discount on a meal
+            # that ended up free. No-op unless this was the last live item.
+            _restore_redeemed_loyalty_for_emptied_order(order)
 
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
@@ -8405,11 +8443,18 @@ class OwnerOrderListView(APIView):
         # "how was this paid" without a lazy per-order fetch. Same per-page
         # query as the totals above — no extra round-trip.
         _payment_methods_by_order: dict = {}
+        # R10-09: per-order ledger WALLET leg, accumulated from the SAME
+        # per-page query (no extra round-trip) — the net-outstanding
+        # formula needs it alongside the ledger total.
+        _ledger_wallet_by_order: dict = {}
         if _order_ids_page:
             for _pay in _OP.objects.filter(order_id__in=_order_ids_page).values("order_id", "method", "amount"):
                 _payments_by_order.setdefault(_pay["order_id"], Decimal("0"))
                 _payments_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
                 _method = str(_pay.get("method") or "").strip().lower()
+                if _method == "wallet":
+                    _ledger_wallet_by_order.setdefault(_pay["order_id"], Decimal("0"))
+                    _ledger_wallet_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
                 if _method:
                     _methods_for_order = _payment_methods_by_order.setdefault(_pay["order_id"], [])
                     if _method not in _methods_for_order:
@@ -8439,6 +8484,32 @@ class OwnerOrderListView(APIView):
                         _o.wallet_amount_paid = (_o.wallet_amount_paid or Decimal("0")) + _applied[_o.order_number]
         except Exception:
             pass  # never break the order list over bill reconciliation
+
+        # R10-09: batch-load prior void/comp wallet refunds for this page —
+        # ONE extra query per list load, grouped by reference (the same
+        # R8-04 predicate _prior_wallet_refunds uses: voiditem:/compitem:
+        # REFUND rows, tenant-scoped).
+        # DECISION (R10-09, recorded): batch, NOT N+1 per row — the list
+        # polls every 15 s, so a per-row refund lookup on this hot path is
+        # the thing to avoid. One aggregate over the page's order numbers.
+        _refunds_by_order: dict = {}
+        _order_numbers_page = [o.order_number for o in all_orders if o.order_number]
+        if _order_numbers_page:
+            try:
+                from accounts.models import WalletTransaction as _R09WTx
+                from django.db.models import Q as _R09Q
+                from django.db.models import Sum as _R09Sum
+                _r09_f = {"type": _R09WTx.Type.REFUND, "reference__in": _order_numbers_page}
+                if tenant_id is not None:
+                    _r09_f["tenant_id"] = tenant_id
+                for _r09_row in _R09WTx.objects.filter(
+                    _R09Q(idempotency_key__startswith="voiditem:")
+                    | _R09Q(idempotency_key__startswith="compitem:"),
+                    **_r09_f,
+                ).values("reference").annotate(_s=_R09Sum("amount")):
+                    _refunds_by_order[_r09_row["reference"]] = Decimal(str(_r09_row["_s"] or "0"))
+            except Exception:
+                _refunds_by_order = {}  # best-effort: fall back to the old gross figure
 
         customer_ids = list({o.customer_id for o in all_orders if o.customer_id})
         trust_map: dict = {}      # customer_id → {avg_score, rating_count}
@@ -8611,11 +8682,29 @@ class OwnerOrderListView(APIView):
                 # OPS-4 A: fetched per-page via _payments_by_order, NOT via an annotate
                 # that forces a JOIN-COUNT over the entire table on every poll.
                 "amount_paid": str(_safe_ledger(_payments_by_order.get(order.id))),
+                # R10-09: `outstanding` is the NET figure (total − net
+                # collected, _net_collected_from_parts / R10-08), not the old
+                # ledger-only `total − ledger_sum`. The ledger rows are never
+                # reversed by a void/comp refund, so the gross figure
+                # overstated what was collected — and, for legacy/mixed
+                # orders, it also ignored the non-ledger wallet leg entirely
+                # (a fully wallet-paid legacy order showed the full total
+                # still owed). Netting refunds WITHOUT the non-ledger leg
+                # would overstate the other way (legacy pay-wallet 100,
+                # void 50 → total 50: total − ledger + refunds = 100,
+                # true outstanding 0), so the whole net figure is used,
+                # matching the staff payload (R10 M1) and the customer
+                # amount_due. `amount_paid` above stays ledger-only.
                 "outstanding": str(
                     max(
                         Decimal("0"),
                         _safe_ledger(getattr(order, "total", None))
-                        - _safe_ledger(_payments_by_order.get(order.id)),
+                        - _net_collected_from_parts(
+                            _safe_ledger(_payments_by_order.get(order.id)),
+                            _safe_ledger(_ledger_wallet_by_order.get(order.id)),
+                            Decimal(str(order.wallet_amount_paid or "0")),
+                            _refunds_by_order.get(order.order_number, Decimal("0")),
+                        ),
                     ).quantize(Decimal("0.01"))
                 ),
                 # POS-UX-20: payment-method summary for the card (ledger + legacy
@@ -9324,6 +9413,82 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
                     _referrer.save(update_fields=["loyalty_points", "updated_at"])
                 except Exception:
                     pass
+
+
+def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
+    """R10 M5: restore a redeemed loyalty discount when a void/comp empties the order.
+
+    Voiding/comping ALL items leaves an open zero-total order whose
+    loyalty_discount is absorbed by the max(0, ...) clamp in
+    _recompute_order_totals, while redeemed_loyalty_points stay debited —
+    and the order then settles to PAID on outstanding 0, so no cancel ever
+    runs and _reverse_loyalty_for_cancelled_order never restores them
+    (R9-05 fixed the same stranded figures for transfer/merge only).
+    Call this after a void/comp (inside the caller's atomic block, with the
+    order row locked — both void/comp views do); it restores ONLY when no
+    non-voided, non-comped item remains, credits the redeemed points back
+    to the customer's balance, and zeroes redeemed_loyalty_points +
+    loyalty_discount on the order — the restore leg of
+    _reverse_loyalty_for_cancelled_order, WITHOUT the earned-points
+    clawback (void already clawed earned points pro-rata; comp keeps them
+    by owner policy, 2026-08 #6). A partial void/comp is a no-op here: the
+    discount still applies to the remaining food.
+
+    Idempotency (R9-05 discipline, mirrored): the restore is gated on the
+    order still carrying a redeemed figure, and the figures are zeroed in
+    the same save as the credit — a repeat call (or a later cancel's
+    reverse, which reads the same zeroed figures) restores nothing, so
+    points can never be restored twice.
+
+    A deleted/missing customer fails best-effort (logged, figures left
+    intact so a later cancel can still restore them) — never blocks the
+    void/comp.
+
+    Decision (recorded): comp-all restores too — the customer paid points
+    for a discount on a meal that ended up free, so the points come back
+    exactly as on void-all.
+
+    Returns True when points were restored (or a discount-only figure was
+    cleared); False when there was nothing to restore, live items remain,
+    or the customer could not be credited.
+    """
+    try:
+        _live = [
+            i for i in order.items.all()
+            if not getattr(i, "is_voided", False) and not getattr(i, "is_comped", False)
+        ]
+    except Exception:
+        _live = []
+    if _live:
+        return False
+    if not getattr(order, "customer_id", None):
+        return False
+    _redeemed = _loyalty_points_int(getattr(order, "redeemed_loyalty_points", 0))
+    try:
+        _discount = Decimal(str(getattr(order, "loyalty_discount", 0) or "0"))
+    except Exception:
+        _discount = Decimal("0")
+    if _redeemed <= 0 and _discount <= 0:
+        return False
+    if _redeemed > 0:
+        try:
+            from accounts.models import Customer as _CustM
+
+            _cust = _CustM.objects.select_for_update().get(pk=order.customer_id)
+            _cust.loyalty_points = int(_cust.loyalty_points or 0) + _redeemed
+            _cust.save(update_fields=["loyalty_points", "updated_at"])
+        except Exception:
+            import logging as _logging
+
+            _logging.getLogger(__name__).exception(
+                "R10 M5: could not restore %s redeemed loyalty points for order %s",
+                _redeemed, getattr(order, "order_number", getattr(order, "pk", "?")),
+            )
+            return False
+    order.redeemed_loyalty_points = 0
+    order.loyalty_discount = Decimal("0")
+    order.save(update_fields=["redeemed_loyalty_points", "loyalty_discount", "updated_at"])
+    return True
 
 
 def _restock_cancelled_order(order) -> None:
@@ -10365,17 +10530,23 @@ class OwnerOrderMarkPaidView(APIView):
                 Decimal("0"),
             ).quantize(_CENT)
             _wallet_amount_paid = Decimal(str(order.wallet_amount_paid or "0")).quantize(_CENT)
-            _non_ledger_wallet = max(Decimal("0"), _wallet_amount_paid - _ledger_wallet_paid)
             # R8-03: net off corrected prior void/comp refunds -- the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # wallet money and the guard 409s an overstated overpay_cash.
-            _collected = (
-                _ledger_paid
-                + _non_ledger_wallet
-                - _prior_wallet_refunds(
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — the refund is already reflected in the decremented
+            # wallet_amount_paid counter, so the old formula understated the
+            # collected figure for legacy/mixed orders and the guard 400d
+            # payment_short on a bill that was in fact settled (legacy
+            # pay-wallet 100, void 50 → total 50, old collected 0, true 50).
+            _collected = _net_collected_from_parts(
+                _ledger_paid,
+                _ledger_wallet_paid,
+                _wallet_amount_paid,
+                _prior_wallet_refunds(
                     order.order_number,
                     getattr(getattr(request, "tenant", None), "id", None),
-                )
+                ),
             ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
@@ -14696,6 +14867,24 @@ def _prior_wallet_refunds(order_number, tenant_id):
         return Decimal("0")
 
 
+def _order_collected_breakdown(order):
+    """(ledger_paid, ledger_wallet, wallet_amount_paid) for one order — the
+    three inputs every collected/net figure in this file is built from, read
+    in a single OrderPayment query. _order_collected() and
+    _order_collected_net() both delegate here so the ledger read cannot drift
+    between the gross and the net figure.
+    """
+    from menu.models import OrderPayment
+    rows = list(OrderPayment.objects.filter(order_id=order.id))
+    ledger_paid = sum((Decimal(str(p.amount or "0")) for p in rows), Decimal("0"))
+    ledger_wallet = sum(
+        (Decimal(str(p.amount or "0")) for p in rows if p.method == OrderPayment.Method.WALLET),
+        Decimal("0"),
+    )
+    wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
+    return ledger_paid, ledger_wallet, wallet_paid
+
+
 def _order_collected(order):
     """Total already collected against an order, reconciling BOTH payment signals so no
     endpoint over-collects:
@@ -14708,20 +14897,58 @@ def _order_collected(order):
     total from the wallet even when staff had already collected cash/card partials (which
     live only in the ledger, never in wallet_amount_paid) — a silent over-charge.
     """
-    from menu.models import OrderPayment
-    rows = list(OrderPayment.objects.filter(order_id=order.id))
-    ledger_paid = sum((Decimal(str(p.amount or "0")) for p in rows), Decimal("0"))
-    ledger_wallet = sum(
-        (Decimal(str(p.amount or "0")) for p in rows if p.method == OrderPayment.Method.WALLET),
-        Decimal("0"),
-    )
-    non_ledger_wallet = max(Decimal("0"), (order.wallet_amount_paid or Decimal("0")) - ledger_wallet)
+    ledger_paid, ledger_wallet, wallet_paid = _order_collected_breakdown(order)
+    non_ledger_wallet = max(Decimal("0"), wallet_paid - ledger_wallet)
     return ledger_paid + non_ledger_wallet
 
 
+def _net_collected_from_parts(ledger_paid, ledger_wallet, wallet_amount_paid, prior_refunds):
+    """R10-08: net collected from its parts — gross collected minus ONLY the
+    refund NOT already reflected in the (decremented) wallet_amount_paid
+    counter. Pure arithmetic; every inline netting in this file (staff
+    payload, void/comp overpay, Mark Paid S1 guard, owner list outstanding)
+    must use this helper, never gross-minus-refunds again.
+
+    Why gross-minus-refunds is wrong: a void/comp refund BOTH writes a
+    voiditem:/compitem: WalletTransaction AND decrements
+    order.wallet_amount_paid by the refunded amount, so the refund is
+    already reflected in the non-ledger leg of the gross figure. Subtracting
+    the full refund again double-subtracts whenever the refunded money came
+    through wallet_amount_paid. Only the UNREFLECTED part may be netted off:
+    U = max(0, min(refunds, ledger_wallet − wallet_amount_paid)) — the same
+    formula R10 M2 applies per order in revenue.split_revenue_for_orders
+    (there the ledger leg dominates; here the same U falls out of the
+    counter-vs-ledger difference).
+
+    Worked (the R10-08 cases): mixed order, ledger WALLET 20 + pay-wallet
+    80, void 60 → counter 40, refunds 60: U = min(60, 20−40 → 0) = 0, net
+    = 20 + (40−20) = 40 (the old formula gave −20). Legacy pay-wallet 100,
+    void 50 → counter 50, refunds 50: U = 0, net = 50 (old: 0). Current
+    ledger order, ledger WALLET 100, counter 50 after a 50 refund: U =
+    min(50, 100−50) = 50, net = 100 − 50 = 50 — identical to the old
+    formula, by construction (the refund is unreflected exactly when the
+    ledger leg dominates the counter).
+
+    DECISION (R10-08, recorded): the corrected figure applies to the settle
+    doors / Mark Paid / charge validators for legacy/mixed orders too — the
+    fix changes settle behaviour in that edge (a legacy order that used to
+    read collected 0 now reads its true net, so Mark Paid no longer 400s
+    payment_short on a settled bill and the waiter can no longer collect
+    the refunded amount a second time). That IS the point of the fix.
+    """
+    _lp = Decimal(str(ledger_paid or "0"))
+    _lw = Decimal(str(ledger_wallet or "0"))
+    _wp = Decimal(str(wallet_amount_paid or "0"))
+    _rf = Decimal(str(prior_refunds or "0"))
+    _unreflected = max(Decimal("0"), min(_rf, _lw - _wp))
+    return _lp + max(Decimal("0"), _wp - _lw) - _unreflected
+
+
 def _order_collected_net(order, tenant_id=None):
-    """R8-03: net collected -- gross _order_collected() minus the CORRECTED
-    _prior_wallet_refunds() (R8-04: void/comp refunds only).
+    """R8-03 / R10-08: net collected — gross _order_collected() minus ONLY
+    the unreflected part of _prior_wallet_refunds() (R8-04: void/comp
+    refunds only; see _net_collected_from_parts for why the full refund
+    must not be subtracted).
 
     The OrderPayment ledger rows are never reversed by a void/comp refund, so
     the gross figure double-counts refunded wallet money: after a ledger-wallet
@@ -14732,8 +14959,12 @@ def _order_collected_net(order, tenant_id=None):
     net figure. Net with the corrected function only -- netting with the old
     over-subtracting function inverted the error.
     """
-    return _order_collected(order) - _prior_wallet_refunds(
-        getattr(order, "order_number", None), tenant_id
+    ledger_paid, ledger_wallet, wallet_paid = _order_collected_breakdown(order)
+    return _net_collected_from_parts(
+        ledger_paid,
+        ledger_wallet,
+        wallet_paid,
+        _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
     )
 
 
@@ -14947,9 +15178,14 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     A charge with no order_number is not validated (no bill to settle).
     The outstanding read is fail-open on an unexpected read error: the
     bill-sync guard (_sync_charged_request_bills) re-checks before applying,
-    so a transient read failure degrades to the old sync-time check instead
-    of blocking a legitimate charge — and a missing order / terminal status
-    still refuses outright.
+    so a transient read failure degrades to a deferred sync instead of
+    blocking a legitimate charge — and a missing order / terminal status
+    still refuses outright. R10 M4: the old "sync re-checks" justification
+    does NOT mean the sync applies blind when IT cannot read the
+    outstanding — on an unreadable outstanding the sync now fails CLOSED
+    (skips without applying and leaves the request unsynced for retry), so
+    a transient read failure at approve time can only ever delay the bill
+    application, never land the full amount on a void-shrunk bill.
     R9-13: that fail-open justification covers the charge-REQUEST path only.
     The INSTANT path applies the debit directly in its own block and has no
     later re-check — the recheck IS the last line of defence — so a recheck
@@ -15371,6 +15607,15 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
     amount (before this the two UPDATEs were separate and outside a transaction, so a
     crash left the request marked synced while the amount was never applied, with nothing
     to re-apply it). Returns {order_number: amount_applied}.
+
+    R10 M4: fail CLOSED on an unreadable outstanding. If the outstanding
+    cannot be computed (the _order_collected_net read raises), the request
+    is SKIPPED — not applied, not marked synced, not refunded — and the
+    skip is logged on the payments channel. The next poll/sweep retries
+    with a fresh read, and only a successful read may apply or overpay-
+    skip the charge. The old behaviour (outstanding None → the overpay
+    check silently skipped → full amount applied, order flipped PAID on a
+    void-shrunk bill) is exactly the blind apply this closes.
     """
     from accounts.models import WalletChargeRequest as _WCR
     from django.db.models import F as _F
@@ -15407,11 +15652,35 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 # R8-03: net figure, same as _validate_wallet_charge_order.
                 _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id)
             except Exception:
+                # R10 M4: fail CLOSED — an unreadable outstanding is a
+                # distinct skip, NOT a pass. The old fall-through left
+                # _sync_outstanding None, the `is not None` guard skipped
+                # the overpay check, and the full approved amount was
+                # applied to whatever the bill had shrunk to (void-shrunk
+                # bill → over-collected + PAID flip, no later revisit
+                # because bill_synced was claimed). Recorded decision:
+                # DEFER-and-retry, not refund-and-close — the debit may be
+                # legitimate (the approve-time read was healthy), so the
+                # request stays UNSYNCED for the next poll/sweep to
+                # re-check; a transient blip must not refund a legitimate
+                # charge the waiter would have to re-raise.
                 _sync_outstanding = None
+                _skip_reason = "outstanding_unreadable"
             if _sync_outstanding is not None and amount > _sync_outstanding:
                 _skip_reason = "overpay"
         if _skip_reason is not None:
             import logging as _logging
+            if _skip_reason == "outstanding_unreadable":
+                # R10 M4: skip WITHOUT applying, WITHOUT claiming the
+                # request (no bill_synced flip), and WITHOUT refunding —
+                # the next poll/sweep retries with a fresh read. Alert on
+                # the payments channel so a stuck-unreadable bill is
+                # visible instead of silently pending.
+                _logging.getLogger("payments").warning(
+                    "Wallet charge request %s NOT applied to order %s: outstanding unreadable (amount %s) — leaving unsynced for retry",
+                    cr_id, onum, amount,
+                )
+                continue
             _logging.getLogger(__name__).warning(
                 "Wallet charge request %s not applied to order %s: %s (amount %s)",
                 cr_id, onum, _skip_reason, amount,

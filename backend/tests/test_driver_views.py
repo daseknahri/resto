@@ -1169,7 +1169,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
              patch("tenancy.models.Tenant") as mock_tenant, \
              patch("menu.models.Order") as mock_order_m, \
-             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")), \
              patch("django_tenants.utils.schema_context"):
             mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
             mock_order_m.objects.filter.return_value.first.return_value = order
@@ -1376,7 +1376,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
              patch("tenancy.models.Tenant") as mock_tenant, \
              patch("menu.models.Order") as mock_order_m, \
-             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")), \
              patch("django_tenants.utils.schema_context"):
             mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
             mock_order_m.objects.filter.return_value.first.return_value = order
@@ -1398,7 +1398,9 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         """R9-02: delivery order total 50 after a void (30W prepaid, 30
         refunded by the void) — gross outstanding would be 20, but the NET
         outstanding is 50. Driver enters 51 -> 400 with outstanding "50",
-        job still PICKED_UP, nothing recorded."""
+        job still PICKED_UP, nothing recorded. (R10-08: the net is mocked
+        at the parts seam — ledger 30W, counter 0, refunds 30 — so the real
+        _order_collected_net still computes net 0 from the parts.)"""
         from decimal import Decimal
         customer = _make_customer()
         job = _make_job(status_val="picked_up", driver=customer)
@@ -1410,7 +1412,8 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
              patch("tenancy.models.Tenant") as mock_tenant, \
              patch("menu.models.Order") as mock_order_m, \
-             patch("menu.views._order_collected", return_value=Decimal("30")), \
+             patch("menu.views._order_collected_breakdown",
+                   return_value=(Decimal("30"), Decimal("30"), Decimal("0"))), \
              patch("menu.views._prior_wallet_refunds", return_value=Decimal("30")), \
              patch("django_tenants.utils.schema_context"):
             mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
@@ -1496,7 +1499,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
              patch("tenancy.models.Tenant") as mock_tenant, \
              patch("menu.models.Order") as mock_order_m, \
-             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")), \
              patch("django_tenants.utils.schema_context"):
             mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
             mock_order_m.objects.filter.return_value.first.return_value = order

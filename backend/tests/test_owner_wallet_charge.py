@@ -276,7 +276,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         order = self._charge_order()
         with patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit, \
              patch("menu.views.Order.objects") as mock_order_objects, \
-             patch("menu.views._order_collected", return_value=Decimal("0.00")):
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")):
             mock_order_objects.filter.return_value.only.return_value.first.return_value = order
             resp = self._post({"token": token, "amount": "150.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -305,7 +305,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         order = self._charge_order(payment_status_val=Order.PaymentStatus.PAID)
         with patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit, \
              patch("menu.views.Order.objects") as mock_order_objects, \
-             patch("menu.views._order_collected", return_value=Decimal("100.00")):
+             patch("menu.views._order_collected_net", return_value=Decimal("100.00")):
             mock_order_objects.filter.return_value.only.return_value.first.return_value = order
             resp = self._post({"token": token, "amount": "10.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -320,7 +320,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         order = self._charge_order(status_val=Order.Status.CANCELLED)
         with patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit, \
              patch("menu.views.Order.objects") as mock_order_objects, \
-             patch("menu.views._order_collected", return_value=Decimal("0.00")):
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")):
             mock_order_objects.filter.return_value.only.return_value.first.return_value = order
             resp = self._post({"token": token, "amount": "10.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -335,7 +335,7 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         with patch("accounts.models.WalletChargeRequest.objects") as mock_cr, \
              patch("accounts.wallet_service.debit_wallet") as mock_debit, \
              patch("menu.views.Order.objects") as mock_order_objects, \
-             patch("menu.views._order_collected", return_value=Decimal("0.00")):
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")):
             mock_order_objects.filter.return_value.only.return_value.first.return_value = order
             resp = self._post({"token": token, "amount": "100.00", "order_number": "ORD-9"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -356,7 +356,7 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
              patch("menu.views.Order") as O, \
              patch("menu.views.OrderPayment") as OP, \
              patch("menu.views._settle_order_if_wallet_covers") as settle, \
-             patch("menu.views._order_collected", return_value=Decimal("0.00")), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0.00")), \
              patch("accounts.wallet_service.credit_wallet") as credit, \
              patch("django.db.transaction.atomic", rec):
             self._credit = credit
