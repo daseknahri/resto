@@ -4321,15 +4321,18 @@ class CustomerOrderStatusView(APIView):
             and order.status != Order.Status.CANCELLED
             and order_outstanding > Decimal("0")
         ):
-            # Ledger-aware: CustomerOrderPayWalletView charges total - _order_collected()
-            # (cash/card split-bill rows + wallet), so amount_due — the "Pay X with wallet"
-            # label — must be that SAME figure; the wallet-only one above over-stated it on
-            # a split bill. Display only: the pay view re-computes under its own lock.
-            # _order_collected() >= wallet_amount_paid, so this only ever lowers the figure,
-            # and the extra ledger read is confined to the owner of an open bill.
+            # Ledger-aware: CustomerOrderPayWalletView charges total -
+            # _order_collected_net() (cash/card split-bill rows + wallet, net
+            # of prior void/comp wallet refunds), so amount_due — the "Pay X
+            # with wallet" label — must be that SAME figure; the wallet-only
+            # one above over-stated it on a split bill, and the gross
+            # _order_collected() understated it after a void-refund (R10 M1:
+            # 5.00 still owed read as 0.00, hiding the self-pay button).
+            # Display only: the pay view re-computes under its own lock.
+            # The extra ledger read is confined to the owner of an open bill.
             try:
-                order_outstanding = max(
-                    Decimal("0"), Decimal(str(order.total or "0")) - _order_collected(order)
+                order_outstanding = _customer_order_amount_due(
+                    order, getattr(getattr(request, "tenant", None), "id", None)
                 )
             except Exception:
                 pass  # keep the wallet-only figure
@@ -5182,7 +5185,7 @@ class StaffShiftSummaryView(APIView):
         collected_wallet = None
         if show_revenue:
             from menu.revenue import split_revenue_for_orders
-            split = split_revenue_for_orders(qs)
+            split = split_revenue_for_orders(qs, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
             collected_cash = str(split["cash"])
             collected_wallet = str(split["wallet"])
 
@@ -5273,8 +5276,11 @@ class StaffOrderItemReadyView(APIView):
         return Response({"id": item.id, "is_ready": item.is_ready})
 
 
-def _staff_order_payload(order):
+def _staff_order_payload(order, tenant_id=None):
     """Return the refreshed staff-list order dict for a single order.
+
+    tenant_id scopes the prior void/comp refund netting (R10 M1) to this
+    tenant; None falls back to reference-only (see _prior_wallet_refunds).
 
     Reused by the append-items, void-item, and split-bill payment views so all
     endpoints return the same shape the staff list uses, making frontend state
@@ -5318,6 +5324,17 @@ def _staff_order_payload(order):
             Decimal("0"),
         )
         credited = ledger_paid + max(Decimal("0"), wallet_paid - wallet_in_ledger)
+        # R10 M1: net off prior void/comp wallet refunds — the ledger rows
+        # are never reversed by a void/comp refund, so without this the
+        # gross figure can clear the total while net money is still owed
+        # (R9-01 sequence: void 20 refund → append 40 → charge 5 left a
+        # true 5.00 owed while the payload said 0.00, and the waiter page
+        # toasted "fully paid" and hid the pay-with-wallet button). Same
+        # netting the settle doors use (_order_collected_net /
+        # _prior_wallet_refunds, R8-04 predicate).
+        credited -= _prior_wallet_refunds(
+            getattr(order, "order_number", None), tenant_id
+        )
         outstanding = max(Decimal("0"), Decimal(str(order.total or "0")) - credited).quantize(_CENT)
     _items = list(order.items.all())
 
@@ -5523,7 +5540,7 @@ class StaffAppendOrderItemsView(APIView):
             from django.db import connection as _staff_append_conn
             _append_idem_key = f"staff_append_idem:{_staff_append_conn.schema_name}:{order_id}:{idempotency_key}"
             if cache.get(_append_idem_key):
-                return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+                return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Input validation ──────────────────────────────────────────────────
         raw_items = request.data.get("items")
@@ -5810,7 +5827,7 @@ class StaffAppendOrderItemsView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
 
 class StaffVoidOrderItemView(APIView):
@@ -6209,7 +6226,7 @@ class StaffVoidOrderItemView(APIView):
         except Exception:
             pass
 
-        _payload = _staff_order_payload(order)
+        _payload = _staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         if _overpay_cash > Decimal("0"):
             # R6-02: cash over-collected by this void — surfaced so staff resolve
             # it (D2 cash-refund mechanism still pending); never silently kept.
@@ -6467,7 +6484,7 @@ class StaffCompOrderItemView(APIView):
         except Exception:
             pass
 
-        _payload = _staff_order_payload(order)
+        _payload = _staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         if _overpay_cash > Decimal("0"):
             # R6-02: cash over-collected by this comp — surfaced so staff resolve
             # it (D2 cash-refund mechanism still pending); never silently kept.
@@ -6589,7 +6606,7 @@ class StaffFireCourseView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order))
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 class StaffBulkReadyView(APIView):
@@ -6689,7 +6706,7 @@ class StaffBulkReadyView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order))
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 class StaffTableListView(APIView):
@@ -7042,7 +7059,7 @@ class StaffTransferItemsView(APIView):
             pass
 
         src.refresh_from_db()
-        return Response(_staff_order_payload(src))
+        return Response(_staff_order_payload(src, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 class StaffMergeOrdersView(APIView):
@@ -7182,7 +7199,7 @@ class StaffMergeOrdersView(APIView):
             pass
 
         dest.refresh_from_db()
-        return Response(_staff_order_payload(dest))
+        return Response(_staff_order_payload(dest, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 def _shift_payload(shift):
@@ -7393,7 +7410,7 @@ class StaffOrderPaymentView(APIView):
                     .prefetch_related("items", "payments")
                     .get(pk=order_id)
                 )
-                return Response(_staff_order_payload(idem_order), status=status.HTTP_201_CREATED)
+                return Response(_staff_order_payload(idem_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Atomic: lock order, validate, create payment row, maybe mark paid ─
         from menu.models import OrderPayment
@@ -7484,7 +7501,7 @@ class StaffOrderPaymentView(APIView):
                         .get(pk=order_id)
                     )
                     return Response(
-                        {**_staff_order_payload(_rec_order), "code": "reconciled"},
+                        {**_staff_order_payload(_rec_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), "code": "reconciled"},
                         status=status.HTTP_200_OK,
                     )
 
@@ -7603,7 +7620,7 @@ class StaffOrderPaymentView(APIView):
                             .prefetch_related("items", "payments")
                             .get(pk=_existing_pay.order_id)
                         )
-                        return Response(_staff_order_payload(_replay_order), status=status.HTTP_201_CREATED)
+                        return Response(_staff_order_payload(_replay_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
                 except Exception:
                     pass
             return Response(
@@ -7633,7 +7650,7 @@ class StaffOrderPaymentView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
 
 class StaffSeatSplitView(APIView):
@@ -10655,7 +10672,7 @@ class OwnerZReportView(APIView):
             status_updated_at__gte=window_start,
             status_updated_at__lt=window_end,
         )
-        split = split_revenue_for_orders(collected_qs)
+        split = split_revenue_for_orders(collected_qs, tenant_id=tenant_id)
         collected_cash = split["cash"]
         collected_wallet = split["wallet"]
         collected_total = (collected_cash + collected_wallet).quantize(Decimal("0.01"))
@@ -10719,28 +10736,20 @@ class OwnerZReportView(APIView):
             ),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        # R9-04: `net` only subtracts refunds OF COLLECTED MONEY — void/comp
-        # refunds, keyed voiditem:/compitem: (the same scoping
-        # _prior_wallet_refunds applies, R8-04). Correction reversals
-        # (correct:...:wallet-reversal), orphan refunds (chargeorphan:) and
-        # instant-charge reversals (ownercharge:...:reversal:) refund money that
-        # never entered `collected` — the ledger row was flipped to cash, the
-        # charge was never applied — so folding them into net understated the
-        # day by the full amount. The headline refund_total / refund_count
-        # lines stay unscoped (all refunds in window, as today); only the
-        # amount folded into net changes.
+        # R10 M2: the void/comp refund scoping (R9-04) lives in
+        # split_revenue_for_orders now — the split nets void/comp refunds
+        # (voiditem:/compitem: REFUND rows, reference=order_number) per
+        # collected order, so collected_total above is already net and `net`
+        # below is just collected_total. The prefix constant is kept: the
+        # by-staff netting below applies the same predicate. Correction
+        # reversals (correct:...:wallet-reversal), orphan refunds
+        # (chargeorphan:) and instant-charge reversals
+        # (ownercharge:...:reversal:) refund money that never entered
+        # `collected` — the ledger row was flipped to cash, the charge was
+        # never applied — so the split never nets them either. The headline
+        # refund_total / refund_count lines stay unscoped (all refunds in
+        # window, as today).
         _COLLECTED_REFUND_PREFIXES = ("voiditem:", "compitem:")
-        collected_refund_total = sum(
-            (
-                Decimal(str(_r["amount"] or 0))
-                for _r in _refund_rows
-                if (_r["reference"] or "") in _collected_numbers
-                and (_r.get("idempotency_key") or "").startswith(
-                    _COLLECTED_REFUND_PREFIXES
-                )
-            ),
-            Decimal("0"),
-        ).quantize(Decimal("0.01"))
 
         # ── Voids in window ───────────────────────────────────────────────────
         # OrderItem.is_voided=True AND voided_at in [start, end).
@@ -10907,6 +10916,91 @@ class OwnerZReportView(APIView):
                     })
             by_staff = sorted(by_staff, key=lambda x: x["name"])
 
+        # ── R10 M2: net the by-staff ledger wallet leg ────────────────────────
+        # The header's collected.wallet is net of void/comp refunds (the split
+        # nets them per order), so by-staff must net the same refunds or the
+        # table overstates the recorder's wallet takings and no longer sums
+        # to the header. Per order, only the unreflected part U =
+        # max(0, min(refunds, ledger_wallet - wallet_amount_paid)) comes off
+        # the ledger wallet rows — the non-ledger fold-in above already reads
+        # the post-refund counter, so it is net as-is. U is shared across the
+        # order's WALLET-row recorders pro-rata to their rows (exact when, as
+        # usual, one staffer recorded the order's wallet payments). Refunds
+        # are read for collected orders regardless of creation window, the
+        # same set the split nets, so the table keeps summing to the header
+        # even for a void created before the completion day. Best-effort
+        # (like the fold-in above): a read failure leaves the gross table
+        # rather than breaking the report.
+        try:
+            _m2_refund_by_order = {}
+            if _collected_numbers:
+                _m2_rfilter = {
+                    "type": _WTx.Type.REFUND,
+                    "reference__in": list(_collected_numbers),
+                }
+                if tenant_id is not None:
+                    _m2_rfilter["tenant_id"] = tenant_id
+                for _m2_r in _WTx.objects.filter(**_m2_rfilter).values(
+                    "reference", "amount", "idempotency_key"
+                ):
+                    _m2_ref = _m2_r.get("reference") or ""
+                    if _m2_ref not in _collected_numbers:
+                        continue
+                    if not (_m2_r.get("idempotency_key") or "").startswith(
+                        _COLLECTED_REFUND_PREFIXES
+                    ):
+                        continue
+                    _m2_refund_by_order[_m2_ref] = _m2_refund_by_order.get(
+                        _m2_ref, Decimal("0")
+                    ) + Decimal(str(_m2_r.get("amount") or 0))
+            _m2_orders = list(collected_qs.values(
+                "id", "order_number", "wallet_amount_paid"
+            ))
+            _m2_ledger_wallet = {}
+            _m2_recorders = {}
+            if _m2_orders:
+                for _m2_w in OrderPayment.objects.filter(
+                    order_id__in=[
+                        _r["id"] for _r in _m2_orders if _r.get("id") is not None
+                    ],
+                    method=OrderPayment.Method.WALLET,
+                ).values("order_id", "recorded_by_name").annotate(_s=_Sum("amount")):
+                    _m2_oid = _m2_w.get("order_id")
+                    _m2_amt = Decimal(str(_m2_w.get("_s") or 0))
+                    if _m2_oid is None:
+                        continue
+                    _m2_ledger_wallet[_m2_oid] = (
+                        _m2_ledger_wallet.get(_m2_oid, Decimal("0")) + _m2_amt
+                    )
+                    _m2_recorders.setdefault(_m2_oid, []).append(
+                        (_m2_w.get("recorded_by_name") or "(unknown)", _m2_amt)
+                    )
+            if _m2_refund_by_order and _m2_orders:
+                _m2_by_name = {row["name"]: row for row in by_staff}
+                for _m2_o in _m2_orders:
+                    _m2_num = _m2_o.get("order_number") or ""
+                    _m2_refunds = _m2_refund_by_order.get(_m2_num, Decimal("0"))
+                    if _m2_refunds <= Decimal("0"):
+                        continue
+                    _m2_c = Decimal(str(_m2_o.get("wallet_amount_paid") or 0))
+                    _m2_l = _m2_ledger_wallet.get(_m2_o.get("id"), Decimal("0"))
+                    _m2_u = max(Decimal("0"), min(_m2_refunds, _m2_l - _m2_c))
+                    if _m2_u <= Decimal("0"):
+                        continue
+                    for _m2_name, _m2_amt in _m2_recorders.get(_m2_o.get("id"), []):
+                        if _m2_l <= Decimal("0") or _m2_amt <= Decimal("0"):
+                            continue
+                        _m2_share = (_m2_u * _m2_amt / _m2_l).quantize(Decimal("0.01"))
+                        _m2_row = _m2_by_name.get(_m2_name)
+                        if _m2_row is None:
+                            continue
+                        _m2_row["collected_wallet"] = str(max(
+                            Decimal("0"),
+                            (Decimal(_m2_row["collected_wallet"]) - _m2_share).quantize(Decimal("0.01")),
+                        ))
+        except Exception:
+            pass
+
         # ── Net cash position ─────────────────────────────────────────────────
         # net_cash_position = collected.cash − cash_refunds_issued
         # There is no cash-refund ledger (all tracked refunds are wallet credits).
@@ -11049,10 +11143,13 @@ class OwnerZReportView(APIView):
                 "food_cost_pct": food_cost_pct,
             },
             "net_cash_position": str(net_cash_position),
-            # R6-14 + R9-04: net = collected − void/comp refunds on collected
-            # orders only (correction/orphan/reversal refunds never entered
-            # collected, so they must not reduce net).
-            "net": str((collected_total - collected_refund_total).quantize(Decimal("0.01"))),
+            # R10 M2: net = collected. The split already nets void/comp
+            # refunds on collected orders per order (R9-04 predicate, now
+            # applied in split_revenue_for_orders), so collected_total IS
+            # the net figure — subtracting the refunds here again would
+            # double-count them. Correction/orphan/reversal refunds never
+            # entered collected and still do not reduce net.
+            "net": str(collected_total.quantize(Decimal("0.01"))),
         }
 
     def get(self, request, *args, **kwargs):
@@ -14564,6 +14661,28 @@ def _order_collected_net(order, tenant_id=None):
     )
 
 
+def _customer_order_amount_due(order, tenant_id=None):
+    """R10 M1: the customer order-status `amount_due` — the net outstanding
+    on an open bill (total minus net collected, R8-04 void/comp refunds
+    netted; the same figure CustomerOrderPayWalletView charges). The old
+    gross read (total − _order_collected) told the customer 0.00 was due
+    after a void-refund + append while 5.00 was still owed, hiding the
+    self-pay button. Falls back to the wallet-only figure if the net read
+    fails, so a transient ledger error never breaks the status page.
+    """
+    try:
+        return max(
+            Decimal("0"),
+            Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id),
+        )
+    except Exception:
+        return max(
+            Decimal("0"),
+            Decimal(str(order.total or "0"))
+            - Decimal(str(order.wallet_amount_paid or "0")),
+        )
+
+
 def _settle_order_if_wallet_covers(order_number, tenant_id=None):
     """Flip an order to PAID once its accumulated payments cover the total. This is what
     lets paying a (dine-in) tab from the wallet actually close the bill. Best-effort — the
@@ -16472,7 +16591,7 @@ class DrawerCloseView(APIView):
             else:
                 _collected_kwargs["paid_at__gte"] = session.opened_at
             collected_qs = Order.objects.filter(**_collected_kwargs).exclude(status=Order.Status.CANCELLED)
-            split = split_revenue_for_orders(collected_qs)
+            split = split_revenue_for_orders(collected_qs, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
             # R7-05 × R7-16: the driver-cash ledger row (R7-16) makes
             # split["cash"] include COD cash the driver collected — but that
             # cash is in the driver's pocket, not the till. Subtract the
@@ -16576,7 +16695,7 @@ class DrawerHistoryView(APIView):
                 )
                 _cash = max(
                     Decimal("0"),
-                    split_revenue_for_orders(_collected_qs)["cash"] - _hist_held,
+                    split_revenue_for_orders(_collected_qs, tenant_id=getattr(_hist_tenant, "id", None))["cash"] - _hist_held,
                 )
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
                 sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))

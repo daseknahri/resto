@@ -19,6 +19,7 @@ from accounts.views import (
     CustomerWalletChargeApproveView,
     CustomerWalletChargeDeclineView,
     CustomerWalletChargeRequestsView,
+    _validate_charge_request_order,
 )
 
 
@@ -174,6 +175,105 @@ class ApproveChargeRequestTests(SimpleTestCase):
         self.assertEqual(resp.data["code"], "expired")
         mock_debit.assert_not_called()
         self.assertEqual(cr.status, WalletChargeRequest.Status.EXPIRED)
+
+
+class ValidateChargeRequestOrderNetTests(SimpleTestCase):
+    """R10 M3: _validate_charge_request_order (the approve-time guard) reads
+    the NET outstanding — the same figure the creation validator and the
+    sync use. R9-01 setup: tab 100 (20W + 80C), void 50 → wallet refund
+    20, append 40 → total 90. Gross collected 100 (outstanding −10.00),
+    net collected 80 (outstanding 10.00). The old gross validator 409'd a
+    legitimate 5 charge with outstanding "−10.00"."""
+
+    def _cr(self, amount, order_number="ORD-9", tenant_id=3):
+        cr = MagicMock()
+        cr.amount = Decimal(amount)
+        cr.order_number = order_number
+        cr.tenant_id = tenant_id
+        return cr
+
+    def _run(self, cr, *, total="90.00", status="pending",
+             payment_status="unpaid", net_collected="80.00",
+             net_raises=False, no_order=False):
+        order = MagicMock()
+        order.total = Decimal(total)
+        order.status = status
+        order.payment_status = payment_status
+        tenant = MagicMock()
+        tenant.id = cr.tenant_id
+        net_ctx = patch(
+            "menu.views._order_collected_net",
+            side_effect=Exception("ledger down")
+            if net_raises else None,
+            return_value=None if net_raises else Decimal(net_collected),
+        )
+        with (
+            patch("tenancy.models.Tenant") as mock_tenant,
+            patch("django_tenants.utils.tenant_context"),
+            patch("menu.models.Order") as mock_order,
+            net_ctx as mock_net,
+        ):
+            mock_tenant.objects.get.return_value = tenant
+            # Status comparisons inside the validator are against the
+            # (mocked) Order enum — point the order at the mock's own
+            # attributes so the branches trigger exactly as in production.
+            if status == "cancelled":
+                order.status = mock_order.Status.CANCELLED
+            if status == "completed":
+                order.status = mock_order.Status.COMPLETED
+            if payment_status == "paid":
+                order.payment_status = mock_order.PaymentStatus.PAID
+            mock_order.objects.filter.return_value.only.return_value.first.return_value = (
+                None if no_order else order
+            )
+            resp = _validate_charge_request_order(cr)
+        return resp, mock_net, order
+
+    def test_approve_charge_for_net_remainder_passes(self):
+        """Net outstanding 10, gross −10: a charge for 5 must validate
+        (None), and the net read must be scoped to the request's tenant."""
+        resp, mock_net, order = self._run(self._cr("5.00"))
+        self.assertIsNone(resp)
+        mock_net.assert_called_once_with(order, 3)
+
+    def test_approve_above_net_still_409s_with_net_figure(self):
+        """Same setup, charge 11 → 409 overpay with the TRUE outstanding
+        "10.00" (existing behaviour preserved, now on the net figure)."""
+        resp, _, _ = self._run(self._cr("11.00"))
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "overpay")
+        self.assertEqual(resp.data["outstanding"], "10.00")
+
+    def test_unknown_order_404s(self):
+        resp, _, _ = self._run(self._cr("5.00"), no_order=True)
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.data["code"], "order_not_found")
+
+    def test_cancelled_order_409s(self):
+        resp, _, _ = self._run(self._cr("5.00"), status="cancelled")
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "order_cancelled")
+
+    def test_completed_order_409s(self):
+        resp, _, _ = self._run(self._cr("5.00"), status="completed")
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "order_completed")
+
+    def test_already_paid_order_409s(self):
+        resp, _, _ = self._run(self._cr("5.00"), payment_status="paid")
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "already_paid")
+
+    def test_unreadable_order_fails_open(self):
+        """The approve-time fail-open stays: a net-read failure returns None
+        (the sync re-checks before applying) instead of wedging approval."""
+        resp, _, _ = self._run(self._cr("5.00"), net_raises=True)
+        self.assertIsNone(resp)
 
 
 class DeclineChargeRequestTests(SimpleTestCase):

@@ -2318,6 +2318,11 @@ def _validate_charge_request_order(cr):
     bill-sync guard (_sync_charged_request_bills) re-checks before applying,
     and a read failure must not wedge the approval flow — the debit itself
     needs the same stores, so a real outage fails there anyway.
+    R10 M3: the outstanding is NET of prior void/comp wallet refunds
+    (_order_collected_net, R8-04 predicate) — the same figure the
+    request-creation validator and the sync use. The old gross read
+    refused a legitimate charge after a void-refund + append (gross
+    outstanding −10.00 on a bill that truly owed 10.00).
     """
     if not cr.order_number:
         return None
@@ -2325,7 +2330,7 @@ def _validate_charge_request_order(cr):
         from tenancy.models import Tenant
         from django_tenants.utils import tenant_context as _tc
         from menu.models import Order
-        from menu.views import _order_collected as _collected
+        from menu.views import _order_collected_net as _collected_net
         from decimal import Decimal as _Dec
         tenant = Tenant.objects.get(pk=cr.tenant_id)
     except Exception:
@@ -2355,7 +2360,7 @@ def _validate_charge_request_order(cr):
                     {"detail": "This order is already paid.", "code": "already_paid"},
                     status=status.HTTP_409_CONFLICT,
                 )
-            _outstanding = _Dec(str(order.total or "0")) - _collected(order)
+            _outstanding = _Dec(str(order.total or "0")) - _collected_net(order, tenant.id)
             if _Dec(str(cr.amount)) > _outstanding:
                 return Response(
                     {

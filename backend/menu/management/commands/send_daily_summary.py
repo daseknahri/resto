@@ -102,7 +102,7 @@ def _tenant_yesterday(tenant) -> tuple[datetime, datetime, date]:
     return day_start_utc, day_end_utc, local_date
 
 
-def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: datetime) -> dict | None:
+def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: datetime, tenant_id=None) -> dict | None:
     """Compute yesterday's stats for a single tenant schema. Returns None if zero orders.
 
     Cash/wallet split delegates to menu.revenue.split_revenue_for_orders which
@@ -149,7 +149,7 @@ def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: dat
     # total_revenue above keeps the gross_statuses (management accounting);
     # cash/wallet below are "money in the drawer" (narrower predicate).
     paid_qs = qs.filter(payment_status=Order.PaymentStatus.PAID)
-    split = split_revenue_for_orders(paid_qs)
+    split = split_revenue_for_orders(paid_qs, tenant_id=tenant_id)
     wallet_revenue = round(float(split["wallet"]), 2)
     cash_revenue = round(float(split["cash"]), 2)
 
@@ -277,7 +277,7 @@ class Command(BaseCommand):
                     continue
 
                 with schema_context(tenant.schema_name):
-                    summary = _compute_summary(tenant.schema_name, day_start_utc, day_end_utc)
+                    summary = _compute_summary(tenant.schema_name, day_start_utc, day_end_utc, tenant_id=tenant.id)
 
                 if summary is None:
                     self.stdout.write(f"  {tenant.slug}: 0 orders — skipping")

@@ -3148,7 +3148,7 @@ class OwnerDashboardView(APIView):
         _paid_qs = revenue_qs.filter(
             payment_status=_OrderForSplit.PaymentStatus.PAID,
         )
-        _split = _split_revenue(_paid_qs)
+        _split = _split_revenue(_paid_qs, tenant_id=getattr(tenant, "id", None))
         payment_split = {
             "wallet": str(_split["wallet"]),
             "cash": str(_split["cash"]),
@@ -3171,7 +3171,7 @@ class OwnerDashboardView(APIView):
             _paid_day=_today,
             payment_status=_OrderForSplit.PaymentStatus.PAID,
         ).exclude(status=_OrderForSplit.Status.CANCELLED)
-        _today_split = _split_revenue(_today_paid_qs)
+        _today_split = _split_revenue(_today_paid_qs, tenant_id=getattr(tenant, "id", None))
         today_payment_split = {
             "wallet": str(_today_split["wallet"]),
             "cash": str(_today_split["cash"]),

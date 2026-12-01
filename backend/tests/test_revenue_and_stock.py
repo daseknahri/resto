@@ -22,7 +22,7 @@ from django.test import SimpleTestCase
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _build_split_mocks(order_ids, ledger_order_ids, ledger_wallet, ledger_cash, legacy_wallet, legacy_total,
-                       extra_wallet=0):
+                       extra_wallet=0, unreflected_wallet=0):
     """Return (order_qs_mock, MockPayment_ctx) for use in patch.
 
     Models the OPS-4 D subquery path in revenue.py:
@@ -68,9 +68,12 @@ def _build_split_mocks(order_ids, ledger_order_ids, ledger_wallet, ledger_cash, 
     # aggregate(...) called directly when there are no ledger orders
     order_qs.aggregate.return_value = legacy_agg
     # Wave M M-02: the per-order non-ledger wallet expression —
-    # order_qs.filter(id__in=...).annotate().annotate().aggregate(_s=Sum(...)).
+    # order_qs.filter(id__in=...).annotate().annotate().aggregate(_e=Sum(...), _u=Sum(...)).
+    # R10 M2: the same chain now also returns the per-order unreflected
+    # void/comp refund (_u) netted off the ledger wallet leg.
     order_qs.filter.return_value.annotate.return_value.annotate.return_value.aggregate.return_value = {
-        "_s": Decimal(str(extra_wallet)),
+        "_e": Decimal(str(extra_wallet)),
+        "_u_sum": Decimal(str(unreflected_wallet)),
     }
 
     return order_qs, MockPayment
@@ -80,10 +83,10 @@ class SplitRevenueHelperTests(SimpleTestCase):
     """Unit tests for menu.revenue.split_revenue_for_orders."""
 
     def _run(self, order_ids, ledger_order_ids, ledger_wallet, ledger_cash, legacy_wallet, legacy_total,
-               extra_wallet=0):
+               extra_wallet=0, unreflected_wallet=0):
         order_qs, MockPayment = _build_split_mocks(
             order_ids, ledger_order_ids, ledger_wallet, ledger_cash, legacy_wallet, legacy_total,
-            extra_wallet=extra_wallet,
+            extra_wallet=extra_wallet, unreflected_wallet=unreflected_wallet,
         )
         with patch("menu.models.OrderPayment", MockPayment):
             from menu.revenue import split_revenue_for_orders
@@ -169,6 +172,59 @@ class SplitRevenueHelperTests(SimpleTestCase):
             legacy_total=100,
         )
         self.assertEqual(result["wallet"], Decimal("120.00"))
+        self.assertEqual(result["cash"], Decimal("0.00"))
+
+    def test_void_refund_nets_ledger_wallet(self):
+        """R10 M2: PAID tab 100 (50W + 50C ledger rows), void 50 → wallet
+        refund 50. The wallet column must read 0.00 (not the gross 50.00),
+        cash stays 50.00 — the refund was already counted once, in the
+        ledger leg it never left."""
+        result = self._run(
+            order_ids=[1],
+            ledger_order_ids=[1],
+            ledger_wallet=50,
+            ledger_cash=50,
+            legacy_wallet=0,
+            legacy_total=0,
+            unreflected_wallet=50,   # voiditem: refund, ledger leg dominates
+        )
+        self.assertEqual(result["wallet"], Decimal("0.00"))
+        self.assertEqual(result["cash"], Decimal("50.00"))
+
+    def test_mixed_order_refund_nets_only_unreflected_part(self):
+        """R10 M2: mixed order — ledger wallet 20 + non-ledger wallet 30
+        (counter 50), void refund 60 leaves the counter at 10. Only the
+        part of the refund NOT already reflected in the decremented counter
+        (10 = 60 − 50) comes off the ledger leg: wallet 20 + 30 − 10 = 40,
+        the true net wallet retained — not 0 (a global subtraction would
+        net the refund twice over)."""
+        result = self._run(
+            order_ids=[1],
+            ledger_order_ids=[1],
+            ledger_wallet=20,
+            ledger_cash=0,
+            legacy_wallet=0,
+            legacy_total=0,
+            extra_wallet=30,        # per-order max(0, wallet_amount_paid - ledger_wallet)
+            unreflected_wallet=10,  # min(refunds 60, ledger_wallet 20 - counter 10)
+        )
+        self.assertEqual(result["wallet"], Decimal("40.00"))
+        self.assertEqual(result["cash"], Decimal("0.00"))
+
+    def test_legacy_order_refund_is_not_double_netted(self):
+        """R10 M2: a legacy (pay-wallet, no ledger rows) order reads its
+        wallet leg from the post-refund counter, which already nets the
+        refund — the split must NOT subtract it again. No ledger rows, so
+        the refund chain never runs and wallet stays 50.00."""
+        result = self._run(
+            order_ids=[1],
+            ledger_order_ids=[],
+            ledger_wallet=0,
+            ledger_cash=0,
+            legacy_wallet=50,   # counter after a 50 void refund on a 100 tab
+            legacy_total=50,
+        )
+        self.assertEqual(result["wallet"], Decimal("50.00"))
         self.assertEqual(result["cash"], Decimal("0.00"))
 
 

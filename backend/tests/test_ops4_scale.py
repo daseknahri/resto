@@ -665,10 +665,11 @@ def _build_subquery_mocks(has_ledger, ledger_wallet, ledger_cash, legacy_wallet,
     order_qs.exclude.return_value.aggregate.return_value = legacy_agg
     order_qs.aggregate.return_value = legacy_agg
     # Wave M M-02: the per-order mixed-wallet chain
-    # filter().annotate().annotate().aggregate(_s=...) — these scenarios have
-    # no mixed order, so the extra is 0.
+    # filter().annotate().annotate().aggregate(_e=..., _u=...) — these scenarios have
+    # no mixed order and no void/comp refund, so both the extra and the
+    # R10 M2 unreflected refund are 0.
     (order_qs.filter.return_value.annotate.return_value.annotate.return_value
-     .aggregate.return_value) = {"_s": Decimal("0")}
+     .aggregate.return_value) = {"_e": Decimal("0"), "_u_sum": Decimal("0")}
 
     return order_qs, MockPayment
 
