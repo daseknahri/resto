@@ -7675,16 +7675,25 @@ class StaffSeatSplitView(APIView):
                 "unit_price": str,
                 "subtotal": str,
                 "note": str,
-                "options": list
+                "options": list,
+                "is_comped": bool       # True when the line was comped
+                                        # (contributes 0 to the seat sum)
               }
             ],
-            "subtotal": str         # sum of item.subtotal for this seat
+            "subtotal": str         # sum of item.subtotal for this seat,
+                                        # excluding comped items (R10-02)
           }
         ]
       }
 
     Seats are returned in ascending order (seat 0 last, as it is the catch-all).
-    Only non-voided items are included.  If every item has seat=0, the response
+    Only non-voided items are included; comped items stay listed (with
+    is_comped) but contribute 0 to the seat subtotal — the same predicate
+    _recompute_order_totals uses (not voided, not comped). Comp never
+    zeroes the stored item.subtotal, so without this a comped 40-dish
+    seat would bill 40 instead of 0 (R10-02). A fully-comped seat still
+    appears, with subtotal "0.00", so the sheet can show it as free.
+    If every item has seat=0, the response
     has a single seat-0 bucket — identical to today's one-bill behaviour.
 
     Auth: same _can_edit_tenant_order gate as all staff order views.
@@ -7719,7 +7728,11 @@ class StaffSeatSplitView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        # Group non-voided items by seat
+        # Group non-voided items by seat. R10-02: comped items stay listed
+        # (with is_comped, so the FE can show the free marker) but contribute
+        # 0 to the seat subtotal — the SAME predicate _recompute_order_totals
+        # uses. Comp never zeroes the stored item.subtotal, so summing it
+        # blind would bill a free dish at full price.
         seat_map: dict = {}
         for item in order.items.all():
             if item.is_voided:
@@ -7735,8 +7748,10 @@ class StaffSeatSplitView(APIView):
                 "subtotal": str(item.subtotal),
                 "note": item.note,
                 "options": item.options,
+                "is_comped": item.is_comped,
             })
-            seat_map[seat_num]["subtotal"] += Decimal(str(item.subtotal))
+            if not item.is_comped:
+                seat_map[seat_num]["subtotal"] += Decimal(str(item.subtotal))
 
         # Sort: assigned seats first (ascending), unassigned (0) last
         assigned = sorted([s for s in seat_map.values() if s["seat"] > 0], key=lambda s: s["seat"])

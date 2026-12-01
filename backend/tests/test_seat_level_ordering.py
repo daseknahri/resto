@@ -11,6 +11,8 @@ Covers:
     - happy path: returns grouped seats with subtotals
     - seat=0 only: single bucket (one-bill default preserved)
     - voided items excluded
+    - comped items listed but excluded from the seat subtotal (R10-02)
+    - split-then-comp re-split agrees with comp-then-split (R10-02)
     - not_table guard (409)
     - not_found guard (404)
     - auth guard (403)
@@ -64,6 +66,7 @@ def _make_item(
     note="",
     is_ready=False,
     is_voided=False,
+    is_comped=False,
     course=0,
     seat=0,
     combo_components=None,
@@ -79,6 +82,7 @@ def _make_item(
     item.note = note
     item.is_ready = is_ready
     item.is_voided = is_voided
+    item.is_comped = is_comped
     item.course = course
     item.seat = seat
     item.combo_components = combo_components or []
@@ -286,6 +290,69 @@ class TestStaffSeatSplitView(SimpleTestCase):
         self.assertEqual(seats[0]["items"][0]["dish_name"], "Active")
         self.assertEqual(seats[0]["subtotal"], "20.00")
 
+    # ── comped items excluded from the seat subtotal (R10-02) ─────────────
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_access_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_comped_items_excluded_from_seat_subtotal(self, mock_qs, _mock_access, _mock_edit):
+        """R10-02: a comped 40-dish seat bills 0, not 40 — the comped line
+        stays listed (with is_comped) so the sheet can show it as free."""
+        items = [
+            _make_item(item_id=1, dish_name="Comped dish", seat=1, subtotal=Decimal("40.00"), is_comped=True),
+            _make_item(item_id=2, dish_name="Steak", seat=2, subtotal=Decimal("60.00")),
+        ]
+        order = _make_order(items=items)
+        mock_qs.prefetch_related.return_value.filter.return_value.first.return_value = order
+        response = self._get(order_id=order.id)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        seats = response.data["seats"]
+        self.assertEqual(seats[0]["seat"], 1)
+        self.assertEqual(seats[0]["subtotal"], "0.00")
+        self.assertEqual(len(seats[0]["items"]), 1)
+        self.assertTrue(seats[0]["items"][0]["is_comped"])
+        self.assertEqual(seats[1]["seat"], 2)
+        self.assertEqual(seats[1]["subtotal"], "60.00")
+        self.assertFalse(seats[1]["items"][0]["is_comped"])
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_access_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_partially_comped_seat_sums_only_active_items(self, mock_qs, _mock_access, _mock_edit):
+        """R10-02: a seat with a comped 40 + an active 10 bills 10 — both
+        lines stay listed, only the active one counts."""
+        items = [
+            _make_item(item_id=1, dish_name="Comped dish", seat=1, subtotal=Decimal("40.00"), is_comped=True),
+            _make_item(item_id=2, dish_name="Soup", seat=1, subtotal=Decimal("10.00")),
+        ]
+        order = _make_order(items=items)
+        mock_qs.prefetch_related.return_value.filter.return_value.first.return_value = order
+        response = self._get(order_id=order.id)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        seats = response.data["seats"]
+        self.assertEqual(len(seats), 1)
+        self.assertEqual(seats[0]["subtotal"], "10.00")
+        self.assertEqual(len(seats[0]["items"]), 2)
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_access_order", return_value=True)
+    @patch("menu.views.Order.objects")
+    def test_split_then_comp_re_split_agrees(self, mock_qs, _mock_access, _mock_edit):
+        """R10-02: split first (seat 1 bills 40), comp the item, re-split —
+        the second split agrees at 0.00 (same predicate as
+        _recompute_order_totals, not a stale snapshot)."""
+        item = _make_item(item_id=1, dish_name="Dish", seat=1, subtotal=Decimal("40.00"))
+        order = _make_order(items=[item])
+        mock_qs.prefetch_related.return_value.filter.return_value.first.return_value = order
+        response = self._get(order_id=order.id)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["seats"][0]["subtotal"], "40.00")
+        item.is_comped = True  # the comp lands after the first split
+        response = self._get(order_id=order.id)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["seats"][0]["subtotal"], "0.00")
+        self.assertTrue(response.data["seats"][0]["items"][0]["is_comped"])
+
     # ── section gate ─────────────────────────────────────────────────────────
 
     @patch("menu.views._can_edit_tenant_order", return_value=True)
@@ -319,7 +386,7 @@ class TestStaffSeatSplitView(SimpleTestCase):
         self.assertIn("items", seat)
         self.assertIn("subtotal", seat)
         item_out = seat["items"][0]
-        for key in ("id", "dish_name", "qty", "unit_price", "subtotal", "note", "options"):
+        for key in ("id", "dish_name", "qty", "unit_price", "subtotal", "note", "options", "is_comped"):
             self.assertIn(key, item_out)
 
 

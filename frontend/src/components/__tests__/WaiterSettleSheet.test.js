@@ -129,4 +129,40 @@ describe("WaiterSettleSheet", () => {
     await byText(w, "common.cancel")[0].trigger("click");
     expect(w.emitted("close")).toBeTruthy();
   });
+
+  it("renders comped settle lines at 0.00 with a Comped badge (R10-C / U1)", () => {
+    const compedOrder = {
+      ...order,
+      items: [
+        { id: 1, qty: 1, dish_name: "Soup", subtotal: 40, is_comped: true },
+        { id: 2, qty: 1, dish_name: "Salad", subtotal: 10 },
+      ],
+    };
+    const w = mountIt({ order: compedOrder });
+    expect(w.text()).toContain("Soup");
+    expect(w.text()).toContain("0 MAD"); // comped line bills 0, not 40
+    expect(w.text()).toContain("10 MAD");
+    expect(w.text()).toContain("waiterPage.compedBadge");
+  });
+
+  it("shows the seat amount on the row and a free marker on a fully-comped seat (R10-C / U2)", () => {
+    // Realistic seatGroupLabel (mirrors WaiterPage.vue): the amount rides in the label.
+    const label = (s) => `Seat ${s.seat} \u2014 ${s.subtotal} MAD`;
+    const seats = [
+      { seat: 1, subtotal: "0.00", items: [{ id: 1, is_comped: true }] },
+      { seat: 2, subtotal: "60.00", items: [{ id: 2, is_comped: false }] },
+    ];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats, seatGroupLabel: label });
+    expect(w.text()).toContain("Seat 1 \u2014 0.00 MAD");
+    expect(w.text()).toContain("Seat 2 \u2014 60.00 MAD");
+    expect(w.text()).toContain("waiterPage.compedBadge");
+  });
+
+  it("shows no free marker on a seat with no comped lines (R10-C / U2 control)", () => {
+    const label = (s) => `Seat ${s.seat} \u2014 ${s.subtotal} MAD`;
+    const seats = [{ seat: 2, subtotal: "60.00", items: [{ id: 2, is_comped: false }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats, seatGroupLabel: label });
+    expect(w.text()).toContain("Seat 2 \u2014 60.00 MAD");
+    expect(w.text()).not.toContain("waiterPage.compedBadge");
+  });
 });
