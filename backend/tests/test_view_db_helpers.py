@@ -144,14 +144,32 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
         # it here; the atomicity itself is covered by the _RecordingAtomic
         # tests in test_owner_wallet_charge.py.
         import contextlib
+        # W10-J2: R10 M4 made _sync_charged_request_bills fail CLOSED on an
+        # unreadable outstanding. A bare MagicMock order has a MagicMock
+        # .total, so Decimal(str(...)) raises and the request is skipped
+        # instead of applied. The stub below (open bill, total 100.00) plus
+        # the stubbed net of 0 gives outstanding 100.00, so the 100.00
+        # charge reaches the claim/apply path. The M4 skip path itself is
+        # covered by the M4 tests in test_owner_wallet_charge.py, not here.
+        from menu.models import Order
+
         with patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
              patch("accounts.models.WalletChargeRequest.objects") as mock_wcr, \
              patch("menu.views.Order.objects") as mock_order, \
-             patch("menu.views.OrderPayment"):
+             patch("menu.views.OrderPayment"), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")):
             # R6-20: values_list now carries wallet_tx_id for the ledger anchor.
             # R7-03: customer_id rides along so the skip path can refund the orphan.
             mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777, 42)]
             mock_wcr.filter.return_value.update.return_value = 1  # claim succeeds
+            # Open bill, nothing collected yet (net stubbed to 0 above):
+            # outstanding == total == 100.00, so the charge applies in full.
+            order = MagicMock()
+            order.status = Order.Status.READY
+            order.payment_status = Order.PaymentStatus.UNPAID
+            order.total = Decimal("100.00")
+            order.wallet_amount_paid = Decimal("0")
+            mock_order.filter.return_value.only.return_value.first.return_value = order
             applied = _sync_charged_request_bills(3, ["ORD1"])
         self.assertEqual(applied, {"ORD1": Decimal("100.00")})
         mock_order.filter.return_value.update.assert_called_once()
@@ -159,12 +177,28 @@ class SyncChargedRequestBillsTests(SimpleTestCase):
     def test_skips_when_claim_lost_to_concurrent_caller(self):
         # Same atomic neutralisation as the happy-path test above.
         import contextlib
+        # W10-J2: same readable-order + readable-net stub as the
+        # happy-path test. Without it this test passed vacuously:
+        # the bare MagicMock order tripped the R10 M4
+        # outstanding-unreadable skip before the claim was ever
+        # attempted, so the claim-lost path was never exercised.
+        from menu.models import Order
+
         with patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
              patch("accounts.models.WalletChargeRequest.objects") as mock_wcr, \
              patch("menu.views.Order.objects") as mock_order, \
-             patch("menu.views.OrderPayment"):
+             patch("menu.views.OrderPayment"), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")):
             mock_wcr.filter.return_value.values_list.return_value = [(1, "ORD1", Decimal("100.00"), 777, 42)]
             mock_wcr.filter.return_value.update.return_value = 0  # another caller already claimed it
+            # Open bill, nothing collected yet (net stubbed to 0 above):
+            # outstanding == total == 100.00, so the claim is reached.
+            order = MagicMock()
+            order.status = Order.Status.READY
+            order.payment_status = Order.PaymentStatus.UNPAID
+            order.total = Decimal("100.00")
+            order.wallet_amount_paid = Decimal("0")
+            mock_order.filter.return_value.only.return_value.first.return_value = order
             applied = _sync_charged_request_bills(3, ["ORD1"])
         self.assertEqual(applied, {})
         mock_order.filter.return_value.update.assert_not_called()
