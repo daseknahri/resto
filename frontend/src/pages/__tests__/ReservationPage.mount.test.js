@@ -284,3 +284,67 @@ describe("ReservationPage — S2-E (C-13 / C-16 / C-24)", () => {
     expect(wrapper.find('a[href="https://book.example.com/chez-test"]').exists()).toBe(true);
   });
 });
+
+// ── W10-I (R10-06): the QR table context rides the submit payload ───────────
+// Appended 2026-12-01. Base above untouched. cart.tableSlug loads from
+// localStorage (`cart:table-slug:<hostname>`, jsdom hostname is localhost)
+// at store init, so the key is set BEFORE mount; the submit then posts the
+// slug to /leads/ (lead.submitLead passes the payload through as-is).
+describe("ReservationPage — W10-I (R10-06 table_slug)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const fillValidForm = async () => {
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    await wrapper.find('input[autocomplete="name"]').setValue("Test Guest");
+    await wrapper.find('input[autocomplete="tel"]').setValue("+212600000001");
+    await wrapper.find('input[type="number"]').setValue(2);
+    await wrapper.find('input[type="date"]').setValue(tomorrow);
+    await wrapper.find('input[type="time"]').setValue("19:00");
+  };
+
+  it("sends table_slug from the QR cart context when submitting", async () => {
+    localStorage.setItem("cart:table-slug:localhost", "t1");
+    wrapper = mountPage();
+    await flushPromises();
+
+    await fillValidForm();
+    const api = (await import("../../lib/api")).default;
+    api.post.mockClear();
+    await wrapper.vm.submitReservation();
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith(
+      "/leads/",
+      expect.objectContaining({ table_slug: "t1", source: "table_reservation" })
+    );
+  });
+
+  it("sends an empty table_slug without a QR table context", async () => {
+    wrapper = mountPage();
+    await flushPromises();
+
+    await fillValidForm();
+    const api = (await import("../../lib/api")).default;
+    api.post.mockClear();
+    await wrapper.vm.submitReservation();
+    await flushPromises();
+
+    expect(api.post).toHaveBeenCalledWith(
+      "/leads/",
+      expect.objectContaining({ table_slug: "" })
+    );
+  });
+});

@@ -36,6 +36,7 @@ from menu.views import (
     StaffVoidOrderItemView,
     StaffCompOrderItemView,
     _award_referral_reward,
+    _customer_order_amount_due,
     _maybe_award_referral_on_paid,
     _staff_order_payload,
     refund_and_cancel_delivery_order,
@@ -586,3 +587,182 @@ class StaffOrderPayloadOutstandingTests(SimpleTestCase):
         payload = _staff_order_payload(order)
         self.assertEqual(payload["outstanding"], "30.00")
         self.assertEqual(payload["amount_paid"], "70.00")
+
+
+# ── R10 M1: _staff_order_payload `outstanding` is NET of prior void/comp ─────
+# wallet refunds. R9-01 replay: tab 100 (20W + 80C), void 50 → wallet refund
+# 20, append 40 → total 90, instant charge 5 → gross 105, net 85, net
+# outstanding 5.00. The gross payload said 0.00, so the waiter page toasted
+# "fully paid" and hid the pay-with-wallet button while 5.00 was still owed.
+
+class StaffOrderPayloadNetOutstandingTests(SimpleTestCase):
+    """R10 M1: the staff payload nets prior void/comp refunds (same netting
+    the settle doors use)."""
+
+    def _payload(self, *, total, wallet_paid, rows, refunds, tenant_id=1):
+        order = _order(
+            total=Decimal(total),
+            payment_status=Order.PaymentStatus.UNPAID,
+            wallet_amount_paid=Decimal(wallet_paid),
+            payment_rows=rows,
+        )
+        with patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal(refunds)
+        ) as mock_ref:
+            payload = _staff_order_payload(order, tenant_id=tenant_id)
+        mock_ref.assert_called_once_with("ORD-M001", tenant_id)
+        return payload
+
+    def test_r9_01_sequence_outstanding_is_net_at_each_step(self):
+        """Tab 100 → void 50 → append 40 → charge 5: outstanding is net at
+        every step; the headline is 5.00 after the charge (gross said 0.00)."""
+        rows = [_wallet_payment("20.00"), _wallet_payment("80.00", method="cash")]
+        # Step 1: tab 100, 20W + 80C collected, no refunds yet → nothing owed.
+        self.assertEqual(
+            self._payload(total="100.00", wallet_paid="20.00", rows=rows, refunds="0")["outstanding"],
+            "0.00",
+        )
+        # Step 2: void 50 → total 50, wallet refunded 20 (counter 0). Net
+        # collected 80 > total 50 — the 30 sits as overpay_cash, outstanding
+        # clamps at 0, never negative.
+        self.assertEqual(
+            self._payload(total="50.00", wallet_paid="0", rows=rows, refunds="20.00")["outstanding"],
+            "0.00",
+        )
+        # Step 3: append 40 → total 90, net collected still 80 → 10.00 owed.
+        self.assertEqual(
+            self._payload(total="90.00", wallet_paid="0", rows=rows, refunds="20.00")["outstanding"],
+            "10.00",
+        )
+        # Step 4: instant charge 5 → ledger 105, counter 5, refunds 20 →
+        # net collected 85 → 5.00 owed (was "0.00" gross).
+        charged = rows + [_wallet_payment("5.00")]
+        self.assertEqual(
+            self._payload(total="90.00", wallet_paid="5.00", rows=charged, refunds="20.00")["outstanding"],
+            "5.00",
+        )
+
+    def test_r9_01_exact_cover_charge_still_zeroes_outstanding(self):
+        """Control: the same tab with an exact-cover charge (10 after the
+        append) → net 90 == total 90 → outstanding 0.00, as before."""
+        rows = [
+            _wallet_payment("20.00"),
+            _wallet_payment("80.00", method="cash"),
+            _wallet_payment("10.00"),
+        ]
+        self.assertEqual(
+            self._payload(total="90.00", wallet_paid="10.00", rows=rows, refunds="20.00")["outstanding"],
+            "0.00",
+        )
+
+    def test_tenant_id_reaches_the_refund_lookup(self):
+        """The tenant_id the callers pass must reach _prior_wallet_refunds —
+        it scopes the void/comp refund netting to this tenant."""
+        rows = [_wallet_payment("20.00"), _wallet_payment("80.00", method="cash")]
+        self._payload(total="90.00", wallet_paid="0", rows=rows, refunds="20.00", tenant_id=7)
+
+    def test_payload_without_tenant_falls_back_to_reference_only(self):
+        """Callers that pass no tenant still net by order_number alone (the
+        _prior_wallet_refunds fallback for 48-bit random order numbers)."""
+        order = _order(
+            total=Decimal("90.00"),
+            payment_status=Order.PaymentStatus.UNPAID,
+            wallet_amount_paid=Decimal("0"),
+            payment_rows=[
+                _wallet_payment("20.00"), _wallet_payment("80.00", method="cash"),
+            ],
+        )
+        with patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("20.00")
+        ) as mock_ref:
+            payload = _staff_order_payload(order)
+        mock_ref.assert_called_once_with("ORD-M001", None)
+        self.assertEqual(payload["outstanding"], "10.00")
+
+    def test_paid_order_still_zero_after_refund(self):
+        """The PAID short-circuit is untouched: a PAID order owes 0 even
+        with a prior void refund on it."""
+        order = _order(
+            total=Decimal("50.00"),
+            payment_status=Order.PaymentStatus.PAID,
+            wallet_amount_paid=Decimal("0"),
+            payment_rows=[
+                _wallet_payment("50.00"), _wallet_payment("50.00", method="cash"),
+            ],
+        )
+        with patch("menu.views._prior_wallet_refunds", return_value=Decimal("50.00")):
+            payload = _staff_order_payload(order, tenant_id=1)
+        self.assertEqual(payload["outstanding"], "0.00")
+
+
+class CustomerOrderAmountDueNetTests(SimpleTestCase):
+    """R10 M1: the customer order-status `amount_due` is net at each R9-01
+    step — the same figure CustomerOrderPayWalletView charges, so the
+    self-pay button shows exactly while money is still owed."""
+
+    def _due(self, *, total, wallet_paid, rows, refunds, tenant_id=1):
+        order = _order(
+            total=Decimal(total),
+            payment_status=Order.PaymentStatus.UNPAID,
+            wallet_amount_paid=Decimal(wallet_paid),
+            payment_rows=rows,
+        )
+        with (
+            patch("menu.models.OrderPayment") as mock_op,
+            patch("menu.views._prior_wallet_refunds", return_value=Decimal(refunds)),
+        ):
+            mock_op.objects.filter.return_value = rows
+            mock_op.Method.WALLET = "wallet"
+            return _customer_order_amount_due(order, tenant_id=tenant_id)
+
+    def test_r9_01_sequence_amount_due_is_net_at_each_step(self):
+        rows = [_wallet_payment("20.00"), _wallet_payment("80.00", method="cash")]
+        # Step 1: tab 100 fully collected → 0.00 due.
+        self.assertEqual(
+            self._due(total="100.00", wallet_paid="20.00", rows=rows, refunds="0"),
+            Decimal("0.00"),
+        )
+        # Step 2: void 50 → total 50, net collected 80 → 0.00 due (overpay).
+        self.assertEqual(
+            self._due(total="50.00", wallet_paid="0", rows=rows, refunds="20.00"),
+            Decimal("0.00"),
+        )
+        # Step 3: append 40 → total 90 → 10.00 due.
+        self.assertEqual(
+            self._due(total="90.00", wallet_paid="0", rows=rows, refunds="20.00"),
+            Decimal("10.00"),
+        )
+        # Step 4: charge 5 → net collected 85 → 5.00 due (was 0.00 gross).
+        charged = rows + [_wallet_payment("5.00")]
+        self.assertEqual(
+            self._due(total="90.00", wallet_paid="5.00", rows=charged, refunds="20.00"),
+            Decimal("5.00"),
+        )
+
+    def test_amount_due_exact_cover_is_zero(self):
+        """Control: exact-cover charge (10 after the append) → 0.00 due."""
+        rows = [
+            _wallet_payment("20.00"),
+            _wallet_payment("80.00", method="cash"),
+            _wallet_payment("10.00"),
+        ]
+        self.assertEqual(
+            self._due(total="90.00", wallet_paid="10.00", rows=rows, refunds="20.00"),
+            Decimal("0.00"),
+        )
+
+    def test_unreadable_net_read_falls_back_to_wallet_only(self):
+        """A failed net read must not break the status page: fall back to
+        the wallet-only figure (total − wallet_amount_paid)."""
+        order = _order(
+            total=Decimal("90.00"),
+            payment_status=Order.PaymentStatus.UNPAID,
+            wallet_amount_paid=Decimal("5.00"),
+            payment_rows=[],
+        )
+        with patch(
+            "menu.views._order_collected_net", side_effect=Exception("ledger down")
+        ):
+            self.assertEqual(
+                _customer_order_amount_due(order, tenant_id=1), Decimal("85.00")
+            )

@@ -97,7 +97,7 @@ class OwnerOrderBulkStatusViewTests(SimpleTestCase):
         """Wire the mock queryset chain for the new select_for_update path.
 
         New call chain:
-          Order.objects.select_for_update().filter(...).select_related("customer")[:MAX]
+          Order.objects.select_for_update(of=("self",)).filter(...).select_related("customer")[:MAX]
         """
         # select_for_update() returns the same mock so further calls resolve.
         mock_qs.select_for_update.return_value = mock_qs
@@ -196,11 +196,11 @@ class OwnerOrderBulkStatusViewTests(SimpleTestCase):
     @patch("accounts.tasks.enqueue")
     @patch("menu.views.Order.objects")
     def test_select_for_update_called(self, mock_qs, mock_enqueue, mock_bcast):
-        """OPS-3: the view must call select_for_update() before filter()."""
+        """OPS-3: the view must call select_for_update(of=("self",)) before filter()."""
         o = _make_order(pk=1, status_val="pending")
         self._wire_qs(mock_qs, [o])
         self._post(body={"order_ids": [1], "status": "confirmed"})
-        mock_qs.select_for_update.assert_called_once()
+        mock_qs.select_for_update.assert_called_once_with(of=("self",))
 
     @patch("menu.views._broadcast_order_change")
     @patch("accounts.tasks.enqueue")

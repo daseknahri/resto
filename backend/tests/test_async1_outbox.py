@@ -231,3 +231,14 @@ class RelayLoopDBTests(TransactionTestCase):
         row = OutboxMessage.objects.get(pk=pk)
         self.assertEqual(row.status, OutboxMessage.Status.PENDING)
         self.assertEqual(row.attempts, 1)
+
+    def test_beat_task_retries_pending_row_without_a_restart(self):
+        # R10-E (I2): the Beat task (cron.relay_outbox), not only the boot
+        # relay in entrypoint.sh, re-dispatches a PENDING row left by a
+        # simulated broker outage: the row is old enough to be past grace,
+        # the Beat tick runs it through the same relay loop, and it is gone
+        # after - no restart required.
+        pk = self._make(age_seconds=relay_outbox.RELAY_GRACE_SECONDS + 60)
+        with mock.patch.object(relay_outbox, "_dispatch", return_value=(True, "")):
+            tasks.relay_outbox.apply()  # one Beat tick, run eagerly in-process
+        self.assertFalse(OutboxMessage.objects.filter(pk=pk).exists())

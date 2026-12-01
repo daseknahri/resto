@@ -7,14 +7,18 @@
     </p>
   </div>
   <!-- Item breakdown -->
+  <!-- R10-C / U1: a comped line bills 0 — render it at 0.00 with the Comped
+       badge (struck-through name), so the visible lines always sum to the
+       outstanding header above. The staff payload already carries
+       item.is_comped; the stored subtotal stays at full price. -->
   <ul v-if="order.items?.length" class="max-h-28 overflow-y-auto divide-y divide-slate-700/40 rounded-lg border border-slate-700/50 bg-slate-800/50" :aria-label="t('waiterPage.settleItemsLabel')">
     <li
       v-for="item in order.items"
       :key="item.id"
       class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
     >
-      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> {{ item.dish_name }}</span>
-      <span class="shrink-0 tabular-nums text-slate-400">{{ fmtOrderPrice((item.subtotal ?? item.unit_price * item.qty), order.currency) }}</span>
+      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> <span :class="item.is_comped ? 'text-slate-500 line-through' : ''">{{ item.dish_name }}</span> <span v-if="item.is_comped" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></span>
+      <span class="shrink-0 tabular-nums" :class="item.is_comped ? 'text-slate-500' : 'text-slate-400'">{{ fmtOrderPrice(item.is_comped ? 0 : (item.subtotal ?? item.unit_price * item.qty), order.currency) }}</span>
     </li>
   </ul>
   <!-- Split-by-seat toggle (only for dine-in/table orders with seat data) -->
@@ -45,16 +49,18 @@
         class="flex items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-2"
       >
         <div class="min-w-0 flex-1">
-          <p class="text-xs font-semibold text-slate-200">{{ seatGroupLabel(seat) }}</p>
+          <p class="text-xs font-semibold text-slate-200">{{ seatGroupLabel(seat) }} <span v-if="isSeatFullyComped(seat)" class="ml-1 inline-flex items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></p>
           <p class="text-[10px] text-slate-500">{{ seat.items.length === 1 ? t('waiterPage.seatItemsCount_one', { n: seat.items.length }) : t('waiterPage.seatItemsCount_other', { n: seat.items.length }) }}</p>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60"
+            class="ui-press ui-touch-target shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60 disabled:opacity-50"
+            :disabled="seatPayableAmount(seat) <= 0"
             @click="emit('payCashForSeat', seat)"
           >{{ t('waiterPage.payCash') }}</button>
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
+            class="ui-press ui-touch-target shrink-0 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 disabled:opacity-50"
+            :disabled="seatPayableAmount(seat) <= 0"
             @click="emit('payWalletForSeat', seat)"
           >{{ t('waiterPage.payWalletForSeat') }}</button>
         </div>
@@ -221,6 +227,34 @@ const splitAmount = defineModel('splitAmount', { type: [String, Number], default
 const emit = defineEmits([
   'close', 'loadSeatGroups', 'payCash', 'payWallet', 'payCashForSeat', 'payWalletForSeat',
 ]);
+
+// R10-C / U2: a seat whose every line is comped bills 0.00 — mark it free
+// explicitly instead of leaving a bare 0.00 that reads like a missing
+// price. The amount itself already rides on the row via seatGroupLabel
+// ("Seat 1 — MAD 60.00"); the R10-02 backend fix makes that figure net,
+// so a fully-comped seat now reads "Seat 1 — MAD 0.00" + this badge.
+// (U2 as filed said the rows show no amount — they do, via the label;
+// the real gap was the gross figure + the missing free marker.)
+const isSeatFullyComped = (seat) =>
+  Array.isArray(seat?.items) && seat.items.length > 0 && seat.items.every((i) => i.is_comped);
+// R10-10 (W10-J): a fully-comped (0.00) seat still showed enabled Pay Cash /
+// Pay Wallet buttons; tapping one silently did nothing (the parent's
+// payCashForSeat/payWalletForSeat return early on amount <= 0). CHOICE:
+// DISABLE the buttons (not a "nothing to pay" toast) — the Comped badge
+// already explains the 0.00, and a disabled button is visible before the
+// tap instead of failing after it. The parent's early-return stays as the
+// backstop for any other caller. The payable figure is the same one the
+// parent guards on: seat.subtotal (the backend R10-02 net figure); when a
+// seat carries no subtotal, fall back to summing its non-comped lines.
+const seatPayableAmount = (seat) => {
+  const subtotal = Number(seat?.subtotal);
+  if (Number.isFinite(subtotal)) return subtotal;
+  return (seat?.items || []).reduce(
+    (sum, item) => sum + (item?.is_comped ? 0 : Number(item?.subtotal ?? (item?.unit_price ?? 0) * (item?.qty ?? 0)) || 0),
+    0,
+  );
+};
+
 
 // Preserve the parent's inline toggle handler verbatim: flip the mode, and when
 // turning it ON, ask the parent to (re)load the seat groups.

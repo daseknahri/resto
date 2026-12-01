@@ -719,3 +719,105 @@ class DestroyCallsAutoUnpublishTests(SimpleTestCase):
         resp, mock_check = self._delete(SuperCategoryViewSet, instance)
         self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
         mock_check.assert_called_once()
+
+# ── R10-03: B3 backstop counts effective visible content + runs on update ────
+# The old backstop counted row flags only (Category.is_published /
+# Dish.is_published + category.is_published) and ran only on delete, so
+# pausing/unpublishing the only super-category left a published-but-empty
+# storefront. It now counts with menu.visibility (the exact customer
+# predicate, super-category leg included) and runs after
+# visibility-affecting updates too (ProfileSerializer.validate leniency for
+# already-published profiles is untouched — the fix lives in the backstop
+# only, per the pack).
+
+class AutoUnpublishVisibilityFilterTests(SimpleTestCase):
+    def _make_viewset(self, profile):
+        vs = DishViewSet()
+        vs.request = SimpleNamespace(tenant=_tenant(), user=_owner())
+        vs._cached_profile = profile
+        return vs
+
+    def test_backstop_counts_with_the_customer_visibility_predicate(self):
+        """The two counts use menu.visibility, super-category leg included."""
+        from menu.visibility import (
+            CUSTOMER_VISIBLE_CATEGORY_FILTER,
+            CUSTOMER_VISIBLE_DISH_FILTER,
+        )
+        profile = _profile(is_menu_published=True)
+        profile.published_at = "2026-01-01T00:00:00Z"
+        vs = self._make_viewset(profile)
+        with patch("menu.views.Category") as mock_cat, patch("menu.views.Dish") as mock_dish:
+            mock_cat.objects.filter.return_value.count.return_value = 0
+            mock_dish.objects.filter.return_value.count.return_value = 0
+            with patch.object(DishViewSet, "_notify_owner_menu_auto_unpublished"):
+                vs._auto_unpublish_if_menu_empty()
+            self.assertEqual(mock_cat.objects.filter.call_args.kwargs, CUSTOMER_VISIBLE_CATEGORY_FILTER)
+            self.assertEqual(mock_dish.objects.filter.call_args.kwargs, CUSTOMER_VISIBLE_DISH_FILTER)
+        self.assertFalse(profile.is_menu_published)
+
+    def test_backstop_does_not_flip_when_visible_content_remains(self):
+        """Visible counts >= 1 each -> no flip, no save (same as before)."""
+        profile = _profile(is_menu_published=True)
+        vs = self._make_viewset(profile)
+        with patch("menu.views.Category") as mock_cat, patch("menu.views.Dish") as mock_dish:
+            mock_cat.objects.filter.return_value.count.return_value = 1
+            mock_dish.objects.filter.return_value.count.return_value = 2
+            with patch.object(DishViewSet, "_notify_owner_menu_auto_unpublished") as mock_notify:
+                vs._auto_unpublish_if_menu_empty()
+        self.assertTrue(profile.is_menu_published)
+        profile.save.assert_not_called()
+        mock_notify.assert_not_called()
+
+
+class UpdateCallsAutoUnpublishTests(SimpleTestCase):
+    """perform_update on the menu ViewSets runs the B3 check exactly once when
+    the update touches a visibility-affecting key (unpublish / pause /
+    re-parent), and never for a visibility-neutral edit (rename / reorder)."""
+
+    def _update_with_mock(self, viewset_cls, validated_data):
+        """Like _update but returns the backstop mock for assertions."""
+        vs = viewset_cls()
+        vs.request = SimpleNamespace(tenant=_tenant(), user=_owner())
+        serializer = MagicMock()
+        serializer.validated_data = validated_data
+        serializer.save.return_value = MagicMock()
+        with patch.object(viewset_cls, "_auto_unpublish_if_menu_empty") as mock_check:
+            with patch.object(viewset_cls, "_bust_current_tenant_menu_cache"):
+                if viewset_cls is DishViewSet:
+                    with patch("django.db.transaction.atomic", _noop_atomic):
+                        vs.perform_update(serializer)
+                else:
+                    vs.perform_update(serializer)
+        return mock_check
+
+    def test_super_category_unpublish_update_calls_check(self):
+        mock_check = self._update_with_mock(SuperCategoryViewSet, {"is_published": False})
+        mock_check.assert_called_once()
+
+    def test_super_category_pause_update_calls_check(self):
+        mock_check = self._update_with_mock(SuperCategoryViewSet, {"is_temporarily_disabled": True})
+        mock_check.assert_called_once()
+
+    def test_category_pause_update_calls_check(self):
+        mock_check = self._update_with_mock(CategoryViewSet, {"is_temporarily_disabled": True})
+        mock_check.assert_called_once()
+
+    def test_category_reparent_update_calls_check(self):
+        mock_check = self._update_with_mock(CategoryViewSet, {"super_category": 7})
+        mock_check.assert_called_once()
+
+    def test_dish_unpublish_update_calls_check(self):
+        mock_check = self._update_with_mock(DishViewSet, {"is_published": False})
+        mock_check.assert_called_once()
+
+    def test_dish_move_to_another_category_calls_check(self):
+        mock_check = self._update_with_mock(DishViewSet, {"category": 9})
+        mock_check.assert_called_once()
+
+    def test_rename_update_does_not_call_check(self):
+        mock_check = self._update_with_mock(SuperCategoryViewSet, {"name": "New name"})
+        mock_check.assert_not_called()
+
+    def test_reorder_update_does_not_call_check(self):
+        mock_check = self._update_with_mock(DishViewSet, {"position": 2})
+        mock_check.assert_not_called()

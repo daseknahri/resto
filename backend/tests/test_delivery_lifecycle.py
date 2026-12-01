@@ -373,7 +373,6 @@ class BulkConfirmMirrorTests(SimpleTestCase):
 
     @patch("django.db.transaction.atomic", return_value=_noop_atomic())
     def test_bulk_confirm_delivery_mirrors_ready_minutes(self, _mock_atomic):
-        import contextlib
         from decimal import Decimal
         order = SimpleNamespace(
             order_number="ORD-B1", status="confirmed", fulfillment_type="delivery",

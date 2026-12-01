@@ -89,6 +89,11 @@ class ReservationReminderStatsSerializerMixin:
 
 class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
     plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    # R10-06: read-only -- the table is resolved in LeadViewSet.create (the
+    # tenant-schema TableLink lookup cannot run inside serializer validation,
+    # which also serves platform-admin contexts in the public schema).
+    table_slug = serializers.SerializerMethodField()
+    table_label = serializers.SerializerMethodField()
     hp = serializers.CharField(write_only=True, required=False, allow_blank=True)
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     follow_up_due_at = serializers.SerializerMethodField()
@@ -112,6 +117,8 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
             "notes",
             "booked_for",
             "party_size",
+            "table_slug",
+            "table_label",
             "tenant_slug",
             "status",
             "plan_code",
@@ -130,6 +137,12 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
             "reminder_failed_count",
         ]
         read_only_fields = ("status", "archived_at", "onboarded_at", "created_at")
+
+    def get_table_slug(self, obj):
+        return getattr(obj, "table_slug", "") or ""
+
+    def get_table_label(self, obj):
+        return getattr(obj, "table_label", "") or ""
 
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
@@ -159,6 +172,11 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
 
 class OwnerReservationSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
+    # R10-06: the assigned table, if any (SerializerMethodField so stub Lead
+    # rows in the mocked detail-view tests -- which carry no table attrs --
+    # still serialise).
+    table_slug = serializers.SerializerMethodField()
+    table_label = serializers.SerializerMethodField()
     follow_up_due_at = serializers.SerializerMethodField()
     sla_state = serializers.SerializerMethodField()
     sla_minutes_overdue = serializers.SerializerMethodField()
@@ -181,6 +199,8 @@ class OwnerReservationSerializer(ReservationSlaSerializerMixin, ReservationRemin
             "notes",
             "booked_for",
             "party_size",
+            "table_slug",
+            "table_label",
             "tenant_slug",
             "created_at",
             "updated_at",
@@ -195,6 +215,12 @@ class OwnerReservationSerializer(ReservationSlaSerializerMixin, ReservationRemin
             "reminder_failed_count",
         ]
         read_only_fields = fields
+
+    def get_table_slug(self, obj):
+        return getattr(obj, "table_slug", "") or ""
+
+    def get_table_label(self, obj):
+        return getattr(obj, "table_label", "") or ""
 
 
 class OwnerReservationUpdateSerializer(serializers.Serializer):
@@ -216,6 +242,32 @@ class OwnerReservationRescheduleSerializer(serializers.Serializer):
 
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
+
+
+class OwnerReservationPatchSerializer(serializers.Serializer):
+    """PATCH /api/owner/reservations/<id>/ -- reschedule and/or assign a table (R10-06).
+
+    Either field may be sent alone; at least one must be present. booked_for
+    keeps the reschedule rules (present-but-null is rejected, same as
+    OwnerReservationRescheduleSerializer -- a stray null must never silently
+    un-schedule a reservation). table_slug is the TableLink slug to assign;
+    "" or null clears the assignment. No capacity check on assignment: the
+    owner is explicitly choosing the table, and party-size-vs-capacity is
+    advisory here (the slot capacity guard still runs at booking time).
+    """
+
+    booked_for = serializers.DateTimeField(required=False, allow_null=False)
+    table_slug = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=55)
+
+    def validate_booked_for(self, value):
+        return validate_reservation_booked_for(value)
+
+    def validate(self, attrs):
+        if "booked_for" not in attrs and "table_slug" not in attrs:
+            raise serializers.ValidationError("Provide booked_for and/or table_slug.")
+        if "table_slug" in attrs:
+            attrs["table_slug"] = (attrs.get("table_slug") or "").strip().lower()
+        return attrs
 
 
 class OwnerReservationBulkUpdateSerializer(serializers.Serializer):

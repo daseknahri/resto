@@ -490,6 +490,107 @@ describe("useWaiterStore", () => {
     expect(store._flushTimer).not.toBeNull();
   });
 
+  // ── R10-07: clock-in 409 vs true sync conflict ───────────────────────────
+  // A 409 with code not_clocked_in means the waiter is off-shift: the queued
+  // op is KEPT for retry after clock-in and the page is told to say "clock in
+  // first" — it must NOT be dropped as a sync conflict. A bare 409 (no code)
+  // is still a genuine conflict: dropped + refetch, as before.
+
+  const notClockedInErr = () =>
+    Object.assign(new Error("409 not clocked in"), {
+      response: {
+        status: 409,
+        data: { detail: "You are not clocked in. Clock in before handling orders.", code: "not_clocked_in" },
+      },
+    });
+
+  it("flushQueue keeps a 409 not_clocked_in op and calls onClockInRequired", async () => {
+    api.patch.mockRejectedValueOnce(notClockedInErr());
+
+    const onClockInRequired = vi.fn();
+    const onPermError = vi.fn();
+    const onConflict = vi.fn();
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending")];
+    store._enqueue(1, "confirmed");
+
+    await store.flushQueue({ onPermError, onConflict, onClockInRequired });
+
+    expect(store.offlineQueue).toHaveLength(1); // kept, not dropped
+    expect(store.offlineQueue[0].orderId).toBe(1);
+    expect(onClockInRequired).toHaveBeenCalledOnce();
+    expect(onPermError).not.toHaveBeenCalled();
+    expect(onConflict).not.toHaveBeenCalled();
+    expect(api.get).not.toHaveBeenCalled(); // no conflict refetch
+    expect(store._flushTimer).toBeNull(); // no backoff retry scheduled
+    expect(store._flushDelay).toBe(1000); // backoff untouched
+  });
+
+  it("flushQueue keeps not-yet-attempted ops after a clock-in 409", async () => {
+    api.patch.mockRejectedValueOnce(notClockedInErr());
+
+    const onClockInRequired = vi.fn();
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending"), makeOrder(2, "pending")];
+    store._enqueue(1, "confirmed");
+    store._enqueue(2, "confirmed");
+
+    await store.flushQueue({ onClockInRequired });
+
+    expect(api.patch).toHaveBeenCalledTimes(1); // stopped at the first 409
+    expect(store.offlineQueue).toHaveLength(2); // both kept, original order
+    expect(store.offlineQueue.map((e) => e.orderId)).toEqual([1, 2]);
+    expect(onClockInRequired).toHaveBeenCalledOnce();
+  });
+
+  it("flushQueue still drops a bare 409 (no code) as a sync conflict", async () => {
+    const err = Object.assign(new Error("409 conflict"), { response: { status: 409 } });
+    api.patch.mockRejectedValueOnce(err);
+    api.get.mockResolvedValue({ data: { results: [], count: 0 } });
+
+    const onClockInRequired = vi.fn();
+    const onConflict = vi.fn();
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending")];
+    store._enqueue(1, "confirmed");
+
+    await store.flushQueue({ onConflict, onClockInRequired });
+
+    expect(store.offlineQueue).toHaveLength(0); // dropped, as before
+    expect(onConflict).toHaveBeenCalledOnce();
+    expect(onClockInRequired).not.toHaveBeenCalled();
+  });
+
+  it("advanceStatus does not enqueue a 409 not_clocked_in and stashes lastAdvanceError", async () => {
+    api.patch.mockRejectedValueOnce(notClockedInErr());
+
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending")];
+
+    const ok = await store.advanceStatus(1);
+
+    expect(ok).toBe(false);
+    expect(store.orders[0].status).toBe("pending"); // optimistic update reverted
+    expect(store.offlineQueue).toHaveLength(0); // NOT enqueued for retry
+    expect(store.lastAdvanceError).toEqual({
+      detail: "You are not clocked in. Clock in before handling orders.",
+      code: "not_clocked_in",
+    });
+  });
+
+  it("advanceStatus clears lastAdvanceError on success", async () => {
+    api.patch.mockResolvedValueOnce({ data: {} });
+
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending")];
+    store.lastAdvanceError = { code: "not_clocked_in" };
+
+    const ok = await store.advanceStatus(1);
+
+    expect(ok).toBe(true);
+    expect(store.lastAdvanceError).toBeNull();
+  });
+
   // ── markPaid ───────────────────────────────────────────────────────────────
 
   it("markPaid sends idempotency_key when provided", async () => {

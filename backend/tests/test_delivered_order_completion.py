@@ -59,15 +59,17 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
     _UNSET = object()
 
     def _run_completion(self, order, collected, cash_collected=_UNSET):
-        """Drive _complete_delivered_order on `order` with the payment ledger mocked
-        to `collected`, and the driver-earning credit stubbed out. Returns the job.
-        `cash_collected` is the driver-entered handover amount; _UNSET (default)
-        means the client sent none, so the helper defaults to the outstanding."""
+        """Drive _complete_delivered_order on `order` with the NET collected
+        mocked to `collected`, and the driver-earning credit stubbed out.
+        Returns the job. `cash_collected` is the driver-entered handover
+        amount; _UNSET (default) means the client sent none, so the helper
+        defaults to the outstanding. (R10-08: the helper reads the net, so
+        the mock sits on _order_collected_net, not the old gross seam.)"""
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
              patch("menu.models.Order") as O, \
-             patch("menu.views._order_collected", return_value=collected), \
+             patch("menu.views._order_collected_net", return_value=collected), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
@@ -170,13 +172,14 @@ class DriverCashLedgerRowTests(SimpleTestCase):
 
     # Same harness as CompleteDeliveredOrderTests._run_completion (a method of
     # that class, not a module helper): drive _complete_delivered_order with
-    # the payment ledger mocked to `collected` and driver earnings stubbed.
+    # the NET collected mocked to `collected` and driver earnings stubbed.
+    # (R10-08: the mock sits on _order_collected_net, not the old gross seam.)
     def _run_completion(self, order, collected, cash_collected=_UNSET):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
              patch("menu.models.Order") as O, \
-             patch("menu.views._order_collected", return_value=collected), \
+             patch("menu.views._order_collected_net", return_value=collected), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
@@ -191,7 +194,7 @@ class DriverCashLedgerRowTests(SimpleTestCase):
         return job
 
     """R7-16: driver-collected COD cash writes a CASH OrderPayment row so
-    _order_collected (and every guard built on it) sees the driver's collection."""
+    _order_collected_net (and every guard built on it) sees the driver's collection."""
 
     def test_short_payment_writes_ledger_row_for_amount_collected(self):
         """COD 150, driver collected 100 → order UNPAID, ledger row 100."""
@@ -238,7 +241,7 @@ class DriverCashLedgerRowTests(SimpleTestCase):
                       order_number="ORD-1", total=Decimal("150.00"),
                       wallet_amount_paid=Decimal("0"))
         order.save = MagicMock()
-        # _order_collected returns 50: the void already landed in the ledger
+        # _order_collected_net returns 50: the void already landed in the ledger
         # by the time the helper re-reads (outstanding is now 100).
         job = self._run_completion(order, Decimal("50.00"),
                                    cash_collected=Decimal("150.00"))
@@ -260,7 +263,7 @@ class DriverCashLedgerRowTests(SimpleTestCase):
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
              patch("menu.models.Order") as O, \
-             patch("menu.views._order_collected", return_value=Decimal("0")), \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings"):
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
@@ -280,15 +283,28 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
 
     _UNSET = object()
 
-    def _run_completion_net(self, order, gross, refunds, cash_collected=_UNSET):
-        """Drive _complete_delivered_order with the ledger mocked to gross
-        `gross` and prior void/comp refunds mocked to `refunds`, so the REAL
-        _order_collected_net computes net = gross - refunds."""
+    def _run_completion_net(self, order, gross, refunds, ledger_wallet=None,
+                            cash_collected=_UNSET):
+        """Drive _complete_delivered_order with the ledger parts mocked to
+        `gross` (ledger_paid) and `ledger_wallet` (default: the whole gross
+        is the wallet leg — the voided-order story), the wallet counter read
+        off the order itself, and prior void/comp refunds mocked to
+        `refunds`, so the REAL _order_collected_net computes the net via
+        _net_collected_from_parts. R10-08: only the refund NOT already
+        reflected in the wallet counter is netted off — for the voided order
+        (ledger 30W, counter 0, refunds 30) the unreflected part is the full
+        30, so net is still gross - refunds here."""
+        from decimal import Decimal as _Dec
+
         job = _job(order_number=order.order_number)
+        if ledger_wallet is None:
+            ledger_wallet = gross
+        _counter = _Dec(str(order.wallet_amount_paid or "0"))
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
              patch("menu.models.Order") as O, \
-             patch("menu.views._order_collected", return_value=gross), \
+             patch("menu.views._order_collected_breakdown",
+                   return_value=(gross, ledger_wallet, _counter)), \
              patch("menu.views._prior_wallet_refunds", return_value=refunds), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
@@ -326,6 +342,47 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
         self.assertEqual(job.cash_collected, Decimal("50.00"))
         kwargs = self._mock_op.objects.create.call_args.kwargs
         self.assertEqual(kwargs["amount"], Decimal("50.00"))
+
+    def test_retry_with_recorded_cash_does_not_inflate(self):
+        """R10-D D3: the stranded state — the first completion recorded a 50
+        partial collection (ledger row 50, job.cash_collected 50) and then
+        the order flip threw, so the order is still OUT_FOR_DELIVERY. The
+        reconciler retries the helper WITH the recorded 50 (not None): the
+        job field stays 50 instead of re-inflating to the fresh 100
+        outstanding, the order still COMPLETES (food was delivered) and
+        stays UNPAID (50 + 50 < 150), and the ledger row is attempted once
+        with the drivercash:{job.id} key."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY,
+                      payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion_net(order, Decimal("50.00"), Decimal("0"),
+                                       cash_collected=Decimal("50.00"))
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.assertEqual(job.cash_collected, Decimal("50.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("50.00"))
+        self.assertTrue(kwargs["idempotency_key"].startswith("drivercash:"))
+
+    def test_retry_without_recorded_cash_recomputes_outstanding(self):
+        """R10-D D3 control: the same stranded state, but the first attempt
+        died before recording any cash (job field 0) — the retry with None
+        correctly completes against the full fresh outstanding (100), which
+        is exactly why the reconciler must pass the RECORDED amount when
+        one exists and None only when none does."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY,
+                      payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job = self._run_completion_net(order, Decimal("50.00"), Decimal("0"))
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("100.00"))
 
     def test_no_amount_defaults_to_net_outstanding_not_gross(self):
         """R9-02: driver sends no amount -> the helper defaults to the NET

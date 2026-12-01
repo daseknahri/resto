@@ -148,8 +148,29 @@
             <p v-if="cat.is_temporarily_disabled" class="mt-0.5 text-[10px] text-amber-400/70">{{ t("stepCategories.pausedHint") }}</p>
           </div>
 
-          <!-- Actions: pause/resume · edit · delete -->
+          <!-- Actions: publish switch · pause/resume · edit · delete -->
           <div class="flex shrink-0 items-center gap-1.5">
+            <!-- U4 (R10-J): inline publish/unpublish switch — the row showed the
+                 Published/Draft state (dot + text) but the only way to change it
+                 was the editor's visibility select. Mirrors the dish switch in
+                 StepDishes (same stepPublish labels); persistence mirrors
+                 togglePause (see togglePublish). -->
+            <label
+              class="inline-flex cursor-pointer items-center"
+              :title="cat.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
+            >
+              <input
+                :checked="cat.is_published"
+                type="checkbox"
+                class="peer sr-only"
+                role="switch"
+                :disabled="publishingCatId === cat.id"
+                :aria-checked="cat.is_published ? 'true' : 'false'"
+                :aria-label="cat.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
+                @change="togglePublish(cat)"
+              />
+              <span class="relative h-5 w-9 rounded-full bg-slate-700 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-emerald-500/80 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
+            </label>
             <button
               v-if="cat.id"
               class="ui-press ui-touch-target flex items-center justify-center rounded-lg border px-1.5 text-[10px] font-medium transition"
@@ -513,6 +534,7 @@ const rowErrors = reactive({});
 const globalError = ref("");
 const saving = ref(false);
 const pausingCatId = ref(null);
+const publishingCatId = ref(null);
 const status = ref("");
 const loadFailed = ref(false); // A3-38: load failed — local list kept, retry offered
 const search = ref("");
@@ -1007,6 +1029,37 @@ const togglePause = async (cat) => {
     toast.show(t("stepCategories.pauseFailed"), "error");
   } finally {
     pausingCatId.value = null;
+  }
+};
+// U4 (R10-J): inline publish/unpublish for a category row — wired to the
+// EXISTING is_published flag (CategorySerializer + CategoryViewSet accept it
+// on PATCH, same as the editor's PUT; no new publish model). Persistence
+// mirrors togglePause: a saved row PATCHes immediately (optimistic update,
+// revert + toast on failure, and rememberSaved() re-baselines the snapshot —
+// is_published IS in categorySnapshot, so without the re-baseline the row
+// would wrongly show as unsaved after a successful toggle). An unsaved row
+// (no id yet) flips locally only; the page Save persists it via upsert.
+// Unpublishing can trip the R10-03 backstop (last visible content
+// auto-unpublishes the menu) — same as the editor select, by design.
+const togglePublish = async (cat) => {
+  if (publishingCatId.value === cat.id) return;
+  const next = !cat.is_published;
+  if (!cat.id) {
+    // Unsaved row: flip locally only; the page Save persists it (upsert
+    // sends is_published, and the row is dirty-by-construction until saved).
+    cat.is_published = next;
+    return;
+  }
+  cat.is_published = next;
+  publishingCatId.value = cat.id;
+  try {
+    await api.patch(`/categories/${cat.id}/`, { is_published: next });
+    rememberSaved(cat);
+  } catch {
+    cat.is_published = !next;
+    toast.show(t("stepPublish.publishFailed"), "error");
+  } finally {
+    publishingCatId.value = null;
   }
 };
 

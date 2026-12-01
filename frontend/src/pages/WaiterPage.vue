@@ -85,7 +85,7 @@
             role="switch"
             :aria-checked="autoDirtyOnSettle"
             :aria-label="t('waiterPage.autoDirtyLabel')"
-            class="ui-press shrink-0 rounded-full border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none"
+            class="ui-press ui-touch-target shrink-0 rounded-full border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none"
             :class="autoDirtyOnSettle ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-slate-600/70 bg-slate-800/60 text-slate-400'"
             @click="autoDirtyOnSettle = !autoDirtyOnSettle"
           >{{ autoDirtyOnSettle ? t('waiterPage.autoDirtyOn') : t('waiterPage.autoDirtyOff') }}</button>
@@ -141,23 +141,27 @@
                   :class="tableStatusBadgeClass(expandedFloorTileData.tableStatus)"
                 >{{ t(`waiterPage.tableStatus_${expandedFloorTileData.tableStatus}`) }}</span>
               </div>
+              <!-- U3 (R10-J): every header action carries ui-touch-target
+                   (min-height 44px) — these were px-2 py-1 text-[10px]
+                   (~24px) tap targets on mobile. Same buttons also render
+                   in the list-view group header below; fixed there too. -->
               <div class="flex items-center gap-1.5">
                 <button
                   v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus !== 'dirty' && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
-                  class="shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-300 transition-colors hover:border-rose-400 disabled:opacity-50"
+                  class="ui-touch-target shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-300 transition-colors hover:border-rose-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'dirty')"
                 >{{ t('waiterPage.markDirty') }}</button>
                 <button
                   v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'dirty' && expandedFloorTileData.orders.length === 0 && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
-                  class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
+                  class="ui-touch-target shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'open')"
                 >{{ t('waiterPage.markOpen') }}</button>
                 <button
                   v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus === 'open' && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
-                  class="shrink-0 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-300 transition-colors hover:border-violet-400 disabled:opacity-50"
+                  class="ui-touch-target shrink-0 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-300 transition-colors hover:border-violet-400 disabled:opacity-50"
                   @click="markTableStatus(expandedFloorTileData, 'reserved')"
                 >{{ t('waiterPage.markReserved') }}</button>
                 <a
@@ -165,7 +169,7 @@
                   :href="`/t/${encodeURIComponent(expandedFloorTileData.orders[0].table_slug)}`"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
+                  class="ui-touch-target shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
                   :aria-label="t('waiterPage.openMenuLink')"
                 >
                   <svg viewBox="0 0 14 14" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M6 2H2a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8"/><path d="M8 1h5m0 0v5m0-5L6 8"/></svg>
@@ -175,7 +179,7 @@
                 <button
                   v-if="expandedFloorTileData.orders[0]?.table_slug || expandedFloorTileData.tableKey"
                   type="button"
-                  class="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
+                  class="ui-touch-target shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
                   :aria-label="t('waiterPage.showQR')"
                   @click="showTableQR(expandedFloorTileData.orders[0]?.table_slug || expandedFloorTileData.tableKey, expandedFloorTileData.tableLabel)"
                 >
@@ -383,19 +387,19 @@
               <button
                 v-if="group.tableId && group.tableStatus !== 'dirty' && canManageOrders"
                 :disabled="markingTableId === group.tableId"
-                class="shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-300 transition-colors hover:border-rose-400 disabled:opacity-50"
+                class="ui-touch-target shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-300 transition-colors hover:border-rose-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'dirty')"
               >{{ t('waiterPage.markDirty') }}</button>
               <button
                 v-if="group.tableId && group.tableStatus === 'dirty' && group.orders.length === 0 && canManageOrders"
                 :disabled="markingTableId === group.tableId"
-                class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
+                class="ui-touch-target shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'open')"
               >{{ t('waiterPage.markOpen') }}</button>
               <button
                 v-if="group.tableId && group.tableStatus === 'open' && canManageOrders"
                 :disabled="markingTableId === group.tableId"
-                class="shrink-0 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-300 transition-colors hover:border-violet-400 disabled:opacity-50"
+                class="ui-touch-target shrink-0 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-300 transition-colors hover:border-violet-400 disabled:opacity-50"
                 @click="markTableStatus(group, 'reserved')"
               >{{ t('waiterPage.markReserved') }}</button>
               <span class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">
@@ -407,7 +411,7 @@
                 :href="`/t/${encodeURIComponent(group.orders[0].table_slug)}`"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
+                class="ui-touch-target shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-600/40 bg-slate-800/60 px-2 py-1 text-[10px] font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none"
                 :aria-label="t('waiterPage.openMenuLink')"
               >
                 <svg viewBox="0 0 14 14" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M6 2H2a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8"/><path d="M8 1h5m0 0v5m0-5L6 8"/></svg>
@@ -416,7 +420,7 @@
               <!-- New order for this table (shown on the group header for quick re-ordering) -->
               <button
                 v-if="canManageOrders"
-                class="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400"
+                class="ui-touch-target shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 transition-colors hover:border-emerald-400"
                 @click="openNewOrderForTable(group)"
               >+ {{ t('waiterPage.floorNewOrder') }}</button>
             </div>
@@ -1453,7 +1457,8 @@ const loadTableStatuses = async () => {
     const { data } = await api.get('/staff/tables/');
     const m = new Map();
     for (const t of Array.isArray(data) ? data : []) {
-      m.set(t.slug, { id: t.id, status: t.status, capacity: t.capacity });
+      // R10-06: today's reservations ride along so the floor tiles show them.
+      m.set(t.slug, { id: t.id, status: t.status, capacity: t.capacity, reservations: Array.isArray(t.reservations) ? t.reservations : [] });
     }
     tableStatusMap.value = m;
     tableStatusesStale.value = false;
@@ -1502,6 +1507,7 @@ const allFloorTiles = computed(() => {
       totalOutstanding: 0,
       longestElapsedLabel: null,
       longestElapsedClass: '',
+      reservations: info.reservations || [], // R10-06: today's bookings for this table
     });
   }
 
@@ -1521,6 +1527,7 @@ const allFloorTiles = computed(() => {
         totalOutstanding: group.totalOutstanding,
         longestElapsedLabel: null,
         longestElapsedClass: '',
+        reservations: [], // no table record loaded, so no reservations known
       });
     } else {
       const tile = tilesMap.get(key);
@@ -1693,6 +1700,16 @@ const doClock = async (direction) => {
     if (direction === 'in') {
       const { data } = await api.post('/staff/clock-in/', {});
       currentShift.value = data;
+      // R10-07: ops kept by flushQueue on a clock-in 409 retry now -- the
+      // waiter is clocked in again, so the kept advances can land.
+      if (waiter.offlineQueue.length) {
+        const cbs = waiter._flushCallbacks || {};
+        await waiter.flushQueue({
+          onPermError: cbs.onPermError,
+          onConflict: cbs.onConflict,
+          onClockInRequired: cbs.onClockInRequired,
+        });
+      }
     } else {
       const { data } = await api.post('/staff/clock-out/', {});
       currentShift.value = null;
@@ -2515,6 +2532,12 @@ onMounted(async () => {
     onConflict: () => {
       // Already handled in onPermError for 409; no extra action needed here.
     },
+    // R10-07: a queued op hit a clock-in 409 -- the op is KEPT for retry
+    // after clock-in, so this is a "clock in first" warning, NOT a conflict
+    // toast (the order was never advanced by anyone).
+    onClockInRequired: () => {
+      toast.show(t('waiterPage.mustClockInFirst'), 'warning', 4000);
+    },
   });
 
   // Prefetch menu categories so WaiterNewOrder opens instantly on first use.
@@ -2539,7 +2562,15 @@ const reload = () => waiter.fetchOrders();
 // ── Actions ────────────────────────────────────────────────────────────────────
 const advance = async (orderId) => {
   const ok = await waiter.advanceStatus(orderId);
-  if (!ok) toast.show(t('waiterPage.updateFailed'), 'error');
+  if (!ok) {
+    // R10-07: advanceStatus does not enqueue a 409 not_clocked_in -- the
+    // waiter is off-shift, so say so instead of a generic "update failed".
+    if (waiter.lastAdvanceError?.code === 'not_clocked_in') {
+      toast.show(t('waiterPage.mustClockInFirst'), 'warning');
+    } else {
+      toast.show(t('waiterPage.updateFailed'), 'error');
+    }
+  }
 };
 
 // Customer trust rating — only the server who handled the order may submit it.

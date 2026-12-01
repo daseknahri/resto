@@ -604,6 +604,7 @@ class BackfillMissingJobsTests(SimpleTestCase):
                 .select_related.return_value) = [tenant]
             DJ.Status.SEARCHING = "searching"
             DJ.Status.CANCELLED = "cancelled"
+            DJ.Resolution.ADMIN_CANCELLED = "admin_cancelled"
             # R7-22: job_numbers now excludes CANCELLED jobs (exclude chain).
             (DJ.objects.filter.return_value.exclude.return_value
                 .values_list.return_value) = list(job_numbers or [])
@@ -911,13 +912,15 @@ class RuleCFreshDriverTests(SimpleTestCase):
 # ── R6-11: watch-only alerts for silent picked-up drivers ─────────────────────
 
 class WatchSilentPickedUpJobsTests(SimpleTestCase):
-    def _run(self, *, candidate, claimed=1):
+    def _run(self, *, candidate, claimed=1, order_is_terminal=None):
         """Drive Command._watch_silent_picked_up_jobs.
 
         candidate: the PICKED_UP job the scan yields (or None). claimed: what the
-        atomic owner_alerted_at claim returns. Returns (count, alert_owner_mock).
+        atomic owner_alerted_at claim returns. order_is_terminal: injectable
+        R10-D D2 order check (None = the real tenant-schema read, which
+        fail-opens to False under SimpleTestCase's no-DB rule). Returns
+        (count, alert_owner_mock, DJ mock).
         """
-        from types import SimpleNamespace
         alert_owner = MagicMock()
         with patch("accounts.models.DeliveryJob") as DJ:
             DJ.Status.PICKED_UP = "picked_up"
@@ -925,8 +928,9 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
             scan.select_related.return_value = [candidate] if candidate else []
             scan.filter.return_value.update.return_value = claimed
             DJ.objects.filter.return_value = scan
-            count = Command()._watch_silent_picked_up_jobs(_NOW, alert_owner)
-        return count, alert_owner
+            count = Command()._watch_silent_picked_up_jobs(
+                _NOW, alert_owner, order_is_terminal=order_is_terminal)
+        return count, alert_owner, DJ
 
     def _picked_up(self, *, picked_min, pos_min, driver=True):
         from types import SimpleNamespace
@@ -947,7 +951,7 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         """R6-11 (pack sketch): PICKED_UP 70 min ago, position 70 min stale → 1
         alert, and the job itself is untouched (no status change, no refund)."""
         job = self._picked_up(picked_min=70, pos_min=70)
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
         _args, _kwargs = alert_owner.call_args
@@ -958,14 +962,14 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
     def test_alert_within_the_hour_is_throttled(self):
         """Second run within the hour → 0 further alerts."""
         job = self._picked_up(picked_min=70, pos_min=70)
-        count, alert_owner = self._run(candidate=job, claimed=0)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=0)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
 
     def test_fresh_pickup_is_not_alerted(self):
         """R6-11 (pack sketch): PICKED_UP 5 min ago, position fresh → 0 alerts."""
         job = self._picked_up(picked_min=5, pos_min=1)
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
 
@@ -973,7 +977,7 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         """The 60-min pickup arm fires on its own: picked up 70 min ago with a
         fresh fix still needs an owner look (the driver may be circling)."""
         job = self._picked_up(picked_min=70, pos_min=1)
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
 
@@ -981,12 +985,12 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         """The 15-min position arm fires on its own: picked up 20 min ago, no fix
         for 16 min → the driver went silent after pickup."""
         job = self._picked_up(picked_min=20, pos_min=16)
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
 
     def test_no_silent_jobs_is_noop(self):
-        count, alert_owner = self._run(candidate=None)
+        count, alert_owner, _DJ = self._run(candidate=None)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
 
@@ -996,7 +1000,7 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         (the NULL stamp skips the 60-min pickup arm)."""
         job = self._picked_up(picked_min=70, pos_min=70)
         job.picked_up_at = None
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 1)
         alert_owner.assert_called_once()
         self.assertEqual(job.status, "picked_up")  # watch-only, untouched
@@ -1006,9 +1010,30 @@ class WatchSilentPickedUpJobsTests(SimpleTestCase):
         NULL stamp must not nag a driver who is provably alive."""
         job = self._picked_up(picked_min=70, pos_min=1)
         job.picked_up_at = None
-        count, alert_owner = self._run(candidate=job, claimed=1)
+        count, alert_owner, _DJ = self._run(candidate=job, claimed=1)
         self.assertEqual(count, 0)
         alert_owner.assert_not_called()
+
+    def test_terminal_order_job_is_not_alerted(self):
+        """R10-D D2: PICKED_UP 70 min ago, position 70 min stale — but the
+        owner already completed the order (the OPS-5f revoked-driver no-op
+        in complete_delivery_job_for_order leaves exactly this shape) → 0
+        alerts, and the atomic claim never runs, so owner_alerted_at is
+        never stamped for a resolved order."""
+        job = self._picked_up(picked_min=70, pos_min=70)
+        count, alert_owner, DJ = self._run(
+            candidate=job, claimed=1, order_is_terminal=lambda tid, num: True)
+        self.assertEqual(count, 0)
+        alert_owner.assert_not_called()
+        DJ.objects.filter.return_value.filter.return_value.update.assert_not_called()
+
+    def test_live_order_job_still_alerts(self):
+        """R10-D D2 control: same silent job, order live → 1 alert as today."""
+        job = self._picked_up(picked_min=70, pos_min=70)
+        count, alert_owner, _DJ = self._run(
+            candidate=job, claimed=1, order_is_terminal=lambda tid, num: False)
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
 
 
 class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
@@ -1035,3 +1060,198 @@ class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
         cancelled.save.assert_called_once()
         self.assertIn("status", cancelled.save.call_args[1]["update_fields"])
         dispatch.assert_called_once_with(cancelled)
+
+    def test_admin_cancelled_job_row_is_never_resurrected(self):
+        """R10-D D1: a CANCELLED row stamped ADMIN_CANCELLED (the platform
+        admin explicitly stood the order down) is terminal for the backfill:
+        the order is NOT missing a job, the row is NOT reset to SEARCHING,
+        every audit field stays intact, and no dispatch fires. The pack's
+        'FAILED → admin cancel' sequence cannot run through the endpoint
+        (admin cancel 409s on FAILED — is_terminal — and the admin board
+        only offers Cancel on non-terminal jobs), so this test drives the
+        reproducible form: a live pre-pickup job the admin cancelled, with
+        the failure/audit fields a FAILED-cycle row would carry."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.resolution = "admin_cancelled"
+        cancelled.driver = MagicMock()
+        cancelled.failure_reason = "driver_unable"
+        cancelled.failed_at = _NOW - timedelta(minutes=30)
+        cancelled.cancelled_at = _NOW - timedelta(minutes=10)
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 0)
+        dispatch.assert_not_called()
+        cancelled.save.assert_not_called()
+        self.assertEqual(cancelled.status, "cancelled")
+        self.assertEqual(cancelled.resolution, "admin_cancelled")
+        self.assertEqual(cancelled.failure_reason, "driver_unable")
+        self.assertEqual(cancelled.failed_at, _NOW - timedelta(minutes=30))
+        self.assertEqual(cancelled.cancelled_at, _NOW - timedelta(minutes=10))
+        self.assertTrue(cancelled.pickup_arrival_notified)
+
+    def test_backfill_excludes_admin_cancelled_from_missing_set(self):
+        """R10-D D1: the job_numbers query excludes CANCELLED rows EXCEPT
+        admin-cancelled ones — an admin stand-down counts as 'has a job',
+        so the order never reaches get_or_create at all. The mocked scan
+        feeds the order directly, so the predicate itself is the assertion:
+        the exclude Q must carry both the CANCELLED arm and the negated
+        ADMIN_CANCELLED arm."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.resolution = "admin_cancelled"
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 0)
+        dispatch.assert_not_called()
+        _exclude = DJ.objects.filter.return_value.exclude.call_args
+        self.assertTrue(_q_has(_exclude.args[0], "status", "cancelled"))
+        self.assertTrue(_q_has(_exclude.args[0], "resolution", "admin_cancelled"))
+# ── R10-D D3: reconcile stranded DELIVERED jobs ─────────────────────────────
+
+class ReconcileStrandedDeliveredJobsTests(SimpleTestCase):
+    def _run(self, *, candidate, claimed=1, order_states=None):
+        """Drive Command._reconcile_stranded_delivered_jobs.
+
+        candidate: the DELIVERED job the scan yields (or None). claimed: what the
+        atomic owner_alerted_at claim returns. order_states: list of bools the
+        injectable order check returns in call order (first = pre-retry read,
+        second = post-retry re-read); None = the real tenant-schema read, which
+        fail-closes to False under SimpleTestCase's no-DB rule. Returns
+        (count, alert_owner_mock, complete_mock, DJ mock).
+        """
+        alert_owner = MagicMock()
+        order_check = (
+            MagicMock(side_effect=list(order_states))
+            if order_states is not None else None
+        )
+        with patch("accounts.models.DeliveryJob") as DJ, \
+                patch("accounts.views._complete_delivered_order") as complete:
+            DJ.Status.DELIVERED = "delivered"
+            scan = MagicMock()
+            scan.__iter__.return_value = iter([candidate] if candidate else [])
+            scan.filter.return_value.update.return_value = claimed
+            DJ.objects.filter.return_value = scan
+            count = Command()._reconcile_stranded_delivered_jobs(
+                _NOW, alert_owner, order_is_out_for_delivery=order_check)
+        return count, alert_owner, complete, DJ
+
+    def _delivered(self, *, cash="0", delivered_min=10):
+        job = _job(status="delivered")
+        job.delivered_at = _NOW - timedelta(minutes=delivered_min)
+        job.cash_collected = Decimal(cash)
+        job.owner_alerted_at = None
+        return job
+
+    def test_stranded_delivered_job_is_finalised(self):
+        """R10-D D3 (pack sketch): DELIVERED 10 min ago, order still
+        OUT_FOR_DELIVERY → the reconciler retries the completion once; the
+        post-retry read says closed → 1 finalised, no alert. The scan gates
+        on delivered_at past the 5-min grace, so an in-flight completion is
+        never raced."""
+        job = self._delivered(cash="0")
+        count, alert_owner, complete, DJ = self._run(
+            candidate=job, order_states=[True, False])
+        self.assertEqual(count, 1)
+        complete.assert_called_once_with(job, cash_collected=None)
+        alert_owner.assert_not_called()
+        _scan = DJ.objects.filter.call_args_list[0]
+        self.assertEqual(_scan.kwargs.get("status"), "delivered")
+        self.assertEqual(_scan.kwargs.get("delivered_at__lte"),
+                         _NOW - timedelta(minutes=5))
+
+    def test_retry_repasses_recorded_cash(self):
+        """R10-D D3 cash discipline: the first attempt already recorded a 50
+        partial collection on the job — the retry re-passes 50, it does NOT
+        recompute the full outstanding (which would over-record the job field
+        to 100; the ledger row is idempotency-keyed, the job field is not)."""
+        job = self._delivered(cash="50.00")
+        count, alert_owner, complete, DJ = self._run(
+            candidate=job, order_states=[True, False])
+        self.assertEqual(count, 1)
+        complete.assert_called_once_with(job, cash_collected=Decimal("50.00"))
+        alert_owner.assert_not_called()
+
+    def test_still_stranded_after_retry_alerts_once(self):
+        """The retry ran but the order still reads OUT_FOR_DELIVERY → the
+        owner is alerted once (hourly throttle via the atomic claim), count 0."""
+        job = self._delivered(cash="0")
+        count, alert_owner, complete, DJ = self._run(
+            candidate=job, claimed=1, order_states=[True, True])
+        self.assertEqual(count, 0)
+        complete.assert_called_once()
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertIn("still open", _args[2])
+        _claim = DJ.objects.filter.return_value.filter.return_value.update
+        _claim.assert_called_once_with(owner_alerted_at=_NOW)
+
+    def test_still_stranded_alert_throttled(self):
+        """Same stranded job, claim lost (alerted < 1 h ago) → 0 further alerts."""
+        job = self._delivered(cash="0")
+        count, alert_owner, complete, _DJ = self._run(
+            candidate=job, claimed=0, order_states=[True, True])
+        self.assertEqual(count, 0)
+        complete.assert_called_once()
+        alert_owner.assert_not_called()
+
+    def test_closed_order_is_not_retried(self):
+        """Order already COMPLETED → the helper is never called, count 0."""
+        job = self._delivered(cash="0")
+        count, alert_owner, complete, _DJ = self._run(
+            candidate=job, order_states=[False])
+        self.assertEqual(count, 0)
+        complete.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_unreadable_order_is_not_retried(self):
+        """Fail-closed: the real tenant-schema read raises under SimpleTestCase's
+        no-DB rule → the helper returns False → no blind retry, next sweep."""
+        job = self._delivered(cash="0")
+        count, alert_owner, complete, _DJ = self._run(
+            candidate=job, order_states=None)
+        self.assertEqual(count, 0)
+        complete.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_no_stranded_jobs_is_noop(self):
+        count, alert_owner, complete, _DJ = self._run(candidate=None)
+        self.assertEqual(count, 0)
+        complete.assert_not_called()
+        alert_owner.assert_not_called()
+
+
+class OrderIsOutForDeliveryTests(SimpleTestCase):
+    """_order_is_out_for_delivery: the D3 predicate, direct."""
+
+    def _run(self, *, tenant_ok=True, order_status="out_for_delivery"):
+        from accounts.management.commands.sweep_delivery_jobs import (
+            _order_is_out_for_delivery,
+        )
+        with patch("tenancy.models.Tenant") as T, \
+                patch("django_tenants.utils.schema_context", _noop_cm), \
+                patch("menu.models.Order") as O:
+            if not tenant_ok:
+                T.objects.filter.side_effect = Exception("db down")
+            else:
+                T.objects.filter.return_value.values_list.return_value.first.return_value = "t1"
+                O.Status.OUT_FOR_DELIVERY = "out_for_delivery"
+                (O.objects.filter.return_value.values_list.return_value
+                    .first.return_value) = order_status
+            return _order_is_out_for_delivery(1, "ORD-1")
+
+    def test_out_for_delivery_read_returns_true(self):
+        self.assertTrue(self._run(order_status="out_for_delivery"))
+
+    def test_completed_order_returns_false(self):
+        self.assertFalse(self._run(order_status="completed"))
+
+    def test_unreadable_tenant_returns_false(self):
+        """Fail-closed: a lookup hiccup never triggers a blind retry."""
+        self.assertFalse(self._run(tenant_ok=False))

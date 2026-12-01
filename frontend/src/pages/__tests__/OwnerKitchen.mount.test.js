@@ -264,3 +264,47 @@ describe("OwnerKitchen — S3-D B-45 markAllReady terminal order", () => {
     expect(toast.visible).toBe(true);
   });
 });
+
+// ── U3 (R10-J): KDS tap targets are 44px ────────────────────────────────────
+// The include-held toggle (~33px) and the error Retry button (~26px) were the
+// sub-44px targets in OwnerKitchen's own template (the card buttons live in
+// OwnerKitchenOrderCard.test.js). The error case drives the real path:
+// fetchOrders rejects → waiter.error is set → the banner renders.
+describe("OwnerKitchen — U3 (R10-J) tap targets", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("include-held toggle carries ui-touch-target when the all-day section is on", async () => {
+    wrapper = mountKitchen();
+    await flushPromises();
+    wrapper.vm.allDay = true;
+    await wrapper.vm.$nextTick();
+    const toggle = wrapper.findAll("button").find((b) => b.text().includes("kitchen.includeHeld"));
+    expect(toggle).toBeTruthy();
+    expect(toggle.classes()).toContain("ui-touch-target");
+  });
+
+  it("error Retry button carries ui-touch-target when the order fetch fails", async () => {
+    const api = (await import("../../lib/api")).default;
+    api.get.mockRejectedValueOnce(new Error("boom"));
+    wrapper = mountKitchen();
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("Failed to load orders.");
+    const retry = wrapper.findAll("button").find((b) => b.text().includes("common.retry"));
+    expect(retry).toBeTruthy();
+    expect(retry.classes()).toContain("ui-touch-target");
+  });
+});

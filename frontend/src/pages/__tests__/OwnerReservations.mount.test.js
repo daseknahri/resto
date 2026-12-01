@@ -620,3 +620,47 @@ describe("OwnerReservations — G4b-A (B-18 date-range toast / B-19 timeline loa
     expect(wrapper.text()).not.toContain("ownerReservations.timelineMaxReached");
   });
 });
+
+// ── W10-I (R10-06): the assigned table renders on the reservation card ──────
+// Appended 2026-12-01. Base above untouched. Reuses the module-scope helpers
+// (mountPage, reservation, _loadedPayload). The mocked t echoes the key, so
+// the line reads "ownerReservations.table: <label>".
+describe("OwnerReservations — W10-I (R10-06 table line)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("shows the assigned table on a reservation that holds one", async () => {
+    _routes = {
+      "/owner/reservations/": _loadedPayload([
+        reservation({ table_slug: "t1", table_label: "T1" }),
+      ]),
+    };
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("ownerReservations.table");
+    expect(wrapper.text()).toContain("T1");
+  });
+
+  it("shows no table line on a reservation without a table", async () => {
+    _routes = {
+      "/owner/reservations/": _loadedPayload([reservation()]),
+    };
+    wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("ownerReservations.table");
+  });
+});

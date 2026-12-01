@@ -1659,10 +1659,16 @@ class ZReportR6Tests(SimpleTestCase):
         )
         self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
 
-    def test_net_still_subtracts_refunds_on_collected_orders(self):
-        """R6-14: a 30 refund on the collected order DOES reduce net (200 − 30 = 170).
-        R9-04: the refund is a void refund (voiditem: key) — a refund of
-        collected money, so it still reduces net."""
+    def test_net_does_not_double_subtract_refunds_on_collected_orders(self):
+        """R6-14 + R9-04, R10 M2 contract move: a 30 void refund (voiditem:
+        key) on the collected order DOES reduce net — but the subtraction
+        now happens inside split_revenue_for_orders (the mocked split here
+        already returns the NET figures: cash 200, wallet 0 after the
+        30-wallet order was refunded 30). The net line must NOT subtract
+        the 30 again: net is 200 (not 170). The subtraction itself is
+        covered by the split-level M2 tests."""
+        # NOTE: the mocked split returns net figures, so the expected net
+        # below equals collected.total; the refund still shows on refunds.total.
         resp = self._run_report(
             cash="200.00", wallet="0.00",
             order_values=[],
@@ -1677,7 +1683,7 @@ class ZReportR6Tests(SimpleTestCase):
         self.assertEqual(
             Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
         )
-        self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
 
     def test_net_excludes_wallet_to_cash_correction_reversal(self):
         """R9-04: WALLET row 50 corrected to cash, order completes the same
@@ -1715,9 +1721,11 @@ class ZReportR6Tests(SimpleTestCase):
         self.assertEqual(Decimal(resp.data["refunds"]["total"]), Decimal("60.00"))
         self.assertEqual(Decimal(resp.data["net"]), Decimal("60.00"))
 
-    def test_net_still_subtracts_comp_refund_on_collected_order(self):
-        """R9-04 (regression): a comp refund (compitem: key) on a collected
-        order still reduces net, like the void refund in the R6-14 test."""
+    def test_net_does_not_double_subtract_comp_refund_on_collected_order(self):
+        """R9-04 (regression), R10 M2 contract move: a comp refund
+        (compitem: key) on a collected order still reduces net — inside the
+        split now, not on the net line. The mocked split returns the NET
+        figures, so net is 200 (not 170); see the void-refund test above."""
         resp = self._run_report(
             cash="200.00", wallet="0.00",
             order_values=[],
@@ -1731,7 +1739,7 @@ class ZReportR6Tests(SimpleTestCase):
         self.assertEqual(
             Decimal(resp.data["refunds"]["uncollected_total"]), Decimal("0.00")
         )
-        self.assertEqual(Decimal(resp.data["net"]), Decimal("170.00"))
+        self.assertEqual(Decimal(resp.data["net"]), Decimal("200.00"))
 
     def test_net_excludes_refund_row_without_idempotency_key(self):
         """R9-04: a REFUND row on a collected order with no idempotency key

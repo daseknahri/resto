@@ -465,6 +465,17 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
     expect(cart.items).toHaveLength(1);
     expect(cart.items[0].qty).toBe(2);
   });
+
+  // ── U7 (R10-J): the tip selector is labelled optional; the 10% default is unchanged ──
+  it("U7: tip row reads 'Tip (optional)' and 10% is still the pre-selected default", async () => {
+    await mountPickup({ wallet: "500.00" });
+
+    expect(wrapper.text()).toContain("cartPage.tipLabelOptional");
+    expect(wrapper.vm.tipPercent).toBe(10);
+    const tenBtn = wrapper.findAll("button").find((b) => b.text().trim() === "10%");
+    expect(tenBtn).toBeTruthy();
+    expect(tenBtn.attributes("aria-pressed")).toBe("true");
+  });
 });
 
 // ── Run 8 S2-C: C-03, C-06, C-07, C-13, C-21 ──────────────────────────────

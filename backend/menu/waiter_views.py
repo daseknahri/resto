@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 
 from realtime.broadcast import broadcast
 
-from .models import SectionServer, TableLink, WaiterCall
+from .models import SectionServer, TableLink, TableSection, WaiterCall
 from .permissions import IsTenantEditorOrReadOnly
 from .throttles import WaiterCallThrottle
 
@@ -99,6 +99,38 @@ def _section_slugs_for(user):
     return my_slugs, claimed_slugs
 
 
+def _branch_ids_for(user):
+    """Branch ids (set[int]) a staff member may work in (R10-05), or None when unscoped.
+
+    A staff member has NO direct branch assignment (no branch field on User --
+    R7-35's staff-branch UI never landed, and the per-branch staff models were
+    deleted as dead in R6-07). The branch is derived transitively through the
+    floor, the same way sections route orders: SectionServer -> TableSection.branch
+    ("tables, servers, shifts and waiter calls reach the branch transitively
+    through their section" -- TableSection.branch comment). A waiter assigned to
+    sections in two branches may work in both; the set is the union.
+
+    None means "no branch boundary applies": no section assignments at all
+    (pre-branch behaviour -- the floor is not divided yet, like _section_slugs_for
+    returning empty claimed_slugs), or every assigned section has a NULL branch
+    (legacy sections created before branches existed). Callers treat None as
+    unscoped; an order with branch_id NULL is likewise shared (same rule the
+    transfer/merge cross_branch guard uses: unstamped orders are fine).
+    """
+    uid = getattr(user, "id", None)
+    my_section_ids = list(
+        SectionServer.objects.filter(user_id=uid).values_list("section_id", flat=True)
+    )
+    if not my_section_ids:
+        return None
+    ids = set(
+        TableSection.objects.filter(
+            pk__in=my_section_ids, branch_id__isnull=False
+        ).values_list("branch_id", flat=True)
+    )
+    return ids or None
+
+
 class OwnerWaiterCallListView(APIView):
     """GET /api/owner/waiter-calls/ — pending calls for this tenant.
 
@@ -144,6 +176,15 @@ class OwnerWaiterCallAcknowledgeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, call_id):
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        from .views import _staff_clocked_in  # lazy import avoids a heavy module load cycle
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         from tenancy.capabilities import tenant_capability_enabled
         if not tenant_capability_enabled(getattr(request, "tenant", None), "waiter"):
             return Response(

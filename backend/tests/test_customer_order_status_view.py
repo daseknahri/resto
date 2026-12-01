@@ -349,9 +349,13 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
 
 class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
     """L4: `amount_due` (the "Pay X with wallet" label) must equal what
-    CustomerOrderPayWalletView actually charges — total - _order_collected(order), which
-    counts cash/card split-bill OrderPayment rows — not the wallet-only
-    total - wallet_amount_paid. Display only; the pay view's own charge is untouched."""
+    CustomerOrderPayWalletView actually charges — total -
+    _order_collected_net(order, tenant_id), which counts cash/card split-bill
+    OrderPayment rows net of prior void/comp wallet refunds — not the
+    wallet-only total - wallet_amount_paid. Display only; the pay view's own
+    charge is untouched. (R10-08: the net read moved from _order_collected
+    to _order_collected_net's breakdown seam — same figure, mocked here at
+    the net.)"""
 
     def setUp(self):
         self.factory = APIRequestFactory()
@@ -371,7 +375,7 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
         order.wallet_amount_paid = Decimal(wallet_paid)
         return order
 
-    @patch("menu.views._order_collected")
+    @patch("menu.views._order_collected_net")
     @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
     def test_cash_partial_lowers_amount_due_to_what_the_pay_view_charges(
@@ -390,9 +394,10 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
         # Old code said "100.00" here while the pay view would charge 40.00.
         self.assertEqual(resp.data["amount_due"], "40.00")
         self.assertTrue(resp.data["can_pay_with_wallet"])
-        collected_mock.assert_called_once_with(order)
+        # The status view passes the tenant id through to the net read.
+        collected_mock.assert_called_once_with(order, 7)
 
-    @patch("menu.views._order_collected")
+    @patch("menu.views._order_collected_net")
     @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
     def test_ledger_fully_covering_the_bill_hides_the_wallet_button(
@@ -409,7 +414,7 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
         self.assertFalse(resp.data["can_pay_with_wallet"])
         cust_objects.filter.assert_not_called()
 
-    @patch("menu.views._order_collected")
+    @patch("menu.views._order_collected_net")
     @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
     def test_paid_order_skips_the_ledger_read(self, objects_mock, cust_objects, collected_mock):
@@ -422,7 +427,7 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
         self.assertFalse(resp.data["can_pay_with_wallet"])
         collected_mock.assert_not_called()
 
-    @patch("menu.views._order_collected", side_effect=RuntimeError("ledger down"))
+    @patch("menu.views._order_collected_net", side_effect=RuntimeError("ledger down"))
     @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
     def test_ledger_read_failure_falls_back_to_wallet_only_figure(

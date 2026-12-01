@@ -202,7 +202,7 @@ def enqueue(task, *args, **kwargs) -> None:
     The bounded pool + its internal queue provide backpressure so a burst cannot spawn
     unbounded threads / DB connections. RISK ASYNC-1: the inline path also persists the
     task to a durable OutboxMessage row so a restart mid-run doesn't silently lose it —
-    ``relay_outbox`` (run at boot) re-dispatches anything left pending."""
+    ``relay_outbox`` (run at boot AND every 5 min by Celery Beat, ``cron.relay_outbox``) re-dispatches anything left pending."""
     if getattr(settings, "CELERY_BROKER_URL", ""):
         try:
             task.delay(*args, **kwargs)
@@ -240,7 +240,7 @@ def _run_inline(task, args, kwargs, outbox_id=None) -> None:
         _clear_outbox(outbox_id)   # success → drop the durable row
     except Exception:
         logger.warning("inline task %s failed", getattr(task, "name", task), exc_info=True)
-        # Leave the outbox row PENDING → relay_outbox retries it after the grace window.
+        # Leave the outbox row PENDING → the Beat relay_outbox task retries it after the grace window.
     finally:
         # CRITICAL: pool threads are REUSED across submissions, so a connection opened
         # for this task would otherwise stay open and accumulate (one idle Postgres
@@ -486,6 +486,23 @@ def reconcile_topups():
     # The command credits from Stripe's own record (double-credit guards
     # untouched) and alerts on the payments channel per credit.
     _run_command("reconcile_topups", reconcile_all=True)
+
+@shared_task(name="cron.relay_outbox", acks_late=True, **_CRON_RETRY)
+def relay_outbox():
+    # R10-E (I2): runtime runner for the ASYNC-1 durable outbox. Before this
+    # wave the relay only ran at boot (docker/entrypoint.sh), so a broker
+    # outage mid-day stranded PENDING rows until the next restart even though
+    # enqueue() promised a retry "after the grace window". Beat now runs it
+    # every 300s (see CELERY_BEAT_SCHEDULE "relay-outbox"): 300s is exactly
+    # one RELAY_GRACE_SECONDS, so a row becomes eligible at 5 min and the next
+    # tick picks it up (worst-case retry latency ~10 min). Same 5-min cadence
+    # as release_scheduled_orders; NOT 60s (the relay only handles rows
+    # already past a 5-min grace, so a per-minute scan buys no earlier
+    # recovery) and NOT hourly (an outage would strand customer notifications
+    # for an hour). The command is idempotent by design (claim + delete on
+    # success, max-attempts → FAILED), so a retry is always safe. The boot
+    # relay stays as restart recovery; Beat is the runtime runner.
+    _run_command("relay_outbox")
 
 
 @shared_task(name="cron.reconcile_order_refs", acks_late=True, **_CRON_RETRY)

@@ -606,7 +606,7 @@ class VoidPriorRefundNettingTests(SimpleTestCase):
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views.Dish.objects") as dish_om,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             patch("accounts.models.WalletTransaction", mock_wt),
@@ -639,8 +639,14 @@ class VoidPriorRefundNettingTests(SimpleTestCase):
 
 
 class CompPriorRefundNettingTests(SimpleTestCase):
-    """One comp on an order with a 30.00 prior refund: the refund nets to 20.00
-    (not 30.00) and no cash overpay is surfaced (not 20.00)."""
+    """One comp on an order with a 30.00 prior refund: the wallet counter is
+    already empty (the 30.00 was refunded — the counter was decremented when
+    the refund landed), so no second wallet credit is issued; the net
+    collected is 70.00, the bill is 50.00, and the 20.00 cash overpay is
+    surfaced (not the 50.00 gross figure). R10-08: the mock state must be
+    production-consistent — a refund that never touched the counter cannot
+    happen (every void/comp refund decrements wallet_amount_paid), so the
+    old mock (counter 30 with refunds 30) encoded the double-subtraction."""
 
     def setUp(self):
         self.factory = APIRequestFactory()
@@ -667,6 +673,9 @@ class CompPriorRefundNettingTests(SimpleTestCase):
         item.save = MagicMock()
         order = _r7_order([item])
         order.total = Decimal("50.00")
+        # Production-consistent: the prior 30.00 refund already decremented
+        # the wallet counter (30.00 in -> 30.00 refunded -> 0.00 left).
+        order.wallet_amount_paid = Decimal("0.00")
         mock_wt = MagicMock()
         mock_wt.Type.REFUND = "REFUND"
         wt_qs = MagicMock()
@@ -684,7 +693,7 @@ class CompPriorRefundNettingTests(SimpleTestCase):
             patch("menu.views.Order.objects") as order_om,
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             patch("accounts.models.WalletTransaction", mock_wt),
@@ -696,9 +705,10 @@ class CompPriorRefundNettingTests(SimpleTestCase):
             oi_mock.objects.filter.return_value.update.return_value = 1
             resp = self.view(req, order_id=10, item_id=901)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertNotIn("overpay_cash", resp.data)
-        mock_credit.assert_called_once()
-        self.assertEqual(mock_credit.call_args.args[1], Decimal("20.00"))
+        # No wallet money left to refund (counter already empty) — the 20.00
+        # net overpay surfaces as cash, not as a second wallet credit.
+        self.assertEqual(resp.data.get("overpay_cash"), "20.00")
+        mock_credit.assert_not_called()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # R8-04 — void/comp must ignore REFUND rows that never entered "collected":
@@ -760,7 +770,7 @@ class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
             patch("menu.views.OrderItem") as oi_mock,
             patch("menu.views.Dish.objects") as dish_om,
             patch("menu.views._recompute_order_totals"),
-            patch("menu.views._staff_order_payload", side_effect=lambda o: {}),
+            patch("menu.views._staff_order_payload", side_effect=lambda o, **kwargs: {}),  # R10-E2: W10-C calls it with tenant_id=...; accept kwargs
             patch("menu.views._broadcast_order_change"),
             patch("accounts.wallet_service.credit_wallet") as mock_credit,
             # The corrected function nets 0 here: the only REFUND row for this

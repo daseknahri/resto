@@ -211,9 +211,14 @@ class CeleryCheckTests(SimpleTestCase):
         self.assertTrue(result["ok"])
         self.assertIn("celery_off", result["detail"])
 
+    # R10-E2: was a fixed "2026-06-13T10:00:00" stamp - fresh when written,
+    # stale (age months >> 180s) now, so it only passed inside the 240s
+    # startup grace; the 274s with-PG full run outruns the grace. A fresh
+    # stamp tests the intended path (present heartbeat -> ok) at any age.
     def test_broker_configured_heartbeat_present_returns_ok(self):
+        from django.utils.timezone import now as _now
         with patch("config.api.cache") as mock_cache:
-            mock_cache.get.return_value = "2026-06-13T10:00:00"
+            mock_cache.get.return_value = _now().isoformat()
             with patch("django.conf.settings") as mock_settings:
                 mock_settings.CELERY_BROKER_URL = "redis://localhost:6379/0"
                 from config.api import _check_celery
@@ -222,7 +227,13 @@ class CeleryCheckTests(SimpleTestCase):
 
     def test_broker_configured_heartbeat_absent_still_ok(self):
         """A missing heartbeat on a freshly started instance is not a fault."""
-        with patch("config.api.cache") as mock_cache:
+        # R10-E2: "freshly started" means inside the 240s startup grace, so pin
+        # _PROCESS_START_MONOTONIC to now (same pattern as the sibling within-grace
+        # test). Unpinned, the test only passes while the suite is younger than
+        # the grace; the 274s with-PG full run is not.
+        import time as _t
+        with patch("config.api.cache") as mock_cache, \
+                patch("config.api._PROCESS_START_MONOTONIC", _t.monotonic()):
             mock_cache.get.return_value = None
             with patch("django.conf.settings") as mock_settings:
                 mock_settings.CELERY_BROKER_URL = "redis://localhost:6379/0"

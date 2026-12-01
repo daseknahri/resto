@@ -181,7 +181,7 @@
       </svg>
       <p class="flex-1 text-sm text-red-300">{{ waiter.error }}</p>
       <button
-        class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+        class="ui-touch-target shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
         @click="doPoll"
       >{{ t('common.retry') }}</button>
     </div>
@@ -197,7 +197,7 @@
         <!-- Include-held toggle -->
         <button
           type="button"
-          class="kitchen-filter-btn ui-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+          class="kitchen-filter-btn ui-press ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
           :class="includeHeld ? 'kitchen-filter-btn--active' : ''"
           :aria-pressed="includeHeld"
           :title="t('kitchen.includeHeldHint')"

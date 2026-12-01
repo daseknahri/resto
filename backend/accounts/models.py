@@ -1002,6 +1002,13 @@ class DeliveryJob(models.Model):
         # resolution instead of every guard depending on a live cross-schema
         # order read.
         FULFILLED_BY_OWNER = "fulfilled_by_owner", "Fulfilled by owner"
+        # R10-D D1: the platform admin explicitly stood the job down
+        # (AdminDeliveryJobActionView "cancel"). A terminal human decision:
+        # the missing-job backfill (rule g) must never resurrect it, and the
+        # row keeps the stamp as its audit record. Distinct from
+        # FULFILLED_BY_OWNER (owner-completion only, R8-25) — the resolution
+        # now records WHO cancelled.
+        ADMIN_CANCELLED = "admin_cancelled", "Cancelled by admin"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")

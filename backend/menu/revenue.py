@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 
-def split_revenue_for_orders(order_qs) -> dict:
+def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
     """Return {wallet: Decimal, cash: Decimal} for a given paid-order queryset.
 
     Uses the two-path ledger-vs-legacy strategy:
@@ -19,9 +19,28 @@ def split_revenue_for_orders(order_qs) -> dict:
         field with total-derived cash math.
     Both paths are clamped >= 0.
 
+    R10 M2: the wallet leg is NET of void/comp wallet refunds. The
+    OrderPayment ledger rows are never reversed by a void/comp refund — the
+    refund is a separate WalletTransaction — so the gross ledger wallet sum
+    double-counts refunded money on the Z-report / digest / dashboard
+    (R9-04 fixed only the headline `net`; the split columns stayed gross).
+    Per order, only the refund NOT already reflected in the (decremented)
+    wallet_amount_paid counter is netted off the ledger leg:
+    U = max(0, min(refunds, ledger_wallet - wallet_amount_paid)). The
+    non-ledger / legacy legs already read the post-refund counter, so they
+    are net as-is (netting them again would double-count the refund). A
+    global subtraction would let one order's refund eat another order's
+    wallet money — hence per order, clamped at zero, mirroring the M-02
+    per-order Greatest() pattern. Cash is untouched: cash rows are counted
+    exactly, and wallet refunds never touch cash.
+
     Args:
         order_qs: A Django queryset of Order instances (already filtered to the
                   desired date range and statuses by the caller).
+        tenant_id: integer PK of the owning tenant. Scopes the refund lookup
+                  to this tenant (WalletTransaction lives in the shared public
+                  schema). None falls back to reference-only (order_numbers
+                  are 48-bit random, as in _prior_wallet_refunds).
 
     Returns:
         {"wallet": Decimal, "cash": Decimal}
@@ -93,9 +112,12 @@ def split_revenue_for_orders(order_qs) -> dict:
     # of aggregates — one over-counted order must not eat another order's
     # wallet money). Cash is untouched: cash rows are counted exactly.
     extra_wallet = Decimal("0")
+    _unreflected_refunds = Decimal("0")
     if has_ledger:
         from django.db.models import DecimalField, ExpressionWrapper, F, OuterRef, Subquery
-        from django.db.models.functions import Coalesce, Greatest
+        from django.db.models.functions import Coalesce, Greatest, Least
+
+        from accounts.models import WalletTransaction as _WTx
 
         _ledger_wallet_sq = (
             OrderPayment.objects.filter(
@@ -105,13 +127,37 @@ def split_revenue_for_orders(order_qs) -> dict:
             .annotate(_s=Sum("amount"))
             .values("_s")
         )
+        # R10 M2: per-order void/comp wallet refunds (the same prefix-scoped
+        # predicate R9-04 applies to the headline `net` — voiditem:/compitem:
+        # REFUND rows keyed by reference=order_number, tenant-scoped). Only
+        # the part NOT already reflected in the decremented
+        # wallet_amount_paid counter is netted (see the docstring): when the
+        # counter still dominates the ledger leg the refund is already fully
+        # reflected and U is 0; when the ledger leg dominates, the excess is
+        # the phantom wallet money the columns overstated.
+        _refund_sq = (
+            _WTx.objects.filter(
+                Q(idempotency_key__startswith="voiditem:")
+                | Q(idempotency_key__startswith="compitem:"),
+                type=_WTx.Type.REFUND,
+                reference=OuterRef("order_number"),
+                **({"tenant_id": tenant_id} if tenant_id is not None else {}),
+            )
+            .values("reference")
+            .annotate(_s=Sum("amount"))
+            .values("_s")
+        )
         _extra = (
             order_qs.filter(id__in=ledger_order_ids_sq)
             .annotate(
                 _lw=Coalesce(
                     Subquery(_ledger_wallet_sq, output_field=DecimalField(max_digits=12, decimal_places=2)),
                     Decimal("0"),
-                )
+                ),
+                _rf=Coalesce(
+                    Subquery(_refund_sq, output_field=DecimalField(max_digits=12, decimal_places=2)),
+                    Decimal("0"),
+                ),
             )
             .annotate(
                 _nlw=Greatest(
@@ -121,13 +167,26 @@ def split_revenue_for_orders(order_qs) -> dict:
                     ),
                     Decimal("0"),
                     output_field=DecimalField(max_digits=12, decimal_places=2),
-                )
+                ),
+                _u=Greatest(
+                    Least(
+                        F("_rf"),
+                        ExpressionWrapper(
+                            F("_lw") - Coalesce(F("wallet_amount_paid"), Decimal("0")),
+                            output_field=DecimalField(max_digits=12, decimal_places=2),
+                        ),
+                        output_field=DecimalField(max_digits=12, decimal_places=2),
+                    ),
+                    Decimal("0"),
+                    output_field=DecimalField(max_digits=12, decimal_places=2),
+                ),
             )
-            .aggregate(_s=Sum("_nlw"))["_s"]
+            .aggregate(_e=Sum("_nlw"), _u_sum=Sum("_u"))
         )
-        extra_wallet = Decimal(str(_extra or 0))
+        extra_wallet = Decimal(str(_extra["_e"] or 0))
+        _unreflected_refunds = Decimal(str(_extra["_u_sum"] or 0))
 
-    _raw_wallet = ledger_wallet + legacy_wallet + extra_wallet
+    _raw_wallet = ledger_wallet + legacy_wallet + extra_wallet - _unreflected_refunds
     _raw_cash = ledger_cash + legacy_cash
 
     if _raw_cash < 0:

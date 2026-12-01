@@ -938,7 +938,11 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
 
     @patch("menu.views.timezone")
     @patch("menu.views.Order.objects")
-    def test_staff_can_update_status(self, objects_mock, tz_mock):
+    @patch("menu.models.Shift")
+    def test_staff_can_update_status(self, shift_mock, objects_mock, tz_mock):
+        # R10-01: staff must be clocked in to PATCH the owner status endpoint —
+        # the gate passes here because the shift mock reports an open shift.
+        shift_mock.objects.filter.return_value.exists.return_value = True
         order = _make_order(order_status="pending")
         objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
 

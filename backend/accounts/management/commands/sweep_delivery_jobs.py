@@ -40,13 +40,27 @@ Rules (policy: re-dispatch + alert restaurant; refund only as a bounded last res
   (g) Delivery orders (platform delivery on, not SCHEDULED/CANCELLED/COMPLETED) with no
       DeliveryJob past a short grace (5 min) → create the missing job + start dispatch.
       Covers orders whose job creation failed at checkout (those sites now log instead
-      of swallowing the error).
+      of swallowing the error). R10-D D1: an admin-cancelled job (resolution
+      ADMIN_CANCELLED) COUNTS as "has a job" — the platform admin explicitly stood
+      the order down, so the order is not missing one and is never backfilled;
+      every other CANCELLED row stays "no live job" per R7-22.
   (h) R6-11: WATCH-ONLY rule for PICKED_UP jobs — a driver who vanishes after pickup
       (phone dies / app crashes / goes offline) is otherwise invisible: no rule scans
       PICKED_UP at all. Past 15 min without a position fix, or a pickup older than
       60 min, the owner is alerted hourly (same atomic-claim throttle as (f)/(f2)/
       (c3)). NO auto-fail, NO auto-refund, NO status change — the food is with the
-      driver, so this stays an owner decision.
+      driver, so this stays an owner decision. R10-D D2: skipped when the order is
+      already terminal (COMPLETED/CANCELLED) — e.g. the OPS-5f revoked-driver no-op
+      in complete_delivery_job_for_order leaves the job PICKED_UP while the owner
+      already completed the order; that delivery is done, not silent.
+  (i) R10-D D3: DELIVERED jobs whose order is still OUT_FOR_DELIVERY past a short
+      grace (5 min) → retry _complete_delivered_order once (the driver completion's
+      order flip threw and was swallowed, so the order never reached PAID/Z-report
+      while the earnings were still credited). The retry re-passes the job's
+      recorded cash so a partial collection is not re-inflated; the cash ledger
+      (drivercash:{job.id}) and the earning credit (earning:{job.id}) are
+      idempotent, so the retry never double-books or double-pays. Still stranded
+      after the retry → alert the owner hourly (same throttle as (f)/(h)).
 Picked-up jobs are NEVER auto-touched or auto-refunded (the food is with the driver — that
 stays a `failed` case + owner decision).
 """
@@ -74,6 +88,11 @@ PICKUP_SLA_DEFAULT_MINUTES = 15
 FAILED_REALERT_AFTER = timedelta(minutes=60)
 # D G3 backfill grace: a delivery order this old with no job is stranded, not just slow.
 JOB_BACKFILL_GRACE = timedelta(minutes=5)
+# R10-D D3: a DELIVERED job this old whose order is still OUT_FOR_DELIVERY is
+# stranded, not mid-flight — the driver completion runs synchronously in the
+# request, so 5 min is far past any in-flight flip. Same 5-min family as the
+# backfill grace above; no new cadence is invented for this rule.
+DELIVERED_RECONCILE_GRACE = timedelta(minutes=5)
 
 
 def _pre_pickup_release_due(*, assigned_at, created_at, driver_online,
@@ -126,6 +145,30 @@ def _fresh_driver_state(driver_id):
     if row is None:
         return False, None
     return bool(row[0]), row[1]
+
+
+def _order_is_out_for_delivery(tenant_id, order_number) -> bool:
+    """R10-D D3: is this order still OUT_FOR_DELIVERY (i.e. the driver
+    completion's order flip never landed)? Reads the tenant-schema order.
+    Only a positive OUT_FOR_DELIVERY read returns True — fail-CLOSED (False)
+    when the tenant/order can't be read: unlike _order_is_terminal (which
+    guards an alert and fail-opens so a hiccup never suppresses a nag),
+    this guards a state mutation, so an unreadable order is left for the
+    next sweep instead of retried blind."""
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return False
+        with schema_context(schema):
+            status = _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first()
+        return status == _Order.Status.OUT_FOR_DELIVERY
+    except Exception:
+        return False
 
 
 def _order_is_terminal(tenant_id, order_number) -> bool:
@@ -347,6 +390,12 @@ class Command(BaseCommand):
         # (h) R6-11: watch-only alerts for silent picked-up drivers.
         silent_alerted = self._watch_silent_picked_up_jobs(now, alert_owner)
 
+        # (i) R10-D D3: retry the order flip for DELIVERED jobs whose order
+        #     is still OUT_FOR_DELIVERY past the grace (sweep rule, not a new
+        #     scheduled command — the sweep already runs every ~60s, so no
+        #     new schedule is needed to finalise a stranded order in minutes).
+        delivered_reconciled = self._reconcile_stranded_delivered_jobs(now, alert_owner)
+
         # (d) Bounded auto-refund for stuck PRE-PICKUP jobs (money safety net). See
         #     _auto_refund_stuck_jobs — extracted so its money logic is unit-testable.
         refunded = self._auto_refund_stuck_jobs(now, tenant_info, alert_owner)
@@ -367,7 +416,8 @@ class Command(BaseCommand):
             f"failed_realerted={failed_realerted} "
             f"searching_realerted={searching_realerted} "
             f"capped_realerted={capped_realerted} "
-            f"silent_alerted={silent_alerted} refunded={refunded} "
+            f"silent_alerted={silent_alerted} "
+            f"delivered_reconciled={delivered_reconciled} refunded={refunded} "
             f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts}"
         ))
 
@@ -621,7 +671,7 @@ class Command(BaseCommand):
             realerted += 1
         return realerted
 
-    def _watch_silent_picked_up_jobs(self, now, alert_owner) -> int:
+    def _watch_silent_picked_up_jobs(self, now, alert_owner, order_is_terminal=None) -> int:
         """R6-11: watch-only alerts for PICKED_UP jobs whose driver went silent.
 
         A driver who vanishes after pickup (phone dies / app crashes / goes
@@ -639,6 +689,14 @@ class Command(BaseCommand):
         NULL picked_up_at are included too — is_job_driver_silent decides for
         them on the position fix alone (a NULL stamp skips the 60-min pickup
         arm), so a silent legacy driver alerts and a fresh one does not.
+        R10-D D2: a job whose order is already terminal (COMPLETED/CANCELLED)
+        is skipped — the OPS-5f revoked-driver no-op in
+        complete_delivery_job_for_order leaves the job PICKED_UP while the
+        owner already completed the order, and alerting hourly forever on a
+        delivered order is pure noise. The check is injectable
+        (order_is_terminal) for tests and defaults to the shared
+        _order_is_terminal read (fail-open, like (f)); the skip runs BEFORE
+        the claim, so a resolved order's owner_alerted_at is never stamped.
         Returns the count alerted.
         """
         from django.db.models import Q
@@ -648,6 +706,7 @@ class Command(BaseCommand):
         )
         from accounts.models import DeliveryJob
 
+        _order_done = order_is_terminal or _order_is_terminal
         alerted = 0
         for job in DeliveryJob.objects.filter(
             Q(status=DeliveryJob.Status.PICKED_UP,
@@ -655,6 +714,8 @@ class Command(BaseCommand):
             | Q(status=DeliveryJob.Status.PICKED_UP,
                 picked_up_at__isnull=True),
         ).select_related("driver"):
+            if _order_done(job.tenant_id, job.order_number):
+                continue  # R10-D D2: owner already resolved it via the order
             if not _is_silent(job, now):
                 continue
             claimed = DeliveryJob.objects.filter(
@@ -674,6 +735,105 @@ class Command(BaseCommand):
                         "hasn't updated position — check with the customer.")
             alerted += 1
         return alerted
+
+    def _reconcile_stranded_delivered_jobs(self, now, alert_owner,
+                                           order_is_out_for_delivery=None) -> int:
+        """R10-D D3: retry the order flip for DELIVERED jobs whose order is
+        still OUT_FOR_DELIVERY past DELIVERED_RECONCILE_GRACE.
+
+        How the strand happens: the driver taps DELIVERED, the job flips in
+        its transaction, then _complete_delivered_order runs after the lock —
+        and its whole tenant-schema order flip is swallowed (try/except +
+        log) when anything inside throws, while _credit_driver_earnings
+        still runs afterwards. Result: job DELIVERED + earnings credited,
+        order stuck OUT_FOR_DELIVERY — never PAID, never on the Z-report —
+        and no sweep rule ever revisited it (every other rule scans
+        pre-pickup or FAILED jobs; DELIVERED is terminal).
+
+        This pass is the reconciler, wired as a sweep rule (not a new
+        scheduled command — the sweep already runs every ~60s, so a
+        stranded order is finalised within minutes of the failed flip
+        with no new schedule to maintain). For each DELIVERED job past the
+        grace whose order still reads OUT_FOR_DELIVERY it retries
+        _complete_delivered_order once. No proof photo is re-passed: the
+        first attempt already stored it on the order if it got that far,
+        and the retry must not invent one.
+
+        Cash discipline: the retry re-passes the job's RECORDED
+        cash_collected when one exists (> 0). The first attempt may already
+        have written the driver-cash ledger row (drivercash:{job.id}) and
+        stamped job.cash_collected before the flip threw; re-passing None
+        would recompute the full outstanding and over-record the job field
+        (the ledger row itself is idempotency-keyed, so it would not
+        double-book — but the job field is not). When nothing was recorded
+        (0/None — prepaid, or the first attempt died before computing it),
+        None recomputes the full outstanding, which is the correct first
+        completion. The earning credit is idempotent on earning:{job.id},
+        so a retry never double-pays the driver. A short payment stays
+        UNPAID by design (R6-10): 'reconciled' means the order left
+        OUT_FOR_DELIVERY (COMPLETED), not that it flipped PAID.
+
+        Still stranded after the retry (the helper swallows its own
+        failures, so 'still stranded' is judged by re-reading the order,
+        not by an exception) → the owner is alerted hourly via the same
+        atomic owner_alerted_at claim + 60-min throttle as (f)/(h), so a
+        persistently broken flip nags once an hour instead of silently
+        stranding the order forever. The order check is injectable
+        (order_is_out_for_delivery) for tests and defaults to the shared
+        _order_is_out_for_delivery read (fail-closed: an unreadable order
+        is left for the next sweep, never retried blind). The scan gates
+        on delivered_at past the grace so an in-flight completion (the
+        driver request just committed DELIVERED and is mid-flip) is never
+        raced. Returns the count finalised.
+        """
+        from decimal import Decimal as _D
+        from django.db.models import Q
+        from accounts.models import DeliveryJob
+        from accounts.views import _complete_delivered_order
+
+        _order_stranded = order_is_out_for_delivery or _order_is_out_for_delivery
+        reconciled = 0
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.DELIVERED,
+            delivered_at__lte=now - DELIVERED_RECONCILE_GRACE,
+        ):
+            if not _order_stranded(job.tenant_id, job.order_number):
+                continue  # order already closed, or unreadable (next sweep)
+            _recorded_cash = None
+            try:
+                _recorded_cash = _D(str(getattr(job, "cash_collected", None) or "0"))
+            except Exception:
+                _recorded_cash = None
+            if _recorded_cash is not None and _recorded_cash <= 0:
+                _recorded_cash = None
+            try:
+                _complete_delivered_order(job, cash_collected=_recorded_cash)
+            except Exception:
+                # The helper swallows its own failures, so reaching here
+                # means something outside it broke — log and fall through
+                # to the re-read, which decides alert vs reconciled.
+                logger.exception(
+                    "delivered-reconcile: completion raised for %s",
+                    getattr(job, "order_number", "?"),
+                )
+            if not _order_stranded(job.tenant_id, job.order_number):
+                reconciled += 1
+                continue
+            # Still OUT_FOR_DELIVERY after the retry — flag it on the
+            # owner alerts surface (hourly throttle, atomic claim).
+            claimed = DeliveryJob.objects.filter(
+                pk=job.id, status=DeliveryJob.Status.DELIVERED,
+            ).filter(
+                Q(owner_alerted_at__isnull=True)
+                | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER)
+            ).update(owner_alerted_at=now)
+            if not claimed:
+                continue  # alerted within the last hour — skip
+            alert_owner(job.tenant_id, job.order_number,
+                        "Delivery completed but order still open",
+                        f"Order #{job.order_number} was delivered but could not be "
+                        "closed — please check it from Orders.")
+        return reconciled
 
     def _realert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
         """Wave M M-12: re-alert the owner for SEARCHING jobs nobody claimed.
@@ -752,9 +912,20 @@ class Command(BaseCommand):
             try:
                 # R7-22: a CANCELLED job is "no live job" — it must not
                 # block backfill for a stranded live order.
+                # R10-D D1: EXCEPT an admin-cancelled job (resolution
+                # ADMIN_CANCELLED) — the platform admin explicitly stood
+                # the order down, so the order is NOT missing a job and
+                # must not be backfilled. The exclude below therefore
+                # keeps admin-cancelled rows in the set (they count as
+                # "has a job"); every other CANCELLED row stays "no
+                # live job" as R7-22 intended.
+                from django.db.models import Q as _Q
                 job_numbers = set(
                     DeliveryJob.objects.filter(tenant_id=tenant.id)
-                    .exclude(status=DeliveryJob.Status.CANCELLED)
+                    .exclude(
+                        _Q(status=DeliveryJob.Status.CANCELLED)
+                        & ~_Q(resolution=DeliveryJob.Resolution.ADMIN_CANCELLED)
+                    )
                     .values_list("order_number", flat=True)
                 )
                 with schema_context(schema):
@@ -796,6 +967,17 @@ class Command(BaseCommand):
                             # on the SAME row (unique (tenant, order_number)
                             # forbids a second row) by resetting it to
                             # SEARCHING like a redispatch, then dispatch.
+                            # R10-D D1: EXCEPT an admin-cancelled row — the
+                            # admin may have cancelled between the scan and
+                            # this read, so the set-exclusion above is not
+                            # enough on its own. An admin stand-down is a
+                            # terminal human decision: never resurrect it,
+                            # keep every audit field (cancelled_at,
+                            # resolution, failure fields) and dispatch
+                            # nothing.
+                            if job.status == DeliveryJob.Status.CANCELLED and \
+                                    job.resolution == DeliveryJob.Resolution.ADMIN_CANCELLED:
+                                continue
                             if job.status != DeliveryJob.Status.CANCELLED:
                                 continue  # a racing checkout created it first
                             job.driver = None

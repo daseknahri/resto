@@ -515,4 +515,84 @@ describe("StepCategories / StepSuperCategories — G4b-H (A3-10, A3-22…A3-27)"
     expect(nameInput.exists()).toBe(true);
     expect(nameInput.attributes("aria-describedby")).toBeUndefined();
   });
+
+  // ── U4 (R10-J) — inline publish/unpublish switch on category + super-category rows ──
+  // Dishes already had the state + switch; the gap was categories and
+  // super-categories (state shown, no action — only the editor's visibility
+  // select). The switch wires the EXISTING is_published flag: saved rows PATCH
+  // immediately (optimistic, revert + toast on failure, rememberSaved()
+  // re-baselines so the row does not show unsaved); unsaved rows flip locally
+  // and the page Save persists them via upsert.
+  it("U4: unpublishing a saved category PATCHes is_published:false and the row shows Draft", async () => {
+    catsData = [CAT()];
+    wrapper = mountCats();
+    await settle();
+
+    const pubSwitch = wrapper.find('input[role="switch"]');
+    expect(pubSwitch.exists()).toBe(true);
+    expect(pubSwitch.element.checked).toBe(true);
+    expect(wrapper.text()).toContain("stepPublish.published");
+
+    await pubSwitch.setChecked(false);
+    await settle();
+
+    expect(apiPatchMock).toHaveBeenCalledTimes(1);
+    expect(apiPatchMock).toHaveBeenCalledWith("/categories/5/", { is_published: false });
+    expect(wrapper.text()).toContain("stepPublish.draft");
+  });
+
+  it("U4: a failed category PATCH reverts the switch and toasts publishFailed", async () => {
+    catsData = [CAT()];
+    wrapper = mountCats();
+    await settle();
+
+    apiPatchMock.mockRejectedValueOnce(new Error("boom"));
+    const pubSwitch = wrapper.find('input[role="switch"]');
+    await pubSwitch.setChecked(false);
+    await settle();
+
+    expect(wrapper.text()).toContain("stepPublish.published");
+    const { useToastStore } = await import("../../stores/toast");
+    const toast = useToastStore();
+    expect(toast.message).toBe("stepPublish.publishFailed");
+    expect(toast.type).toBe("error");
+  });
+
+  it("U4: flipping an unsaved category flips locally only — no PATCH — and Save persists it via upsert", async () => {
+    catsData = [CAT({ id: undefined, name: "New Soup" })];
+    wrapper = mountCats();
+    await settle();
+
+    const pubSwitch = wrapper.find('input[role="switch"]');
+    expect(pubSwitch.exists()).toBe(true);
+    await pubSwitch.setChecked(false);
+    await settle();
+
+    expect(apiPatchMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("stepPublish.draft");
+
+    await clickSave(wrapper);
+    expect(apiPostMock).toHaveBeenCalledWith(
+      "/categories/",
+      expect.objectContaining({ name: "New Soup", is_published: false }),
+    );
+  });
+
+  it("U4: unpublishing a saved super-category PATCHes is_published:false and the row shows Soon", async () => {
+    groupsData = [GROUP()];
+    wrapper = mountSupers();
+    await settle();
+
+    const pubSwitch = wrapper.find('input[role="switch"]');
+    expect(pubSwitch.exists()).toBe(true);
+    expect(pubSwitch.element.checked).toBe(true);
+    expect(wrapper.text()).toContain("stepSuperCategories.enabled");
+
+    await pubSwitch.setChecked(false);
+    await settle();
+
+    expect(apiPatchMock).toHaveBeenCalledTimes(1);
+    expect(apiPatchMock).toHaveBeenCalledWith("/super-categories/7/", { is_published: false });
+    expect(wrapper.text()).toContain("common.soon");
+  });
 });

@@ -298,6 +298,10 @@
                 {{ t("ownerReservations.bookedFor") }}: {{ formatDateTime(reservation.booked_for) }}<template v-if="reservation.party_size"> · {{ reservation.party_size }} {{ t("ownerReservations.guests") }}</template>
               </span>
             </li>
+            <!-- R10-06: the assigned table, when the reservation holds one -->
+            <li v-if="reservation.table_label">
+              <span class="ui-state-chip tabular-nums" data-active="true">{{ t("ownerReservations.table") }}: {{ reservation.table_label }}</span>
+            </li>
             <li><span class="ui-state-chip tabular-nums" data-active="true">{{ formatDate(reservation.created_at) }}</span></li>
             <li v-if="reservation.sla_state && reservation.sla_state !== 'not_applicable'">
               <span

@@ -637,6 +637,11 @@ const submitReservation = async () => {
     name: form.name,
     email: form.email,
     phone: form.phone,
+    // R10-06: the QR table context, so the booking stores the table as a
+    // structured field (Lead.table_slug) -- the notes banner stays only as
+    // a human-readable fallback. Empty when the guest did not come from a
+    // table QR (the backend stores no table then).
+    table_slug: cart.tableSlug || "",
     source: "table_reservation",
     notes: reservationNotes(),
     booked_for: bookedFor,

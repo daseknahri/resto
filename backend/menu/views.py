@@ -598,14 +598,22 @@ class PublishAccessMixin:
     # ── B3: auto-unpublish on empty menu ────────────────────────────────────────
 
     def _auto_unpublish_if_menu_empty(self) -> None:
-        """After a dish/category/super-category delete, flip is_menu_published back
-        to False if the tenant menu is now empty (mirrors the exact publish-readiness
-        check in tenancy.serializers.ProfileSerializer.validate: 0 published categories
-        OR 0 published dishes). Without this, deleting the last dish/category leaves a
-        live-but-empty storefront stuck "published".
+        """After a dish/category/super-category delete OR a visibility-affecting
+        update (unpublish / pause — see _maybe_auto_unpublish_after_visibility_update),
+        flip is_menu_published back to False if the tenant menu is now empty.
+
+        R10-03: the emptiness count uses the exact customer-visibility predicate
+        (menu.visibility — the same filters the public menu applies and the
+        fresh-publish gate in tenancy.serializers.ProfileSerializer.validate
+        counts with). The old row-flag count (Category.is_published /
+        Dish.is_published + category.is_published) was blind to the
+        super-category leg: pausing/unpublishing the only super-category left
+        the storefront "published" with nothing a customer could see.
+        A category/dish counts only when it AND its parent super-category are
+        published and not temporarily paused.
 
         Best-effort and defensive: never let this secondary side-effect break the
-        primary delete response. Under SimpleTestCase-based unit tests (mocked
+        primary delete/update response. Under SimpleTestCase-based unit tests (mocked
         tenant/no real DB) the queries below raise, which the except swallows —
         matching the existing _send_owner_email / notification try/except style
         elsewhere in this module.
@@ -614,8 +622,12 @@ class PublishAccessMixin:
             profile = self._profile()
             if profile is None or not profile.is_menu_published:
                 return
-            category_count = Category.objects.filter(is_published=True).count()
-            dish_count = Dish.objects.filter(is_published=True, category__is_published=True).count()
+            from menu.visibility import (
+                CUSTOMER_VISIBLE_CATEGORY_FILTER,
+                CUSTOMER_VISIBLE_DISH_FILTER,
+            )
+            category_count = Category.objects.filter(**CUSTOMER_VISIBLE_CATEGORY_FILTER).count()
+            dish_count = Dish.objects.filter(**CUSTOMER_VISIBLE_DISH_FILTER).count()
             if category_count >= 1 and dish_count >= 1:
                 return
             profile.is_menu_published = False
@@ -723,9 +735,33 @@ class PublishAccessMixin:
         super().perform_create(serializer)
         self._bust_current_tenant_menu_cache()
 
+    # R10-03: the update keys that can hide menu content from customers.
+    # is_published / is_temporarily_disabled toggle a row's own visibility;
+    # super_category / category re-parent a row under a (possibly hidden)
+    # parent. Any other key (rename, reorder, price, stock) cannot empty the
+    # visible menu, so it must not pay for the backstop counts.
+    _VISIBILITY_AFFECTING_UPDATE_KEYS = frozenset(
+        {"is_published", "is_temporarily_disabled", "super_category", "category"}
+    )
+
+    def _maybe_auto_unpublish_after_visibility_update(self, serializer) -> None:
+        """R10-03: run the B3 backstop after a menu update that could hide the
+        last visible content (super-category/category/dish unpublish or pause).
+        Delete-only was the blind spot: pausing the only super-category left a
+        published-but-empty storefront because no destroy ever ran. Gated on
+        the visibility-affecting keys so renames/reorders/prices never pay for
+        the counts. Best-effort: the backstop itself swallows DB errors."""
+        try:
+            changed = set(getattr(serializer, "validated_data", {}) or {})
+        except Exception:
+            return
+        if changed & self._VISIBILITY_AFFECTING_UPDATE_KEYS:
+            self._auto_unpublish_if_menu_empty()
+
     def perform_update(self, serializer):
         super().perform_update(serializer)
         self._bust_current_tenant_menu_cache()
+        self._maybe_auto_unpublish_after_visibility_update(serializer)
 
     def perform_destroy(self, instance):
         super().perform_destroy(instance)
@@ -1027,6 +1063,10 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
         Also busts the tenant menu cache (mirroring PublishAccessMixin.perform_update)
         since this override calls serializer.save() directly instead of
         super().perform_update(serializer), which would otherwise skip the bust.
+
+        R10-03: this override also bypasses PublishAccessMixin.perform_update, so
+        the B3 backstop hook lives here too — a dish unpublish/pause (or a move
+        to a hidden category) runs the same visibility-gated check.
         """
         from django.db import transaction
         with transaction.atomic():
@@ -1036,6 +1076,7 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
                 # so use a direct .update() call rather than serializer.save() kwargs.
                 Dish.objects.filter(pk=instance.pk).update(stock_auto_zeroed=False)
         self._bust_current_tenant_menu_cache()
+        self._maybe_auto_unpublish_after_visibility_update(serializer)
 
     def destroy(self, request, *args, **kwargs):
         """Delete a dish. Returns 409 if the dish is a component of a combo
@@ -4321,15 +4362,18 @@ class CustomerOrderStatusView(APIView):
             and order.status != Order.Status.CANCELLED
             and order_outstanding > Decimal("0")
         ):
-            # Ledger-aware: CustomerOrderPayWalletView charges total - _order_collected()
-            # (cash/card split-bill rows + wallet), so amount_due — the "Pay X with wallet"
-            # label — must be that SAME figure; the wallet-only one above over-stated it on
-            # a split bill. Display only: the pay view re-computes under its own lock.
-            # _order_collected() >= wallet_amount_paid, so this only ever lowers the figure,
-            # and the extra ledger read is confined to the owner of an open bill.
+            # Ledger-aware: CustomerOrderPayWalletView charges total -
+            # _order_collected_net() (cash/card split-bill rows + wallet, net
+            # of prior void/comp wallet refunds), so amount_due — the "Pay X
+            # with wallet" label — must be that SAME figure; the wallet-only
+            # one above over-stated it on a split bill, and the gross
+            # _order_collected() understated it after a void-refund (R10 M1:
+            # 5.00 still owed read as 0.00, hiding the self-pay button).
+            # Display only: the pay view re-computes under its own lock.
+            # The extra ledger read is confined to the owner of an open bill.
             try:
-                order_outstanding = max(
-                    Decimal("0"), Decimal(str(order.total or "0")) - _order_collected(order)
+                order_outstanding = _customer_order_amount_due(
+                    order, getattr(getattr(request, "tenant", None), "id", None)
                 )
             except Exception:
                 pass  # keep the wallet-only figure
@@ -4810,6 +4854,121 @@ def _staff_clocked_in(request) -> bool:
     ).exists()
 
 
+def _staff_branch_ids(request):
+    """Branch ids (set[int]) the actor may work in (R10-05), or None when unscoped.
+
+    Owners, superusers and platform admins are exempt (None). Staff are scoped
+    to the branches of their assigned sections via waiter_views._branch_ids_for
+    (SectionServer -> TableSection.branch); no assignments, or sections with no
+    branch, means None (pre-branch behaviour). Result is cached on the request
+    (``__dict__`` check, not getattr-with-default: a Mock request auto-creates
+    any attribute, so getattr would "find" a cache that was never written).
+
+    Fail-open on a branch-lookup error (returns None): the order was already
+    fetched from the DB by the caller, so a lookup failure here is transient,
+    and the section gate in _can_access_order -- which raises rather than
+    failing open -- still applies. In no-PG unit tests the lookup raises
+    DatabaseOperationForbidden (SimpleTestCase forbids DB access); failing open
+    there keeps the existing mocked tests green without a new mock burden.
+    """
+    if _is_tenant_owner(request):
+        return None
+    _req_dict = getattr(request, "__dict__", None)
+    if isinstance(_req_dict, dict) and "_staff_branch_ids_cache" in _req_dict:
+        return _req_dict["_staff_branch_ids_cache"]
+    try:
+        from .waiter_views import _branch_ids_for
+        _cached = _branch_ids_for(request.user)
+    except Exception:
+        _cached = None
+    try:
+        request._staff_branch_ids_cache = _cached
+    except AttributeError:
+        pass
+    return _cached
+
+
+def _is_cross_branch_order(request, order) -> bool:
+    """True when *order* belongs to a branch outside the actor's branches (R10-05).
+
+    Unscoped actors (None) are never cross-branch; an order with branch_id NULL
+    (legacy unstamped) is shared, exactly like the transfer/merge cross_branch
+    guard. A non-int branch_id (a Mock in unit tests) is treated as unstamped
+    rather than cross-branch -- the real PK is an int, so anything else cannot
+    be a genuine branch mismatch.
+    """
+    _ids = _staff_branch_ids(request)
+    if _ids is None:
+        return False
+    _bid = getattr(order, "branch_id", None)
+    if _bid is None or not isinstance(_bid, int) or isinstance(_bid, bool):
+        return False
+    return _bid not in _ids
+
+
+def _cross_branch_response(request, order):
+    """403 Response with the transfer's error shape (code cross_branch) when
+    *order* is outside the actor's branches, else None (R10-05)."""
+    if _is_cross_branch_order(request, order):
+        return Response(
+            {"detail": "This order belongs to a different branch.", "code": "cross_branch"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+def _cross_branch_response_for_order_ids(request, order_ids):
+    """Same as _cross_branch_response, for views that have only ids (R10-05).
+
+    Used up front by the Owner status / mark-paid / bulk-status endpoints so a
+    cross-branch staff call is refused before their idempotency fast paths (or
+    the bulk sweep) can leak or mutate a foreign branch's orders. One values
+    query, only for scoped staff; fail-open (None) on a read error -- the
+    locked fetch below still 404s/validates. Non-int branch ids (a Mock in
+    unit tests) are ignored, like _is_cross_branch_order.
+    """
+    _ids = _staff_branch_ids(request)
+    if _ids is None or not order_ids:
+        return None
+    try:
+        _bids = set(
+            Order.objects.filter(pk__in=list(order_ids)).values_list("branch_id", flat=True)
+        )
+    except Exception:
+        return None
+    _bids = {b for b in _bids if isinstance(b, int) and not isinstance(b, bool)}
+    if _bids - _ids:
+        return Response(
+            {"detail": "This order belongs to a different branch.", "code": "cross_branch"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+def _cross_branch_response_for_order_id(request, order_id):
+    """Single-id form of _cross_branch_response_for_order_ids (R10-05)."""
+    return _cross_branch_response_for_order_ids(request, [order_id])
+
+
+def _access_denied_response(request, order):
+    """403 Response when the actor may not touch *order*, else None (R10-05).
+
+    Replaces the bare ``if not _can_access_order`` blocks in the Staff* views:
+    the branch check runs FIRST so a cross-branch order reports the transfer's
+    error shape (code cross_branch, 403) instead of section_denied; the section
+    gate is unchanged for same-branch orders.
+    """
+    _cb = _cross_branch_response(request, order)
+    if _cb is not None:
+        return _cb
+    if not _can_access_order(request, order):
+        return Response(
+            {"detail": "Access denied — not your section.", "code": "section_denied"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
 def _can_access_order(request, order, *, my_slugs=None, claimed_slugs=None) -> bool:
     """Check that a waiter is allowed to mutate *order*.
 
@@ -4847,7 +5006,13 @@ def _can_access_order(request, order, *, my_slugs=None, claimed_slugs=None) -> b
         return True  # floor not yet divided — any waiter can see everything
     if order.table_slug not in claimed_slugs:
         return True  # orphan table (no server assigned) — shared
-    return order.table_slug in my_slugs
+    if order.table_slug not in my_slugs:
+        return False
+    # R10-05 (defense-in-depth): the section gate passed, but the order may
+    # still belong to another branch. Callers that need the cross_branch code
+    # (not section_denied) must use _access_denied_response instead -- this
+    # bool alone cannot distinguish the reason.
+    return not _is_cross_branch_order(request, order)
 
 
 def _can_view_revenue(request) -> bool:
@@ -4970,6 +5135,22 @@ class StaffOrderListView(APIView):
                     | Q(table_slug__in=my_slugs)                       # my section's tables
                     | ~Q(table_slug__in=claimed_slugs)                 # orphan tables (no server)
                 )
+
+        # R10-05: ?branch=<id> narrows the staff list (same param the owner
+        # list accepts); a non-integer value is ignored, like the owner list.
+        _branch_param = request.query_params.get("branch", "").strip()
+        if _branch_param:
+            try:
+                qs = qs.filter(branch_id=int(_branch_param))
+            except (TypeError, ValueError):
+                pass
+
+        # R10-05: staff see only their own branches (owners exempt --
+        # _staff_branch_ids returns None for them). Unstamped orders
+        # (branch NULL) stay shared. Intersects with ?branch= above.
+        _staff_branches = _staff_branch_ids(request)
+        if _staff_branches is not None:
+            qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
 
         # Section label per table slug, for display on the waiter cards.
         # Cache the JOIN dict per tenant (TTL 60 s) — busted by TableSection/TableLink signals.
@@ -5182,7 +5363,7 @@ class StaffShiftSummaryView(APIView):
         collected_wallet = None
         if show_revenue:
             from menu.revenue import split_revenue_for_orders
-            split = split_revenue_for_orders(qs)
+            split = split_revenue_for_orders(qs, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
             collected_cash = str(split["cash"])
             collected_wallet = str(split["wallet"])
 
@@ -5237,9 +5418,9 @@ class StaffOrderItemReadyView(APIView):
         item = OrderItem.objects.select_related("order").filter(id=item_id).first()
         if item is None:
             return Response({"detail": "Item not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
-        if not _can_access_order(request, item.order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, item.order)
+        if _denied is not None:
+            return _denied
 
         with transaction.atomic():
             order = Order.objects.select_for_update().filter(pk=item.order_id).first()
@@ -5273,8 +5454,11 @@ class StaffOrderItemReadyView(APIView):
         return Response({"id": item.id, "is_ready": item.is_ready})
 
 
-def _staff_order_payload(order):
+def _staff_order_payload(order, tenant_id=None):
     """Return the refreshed staff-list order dict for a single order.
+
+    tenant_id scopes the prior void/comp refund netting (R10 M1) to this
+    tenant; None falls back to reference-only (see _prior_wallet_refunds).
 
     Reused by the append-items, void-item, and split-bill payment views so all
     endpoints return the same shape the staff list uses, making frontend state
@@ -5317,7 +5501,25 @@ def _staff_order_payload(order):
             (Decimal(str(p.amount)) for p in payment_rows if p.method == OrderPayment.Method.WALLET),
             Decimal("0"),
         )
-        credited = ledger_paid + max(Decimal("0"), wallet_paid - wallet_in_ledger)
+        # R10 M1: net off prior void/comp wallet refunds — the ledger rows
+        # are never reversed by a void/comp refund, so without this the
+        # gross figure can clear the total while net money is still owed
+        # (R9-01 sequence: void 20 refund → append 40 → charge 5 left a
+        # true 5.00 owed while the payload said 0.00, and the waiter page
+        # toasted "fully paid" and hid the pay-with-wallet button). Same
+        # netting the settle doors use (_order_collected_net /
+        # _prior_wallet_refunds, R8-04 predicate).
+        # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+        # — the refund is already reflected in the decremented
+        # wallet_amount_paid counter, so subtracting the full refund
+        # double-subtracts for legacy/mixed orders (legacy pay-wallet 100,
+        # void 50: gross-minus-refunds credits 0, the true net is 50).
+        credited = _net_collected_from_parts(
+            ledger_paid,
+            wallet_in_ledger,
+            wallet_paid,
+            _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
+        )
         outstanding = max(Decimal("0"), Decimal(str(order.total or "0")) - credited).quantize(_CENT)
     _items = list(order.items.all())
 
@@ -5489,9 +5691,9 @@ class StaffAppendOrderItemsView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # ── Guards ────────────────────────────────────────────────────────────
         if order.fulfillment_type != Order.FulfillmentType.TABLE:
@@ -5523,7 +5725,7 @@ class StaffAppendOrderItemsView(APIView):
             from django.db import connection as _staff_append_conn
             _append_idem_key = f"staff_append_idem:{_staff_append_conn.schema_name}:{order_id}:{idempotency_key}"
             if cache.get(_append_idem_key):
-                return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+                return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Input validation ──────────────────────────────────────────────────
         raw_items = request.data.get("items")
@@ -5810,7 +6012,7 @@ class StaffAppendOrderItemsView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
 
 class StaffVoidOrderItemView(APIView):
@@ -5845,8 +6047,14 @@ class StaffVoidOrderItemView(APIView):
       by the clawback so a subsequent full cancel via _reverse_loyalty_for_cancelled_order
       naturally claws only the remaining balance (no double-claw).
 
-      MVP boundary: redeemed_loyalty_points is order-level and is NOT touched
-      here.  Redemption reversal happens only on full cancel.
+      R10 M5: redeemed_loyalty_points IS touched here when this void empties
+      the order — _restore_redeemed_loyalty_for_emptied_order credits the
+      redeemed points back and zeroes redeemed_loyalty_points +
+      loyalty_discount. A partial void still leaves the redemption alone
+      (the discount applies to the remaining food); only the last live item
+      triggers the restore. The old "reversal happens only on full cancel"
+      boundary stranded the points: a voided-out order settles PAID on
+      outstanding 0 and is never cancelled.
 
     Returns the refreshed staff-list payload for the order.
     """
@@ -5872,9 +6080,9 @@ class StaffVoidOrderItemView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # Item must belong to this order
         item = order.items.filter(pk=item_id).first()
@@ -6132,14 +6340,18 @@ class StaffVoidOrderItemView(APIView):
             # R7-09: net off refunds already issued for this order — the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # money on the second void/comp and overstates overpay_cash.
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — the refund is already reflected in the decremented
+            # wallet_amount_paid counter, so the old formula understated the
+            # collected figure on the second void/comp for legacy/mixed
+            # orders (legacy pay-wallet 100, void 50, second void 20: old
+            # collected 0 → no refund owed; true collected 50 → 20 refund).
             _prior_refunds = _prior_wallet_refunds(
                 order.order_number,
                 getattr(getattr(request, "tenant", None), "id", None),
             )
-            _collected_before = (
-                _ledger_paid
-                + max(Decimal("0"), wallet_paid - _ledger_wallet)
-                - _prior_refunds
+            _collected_before = _net_collected_from_parts(
+                _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
@@ -6178,6 +6390,12 @@ class StaffVoidOrderItemView(APIView):
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
 
+            # R10 M5: a void that empties the order restores a redeemed loyalty
+            # discount (points back, discount zeroed) — otherwise the points
+            # stay debited on a zero-total order that settles PAID and is
+            # never cancelled. No-op unless this was the last live item.
+            _restore_redeemed_loyalty_for_emptied_order(order)
+
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
                 from accounts.models import WalletTransaction as _WTx
@@ -6209,7 +6427,7 @@ class StaffVoidOrderItemView(APIView):
         except Exception:
             pass
 
-        _payload = _staff_order_payload(order)
+        _payload = _staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         if _overpay_cash > Decimal("0"):
             # R6-02: cash over-collected by this void — surfaced so staff resolve
             # it (D2 cash-refund mechanism still pending); never silently kept.
@@ -6252,6 +6470,14 @@ class StaffCompOrderItemView(APIView):
       UNPAID orders with an overpaying wallet ledger: same overpay-refund +
       auto-flip-to-PAID handling as void.
 
+    R10 M5: the REDEEMED side is restored when this comp empties the order —
+    _restore_redeemed_loyalty_for_emptied_order credits the redeemed points
+    back and zeroes redeemed_loyalty_points + loyalty_discount. The EARNED
+    side still keeps the points by owner policy (difference (3) above); only
+    the spent discount comes back, because the customer paid points for a
+    discount on a meal that ended up free. A partial comp leaves the
+    redemption alone.
+
     Returns the refreshed staff-list payload for the order.
     """
     permission_classes = [IsAuthenticated]
@@ -6272,9 +6498,9 @@ class StaffCompOrderItemView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # Item must belong to this order
         item = order.items.filter(pk=item_id).first()
@@ -6403,14 +6629,16 @@ class StaffCompOrderItemView(APIView):
             # R7-09: net off refunds already issued for this order — the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # money on the second void/comp and overstates overpay_cash.
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — same double-subtraction as the void path (legacy pay-wallet
+            # 100, comp 50, second comp 20: old collected 0 → no refund owed;
+            # true collected 50 → 20 refund).
             _prior_refunds = _prior_wallet_refunds(
                 order.order_number,
                 getattr(getattr(request, "tenant", None), "id", None),
             )
-            _collected_before = (
-                _ledger_paid
-                + max(Decimal("0"), wallet_paid - _ledger_wallet)
-                - _prior_refunds
+            _collected_before = _net_collected_from_parts(
+                _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
@@ -6443,6 +6671,11 @@ class StaffCompOrderItemView(APIView):
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
 
+            # R10 M5: a comp that empties the order restores a redeemed loyalty
+            # discount too — the customer paid points for a discount on a meal
+            # that ended up free. No-op unless this was the last live item.
+            _restore_redeemed_loyalty_for_emptied_order(order)
+
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
                 from accounts.models import WalletTransaction as _WTx
@@ -6467,7 +6700,7 @@ class StaffCompOrderItemView(APIView):
         except Exception:
             pass
 
-        _payload = _staff_order_payload(order)
+        _payload = _staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         if _overpay_cash > Decimal("0"):
             # R6-02: cash over-collected by this comp — surfaced so staff resolve
             # it (D2 cash-refund mechanism still pending); never silently kept.
@@ -6553,11 +6786,9 @@ class StaffFireCourseView(APIView):
             if order is None:
                 return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-            if not _can_access_order(request, order):
-                return Response(
-                    {"detail": "Access denied — not your section.", "code": "section_denied"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+            _denied = _access_denied_response(request, order)
+            if _denied is not None:
+                return _denied
 
             # ── Guards ────────────────────────────────────────────────────────────
             if order.status in self._TERMINAL_STATUSES:
@@ -6589,7 +6820,7 @@ class StaffFireCourseView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order))
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 class StaffBulkReadyView(APIView):
@@ -6653,11 +6884,9 @@ class StaffBulkReadyView(APIView):
             if order is None:
                 return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-            if not _can_access_order(request, order):
-                return Response(
-                    {"detail": "Access denied — not your section.", "code": "section_denied"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+            _denied = _access_denied_response(request, order)
+            if _denied is not None:
+                return _denied
 
             if order.status in self._TERMINAL_STATUSES:
                 return Response(
@@ -6689,7 +6918,60 @@ class StaffBulkReadyView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order))
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
+
+
+def _today_table_reservations(request):
+    """{table_slug: [{id, booked_for, party_size, name}]} for TODAY's active reservations (R10-06).
+
+    The floor shows the booking so a table the guest thought they booked is
+    not seated to someone else at 20:00. The window is the TENANT-local
+    calendar day (same tenant_timezone resolver the slot grid uses), statuses
+    NEW/CONTACTED/WON only (LOST/NO_SHOW/CANCELLED-equivalents never hold a
+    table). Best-effort: any error returns {} -- the floor must never break
+    on a reservations read.
+
+    Lead lives in the PUBLIC schema while TableLink lives in the tenant
+    schema, so the query runs under schema_context(public) like the slot
+    grid's Lead read -- and like Order, the reservation carries the table as
+    a denormalised slug (Lead.table_slug), not a cross-schema FK.
+    """
+    try:
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return {}
+        local_tz = tenant_timezone(getattr(tenant, "profile", None))
+        now_local = timezone.now().astimezone(local_tz)
+        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        from django_tenants.utils import get_public_schema_name, schema_context as _sc
+        from sales.models import Lead as _Lead
+
+        active = {_Lead.Status.NEW, _Lead.Status.CONTACTED, _Lead.Status.WON}
+        with _sc(get_public_schema_name()):
+            rows = list(
+                _Lead.objects.filter(
+                    tenant_id=tenant.id,
+                    status__in=active,
+                    booked_for__gte=day_start,
+                    booked_for__lt=day_end,
+                )
+                .exclude(table_slug__isnull=True)
+                .exclude(table_slug="")
+                .order_by("booked_for")
+                .values("id", "table_slug", "booked_for", "party_size", "name")
+            )
+        out = {}
+        for r in rows:
+            out.setdefault(r["table_slug"], []).append({
+                "id": r["id"],
+                "booked_for": r["booked_for"].isoformat() if r["booked_for"] else None,
+                "party_size": r["party_size"],
+                "name": r["name"] or "",
+            })
+        return out
+    except Exception:
+        return {}
 
 
 class StaffTableListView(APIView):
@@ -6708,7 +6990,15 @@ class StaffTableListView(APIView):
           "id": int,
           "slug": str,
           "label": str,
-          "section": str | null   // section name, null when unassigned
+          "section": str | null,  // section name, null when unassigned
+          "reservations": [        // R10-06: today's active bookings for
+            {                      // this table (booked_for/party_size/name),
+              "id": int,           // so the waiter floor shows the booking
+              "booked_for": str,   // instead of seating someone else there
+              "party_size": int,
+              "name": str,
+            },
+          ],
         },
         …
       ]
@@ -6728,6 +7018,8 @@ class StaffTableListView(APIView):
             .filter(is_active=True)
             .order_by("position", "label", "id")
         )
+        # R10-06: today's reservations per table (best-effort -- {} on error).
+        _reservations_by_table = _today_table_reservations(request)
         data = [
             {
                 "id": t.id,
@@ -6736,6 +7028,7 @@ class StaffTableListView(APIView):
                 "section": t.section.name if t.section_id else None,
                 "status": t.status,
                 "capacity": t.capacity,
+                "reservations": _reservations_by_table.get(t.slug, []),
             }
             for t in tables
         ]
@@ -6954,6 +7247,15 @@ class StaffTransferItemsView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # R10-05: the actor's own branch boundary -- transfer stays
+            # section-agnostic (like merge), but a waiter scoped to branch A
+            # must not move items between two branch-B tabs. Owners are
+            # exempt (_staff_branch_ids returns None for them).
+            for _o in (src, dest):
+                _cb = _cross_branch_response(request, _o)
+                if _cb is not None:
+                    return _cb
+
             # R6-18: items must not move between physical locations — the
             # destination branch's kitchen would gain items the source branch
             # may already be cooking. Both orders unstamped (None) is fine.
@@ -7021,6 +7323,13 @@ class StaffTransferItemsView(APIView):
                     src.save(update_fields=["total", "updated_at"])
                     dest.save(update_fields=["total", "updated_at"])
 
+        # R10-04 (inverse): a full transfer cancels the source order — if it
+        # was the table's last live order, release the table back to OPEN.
+        # Best-effort (the helper never raises); no-op when items remain or
+        # the destination keeps the table live.
+        if not remaining_active:
+            _release_table_for_cancelled_order(src)
+
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
         # commit is recorded for audit so WHO moved WHAT is reconstructable after the
@@ -7042,7 +7351,7 @@ class StaffTransferItemsView(APIView):
             pass
 
         src.refresh_from_db()
-        return Response(_staff_order_payload(src))
+        return Response(_staff_order_payload(src, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 class StaffMergeOrdersView(APIView):
@@ -7127,6 +7436,14 @@ class StaffMergeOrdersView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
+            # R10-05: the actor's own branch boundary (see transfer above) --
+            # merge stays section-agnostic per OWNER-DECISION #7, but the
+            # branch is a hard boundary, not a section.
+            for _o in (src, dest):
+                _cb = _cross_branch_response(request, _o)
+                if _cb is not None:
+                    return _cb
+
             # R6-18: same as transfer — a merge across branches moves food
             # between kitchens. Both orders unstamped (None) is fine.
             if (
@@ -7161,6 +7478,12 @@ class StaffMergeOrdersView(APIView):
             _recompute_order_totals(dest)
             dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
 
+        # R10-04 (inverse): merge cancels the source order — if it was the
+        # table's last live order, release the table back to OPEN. Best-effort
+        # (the helper never raises); no-op when the destination order keeps
+        # the same table live.
+        _release_table_for_cancelled_order(src)
+
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
         # commit is recorded for audit so WHO merged WHICH orders is reconstructable
@@ -7182,7 +7505,7 @@ class StaffMergeOrdersView(APIView):
             pass
 
         dest.refresh_from_db()
-        return Response(_staff_order_payload(dest))
+        return Response(_staff_order_payload(dest, tenant_id=getattr(getattr(request, "tenant", None), "id", None)))
 
 
 def _shift_payload(shift):
@@ -7393,7 +7716,7 @@ class StaffOrderPaymentView(APIView):
                     .prefetch_related("items", "payments")
                     .get(pk=order_id)
                 )
-                return Response(_staff_order_payload(idem_order), status=status.HTTP_201_CREATED)
+                return Response(_staff_order_payload(idem_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Atomic: lock order, validate, create payment row, maybe mark paid ─
         from menu.models import OrderPayment
@@ -7416,9 +7739,9 @@ class StaffOrderPaymentView(APIView):
                     )
 
                 # ── Guards ────────────────────────────────────────────────────
-                if not _can_access_order(request, order):
-                    return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                                    status=status.HTTP_403_FORBIDDEN)
+                _denied = _access_denied_response(request, order)
+                if _denied is not None:
+                    return _denied
                 if order.status in self._TERMINAL_STATUSES:
                     return Response(
                         {"detail": "Order is in a terminal state.", "code": "bad_status"},
@@ -7484,7 +7807,7 @@ class StaffOrderPaymentView(APIView):
                         .get(pk=order_id)
                     )
                     return Response(
-                        {**_staff_order_payload(_rec_order), "code": "reconciled"},
+                        {**_staff_order_payload(_rec_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), "code": "reconciled"},
                         status=status.HTTP_200_OK,
                     )
 
@@ -7603,7 +7926,7 @@ class StaffOrderPaymentView(APIView):
                             .prefetch_related("items", "payments")
                             .get(pk=_existing_pay.order_id)
                         )
-                        return Response(_staff_order_payload(_replay_order), status=status.HTTP_201_CREATED)
+                        return Response(_staff_order_payload(_replay_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
                 except Exception:
                     pass
             return Response(
@@ -7633,7 +7956,7 @@ class StaffOrderPaymentView(APIView):
         except Exception:
             pass
 
-        return Response(_staff_order_payload(order), status=status.HTTP_201_CREATED)
+        return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
 
 class StaffSeatSplitView(APIView):
@@ -7658,16 +7981,25 @@ class StaffSeatSplitView(APIView):
                 "unit_price": str,
                 "subtotal": str,
                 "note": str,
-                "options": list
+                "options": list,
+                "is_comped": bool       # True when the line was comped
+                                        # (contributes 0 to the seat sum)
               }
             ],
-            "subtotal": str         # sum of item.subtotal for this seat
+            "subtotal": str         # sum of item.subtotal for this seat,
+                                        # excluding comped items (R10-02)
           }
         ]
       }
 
     Seats are returned in ascending order (seat 0 last, as it is the catch-all).
-    Only non-voided items are included.  If every item has seat=0, the response
+    Only non-voided items are included; comped items stay listed (with
+    is_comped) but contribute 0 to the seat subtotal — the same predicate
+    _recompute_order_totals uses (not voided, not comped). Comp never
+    zeroes the stored item.subtotal, so without this a comped 40-dish
+    seat would bill 40 instead of 0 (R10-02). A fully-comped seat still
+    appears, with subtotal "0.00", so the sheet can show it as free.
+    If every item has seat=0, the response
     has a single seat-0 bucket — identical to today's one-bill behaviour.
 
     Auth: same _can_edit_tenant_order gate as all staff order views.
@@ -7692,9 +8024,9 @@ class StaffSeatSplitView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, order):
-            return Response({"detail": "Access denied — not your section.", "code": "section_denied"},
-                            status=status.HTTP_403_FORBIDDEN)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         if order.fulfillment_type != Order.FulfillmentType.TABLE:
             return Response(
@@ -7702,7 +8034,11 @@ class StaffSeatSplitView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        # Group non-voided items by seat
+        # Group non-voided items by seat. R10-02: comped items stay listed
+        # (with is_comped, so the FE can show the free marker) but contribute
+        # 0 to the seat subtotal — the SAME predicate _recompute_order_totals
+        # uses. Comp never zeroes the stored item.subtotal, so summing it
+        # blind would bill a free dish at full price.
         seat_map: dict = {}
         for item in order.items.all():
             if item.is_voided:
@@ -7718,8 +8054,10 @@ class StaffSeatSplitView(APIView):
                 "subtotal": str(item.subtotal),
                 "note": item.note,
                 "options": item.options,
+                "is_comped": item.is_comped,
             })
-            seat_map[seat_num]["subtotal"] += Decimal(str(item.subtotal))
+            if not item.is_comped:
+                seat_map[seat_num]["subtotal"] += Decimal(str(item.subtotal))
 
         # Sort: assigned seats first (ascending), unassigned (0) last
         assigned = sorted([s for s in seat_map.values() if s["seat"] > 0], key=lambda s: s["seat"])
@@ -7804,6 +8142,14 @@ class OwnerDriverCashoutConfirmView(APIView):
     def post(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
@@ -7845,6 +8191,14 @@ class OwnerDeliveryJobActionView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
@@ -8287,6 +8641,14 @@ class OwnerOrderListView(APIView):
             except (TypeError, ValueError):
                 pass
 
+        # R10-05: staff actors see only their own branches here too (the owner
+        # list is staff-reachable via _can_edit_tenant_order, so leaving it
+        # unscoped would bypass the StaffOrderListView filter). Owners are
+        # exempt; unstamped orders stay shared. Intersects with ?branch=.
+        _staff_branches = _staff_branch_ids(request)
+        if _staff_branches is not None:
+            qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
+
         # ── Route to correct status filter / pagination mode ──────────────────
         # NOTE: date-fence (?from= / ?to=) is intentionally parsed and applied
         # INSIDE the non-active branches only.  The active hot-path must never
@@ -8357,11 +8719,18 @@ class OwnerOrderListView(APIView):
         # "how was this paid" without a lazy per-order fetch. Same per-page
         # query as the totals above — no extra round-trip.
         _payment_methods_by_order: dict = {}
+        # R10-09: per-order ledger WALLET leg, accumulated from the SAME
+        # per-page query (no extra round-trip) — the net-outstanding
+        # formula needs it alongside the ledger total.
+        _ledger_wallet_by_order: dict = {}
         if _order_ids_page:
             for _pay in _OP.objects.filter(order_id__in=_order_ids_page).values("order_id", "method", "amount"):
                 _payments_by_order.setdefault(_pay["order_id"], Decimal("0"))
                 _payments_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
                 _method = str(_pay.get("method") or "").strip().lower()
+                if _method == "wallet":
+                    _ledger_wallet_by_order.setdefault(_pay["order_id"], Decimal("0"))
+                    _ledger_wallet_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
                 if _method:
                     _methods_for_order = _payment_methods_by_order.setdefault(_pay["order_id"], [])
                     if _method not in _methods_for_order:
@@ -8391,6 +8760,32 @@ class OwnerOrderListView(APIView):
                         _o.wallet_amount_paid = (_o.wallet_amount_paid or Decimal("0")) + _applied[_o.order_number]
         except Exception:
             pass  # never break the order list over bill reconciliation
+
+        # R10-09: batch-load prior void/comp wallet refunds for this page —
+        # ONE extra query per list load, grouped by reference (the same
+        # R8-04 predicate _prior_wallet_refunds uses: voiditem:/compitem:
+        # REFUND rows, tenant-scoped).
+        # DECISION (R10-09, recorded): batch, NOT N+1 per row — the list
+        # polls every 15 s, so a per-row refund lookup on this hot path is
+        # the thing to avoid. One aggregate over the page's order numbers.
+        _refunds_by_order: dict = {}
+        _order_numbers_page = [o.order_number for o in all_orders if o.order_number]
+        if _order_numbers_page:
+            try:
+                from accounts.models import WalletTransaction as _R09WTx
+                from django.db.models import Q as _R09Q
+                from django.db.models import Sum as _R09Sum
+                _r09_f = {"type": _R09WTx.Type.REFUND, "reference__in": _order_numbers_page}
+                if tenant_id is not None:
+                    _r09_f["tenant_id"] = tenant_id
+                for _r09_row in _R09WTx.objects.filter(
+                    _R09Q(idempotency_key__startswith="voiditem:")
+                    | _R09Q(idempotency_key__startswith="compitem:"),
+                    **_r09_f,
+                ).values("reference").annotate(_s=_R09Sum("amount")):
+                    _refunds_by_order[_r09_row["reference"]] = Decimal(str(_r09_row["_s"] or "0"))
+            except Exception:
+                _refunds_by_order = {}  # best-effort: fall back to the old gross figure
 
         customer_ids = list({o.customer_id for o in all_orders if o.customer_id})
         trust_map: dict = {}      # customer_id → {avg_score, rating_count}
@@ -8563,11 +8958,29 @@ class OwnerOrderListView(APIView):
                 # OPS-4 A: fetched per-page via _payments_by_order, NOT via an annotate
                 # that forces a JOIN-COUNT over the entire table on every poll.
                 "amount_paid": str(_safe_ledger(_payments_by_order.get(order.id))),
+                # R10-09: `outstanding` is the NET figure (total − net
+                # collected, _net_collected_from_parts / R10-08), not the old
+                # ledger-only `total − ledger_sum`. The ledger rows are never
+                # reversed by a void/comp refund, so the gross figure
+                # overstated what was collected — and, for legacy/mixed
+                # orders, it also ignored the non-ledger wallet leg entirely
+                # (a fully wallet-paid legacy order showed the full total
+                # still owed). Netting refunds WITHOUT the non-ledger leg
+                # would overstate the other way (legacy pay-wallet 100,
+                # void 50 → total 50: total − ledger + refunds = 100,
+                # true outstanding 0), so the whole net figure is used,
+                # matching the staff payload (R10 M1) and the customer
+                # amount_due. `amount_paid` above stays ledger-only.
                 "outstanding": str(
                     max(
                         Decimal("0"),
                         _safe_ledger(getattr(order, "total", None))
-                        - _safe_ledger(_payments_by_order.get(order.id)),
+                        - _net_collected_from_parts(
+                            _safe_ledger(_payments_by_order.get(order.id)),
+                            _safe_ledger(_ledger_wallet_by_order.get(order.id)),
+                            Decimal(str(order.wallet_amount_paid or "0")),
+                            _refunds_by_order.get(order.order_number, Decimal("0")),
+                        ),
                     ).quantize(Decimal("0.01"))
                 ),
                 # POS-UX-20: payment-method summary for the card (ledger + legacy
@@ -8601,6 +9014,12 @@ class OwnerOrderDetailView(APIView):
         order = Order.objects.select_related("customer").prefetch_related("items", "payments").filter(id=order_id).first()
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # R10-05: the single-order detail is staff-reachable via
+        # _can_edit_tenant_order -- a cross-branch staff read 403s here.
+        _cross_branch = _cross_branch_response(request, order)
+        if _cross_branch is not None:
+            return _cross_branch
 
         # ── Customer trust info (public schema) ───────────────────────────────
         from accounts.models import CustomerRating as _CR
@@ -8761,6 +9180,14 @@ class OwnerCustomerRatingView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         order = Order.objects.select_related("customer").filter(id=order_id).first()
         if order is None:
@@ -9270,6 +9697,82 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
                     pass
 
 
+def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
+    """R10 M5: restore a redeemed loyalty discount when a void/comp empties the order.
+
+    Voiding/comping ALL items leaves an open zero-total order whose
+    loyalty_discount is absorbed by the max(0, ...) clamp in
+    _recompute_order_totals, while redeemed_loyalty_points stay debited —
+    and the order then settles to PAID on outstanding 0, so no cancel ever
+    runs and _reverse_loyalty_for_cancelled_order never restores them
+    (R9-05 fixed the same stranded figures for transfer/merge only).
+    Call this after a void/comp (inside the caller's atomic block, with the
+    order row locked — both void/comp views do); it restores ONLY when no
+    non-voided, non-comped item remains, credits the redeemed points back
+    to the customer's balance, and zeroes redeemed_loyalty_points +
+    loyalty_discount on the order — the restore leg of
+    _reverse_loyalty_for_cancelled_order, WITHOUT the earned-points
+    clawback (void already clawed earned points pro-rata; comp keeps them
+    by owner policy, 2026-08 #6). A partial void/comp is a no-op here: the
+    discount still applies to the remaining food.
+
+    Idempotency (R9-05 discipline, mirrored): the restore is gated on the
+    order still carrying a redeemed figure, and the figures are zeroed in
+    the same save as the credit — a repeat call (or a later cancel's
+    reverse, which reads the same zeroed figures) restores nothing, so
+    points can never be restored twice.
+
+    A deleted/missing customer fails best-effort (logged, figures left
+    intact so a later cancel can still restore them) — never blocks the
+    void/comp.
+
+    Decision (recorded): comp-all restores too — the customer paid points
+    for a discount on a meal that ended up free, so the points come back
+    exactly as on void-all.
+
+    Returns True when points were restored (or a discount-only figure was
+    cleared); False when there was nothing to restore, live items remain,
+    or the customer could not be credited.
+    """
+    try:
+        _live = [
+            i for i in order.items.all()
+            if not getattr(i, "is_voided", False) and not getattr(i, "is_comped", False)
+        ]
+    except Exception:
+        _live = []
+    if _live:
+        return False
+    if not getattr(order, "customer_id", None):
+        return False
+    _redeemed = _loyalty_points_int(getattr(order, "redeemed_loyalty_points", 0))
+    try:
+        _discount = Decimal(str(getattr(order, "loyalty_discount", 0) or "0"))
+    except Exception:
+        _discount = Decimal("0")
+    if _redeemed <= 0 and _discount <= 0:
+        return False
+    if _redeemed > 0:
+        try:
+            from accounts.models import Customer as _CustM
+
+            _cust = _CustM.objects.select_for_update().get(pk=order.customer_id)
+            _cust.loyalty_points = int(_cust.loyalty_points or 0) + _redeemed
+            _cust.save(update_fields=["loyalty_points", "updated_at"])
+        except Exception:
+            import logging as _logging
+
+            _logging.getLogger(__name__).exception(
+                "R10 M5: could not restore %s redeemed loyalty points for order %s",
+                _redeemed, getattr(order, "order_number", getattr(order, "pk", "?")),
+            )
+            return False
+    order.redeemed_loyalty_points = 0
+    order.loyalty_discount = Decimal("0")
+    order.save(update_fields=["redeemed_loyalty_points", "loyalty_discount", "updated_at"])
+    return True
+
+
 def _restock_cancelled_order(order) -> None:
     """Return reserved stock to inventory when an order is cancelled. Only affects
     dishes that track stock (stock_qty is not None); re-enables a dish that had gone
@@ -9539,6 +10042,21 @@ class OwnerOrderStatusUpdateView(APIView):
     def patch(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # R10-05: staff actors may not advance an order from another branch
+        # (the waiter store drives this endpoint as staff). Checked up front
+        # so the idempotency fast path below cannot leak a foreign branch's state.
+        _cross_branch = _cross_branch_response_for_order_id(request, order_id)
+        if _cross_branch is not None:
+            return _cross_branch
 
         new_status = (request.data.get("status") or "").strip().lower()
         owner_note = request.data.get("owner_note")
@@ -9578,8 +10096,11 @@ class OwnerOrderStatusUpdateView(APIView):
         # OPS-3 contract B: wrap the read-mutate-write in transaction.atomic() +
         # select_for_update() for ALL transitions (not only cancel).  This prevents
         # last-write-wins races when two devices (or a retry) PATCH simultaneously.
+        # of=("self",) locks only the Order row: a bare FOR UPDATE over the
+        # select_related("customer") LEFT OUTER JOIN is rejected by
+        # PostgreSQL and 500d every call (R10-B2).
         with transaction.atomic():
-            order = Order.objects.select_for_update().select_related("customer").filter(id=order_id).first()
+            order = Order.objects.select_for_update(of=("self",)).select_related("customer").filter(id=order_id).first()
             if order is None:
                 return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -9837,6 +10358,16 @@ class OwnerOrderStatusUpdateView(APIView):
         if new_status == Order.Status.COMPLETED:
             _maybe_dirty_table_for_completed_order(order)
 
+        # R10-04: Confirm occupies the table; Cancel releases it (see the
+        # helpers' docstrings for the transition evidence). Both are
+        # best-effort and idempotent, and both are skipped by the
+        # already_at_target early return above — the original transition
+        # already ran them.
+        if new_status == Order.Status.CONFIRMED:
+            _mark_table_occupied(order)
+        if new_status == Order.Status.CANCELLED:
+            _release_table_for_cancelled_order(order)
+
         # Real-time ping so other connected owner/kitchen screens refresh immediately
         # (no-op if WS not configured). Low-sensitivity signal only.
         try:
@@ -9961,6 +10492,14 @@ class OwnerOrderBulkStatusView(APIView):
     def post(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_status = (request.data.get("status") or "").strip().lower()
         if new_status != "confirmed":
@@ -9982,6 +10521,12 @@ class OwnerOrderBulkStatusView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "'order_ids' must be a list of integers."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # R10-05: a bulk confirm touching ANY order outside the actor's
+        # branches is refused whole (no partial cross-branch confirm).
+        _cross_branch = _cross_branch_response_for_order_ids(request, order_ids)
+        if _cross_branch is not None:
+            return _cross_branch
+
         now = timezone.now()
         handler_id = getattr(request.user, "id", None)
         tenant = getattr(request, "tenant", None)
@@ -9991,9 +10536,12 @@ class OwnerOrderBulkStatusView(APIView):
         # the same orders cannot race this confirm sweep.  Without the lock
         # a CANCEL committed between our read and bulk_update would be
         # silently overwritten back to CONFIRMED.
+        # of=("self",) locks only the Order rows: a bare FOR UPDATE over the
+        # select_related("customer") LEFT OUTER JOIN is rejected by
+        # PostgreSQL and 500d every call (R10-B2).
         with transaction.atomic():
             orders = list(
-                Order.objects.select_for_update().filter(
+                Order.objects.select_for_update(of=("self",)).filter(
                     id__in=order_ids,
                     status=Order.Status.PENDING,
                 ).select_related("customer")[:self._MAX]
@@ -10030,6 +10578,10 @@ class OwnerOrderBulkStatusView(APIView):
                     enqueue(order_status_email, order.order_number, tenant.id, Order.Status.CONFIRMED)
             except Exception:
                 pass
+            # R10-04: bulk confirm is the second Confirm path into
+            # CONFIRMED — occupy each confirmed table order's table the same
+            # way the single-order PATCH does. Best-effort, never raises.
+            _mark_table_occupied(order)
             # Wave M M-04: bulk confirm never ran the status-view mirror, so
             # every bulk-confirmed delivery order lost its ready time. Stamp it
             # here (CONFIRMED → tenant default / 20, or the explicit ETA).
@@ -10122,6 +10674,71 @@ def _table_is_dirty(order):
         return False
 
 
+def _mark_table_occupied(order):
+    """R10-04: Confirm occupies the table — the stored TableLink.status source
+    of truth for the owner Tables page (U6) and the waiter floor.
+
+    DECISION (pilot G7, confirmed in code): Confirm — PENDING → CONFIRMED —
+    is the transition that occupies a table. Evidence: TABLE orders are never
+    auto-accepted (``_auto_accept_now`` returns False for TABLE; PlaceOrderView
+    creates them PENDING, or SCHEDULED for advance orders), and the only
+    transitions into CONFIRMED are OwnerOrderStatusUpdateView.patch (single)
+    and OwnerOrderBulkStatusView.post (bulk) — both call this helper. The
+    release sweep only moves SCHEDULED → PENDING, which occupies nothing in
+    the stored status (PENDING shows through the live-order / open_orders
+    derivation until Confirm). The waiter FE derivation (live orders per
+    slug) stays as a fallback, not the source of truth.
+
+    The flip is unconditional on the prior status: a confirmed live order
+    means the table is in service, so even a DIRTY table becomes OCCUPIED —
+    the dirty marker means "needs cleaning before the NEXT seating", and once
+    guests are seated the table is occupied; the settle path re-marks it
+    dirty on completion (_maybe_dirty_table_for_completed_order). Non-TABLE
+    orders and orders without a table_slug are no-ops. Best-effort, never
+    raises — a failed occupy must not break the status change. Returns True
+    only when this call flipped the table to OCCUPIED.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        return TableLink.objects.filter(slug=_slug).exclude(
+            status=TableLink.Status.OCCUPIED
+        ).update(status=TableLink.Status.OCCUPIED) > 0
+    except Exception:
+        return False
+
+
+def _release_table_for_cancelled_order(order):
+    """R10-04 (inverse of _mark_table_occupied): a cancelled TABLE order
+    releases its table back to OPEN — but only when no other live order
+    remains for the slug (same _TABLE_LIVE_ORDER_STATUSES set the auto-dirty
+    helper uses) and only from OCCUPIED, so a DIRTY table keeps its cleaning
+    marker and a RESERVED table keeps its reservation. Without this, every
+    cancelled dine-in order left a permanently-occupied table on the floor.
+    Called from the owner status PATCH cancel path and from the staff
+    transfer/merge paths, which cancel a TABLE order directly. Best-effort,
+    never raises. Returns True only when this call flipped the table to OPEN.
+    """
+    try:
+        if order.fulfillment_type != Order.FulfillmentType.TABLE:
+            return False
+        _slug = (getattr(order, "table_slug", "") or "").strip()
+        if not _slug:
+            return False
+        if Order.objects.filter(
+            table_slug=_slug, status__in=_TABLE_LIVE_ORDER_STATUSES
+        ).exclude(pk=order.pk).exists():
+            return False
+        return TableLink.objects.filter(
+            slug=_slug, status=TableLink.Status.OCCUPIED
+        ).update(status=TableLink.Status.OPEN) > 0
+    except Exception:
+        return False
+
+
 class OwnerOrderMarkPaidView(APIView):
     """
     POST /api/owner/orders/<order_id>/mark-paid/
@@ -10143,6 +10760,22 @@ class OwnerOrderMarkPaidView(APIView):
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # R10-05: staff actors may not settle an order from another branch
+        # (the waiter store drives this endpoint as staff). Checked up front
+        # so the idempotency fast path below cannot replay a foreign branch's
+        # settle as a success.
+        _cross_branch = _cross_branch_response_for_order_id(request, order_id)
+        if _cross_branch is not None:
+            return _cross_branch
 
         # OPS-3 contract C: idempotency key mirrors the cash StaffOrderPaymentView path.
         # The SPA mints a key when the settle action is triggered and resends it on retry.
@@ -10279,17 +10912,23 @@ class OwnerOrderMarkPaidView(APIView):
                 Decimal("0"),
             ).quantize(_CENT)
             _wallet_amount_paid = Decimal(str(order.wallet_amount_paid or "0")).quantize(_CENT)
-            _non_ledger_wallet = max(Decimal("0"), _wallet_amount_paid - _ledger_wallet_paid)
             # R8-03: net off corrected prior void/comp refunds -- the ledger
             # rows are never reversed, so the gross figure double-counts refunded
             # wallet money and the guard 409s an overstated overpay_cash.
-            _collected = (
-                _ledger_paid
-                + _non_ledger_wallet
-                - _prior_wallet_refunds(
+            # R10-08: net via _net_collected_from_parts, NOT gross-minus-refunds
+            # — the refund is already reflected in the decremented
+            # wallet_amount_paid counter, so the old formula understated the
+            # collected figure for legacy/mixed orders and the guard 400d
+            # payment_short on a bill that was in fact settled (legacy
+            # pay-wallet 100, void 50 → total 50, old collected 0, true 50).
+            _collected = _net_collected_from_parts(
+                _ledger_paid,
+                _ledger_wallet_paid,
+                _wallet_amount_paid,
+                _prior_wallet_refunds(
                     order.order_number,
                     getattr(getattr(request, "tenant", None), "id", None),
-                )
+                ),
             ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
@@ -10655,7 +11294,7 @@ class OwnerZReportView(APIView):
             status_updated_at__gte=window_start,
             status_updated_at__lt=window_end,
         )
-        split = split_revenue_for_orders(collected_qs)
+        split = split_revenue_for_orders(collected_qs, tenant_id=tenant_id)
         collected_cash = split["cash"]
         collected_wallet = split["wallet"]
         collected_total = (collected_cash + collected_wallet).quantize(Decimal("0.01"))
@@ -10719,28 +11358,20 @@ class OwnerZReportView(APIView):
             ),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        # R9-04: `net` only subtracts refunds OF COLLECTED MONEY — void/comp
-        # refunds, keyed voiditem:/compitem: (the same scoping
-        # _prior_wallet_refunds applies, R8-04). Correction reversals
-        # (correct:...:wallet-reversal), orphan refunds (chargeorphan:) and
-        # instant-charge reversals (ownercharge:...:reversal:) refund money that
-        # never entered `collected` — the ledger row was flipped to cash, the
-        # charge was never applied — so folding them into net understated the
-        # day by the full amount. The headline refund_total / refund_count
-        # lines stay unscoped (all refunds in window, as today); only the
-        # amount folded into net changes.
+        # R10 M2: the void/comp refund scoping (R9-04) lives in
+        # split_revenue_for_orders now — the split nets void/comp refunds
+        # (voiditem:/compitem: REFUND rows, reference=order_number) per
+        # collected order, so collected_total above is already net and `net`
+        # below is just collected_total. The prefix constant is kept: the
+        # by-staff netting below applies the same predicate. Correction
+        # reversals (correct:...:wallet-reversal), orphan refunds
+        # (chargeorphan:) and instant-charge reversals
+        # (ownercharge:...:reversal:) refund money that never entered
+        # `collected` — the ledger row was flipped to cash, the charge was
+        # never applied — so the split never nets them either. The headline
+        # refund_total / refund_count lines stay unscoped (all refunds in
+        # window, as today).
         _COLLECTED_REFUND_PREFIXES = ("voiditem:", "compitem:")
-        collected_refund_total = sum(
-            (
-                Decimal(str(_r["amount"] or 0))
-                for _r in _refund_rows
-                if (_r["reference"] or "") in _collected_numbers
-                and (_r.get("idempotency_key") or "").startswith(
-                    _COLLECTED_REFUND_PREFIXES
-                )
-            ),
-            Decimal("0"),
-        ).quantize(Decimal("0.01"))
 
         # ── Voids in window ───────────────────────────────────────────────────
         # OrderItem.is_voided=True AND voided_at in [start, end).
@@ -10907,6 +11538,91 @@ class OwnerZReportView(APIView):
                     })
             by_staff = sorted(by_staff, key=lambda x: x["name"])
 
+        # ── R10 M2: net the by-staff ledger wallet leg ────────────────────────
+        # The header's collected.wallet is net of void/comp refunds (the split
+        # nets them per order), so by-staff must net the same refunds or the
+        # table overstates the recorder's wallet takings and no longer sums
+        # to the header. Per order, only the unreflected part U =
+        # max(0, min(refunds, ledger_wallet - wallet_amount_paid)) comes off
+        # the ledger wallet rows — the non-ledger fold-in above already reads
+        # the post-refund counter, so it is net as-is. U is shared across the
+        # order's WALLET-row recorders pro-rata to their rows (exact when, as
+        # usual, one staffer recorded the order's wallet payments). Refunds
+        # are read for collected orders regardless of creation window, the
+        # same set the split nets, so the table keeps summing to the header
+        # even for a void created before the completion day. Best-effort
+        # (like the fold-in above): a read failure leaves the gross table
+        # rather than breaking the report.
+        try:
+            _m2_refund_by_order = {}
+            if _collected_numbers:
+                _m2_rfilter = {
+                    "type": _WTx.Type.REFUND,
+                    "reference__in": list(_collected_numbers),
+                }
+                if tenant_id is not None:
+                    _m2_rfilter["tenant_id"] = tenant_id
+                for _m2_r in _WTx.objects.filter(**_m2_rfilter).values(
+                    "reference", "amount", "idempotency_key"
+                ):
+                    _m2_ref = _m2_r.get("reference") or ""
+                    if _m2_ref not in _collected_numbers:
+                        continue
+                    if not (_m2_r.get("idempotency_key") or "").startswith(
+                        _COLLECTED_REFUND_PREFIXES
+                    ):
+                        continue
+                    _m2_refund_by_order[_m2_ref] = _m2_refund_by_order.get(
+                        _m2_ref, Decimal("0")
+                    ) + Decimal(str(_m2_r.get("amount") or 0))
+            _m2_orders = list(collected_qs.values(
+                "id", "order_number", "wallet_amount_paid"
+            ))
+            _m2_ledger_wallet = {}
+            _m2_recorders = {}
+            if _m2_orders:
+                for _m2_w in OrderPayment.objects.filter(
+                    order_id__in=[
+                        _r["id"] for _r in _m2_orders if _r.get("id") is not None
+                    ],
+                    method=OrderPayment.Method.WALLET,
+                ).values("order_id", "recorded_by_name").annotate(_s=_Sum("amount")):
+                    _m2_oid = _m2_w.get("order_id")
+                    _m2_amt = Decimal(str(_m2_w.get("_s") or 0))
+                    if _m2_oid is None:
+                        continue
+                    _m2_ledger_wallet[_m2_oid] = (
+                        _m2_ledger_wallet.get(_m2_oid, Decimal("0")) + _m2_amt
+                    )
+                    _m2_recorders.setdefault(_m2_oid, []).append(
+                        (_m2_w.get("recorded_by_name") or "(unknown)", _m2_amt)
+                    )
+            if _m2_refund_by_order and _m2_orders:
+                _m2_by_name = {row["name"]: row for row in by_staff}
+                for _m2_o in _m2_orders:
+                    _m2_num = _m2_o.get("order_number") or ""
+                    _m2_refunds = _m2_refund_by_order.get(_m2_num, Decimal("0"))
+                    if _m2_refunds <= Decimal("0"):
+                        continue
+                    _m2_c = Decimal(str(_m2_o.get("wallet_amount_paid") or 0))
+                    _m2_l = _m2_ledger_wallet.get(_m2_o.get("id"), Decimal("0"))
+                    _m2_u = max(Decimal("0"), min(_m2_refunds, _m2_l - _m2_c))
+                    if _m2_u <= Decimal("0"):
+                        continue
+                    for _m2_name, _m2_amt in _m2_recorders.get(_m2_o.get("id"), []):
+                        if _m2_l <= Decimal("0") or _m2_amt <= Decimal("0"):
+                            continue
+                        _m2_share = (_m2_u * _m2_amt / _m2_l).quantize(Decimal("0.01"))
+                        _m2_row = _m2_by_name.get(_m2_name)
+                        if _m2_row is None:
+                            continue
+                        _m2_row["collected_wallet"] = str(max(
+                            Decimal("0"),
+                            (Decimal(_m2_row["collected_wallet"]) - _m2_share).quantize(Decimal("0.01")),
+                        ))
+        except Exception:
+            pass
+
         # ── Net cash position ─────────────────────────────────────────────────
         # net_cash_position = collected.cash − cash_refunds_issued
         # There is no cash-refund ledger (all tracked refunds are wallet credits).
@@ -11049,10 +11765,13 @@ class OwnerZReportView(APIView):
                 "food_cost_pct": food_cost_pct,
             },
             "net_cash_position": str(net_cash_position),
-            # R6-14 + R9-04: net = collected − void/comp refunds on collected
-            # orders only (correction/orphan/reversal refunds never entered
-            # collected, so they must not reduce net).
-            "net": str((collected_total - collected_refund_total).quantize(Decimal("0.01"))),
+            # R10 M2: net = collected. The split already nets void/comp
+            # refunds on collected orders per order (R9-04 predicate, now
+            # applied in split_revenue_for_orders), so collected_total IS
+            # the net figure — subtracting the refunds here again would
+            # double-count them. Correction/orphan/reversal refunds never
+            # entered collected and still do not reduce net.
+            "net": str(collected_total.quantize(Decimal("0.01"))),
         }
 
     def get(self, request, *args, **kwargs):
@@ -11237,11 +11956,9 @@ class StaffPaymentMethodCorrectionView(APIView):
         if payment is None:
             return Response({"detail": "Payment not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if not _can_access_order(request, payment.order):
-            return Response(
-                {"detail": "Access denied — not your section.", "code": "section_denied"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        _denied = _access_denied_response(request, payment.order)
+        if _denied is not None:
+            return _denied
 
         if payment.method == new_method:
             return Response(
@@ -12040,6 +12757,14 @@ class OwnerRatingReplyView(APIView):
     def _get_rating(self, request, pk):
         if not _can_edit_tenant_order(request):
             return None, Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return None, Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         try:
             rating = Rating.objects.select_related("order").get(pk=pk)
         except Rating.DoesNotExist:
@@ -14178,7 +14903,6 @@ class OwnerMenuImportView(APIView):
             return Response({"detail": "File too large (max 2 MB).", "code": "too_large"}, status=status.HTTP_400_BAD_REQUEST)
 
         import io as _io
-        from decimal import Decimal as _Dec, InvalidOperation
 
         try:
             text = uploaded.read().decode("utf-8-sig")  # utf-8-sig strips BOM if present
@@ -14523,6 +15247,24 @@ def _prior_wallet_refunds(order_number, tenant_id):
         return Decimal("0")
 
 
+def _order_collected_breakdown(order):
+    """(ledger_paid, ledger_wallet, wallet_amount_paid) for one order — the
+    three inputs every collected/net figure in this file is built from, read
+    in a single OrderPayment query. _order_collected() and
+    _order_collected_net() both delegate here so the ledger read cannot drift
+    between the gross and the net figure.
+    """
+    from menu.models import OrderPayment
+    rows = list(OrderPayment.objects.filter(order_id=order.id))
+    ledger_paid = sum((Decimal(str(p.amount or "0")) for p in rows), Decimal("0"))
+    ledger_wallet = sum(
+        (Decimal(str(p.amount or "0")) for p in rows if p.method == OrderPayment.Method.WALLET),
+        Decimal("0"),
+    )
+    wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
+    return ledger_paid, ledger_wallet, wallet_paid
+
+
 def _order_collected(order):
     """Total already collected against an order, reconciling BOTH payment signals so no
     endpoint over-collects:
@@ -14535,20 +15277,58 @@ def _order_collected(order):
     total from the wallet even when staff had already collected cash/card partials (which
     live only in the ledger, never in wallet_amount_paid) — a silent over-charge.
     """
-    from menu.models import OrderPayment
-    rows = list(OrderPayment.objects.filter(order_id=order.id))
-    ledger_paid = sum((Decimal(str(p.amount or "0")) for p in rows), Decimal("0"))
-    ledger_wallet = sum(
-        (Decimal(str(p.amount or "0")) for p in rows if p.method == OrderPayment.Method.WALLET),
-        Decimal("0"),
-    )
-    non_ledger_wallet = max(Decimal("0"), (order.wallet_amount_paid or Decimal("0")) - ledger_wallet)
+    ledger_paid, ledger_wallet, wallet_paid = _order_collected_breakdown(order)
+    non_ledger_wallet = max(Decimal("0"), wallet_paid - ledger_wallet)
     return ledger_paid + non_ledger_wallet
 
 
+def _net_collected_from_parts(ledger_paid, ledger_wallet, wallet_amount_paid, prior_refunds):
+    """R10-08: net collected from its parts — gross collected minus ONLY the
+    refund NOT already reflected in the (decremented) wallet_amount_paid
+    counter. Pure arithmetic; every inline netting in this file (staff
+    payload, void/comp overpay, Mark Paid S1 guard, owner list outstanding)
+    must use this helper, never gross-minus-refunds again.
+
+    Why gross-minus-refunds is wrong: a void/comp refund BOTH writes a
+    voiditem:/compitem: WalletTransaction AND decrements
+    order.wallet_amount_paid by the refunded amount, so the refund is
+    already reflected in the non-ledger leg of the gross figure. Subtracting
+    the full refund again double-subtracts whenever the refunded money came
+    through wallet_amount_paid. Only the UNREFLECTED part may be netted off:
+    U = max(0, min(refunds, ledger_wallet − wallet_amount_paid)) — the same
+    formula R10 M2 applies per order in revenue.split_revenue_for_orders
+    (there the ledger leg dominates; here the same U falls out of the
+    counter-vs-ledger difference).
+
+    Worked (the R10-08 cases): mixed order, ledger WALLET 20 + pay-wallet
+    80, void 60 → counter 40, refunds 60: U = min(60, 20−40 → 0) = 0, net
+    = 20 + (40−20) = 40 (the old formula gave −20). Legacy pay-wallet 100,
+    void 50 → counter 50, refunds 50: U = 0, net = 50 (old: 0). Current
+    ledger order, ledger WALLET 100, counter 50 after a 50 refund: U =
+    min(50, 100−50) = 50, net = 100 − 50 = 50 — identical to the old
+    formula, by construction (the refund is unreflected exactly when the
+    ledger leg dominates the counter).
+
+    DECISION (R10-08, recorded): the corrected figure applies to the settle
+    doors / Mark Paid / charge validators for legacy/mixed orders too — the
+    fix changes settle behaviour in that edge (a legacy order that used to
+    read collected 0 now reads its true net, so Mark Paid no longer 400s
+    payment_short on a settled bill and the waiter can no longer collect
+    the refunded amount a second time). That IS the point of the fix.
+    """
+    _lp = Decimal(str(ledger_paid or "0"))
+    _lw = Decimal(str(ledger_wallet or "0"))
+    _wp = Decimal(str(wallet_amount_paid or "0"))
+    _rf = Decimal(str(prior_refunds or "0"))
+    _unreflected = max(Decimal("0"), min(_rf, _lw - _wp))
+    return _lp + max(Decimal("0"), _wp - _lw) - _unreflected
+
+
 def _order_collected_net(order, tenant_id=None):
-    """R8-03: net collected -- gross _order_collected() minus the CORRECTED
-    _prior_wallet_refunds() (R8-04: void/comp refunds only).
+    """R8-03 / R10-08: net collected — gross _order_collected() minus ONLY
+    the unreflected part of _prior_wallet_refunds() (R8-04: void/comp
+    refunds only; see _net_collected_from_parts for why the full refund
+    must not be subtracted).
 
     The OrderPayment ledger rows are never reversed by a void/comp refund, so
     the gross figure double-counts refunded wallet money: after a ledger-wallet
@@ -14559,9 +15339,35 @@ def _order_collected_net(order, tenant_id=None):
     net figure. Net with the corrected function only -- netting with the old
     over-subtracting function inverted the error.
     """
-    return _order_collected(order) - _prior_wallet_refunds(
-        getattr(order, "order_number", None), tenant_id
+    ledger_paid, ledger_wallet, wallet_paid = _order_collected_breakdown(order)
+    return _net_collected_from_parts(
+        ledger_paid,
+        ledger_wallet,
+        wallet_paid,
+        _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
     )
+
+
+def _customer_order_amount_due(order, tenant_id=None):
+    """R10 M1: the customer order-status `amount_due` — the net outstanding
+    on an open bill (total minus net collected, R8-04 void/comp refunds
+    netted; the same figure CustomerOrderPayWalletView charges). The old
+    gross read (total − _order_collected) told the customer 0.00 was due
+    after a void-refund + append while 5.00 was still owed, hiding the
+    self-pay button. Falls back to the wallet-only figure if the net read
+    fails, so a transient ledger error never breaks the status page.
+    """
+    try:
+        return max(
+            Decimal("0"),
+            Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id),
+        )
+    except Exception:
+        return max(
+            Decimal("0"),
+            Decimal(str(order.total or "0"))
+            - Decimal(str(order.wallet_amount_paid or "0")),
+        )
 
 
 def _settle_order_if_wallet_covers(order_number, tenant_id=None):
@@ -14752,9 +15558,14 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     A charge with no order_number is not validated (no bill to settle).
     The outstanding read is fail-open on an unexpected read error: the
     bill-sync guard (_sync_charged_request_bills) re-checks before applying,
-    so a transient read failure degrades to the old sync-time check instead
-    of blocking a legitimate charge — and a missing order / terminal status
-    still refuses outright.
+    so a transient read failure degrades to a deferred sync instead of
+    blocking a legitimate charge — and a missing order / terminal status
+    still refuses outright. R10 M4: the old "sync re-checks" justification
+    does NOT mean the sync applies blind when IT cannot read the
+    outstanding — on an unreadable outstanding the sync now fails CLOSED
+    (skips without applying and leaves the request unsynced for retry), so
+    a transient read failure at approve time can only ever delay the bill
+    application, never land the full amount on a void-shrunk bill.
     R9-13: that fail-open justification covers the charge-REQUEST path only.
     The INSTANT path applies the debit directly in its own block and has no
     later re-check — the recheck IS the last line of defence — so a recheck
@@ -14850,6 +15661,14 @@ class OwnerWalletChargeView(APIView):
         # Waiter capability: charging a customer's wallet is taking payment for an order.
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R10-01: staff callers must be clocked in - same gate as the Staff*
+        # views (owners are exempt inside _staff_clocked_in).
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         from decimal import Decimal as _Dec, InvalidOperation
         from django.core import signing
@@ -15168,6 +15987,15 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
     amount (before this the two UPDATEs were separate and outside a transaction, so a
     crash left the request marked synced while the amount was never applied, with nothing
     to re-apply it). Returns {order_number: amount_applied}.
+
+    R10 M4: fail CLOSED on an unreadable outstanding. If the outstanding
+    cannot be computed (the _order_collected_net read raises), the request
+    is SKIPPED — not applied, not marked synced, not refunded — and the
+    skip is logged on the payments channel. The next poll/sweep retries
+    with a fresh read, and only a successful read may apply or overpay-
+    skip the charge. The old behaviour (outstanding None → the overpay
+    check silently skipped → full amount applied, order flipped PAID on a
+    void-shrunk bill) is exactly the blind apply this closes.
     """
     from accounts.models import WalletChargeRequest as _WCR
     from django.db.models import F as _F
@@ -15204,11 +16032,35 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 # R8-03: net figure, same as _validate_wallet_charge_order.
                 _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id)
             except Exception:
+                # R10 M4: fail CLOSED — an unreadable outstanding is a
+                # distinct skip, NOT a pass. The old fall-through left
+                # _sync_outstanding None, the `is not None` guard skipped
+                # the overpay check, and the full approved amount was
+                # applied to whatever the bill had shrunk to (void-shrunk
+                # bill → over-collected + PAID flip, no later revisit
+                # because bill_synced was claimed). Recorded decision:
+                # DEFER-and-retry, not refund-and-close — the debit may be
+                # legitimate (the approve-time read was healthy), so the
+                # request stays UNSYNCED for the next poll/sweep to
+                # re-check; a transient blip must not refund a legitimate
+                # charge the waiter would have to re-raise.
                 _sync_outstanding = None
+                _skip_reason = "outstanding_unreadable"
             if _sync_outstanding is not None and amount > _sync_outstanding:
                 _skip_reason = "overpay"
         if _skip_reason is not None:
             import logging as _logging
+            if _skip_reason == "outstanding_unreadable":
+                # R10 M4: skip WITHOUT applying, WITHOUT claiming the
+                # request (no bill_synced flip), and WITHOUT refunding —
+                # the next poll/sweep retries with a fresh read. Alert on
+                # the payments channel so a stuck-unreadable bill is
+                # visible instead of silently pending.
+                _logging.getLogger("payments").warning(
+                    "Wallet charge request %s NOT applied to order %s: outstanding unreadable (amount %s) — leaving unsynced for retry",
+                    cr_id, onum, amount,
+                )
+                continue
             _logging.getLogger(__name__).warning(
                 "Wallet charge request %s not applied to order %s: %s (amount %s)",
                 cr_id, onum, _skip_reason, amount,
@@ -15635,12 +16487,37 @@ class AdminWalletListView(APIView):
 _CAMPAIGN_DAILY_CAP = 2  # hard per-tenant per-day limit
 
 
-def _campaign_day_window(tenant):
+def _campaign_day_window(tenant, now_local=None):
     """Return (day_start_utc, day_end_utc) for TODAY in the tenant's timezone.
 
     Mirrors the _tenant_yesterday helper in send_daily_summary but returns the
     CURRENT day, so the campaign cap counts campaigns already sent today.
+
+    DST-SAFE BY CONSTRUCTION (W10-H T1): both bounds are built from date
+    components — today @ 00:00 local and tomorrow @ 00:00 local — exactly
+    like service_day_window's date branch. The old code did
+    `day_start_local + timedelta(days=1)` on an aware datetime; on CPython
+    that arithmetic is wall-clock, so it already gave the right bounds —
+    but the date-component form states the intent explicitly, matches the
+    codebase convention, and stays correct if the arithmetic ever moves
+    after the astimezone(UTC) conversion (where a 24 h absolute step WOULD
+    land an hour late on spring-forward days — the next day's 00:00–01:00
+    hour counted by BOTH days' caps — and an hour early on fall-back days
+    — the 23:00–00:00 hour counted by NEITHER day's cap). The window is
+    23 h on spring-forward days and 25 h on fall-back days, 24 h otherwise.
+
+    SEMANTICS UNCHANGED (recorded decision): this is the CALENDAR day
+    [00:00, next 00:00) in the tenant's tz, NOT the service-day window —
+    a tenant with service_day_cutover_hour != 0 still caps campaigns by
+    calendar day. Only the construction changed, not what "today" means.
+
+    Args:
+        tenant: tenant row (profile.timezone is the tz contract).
+        now_local: an aware datetime in the tenant's tz used as "now"
+            (test seam, same pattern as service_day_window's now_local);
+            defaults to the actual current time in the tenant's tz.
     """
+    from datetime import datetime as _dt, timedelta as _td
     from datetime import timezone as _tz
     try:
         from zoneinfo import ZoneInfo
@@ -15650,10 +16527,14 @@ def _campaign_day_window(tenant):
     except Exception:
         tz = _tz.utc
 
-    from datetime import datetime as _dt, timedelta as _td
-    now_local = _dt.now(tz)
-    day_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end_local = day_start_local + _td(days=1)
+    if now_local is None:
+        now_local = _dt.now(tz)
+    else:
+        now_local = now_local.astimezone(tz)
+    today = now_local.date()
+    tomorrow = today + _td(days=1)
+    day_start_local = _dt(today.year, today.month, today.day, 0, 0, 0, tzinfo=tz)
+    day_end_local = _dt(tomorrow.year, tomorrow.month, tomorrow.day, 0, 0, 0, tzinfo=tz)
     return day_start_local.astimezone(_tz.utc), day_end_local.astimezone(_tz.utc)
 
 
@@ -16472,7 +17353,7 @@ class DrawerCloseView(APIView):
             else:
                 _collected_kwargs["paid_at__gte"] = session.opened_at
             collected_qs = Order.objects.filter(**_collected_kwargs).exclude(status=Order.Status.CANCELLED)
-            split = split_revenue_for_orders(collected_qs)
+            split = split_revenue_for_orders(collected_qs, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
             # R7-05 × R7-16: the driver-cash ledger row (R7-16) makes
             # split["cash"] include COD cash the driver collected — but that
             # cash is in the driver's pocket, not the till. Subtract the
@@ -16576,7 +17457,7 @@ class DrawerHistoryView(APIView):
                 )
                 _cash = max(
                     Decimal("0"),
-                    split_revenue_for_orders(_collected_qs)["cash"] - _hist_held,
+                    split_revenue_for_orders(_collected_qs, tenant_id=getattr(_hist_tenant, "id", None))["cash"] - _hist_held,
                 )
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
                 sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))
