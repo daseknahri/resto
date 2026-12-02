@@ -5197,6 +5197,7 @@ ownerOrders: {
   trackTitle: "Live delivery",
   trackUnavailable: "Live tracking isn't available for this order yet.",
   cashierModalTitle: "Amount due",
+  cashierCashAmount: "Cash received",
   markedPaid: "Payment recorded",
   markPaidFailed: "Could not record payment. Please try again.",
   paymentShort: "Collected {collected} but the order total is {total} — collect the rest before settling.",

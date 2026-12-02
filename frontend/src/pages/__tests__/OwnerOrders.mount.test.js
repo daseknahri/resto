@@ -641,6 +641,70 @@ describe("OwnerOrders — G4b-F (B-42 export toast + djAction keys / B-43 notifi
 
 // ── S3-B follow-up (B-13): void reasons are stored as codes now, so the
 // owner board must localize them at display instead of showing the raw code.
+// ── R11-01: the cashier modal settles the net outstanding with cash ──────
+// The modal emits { order, cashAmount }; settleOrder posts cash_amount so
+// mark-paid records the remainder leg and settles in one call.
+describe("OwnerOrders — R11-01 cashier modal settles the remainder with cash", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountOneUnpaid = async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({ id: 1, order_number: "A100", status: "confirmed", total: "100.00", outstanding: "60.00", amount_paid: "40.00" }),
+          ],
+          total: 1,
+        },
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    const btn = wrapper.findAll("button").find((b) => b.text().includes("ownerOrders.markPaid"));
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    const modal = wrapper.findComponent({ name: "OwnerOrdersCashierModal" });
+    expect(modal.exists()).toBe(true);
+    return modal;
+  };
+
+  it("posts cash_amount with the remainder when the modal settles", async () => {
+    const modal = await mountOneUnpaid();
+    const modalOrder = modal.props("order");
+    await modal.vm.$emit("settle", { order: modalOrder, cashAmount: "60.00" });
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/mark-paid/", {
+      complete: false,
+      cash_amount: "60.00",
+    });
+  });
+
+  it("posts no cash_amount when the modal settles with a cleared amount", async () => {
+    const modal = await mountOneUnpaid();
+    const modalOrder = modal.props("order");
+    await modal.vm.$emit("settle", { order: modalOrder, cashAmount: null });
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/mark-paid/", {
+      complete: false,
+    });
+  });
+});
+
 describe("OwnerOrders ─ S3-B follow-up (void reason codes localize)", () => {
   let wrapper;
 
