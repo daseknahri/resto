@@ -375,6 +375,96 @@ class SeedTestDataPgTests(TransactionTestCase):
             .exists()
         )
 
+    def test_driver_earning_uses_reconciler_key_and_is_credited_once(self):
+        # GAP-8: the seeded TEST-014 earning must carry the reconciler's
+        # key `earning:{job.id}` so reconcile_driver_earnings sees it and
+        # does NOT credit the 8.00 a second time (live: a second 8.00 tx,
+        # tx 70, 2026-12-02 01:14:25Z, driver balance 316.00 instead of
+        # 308.00). Seed, plain re-seed, reconcile: exactly one earning tx
+        # for TEST-014 and a 308.00 driver balance throughout.
+        from accounts.models import Customer, DeliveryJob, WalletTransaction
+
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        driver = Customer.objects.get(phone="+212600971002")
+        job_014 = DeliveryJob.objects.get(
+            tenant_id=tenant.id, order_number="TEST-014"
+        )
+        earning_key = f"earning:{job_014.id}"
+
+        def _earning_state():
+            txs = list(
+                WalletTransaction.objects.filter(customer=driver, type="earning")
+            )
+            driver.refresh_from_db()
+            return txs, driver.wallet_balance
+
+        txs, balance = _earning_state()
+        self.assertEqual(len(txs), 1)
+        self.assertEqual(txs[0].idempotency_key, earning_key)
+        self.assertEqual(txs[0].reference, "TEST-014")
+        self.assertEqual(txs[0].amount, Decimal("8.00"))
+        self.assertEqual(balance, EXPECTED_DRIVER_BALANCE)
+        # A plain re-seed duplicates nothing...
+        self._seed()
+        txs, balance = _earning_state()
+        self.assertEqual(len(txs), 1)
+        self.assertEqual(txs[0].idempotency_key, earning_key)
+        self.assertEqual(balance, EXPECTED_DRIVER_BALANCE)
+        # ...and neither does a reconcile run afterwards (the live GAP-8
+        # symptom was a second 8.00 credit here).
+        call_command("reconcile_driver_earnings", stdout=StringIO())
+        txs, balance = _earning_state()
+        self.assertEqual(len(txs), 1)
+        self.assertEqual(txs[0].idempotency_key, earning_key)
+        self.assertEqual(balance, EXPECTED_DRIVER_BALANCE)
+        # The reconciler itself agrees: a second run finds all credited.
+        out = StringIO()
+        call_command("reconcile_driver_earnings", stdout=out)
+        self.assertIn("all credited", out.getvalue())
+
+    def test_reseed_migrates_legacy_earning_key_without_double_credit(self):
+        # GAP-8 (migration path): a DB seeded by the pre-fix seeder holds
+        # the earning under `test-seed-earning-014`. A re-seed with the
+        # fixed seeder must rename it onto `earning:{job.id}` - not mint
+        # a second 8.00 row. Simulate the old state by renaming the key
+        # back, then re-seed (and reconcile: still exactly one earning).
+        from accounts.models import Customer, DeliveryJob, WalletTransaction
+
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        driver = Customer.objects.get(phone="+212600971002")
+        job_014 = DeliveryJob.objects.get(
+            tenant_id=tenant.id, order_number="TEST-014"
+        )
+        earning_key = f"earning:{job_014.id}"
+        WalletTransaction.objects.filter(idempotency_key=earning_key).update(
+            idempotency_key="test-seed-earning-014"
+        )
+        self.assertFalse(
+            WalletTransaction.objects.filter(idempotency_key=earning_key).exists()
+        )
+        self._seed()
+        txs = list(
+            WalletTransaction.objects.filter(customer=driver, type="earning")
+        )
+        self.assertEqual(len(txs), 1)
+        self.assertEqual(txs[0].idempotency_key, earning_key)
+        self.assertEqual(txs[0].amount, Decimal("8.00"))
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, EXPECTED_DRIVER_BALANCE)
+        call_command("reconcile_driver_earnings", stdout=StringIO())
+        txs = list(
+            WalletTransaction.objects.filter(customer=driver, type="earning")
+        )
+        self.assertEqual(len(txs), 1)
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, EXPECTED_DRIVER_BALANCE)
+
     def test_tenant_is_pro_with_checkout(self):
         from tenancy.models import Domain, Profile, Tenant
 

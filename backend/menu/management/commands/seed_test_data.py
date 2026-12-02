@@ -915,10 +915,13 @@ class Command(BaseCommand):
         )
 
         # Driver wallet: top-up 300 + earning 8 (TEST-014 delivered) = 308.
+        # GAP-8: the earning tx lives AFTER the delivery jobs are created
+        # (below) so it can carry the reconciler key `earning:{job.id}`;
+        # only the top-up is seeded here. The stored balance is updated
+        # with the earning, in the same step.
         driver_running = Decimal("0.00")
         for tx_type, amount, reference, key in [
             ("topup", "300.00", "TEST-DRIVER-TOPUP", "test-seed-topup-driver"),
-            ("earning", "8.00", "TEST-014", "test-seed-earning-014"),
         ]:
             amount = Decimal(amount)
             driver_running += amount
@@ -931,7 +934,6 @@ class Command(BaseCommand):
                     "balance_after": driver_running, "currency": "MAD",
                 },
             )
-        Customer.objects.filter(pk=driver.pk).update(wallet_balance=driver_running)
         Customer.objects.filter(pk=driver_zero.pk).update(wallet_balance=Decimal("0.00"))
 
         # Driver payout record for the delivered job + a PENDING cash-out
@@ -1023,6 +1025,42 @@ class Command(BaseCommand):
             DeliveryJob.objects.get_or_create(
                 tenant_id=tenant.id, order_number=num, defaults=defaults
             )
+
+        # GAP-8: driver earning for TEST-014 (delivered, payout 8.00).
+        # The tx MUST carry the reconciler key `earning:{job.id}`:
+        # reconcile_driver_earnings (Beat, every 15 min) looks for
+        # exactly that key and re-runs _credit_driver_earnings when it
+        # is missing. The old key `test-seed-earning-014` was invisible
+        # to it, so the live run double-credited the 8.00 (tx 70,
+        # 2026-12-02 01:14:25Z) and the driver balance read 316.00
+        # instead of the designed 308.00. Real production earnings go
+        # through _credit_driver_earnings with the correct key, so real
+        # drivers were never affected — this is a TEST-seed artifact only.
+        job_014 = DeliveryJob.objects.get(
+            tenant_id=tenant.id, order_number="TEST-014"
+        )
+        earning_key = f"earning:{job_014.id}"
+        # A DB seeded by the pre-fix seeder already holds the earning
+        # under the old key: rename it onto the reconciler key instead
+        # of minting a second 8.00 row. Guarded — when the reconciler
+        # already credited (live: tx 70) the new key exists and the
+        # rename must NOT run (idempotency_key is unique; a blind
+        # rename would 500 on the duplicate key).
+        if not WalletTransaction.objects.filter(idempotency_key=earning_key).exists():
+            WalletTransaction.objects.filter(
+                idempotency_key="test-seed-earning-014", customer=driver,
+            ).update(idempotency_key=earning_key)
+        driver_running += Decimal("8.00")
+        WalletTransaction.objects.get_or_create(
+            idempotency_key=earning_key,
+            defaults={
+                "customer": driver, "type": "earning", "amount": Decimal("8.00"),
+                "reference": "TEST-014", "tenant_id": tenant.id,
+                "note": f"{TEST_MARK} — earning TEST-014",
+                "balance_after": driver_running, "currency": "MAD",
+            },
+        )
+        Customer.objects.filter(pk=driver.pk).update(wallet_balance=driver_running)
 
         # Reservations (sales.Lead, R10-06 table link) — TEST tenant only.
         tomorrow = (now + timedelta(days=1)).astimezone(TEST_TZ).replace(
