@@ -11,6 +11,10 @@ Two layers, both mock-based (SimpleTestCase, no DB):
     (minutes=0), the deadline hasn't passed, a driver picked up / the job went terminal
     between the scan and the lock (the critical "never refund a picked-up job" guard),
     a driver was freshly assigned, or the order is gone.
+  * Command._auto_refund_failed_jobs — the R10-D D4 sweep pass. Proven to refund a
+    FAILED job 60 min after failed_at when it is still pre-pickup and undecided, and
+    to REFUSE to when: the food was picked up, the owner already decided (resolution
+    stamped), the order is terminal/scheduled/gone, or the owner already refunded it.
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -546,5 +550,178 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         alert_owner.assert_called_once()
         _args, _kwargs = alert_owner.call_args
         self.assertEqual(_args[2], "Order auto-refunded — no driver found")
+        self.assertIn("any wallet prepayment", _args[3])
+        self.assertNotIn("MAD refunded", _args[3])
+
+
+# ── D4: the FAILED-job auto-refund pass ───────────────────────────────────────
+
+def _failed_job(*, job_id=1, tenant_id=1, order="ORD-1", failed_min_ago=61,
+                picked_up_at=None, resolution=""):
+    j = MagicMock()
+    j.id = job_id
+    j.pk = job_id
+    j.tenant_id = tenant_id
+    j.order_number = order
+    j.status = "failed"
+    j.resolution = resolution
+    j.failed_at = _NOW - timedelta(minutes=failed_min_ago)
+    j.picked_up_at = picked_up_at
+    j.failure_reason = "customer_no_show"
+    j.get_failure_reason_display.return_value = "Customer no-show"
+    return j
+
+
+class FailedJobAutoRefundSweepPassTests(SimpleTestCase):
+    def _run(self, *, candidate, locked_job, order="present", refund_result=True,
+             order_status=None, wallet_amount=None, schema="schema1"):
+        """Drive Command._auto_refund_failed_jobs with the DB collaborators mocked.
+
+        candidate     : the job the (mocked) candidate scan yields (or None for none).
+        locked_job    : what the under-lock re-check returns (None = decided /
+                        re-dispatched / picked up since the scan).
+        order         : the tenant Order load result ("present" → a truthy mock, None → gone).
+        refund_result : what the (mocked) shared helper returns — True = this call cancelled,
+                        False = the order was already cancelled (a replay the sweep must not
+                        re-count or re-alert).
+        schema        : the tenant_info schema ("" = unknown tenant → skip).
+        Returns (refunded_count, refund_helper_mock, alert_owner_mock, order_obj, DJ mock).
+        """
+        order_obj = MagicMock() if order == "present" else None
+        if order_obj is not None and order_status is not None:
+            order_obj.status = order_status
+        if order_obj is not None and wallet_amount is not None:
+            order_obj.wallet_amount_paid = wallet_amount
+        alert_owner = MagicMock()
+        tenant_info = lambda tid: ("Resto", schema)  # noqa: E731
+
+        with patch("accounts.models.DeliveryJob") as DJ, \
+                patch("menu.models.Order") as OrderM, \
+                patch("menu.views.refund_and_cancel_delivery_order") as refund, \
+                patch("django_tenants.utils.schema_context", _noop_cm), \
+                patch("django.db.transaction.atomic", _noop_cm):
+            refund.return_value = refund_result
+            DJ.Status.FAILED = "failed"
+            OrderM.Status.COMPLETED = "completed"
+            OrderM.Status.CANCELLED = "cancelled"
+            OrderM.Status.SCHEDULED = "scheduled"
+            DJ.objects.filter.return_value = [candidate] if candidate else []
+            (DJ.objects.select_for_update.return_value
+                .filter.return_value.first.return_value) = locked_job
+            OrderM.objects.filter.return_value.first.return_value = order_obj
+
+            count = Command()._auto_refund_failed_jobs(_NOW, tenant_info, alert_owner)
+        return count, refund, alert_owner, order_obj, DJ
+
+    def test_failed_pre_pickup_undecided_past_60min_is_refunded(self):
+        """D4 happy path: FAILED 61 min ago, never picked up, undecided, live order
+        → refunded via the shared helper, counted once, owner alerted once."""
+        from decimal import Decimal
+        job = _failed_job()
+        count, refund, alert_owner, order_obj, _ = self._run(
+            candidate=job, locked_job=job, order_status="out_for_delivery",
+            wallet_amount=Decimal("75.00"),
+        )
+        self.assertEqual(count, 1)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[0], 1)  # tenant_id
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertEqual(_args[2], "Order auto-refunded — delivery failed")
+        self.assertIn("ORD-1", _args[3])
+        self.assertIn("75.00", _args[3])
+        self.assertIn("Customer no-show", _args[3])
+
+    def test_scan_only_targets_failed_undecided_pre_pickup_jobs(self):
+        """The candidate scan itself is the contract: FAILED + blank resolution +
+        failed_at set and past 60 min + never picked up. (The age boundary is
+        proven on real SQL in the PG file — the mock scan returns what it is told.)"""
+        job = _failed_job()
+        _, _, _, _, DJ = self._run(candidate=job, locked_job=job)
+        _, kwargs = DJ.objects.filter.call_args
+        self.assertEqual(kwargs.get("status"), "failed")
+        self.assertEqual(kwargs.get("resolution"), "")
+        self.assertFalse(kwargs.get("failed_at__isnull"))
+        self.assertEqual(kwargs.get("failed_at__lte"), _NOW - timedelta(minutes=60))
+        self.assertTrue(kwargs.get("picked_up_at__isnull"))
+
+    def test_decided_between_scan_and_lock_is_never_refunded(self):
+        """A job the owner decided (or that got picked up / re-dispatched) between
+        the scan and the lock re-checks to None under the lock → 0, no helper call."""
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(candidate=job, locked_job=None)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_missing_order_is_skipped(self):
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, order=None)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_completed_order_is_never_auto_refunded(self):
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, order_status="completed")
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_cancelled_order_is_never_auto_refunded(self):
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, order_status="cancelled")
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_scheduled_order_is_never_auto_refunded(self):
+        """R8-24 mirror: a SCHEDULED (advance) order must never be cancelled over a
+        failed job — the delivery was days away."""
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, order_status="scheduled")
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_no_candidates_is_noop(self):
+        count, refund, alert_owner, _, _ = self._run(candidate=None, locked_job=None)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+
+    def test_already_refunded_by_owner_is_not_recounted(self):
+        """The helper reports False (order already cancelled by the owner) → the
+        sweep must NOT re-count it or re-alert 'auto-refunded'."""
+        job = _failed_job()
+        count, refund, alert_owner, order_obj, _ = self._run(
+            candidate=job, locked_job=job, refund_result=False)
+        self.assertEqual(count, 0)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_not_called()
+
+    def test_unknown_tenant_schema_is_skipped(self):
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, schema="")
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_auto_refund_alert_without_prepayment_still_alerts(self):
+        """D4 with no wallet prepayment (0.00) → the alert still fires exactly once,
+        with the no-prepayment wording and no bogus amount."""
+        from decimal import Decimal
+        job = _failed_job()
+        count, refund, alert_owner, _, _ = self._run(
+            candidate=job, locked_job=job, wallet_amount=Decimal("0.00"))
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[2], "Order auto-refunded — delivery failed")
         self.assertIn("any wallet prepayment", _args[3])
         self.assertNotIn("MAD refunded", _args[3])

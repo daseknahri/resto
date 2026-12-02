@@ -215,9 +215,26 @@ class OwnerWalletHistoryViewTests(SimpleTestCase):
         resp = self._get(user=_outsider())
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
-    def test_customer_without_orders_at_restaurant_returns_404(self, mock_order_objs):
+    def test_customer_without_orders_at_restaurant_returns_404(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5: a regular customer with NO footprint at this restaurant (no orders,
+        no tenant wallet txs, no delivery jobs, no cash-outs) and not a driver → 404.
+        Every footprint source is closed here, not just the orders gate."""
         mock_order_objs.filter.return_value.exists.return_value = False
+        mock_tx_objs.filter.return_value.exists.return_value = False
+        mock_job_objs.filter.return_value.exists.return_value = False
+        mock_cashout_objs.filter.return_value.exists.return_value = False
+        customer = _make_customer(customer_id=42, wallet_balance=Decimal("30.00"))
+        customer.is_driver = False
+        customer.driver_approved = False
+        mock_customer_objs.get.return_value = customer
         resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
@@ -269,3 +286,129 @@ class OwnerWalletHistoryViewTests(SimpleTestCase):
             self.assertIn(field, first, msg=f"Missing field: {field}")
         self.assertEqual(first["type"], "payment")
         self.assertEqual(first["reference"], "ORD123")
+
+    # ── GAP-5: driver wallets are readable without orders ──────────────────
+
+    def _driver(self, customer_id=15, wallet_balance=Decimal("308.00"), approved=True):
+        customer = _make_customer(customer_id=customer_id, wallet_balance=wallet_balance)
+        customer.is_driver = True
+        customer.driver_approved = approved
+        return customer
+
+    def _no_footprint(self, mock_order_objs, mock_tx_objs, mock_job_objs, mock_cashout_objs):
+        mock_order_objs.filter.return_value.exists.return_value = False
+        mock_tx_objs.filter.return_value.exists.return_value = False
+        mock_job_objs.filter.return_value.exists.return_value = False
+        mock_cashout_objs.filter.return_value.exists.return_value = False
+
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    @patch("menu.views.Order.objects")
+    def test_driver_with_job_footprint_and_no_orders_returns_200(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5: the seeded 308.00 driver has no orders — but delivery jobs at this
+        restaurant — so the history endpoint must return 200 with the balance."""
+        mock_order_objs.filter.return_value.exists.return_value = False
+        mock_tx_objs.filter.return_value.exists.return_value = False
+        mock_job_objs.filter.return_value.exists.return_value = True
+        mock_cashout_objs.filter.return_value.exists.return_value = False
+        mock_customer_objs.get.return_value = self._driver()
+        mock_tx_objs.filter.return_value.order_by.return_value.__getitem__.return_value = []
+        resp = self._get(customer_id=15)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["customer_id"], 15)
+        self.assertEqual(resp.data["wallet_balance"], "308.00")
+
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    @patch("menu.views.Order.objects")
+    def test_driver_with_wallet_tx_footprint_and_no_orders_returns_200(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5: a driver whose only footprint is a tenant-scoped wallet tx (e.g.
+        the 300.00 top-up) is readable without orders."""
+        mock_order_objs.filter.return_value.exists.return_value = False
+        mock_tx_objs.filter.return_value.exists.return_value = True
+        mock_job_objs.filter.return_value.exists.return_value = False
+        mock_cashout_objs.filter.return_value.exists.return_value = False
+        mock_customer_objs.get.return_value = self._driver()
+        mock_tx_objs.filter.return_value.order_by.return_value.__getitem__.return_value = []
+        resp = self._get(customer_id=15)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["wallet_balance"], "308.00")
+
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    @patch("menu.views.Order.objects")
+    def test_approved_driver_with_no_footprint_returns_200(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5: the zero-balance driver has no orders, no jobs, no txs and no
+        cash-outs anywhere — but is an approved platform driver, so the history
+        endpoint must return 200 with balance 0.00 and an empty tx list (the
+        driver is discoverable via GET /api/owner/drivers/)."""
+        self._no_footprint(mock_order_objs, mock_tx_objs, mock_job_objs, mock_cashout_objs)
+        mock_customer_objs.get.return_value = self._driver(
+            customer_id=16, wallet_balance=Decimal("0.00"))
+        mock_tx_objs.filter.return_value.order_by.return_value.__getitem__.return_value = []
+        resp = self._get(customer_id=16)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["customer_id"], 16)
+        self.assertEqual(resp.data["wallet_balance"], "0.00")
+        self.assertEqual(resp.data["transactions"], [])
+
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    @patch("menu.views.Order.objects")
+    def test_unapproved_driver_applicant_with_no_footprint_returns_404(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5 guard: a driver APPLICATION (is_driver, not yet approved) with no
+        footprint is not admitted — only approved drivers bypass the footprint gate."""
+        self._no_footprint(mock_order_objs, mock_tx_objs, mock_job_objs, mock_cashout_objs)
+        mock_customer_objs.get.return_value = self._driver(approved=False)
+        resp = self._get(customer_id=15)
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    @patch("accounts.models.DriverCashoutRequest.objects")
+    @patch("accounts.models.DeliveryJob.objects")
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    @patch("menu.views.Order.objects")
+    def test_history_is_tenant_scoped_even_for_drivers(
+        self, mock_order_objs, mock_customer_objs, mock_tx_objs, mock_job_objs,
+        mock_cashout_objs,
+    ):
+        """GAP-5 guard: the tx list a driver sees is this tenant's only — the query
+        is filtered by tenant_id, never the platform-wide ledger."""
+        mock_order_objs.filter.return_value.exists.return_value = False
+        mock_tx_objs.filter.return_value.exists.return_value = False
+        mock_job_objs.filter.return_value.exists.return_value = True
+        mock_cashout_objs.filter.return_value.exists.return_value = False
+        mock_customer_objs.get.return_value = self._driver()
+        mock_tx_objs.filter.return_value.order_by.return_value.__getitem__.return_value = []
+        resp = self._get(customer_id=15)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Two WalletTransaction.filter calls: the footprint check (customer_id +
+        # tenant_id) and the tx list (customer + tenant_id). Both are tenant-scoped.
+        calls = mock_tx_objs.filter.call_args_list
+        self.assertEqual(len(calls), 2)
+        _, footprint_kwargs = calls[0]
+        self.assertEqual(footprint_kwargs.get("customer_id"), 15)
+        self.assertEqual(footprint_kwargs.get("tenant_id"), 1)
+        _, list_kwargs = calls[1]
+        self.assertEqual(list_kwargs.get("tenant_id"), 1)
+        self.assertIn("customer", list_kwargs)
