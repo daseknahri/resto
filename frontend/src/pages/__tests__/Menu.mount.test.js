@@ -341,3 +341,92 @@ describe("Menu — reviews carousel RTL (C-10)", () => {
     });
   });
 });
+
+// ─── W10-L: ready-time chip hidden while closed (P3-C) + dock clearance (P3-A) ───
+// The demo storefront (/t/:slug) is Menu.vue under CustomerLayout's 5-tab dock.
+// P3-C: the hero "Ready in ~X–Y min" chip rendered next to the "Closed · opens
+// tomorrow" pill. The chip now uses the SAME isRestaurantOpen verdict the pill
+// uses (profile.is_open_now, server-authoritative). P3-A: the page's own bottom
+// padding must clear the fixed dock + the live-order pill above it + safe-area;
+// the old pb-28 left ~zero margin and the paired ui-safe-bottom class never
+// contributed (utilities layer beats components layer). jsdom has no layout, so
+// the P3-A tests assert the clearance class on the root element.
+// NOTE: no top-level store import (file convention) — stores are imported
+// dynamically inside the helpers, as in the C-10 block above.
+describe("Menu — W10-L storefront P3s", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    // Isolation + observers (same as the C-10 block): Menu.vue news up an
+    // IntersectionObserver in onMounted and smooth-scrolls a category pill
+    // into view; without the stubs those throw in jsdom.
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal("IntersectionObserver", NoopObserver);
+    vi.stubGlobal("ResizeObserver", NoopObserver);
+    vi.stubGlobal("matchMedia", (query) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent() {
+        return false;
+      },
+    }));
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    vi.unstubAllGlobals();
+  });
+
+  // Seed the tenant profile the page reads (resolvedMeta.profile), then mount.
+  // is_open_now is the server-authoritative verdict isRestaurantOpenNow prefers,
+  // so the open/closed outcome is deterministic (no schedule / clock involved).
+  const mountWithProfile = async (profile) => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    const tenant = useTenantStore();
+    tenant.meta = { profile };
+    wrapper = mountMenu();
+    await flushPromises();
+    return wrapper;
+  };
+
+  it("hides the ready-time chip while closed even when a prep ETA exists", async () => {
+    await mountWithProfile({ is_open_now: false, prep_eta_min: 15, prep_eta_max: 30 });
+    expect(wrapper.text()).not.toContain("menu.etaReadyIn");
+    // The closed state is still communicated — by the status pill, not the chip.
+    expect(wrapper.text()).toContain("customerLeadPage.closedNow");
+  });
+
+  it("shows the ready-time chip with min/max while open", async () => {
+    await mountWithProfile({ is_open_now: true, prep_eta_min: 15, prep_eta_max: 30 });
+    expect(wrapper.text()).toContain('menu.etaReadyIn({"min":15,"max":30})');
+    expect(wrapper.text()).toContain("customerLeadPage.openNow");
+  });
+
+  it("clears the fixed dock: root carries the dock-clearance class (empty cart)", async () => {
+    await mountWithProfile({ is_open_now: true });
+    // 9rem = dock (64px) + live-order pill (~50px) + margin, + safe-area
+    // (see .ui-menu-dock-clearance in styles/tailwind.css). Class assertion,
+    // not a style read: jsdom drops calc()+var() style declarations.
+    expect(wrapper.classes()).toContain("ui-menu-dock-clearance");
+    expect(wrapper.classes()).not.toContain("ui-menu-dock-clearance--with-cart");
+  });
+
+  it("raises the clearance with a non-empty cart (sticky cart bar floats above the dock)", async () => {
+    const { useCartStore } = await import("../../stores/cart");
+    useCartStore().items = [{ key: "soup", slug: "soup", price: 20, qty: 1 }];
+    await mountWithProfile({ is_open_now: true });
+    expect(wrapper.classes()).toContain("ui-menu-dock-clearance--with-cart");
+    expect(wrapper.classes()).not.toContain("ui-menu-dock-clearance");
+  });
+});

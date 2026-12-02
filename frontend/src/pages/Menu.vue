@@ -1,5 +1,14 @@
 ﻿<template>
-  <div :class="['relative ui-safe-bottom', cart.count ? 'pb-44' : 'pb-28']">
+  <div :class="['relative', cart.count ? 'ui-menu-dock-clearance--with-cart' : 'ui-menu-dock-clearance']">
+    <!-- W10-L (P3-A): bottom clearance for the fixed mobile dock — see
+         .ui-menu-dock-clearance in styles/tailwind.css for the derivation
+         (dock 64px + live-order pill ~50px + margin + safe-area). Empty cart:
+         9rem; cart present: 11rem (sticky cart bar floats above the dock).
+         A plain class, not an inline style: jsdom drops calc()+var() style
+         declarations, and the old pb-28 + ui-safe-bottom pairing silently
+         dropped the safe-area inset (utilities layer beats components layer).
+         (Comment lives INSIDE the root div: a leading comment would make the
+         template a fragment and break root-class assertions.) -->
 
     <!-- ══ Full-bleed hero ══ -->
     <header data-theme-dark class="relative overflow-hidden bg-slate-950" style="min-height:240px; height:min(72vw,420px)">
@@ -67,8 +76,12 @@
             <span class="font-semibold text-amber-200">{{ ratingSummary.average !== null ? ratingSummary.average.toFixed(1) : '' }}</span>
             <span class="text-amber-400/60 text-[10px]">({{ ratingSummary.count }})</span>
           </span>
+          <!-- W10-L (P3-C): no ready-time estimate while closed — the same
+               isRestaurantOpen verdict the status pill above uses. While
+               closed the pill + banner already state it; a "Ready in ~X min"
+               chip next to "Closed" contradicts them. -->
           <span
-            v-if="prepEta"
+            v-if="prepEta && isRestaurantOpen"
             class="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-semibold text-sky-200 backdrop-blur-sm"
             :title="t('common.estimate')"
           >
