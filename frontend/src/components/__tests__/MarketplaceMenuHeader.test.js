@@ -89,10 +89,20 @@ describe("MarketplaceMenuHeader", () => {
     expect(w.text()).toContain("(128)");
   });
 
-  it("renders the prep-ETA chip with min/max params when prepEta is present", () => {
+  it("renders the prep-ETA chip with min/max params when prepEta is present and open", () => {
     expect(mountComp({ prepEta: null }).text()).not.toContain("menu.etaReadyIn");
     const w = mountComp({ prepEta: { min: 10, max: 20 } });
     expect(w.text()).toContain('menu.etaReadyIn:{"min":10,"max":20}');
+  });
+
+  // W10-L (P3-C): the ready-time chip must not render while the restaurant is
+  // closed — the closed pill already states it, and "Closed" next to
+  // "Ready in ~X min" contradicts itself. Same restaurant.is_open flag the
+  // status pill uses; no second open/closed computation.
+  it("hides the prep-ETA chip while closed even when prepEta is present", () => {
+    const w = mountComp({ restaurant: restaurant({ is_open: false }), prepEta: { min: 15, max: 30 } });
+    expect(w.text()).not.toContain("menu.etaReadyIn");
+    expect(w.text()).toContain("mktMenu.closed");
   });
 
   it("shows the delivery-fee chip using fmtPrice when a fee is charged", () => {

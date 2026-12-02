@@ -34,8 +34,10 @@
               <span class="tabular-nums">{{ Number(restaurant.rating_average).toFixed(1) }}</span>
               <span class="text-slate-500 tabular-nums">({{ restaurant.rating_count }})</span>
             </span>
-            <!-- Pre-order prep ETA chip ('Ready in ~X–Y min') -->
-            <span v-if="prepEta" class="ui-chip flex items-center gap-1 text-sky-300" :title="t('common.estimate')">
+            <!-- Pre-order prep ETA chip ('Ready in ~X–Y min'). W10-L (P3-C):
+                 hidden while closed — same restaurant.is_open flag the status
+                 pill above uses; the closed pill already states it. -->
+            <span v-if="prepEta && restaurant.is_open" class="ui-chip flex items-center gap-1 text-sky-300" :title="t('common.estimate')">
               <AppIcon name="clock" class="h-3 w-3 shrink-0" aria-hidden="true" />
               {{ t('menu.etaReadyIn', { min: prepEta.min, max: prepEta.max }) }}
             </span>

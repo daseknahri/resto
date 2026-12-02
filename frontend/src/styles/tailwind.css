@@ -718,6 +718,23 @@ body[dir="rtl"] .ui-section-kicker {
     padding-bottom: calc(var(--safe-bottom) + 0.75rem);
   }
 
+  /* W10-L (P3-A): menu-page bottom clearance for the fixed mobile dock.
+     The page's own padding must clear the dock (64px + safe-area — the
+     codebase's own dock constant, see GlobalLiveStatusBar) PLUS the
+     live-order pill floating above it (~50px: 44px min-height + padding)
+     when an order is in progress, PLUS a margin. Empty cart: 9rem (144px).
+     Cart present: the sticky cart bar floats at bottom 5.15rem, so 11rem
+     (176px). Both add the safe-area inset on top — the old pb-28 +
+     ui-safe-bottom pairing silently dropped it (the pb-* utility wins the
+     cascade over this components-layer class). */
+  .ui-menu-dock-clearance {
+    padding-bottom: calc(9rem + var(--safe-bottom));
+  }
+
+  .ui-menu-dock-clearance--with-cart {
+    padding-bottom: calc(11rem + var(--safe-bottom));
+  }
+
   .ui-auth-page {
     @apply min-h-screen px-4 py-10 text-slate-50;
     background-image: radial-gradient(circle at 14% 8%, rgba(245, 158, 11, 0.16), transparent 34%),
