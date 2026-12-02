@@ -16,6 +16,11 @@ Ground rules (see ~/workspace/rostoy-waveM/test-seed-plan-2026-12-01.md):
   ``tenancy/management/commands/seed_plans.py``). ``--reset`` wipes ONLY
   the ``test`` tenant and rebuilds from zero. ``purge_test_data`` deletes
   the whole TEST tenant.
+- Seeded staff users share one documented TEST-only password
+  (``TEST_STAFF_PASSWORD``) so the test pass can log in as owner, waiter,
+  or clocked-out staff; set on every run, not just first creation.
+- The seed finishes by publishing the TEST menu (GAP-3): the public
+  storefront gate requires ``Profile.is_menu_published``.
 - No notifications: the seeder writes rows directly through the ORM; it
   never calls a view, task, or notifier. As a guard it forces the TEST
   tenant's Profile notification switches OFF and sets every seeded
@@ -54,6 +59,16 @@ TEST_PHONE_PREFIX = "+212600971"
 CLIENT_PHONE = TEST_PHONE_PREFIX + "001"
 DRIVER_PHONE = TEST_PHONE_PREFIX + "002"
 DRIVER_ZERO_PHONE = TEST_PHONE_PREFIX + "003"
+
+# TEST-only staff password (GAP-2 fix, 2026-12-02): the three seeded staff
+# users (test-owner / test-waiter / test-staff-out @rostoy.test) are
+# throwaway accounts in the TEST tenant only — they share one documented
+# password so the test pass (and any operator) can log in as any of them.
+# NEVER a real credential. Set unconditionally on every seed run (not just
+# first creation) so a create-only re-run restores login. Customers have no
+# password path (phone OTP / Google only) — no SMS is ever sent, so no
+# customer password exists to set here.
+TEST_STAFF_PASSWORD = "test-rostoy-2026"
 
 # ── Money plan (MAD) ──────────────────────────────────────────────────────
 # Client wallet, in application order (the ledger is replayed in this
@@ -304,6 +319,7 @@ class Command(BaseCommand):
         ids = self._ensure_public_identities(tenant)
         self._seed_tenant_schema(tenant, ids)
         self._seed_public_rows(tenant, ids)
+        self._publish_test_menu(tenant)
         self.stdout.write(
             self.style.SUCCESS(
                 f"TEST seed complete: tenant '{TEST_SLUG}' (Pro), "
@@ -396,6 +412,61 @@ class Command(BaseCommand):
                 f"Notification guard: forced OFF on TEST profile ({', '.join(changed)})."
             )
 
+    # ── publish the TEST menu (GAP-3) ───────────────────────────────────────────
+    def _publish_test_menu(self, tenant):
+        """Publish the TEST tenant menu — FINAL seed step (GAP-3 fix).
+
+        Dishes are seeded ``is_published=True`` but ``Profile.is_menu_published``
+        was never flipped, so every public storefront path 403/404'd on
+        ``menu_unpublished`` (branches, table-context, place-order,
+        marketplace menu). Runs last, after categories/dishes exist, so the
+        fresh-publish gate is satisfied — the same gate the owner publish
+        flow enforces (``tenancy.serializers.ProfileSerializer.validate``):
+        at least 1 customer-visible category AND at least 1 customer-visible
+        dish, counted with ``menu.visibility``'s own filters. Idempotent: a
+        plain re-run re-publishes (if an operator unpublished the menu, the
+        next seed run publishes it again — that is the TEST tenant's
+        purpose). Does NOT touch the R10-03 auto-unpublish hook (it only
+        fires on delete/visibility updates of an already-published menu).
+        """
+        from menu.models import Category, Dish
+        from menu.visibility import (
+            CUSTOMER_VISIBLE_CATEGORY_FILTER,
+            CUSTOMER_VISIBLE_DISH_FILTER,
+        )
+
+        with schema_context(TEST_SCHEMA):
+            category_count = Category.objects.filter(
+                **CUSTOMER_VISIBLE_CATEGORY_FILTER
+            ).count()
+            dish_count = Dish.objects.filter(
+                **CUSTOMER_VISIBLE_DISH_FILTER
+            ).count()
+        if category_count < 1 or dish_count < 1:
+            raise CommandError(
+                "TEST menu publish gate not satisfied: "
+                f"{category_count} customer-visible categories, "
+                f"{dish_count} customer-visible dishes."
+            )
+        profile = Profile.objects.filter(tenant=tenant).first()
+        if profile is None:
+            raise CommandError("TEST tenant has no Profile; refusing to publish.")
+        profile.is_menu_published = True
+        profile.published_at = timezone.now()
+        profile.save(update_fields=["is_menu_published", "published_at"])
+        # Mirror the R10-03 hook / ProfileView: bust the /api/meta/ cache so
+        # the flip is visible immediately instead of waiting out its TTL.
+        try:
+            from tenancy.api import _bust_tenant_meta_cache
+
+            _bust_tenant_meta_cache(TEST_SLUG)
+        except Exception:
+            pass
+        self.stdout.write(
+            "TEST menu published "
+            f"({category_count} visible categories, {dish_count} visible dishes)."
+        )
+
     # ── public-schema identities ─────────────────────────────────────────
     def _ensure_public_identities(self, tenant):
         from accounts.models import Customer, User
@@ -410,9 +481,13 @@ class Command(BaseCommand):
                     "tenant": tenant,
                 },
             )
+            # GAP-2: set the documented TEST-only password on EVERY run, so a
+            # create-only re-run restores login instead of leaving the
+            # get_or_create default (unusable password) in place.
+            user.set_password(TEST_STAFF_PASSWORD)
             if user.tenant_id != tenant.id:
                 user.tenant = tenant
-                user.save(update_fields=["tenant"])
+            user.save()
             return user
 
         owner = _user("test-owner@rostoy.test", "Test Owner", User.Roles.TENANT_OWNER)

@@ -31,6 +31,9 @@ from django.test import SimpleTestCase, TransactionTestCase
 from django_tenants.utils import schema_context
 
 import _dbprobe
+from accounts.views import MarketplaceMenuView
+from django.contrib.auth import authenticate
+from django.core.cache import cache
 from menu.management.commands.seed_test_data import (
     CLIENT_MOVEMENTS,
     EXPECTED_CLIENT_BALANCE,
@@ -38,7 +41,9 @@ from menu.management.commands.seed_test_data import (
     EXPECTED_FLOAT_BALANCE,
     ORDER_MATRIX,
     TEST_SCHEMA,
+    TEST_STAFF_PASSWORD,
 )
+from rest_framework.test import APIRequestFactory
 
 _DB_AVAILABLE = _dbprobe.db_available()
 
@@ -108,6 +113,14 @@ class SeedMatrixShapeTests(SimpleTestCase):
             else:
                 self.assertEqual(paid, Decimal("0.00"), num)
 
+    def test_test_staff_password_is_documented_test_only(self):
+        # GAP-2: the seeder must carry one documented TEST-only password
+        # for the three seeded staff users — a throwaway credential for the
+        # TEST tenant, never a real one. The PG tests below prove it logs in.
+        self.assertTrue(TEST_STAFF_PASSWORD)
+        self.assertIsInstance(TEST_STAFF_PASSWORD, str)
+        self.assertNotEqual(TEST_STAFF_PASSWORD, "password")
+
     def test_planned_client_ledger_sums_to_expected_balance(self):
         wallet_in = {"topup", "refund", "bonus", "loyalty", "transfer_in", "earning"}
         balance = Decimal("0.00")
@@ -173,6 +186,96 @@ class SeedTestDataPgTests(TransactionTestCase):
             return Order.objects.get(order_number=number)
 
     # ── tests ────────────────────────────────────────────────────────────
+    def test_seeded_staff_users_authenticate_with_test_password(self):
+        # GAP-2: after seeding, all three staff users authenticate with the
+        # documented TEST-only password (authenticate() AND the test-client
+        # session login, which is what the /api/login/ endpoint drives).
+        from accounts.models import User
+
+        self._seed()
+        for username in (
+            "test-owner@rostoy.test",
+            "test-waiter@rostoy.test",
+            "test-staff-out@rostoy.test",
+        ):
+            with self.subTest(user=username):
+                user = authenticate(username=username, password=TEST_STAFF_PASSWORD)
+                self.assertIsNotNone(user, username)
+                self.assertEqual(user.username, username)
+                self.assertFalse(user.must_change_password)
+                self.assertTrue(
+                    self.client.login(username=username, password=TEST_STAFF_PASSWORD)
+                )
+                self.client.logout()
+        # A create-only re-run restores login: corrupt the password, re-seed,
+        # and the documented password works again (the fix is unconditional,
+        # not create-only).
+        owner = User.objects.get(username="test-owner@rostoy.test")
+        owner.set_password("something-else-entirely")
+        owner.save()
+        self.assertIsNone(
+            authenticate(
+                username="test-owner@rostoy.test", password=TEST_STAFF_PASSWORD
+            )
+        )
+        self._seed()
+        self.assertIsNotNone(
+            authenticate(
+                username="test-owner@rostoy.test", password=TEST_STAFF_PASSWORD
+            )
+        )
+
+    def test_seed_publishes_test_menu(self):
+        # GAP-3: after seeding, Profile.is_menu_published is True with
+        # published_at set, the fresh-publish gate counts >= 1 visible
+        # category AND >= 1 visible dish, and the real public marketplace
+        # menu endpoint serves the menu (no menu_unpublished / unavailable).
+        from menu.models import Category, Dish
+        from menu.visibility import (
+            CUSTOMER_VISIBLE_CATEGORY_FILTER,
+            CUSTOMER_VISIBLE_DISH_FILTER,
+        )
+        from tenancy.models import Profile, Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        profile = Profile.objects.get(tenant=tenant)
+        self.assertTrue(profile.is_menu_published)
+        self.assertIsNotNone(profile.published_at)
+        with schema_context(TEST_SCHEMA):
+            self.assertGreaterEqual(
+                Category.objects.filter(**CUSTOMER_VISIBLE_CATEGORY_FILTER).count(), 1
+            )
+            self.assertGreaterEqual(
+                Dish.objects.filter(**CUSTOMER_VISIBLE_DISH_FILTER).count(), 1
+            )
+        # The public gate itself: anonymous marketplace menu serves 200
+        # with real dishes (the live GAP-3 symptom was 404 unavailable).
+        cache.clear()
+        factory = APIRequestFactory()
+        req = factory.get("/api/marketplace/menu/test/")
+        from django.contrib.auth.models import AnonymousUser
+
+        req.user = AnonymousUser()
+        resp = MarketplaceMenuView.as_view()(req, slug="test")
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotEqual(resp.data.get("code"), "unavailable")
+        dishes = [
+            d
+            for sc in resp.data.get("super_categories", [])
+            for cat in sc.get("categories", [])
+            for d in cat.get("dishes", [])
+        ]
+        self.assertGreaterEqual(len(dishes), 1)
+        # A plain re-run re-publishes after an operator unpublishes.
+        profile.is_menu_published = False
+        profile.published_at = None
+        profile.save(update_fields=["is_menu_published", "published_at"])
+        self._seed()
+        profile.refresh_from_db()
+        self.assertTrue(profile.is_menu_published)
+        self.assertIsNotNone(profile.published_at)
+
     def test_tenant_is_pro_with_checkout(self):
         from tenancy.models import Domain, Profile, Tenant
 
