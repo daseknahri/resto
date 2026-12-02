@@ -93,6 +93,7 @@ from menu.views import (
     OwnerWalletChargeView,
     OwnerWalletChargeRequestStatusView,
     OwnerWalletHistoryView,
+    OwnerDriverListView,
     OwnerWalletFloatView,
     OwnerRevenueChartView,
     OwnerPushSubscribeView,
@@ -281,6 +282,7 @@ urlpatterns = [
     path("api/owner/wallet/charge/", OwnerWalletChargeView.as_view(), name="owner-wallet-charge"),
     path("api/owner/wallet/charge-request/<int:request_id>/", OwnerWalletChargeRequestStatusView.as_view(), name="owner-wallet-charge-request"),
     path("api/owner/wallet/history/<int:customer_id>/", OwnerWalletHistoryView.as_view(), name="owner-wallet-history"),
+    path("api/owner/drivers/", OwnerDriverListView.as_view(), name="owner-drivers"),
     path("api/owner/wallet/float/", OwnerWalletFloatView.as_view(), name="owner-wallet-float"),
     # Cash drawer
     path("api/owner/drawer/current/", DrawerCurrentView.as_view(), name="owner-drawer-current"),

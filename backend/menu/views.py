@@ -9907,7 +9907,9 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
     manual refund_cancel only — never the auto-refund sweep), a job whose status
     is FAILED may proceed past the picked-up guard: the delivery already failed,
     so the food disposition is the owner's call. A live PICKED_UP job still
-    refuses. This adds NO auto-refund (D4 stays open).
+    refuses. The AUTO-refund for FAILED jobs is rule (d2, D4) in the sweep —
+    pre-pickup, undecided, 60 min after failed_at — which calls this helper
+    with allow_failed_picked_up=False (the default).
     """
     from django.db import transaction as _tx
     from django.utils import timezone as _tz
@@ -16310,7 +16312,7 @@ class OwnerWalletHistoryView(APIView):
     GET /api/owner/wallet/history/<customer_id>/
 
     Returns the last 20 wallet transactions for a customer, scoped to
-    customers who have placed at least one order at this restaurant.
+    customers visible to this restaurant (see the footprint gate below).
     """
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Access denied.").
@@ -16321,16 +16323,29 @@ class OwnerWalletHistoryView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Security: only expose history for customers who ordered at this restaurant.
-        # Already scoped to this restaurant's schema (Order has no tenant FK).
-        has_orders = Order.objects.filter(customer_id=customer_id).exists()
-        if not has_orders:
-            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        from accounts.models import Customer, WalletTransaction
+        from accounts.models import Customer, DeliveryJob, DriverCashoutRequest, WalletTransaction
         try:
             customer = Customer.objects.get(pk=customer_id)
         except Customer.DoesNotExist:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # GAP-5: the old gate (orders at this restaurant only) hid every driver
+        # wallet — drivers relate to a restaurant through delivery jobs, wallet
+        # transactions and cash-outs, never through orders. A customer is visible
+        # to this restaurant's owner when they have ANY footprint here (orders,
+        # tenant-scoped wallet txs, delivery jobs, cash-out requests) — or when
+        # they are an approved platform driver (drivers are platform workforce,
+        # admin-vetted; dispatch is platform-side, so no per-tenant link exists
+        # for a driver who has not worked here yet). The tx history below stays
+        # tenant-scoped, so no other restaurant's activity leaks; anyone else
+        # stays 404, so a customer of another restaurant is still invisible here.
+        has_footprint = (
+            Order.objects.filter(customer_id=customer_id).exists()
+            or WalletTransaction.objects.filter(customer_id=customer_id, tenant_id=tenant.id).exists()
+            or DeliveryJob.objects.filter(driver_id=customer_id, tenant_id=tenant.id).exists()
+            or DriverCashoutRequest.objects.filter(driver_id=customer_id, tenant_id=tenant.id).exists()
+        )
+        if not has_footprint and not (customer.is_driver and customer.driver_approved):
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
 
         # Privacy: the wallet is shared across all restaurants on the platform, but an
@@ -16354,6 +16369,80 @@ class OwnerWalletHistoryView(APIView):
                     "created_at": tx.created_at.isoformat(),
                 }
                 for tx in txs
+            ],
+        })
+
+
+class OwnerDriverListView(APIView):
+    """
+    GET /api/owner/drivers/
+
+    Owner-only directory of approved platform drivers (GAP-5): the discovery
+    surface for driver wallets. A driver with no orders, no jobs and no wallet
+    activity yet (e.g. a newly approved driver with a zero balance) has no
+    tenant-scoped row anywhere, so no order/job-derived list can surface them —
+    this directory can, because drivers are platform workforce (Customer
+    is_driver application, admin vetting via driver_approved; dispatch is
+    platform-side), not customers of one restaurant.
+
+    The response carries NO contact PII (no phone/email) and NO balance: it is
+    a discovery surface (id + name + vehicle + online + jobs at this
+    restaurant). Balances stay behind OwnerWalletHistoryView, whose tx history
+    is tenant-scoped.
+
+    Query params:
+      search    — filter by driver name (substring)
+      page, page_size — default 50, max 100
+    """
+
+    # RISK AUTHZ-1: owner-only, same gate as the wallet history view.
+    permission_classes = [IsTenantOwnerAccessDenied]
+
+    def get(self, request, *args, **kwargs):
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from accounts.models import Customer, DeliveryJob
+        from django.db.models import Count
+
+        search = (request.query_params.get("search") or "").strip()
+        try:
+            page = max(1, int(request.query_params.get("page") or 1))
+            page_size = min(100, max(1, int(request.query_params.get("page_size") or 50)))
+        except (ValueError, TypeError):
+            page, page_size = 1, 50
+
+        qs = Customer.objects.filter(is_driver=True, driver_approved=True).order_by("name", "id")
+        if search:
+            qs = qs.filter(name__icontains=search)
+        total = qs.count()
+        start = (page - 1) * page_size
+        drivers = list(qs[start:start + page_size])
+        ids = [d.id for d in drivers]
+        job_counts = {}
+        if ids:
+            job_counts = {
+                r["driver_id"]: r["c"]
+                for r in (
+                    DeliveryJob.objects.filter(tenant_id=tenant.id, driver_id__in=ids)
+                    .values("driver_id")
+                    .annotate(c=Count("id"))
+                )
+            }
+        return Response({
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "drivers": [
+                {
+                    "id": d.id,
+                    "name": d.name or f"Driver #{d.id}",
+                    "driver_vehicle": d.driver_vehicle or "",
+                    "is_driver_online": bool(d.is_driver_online),
+                    "delivery_jobs_here": job_counts.get(d.id, 0),
+                }
+                for d in drivers
             ],
         })
 

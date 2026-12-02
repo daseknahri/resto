@@ -22,14 +22,26 @@ Rules (policy: re-dispatch + alert restaurant; refund only as a bounded last res
       indefinitely when no driver ever completes. A driver assigned within the grace
       window (D G1) is never refunded out from under — the deadline is measured from
       creation, so a freshly accepted cap-exhausted job is given its grace window.
+  (d2) R10-D D4 (owner decision, 2026-12-01): a FAILED job still awaiting an owner
+      decision past FAILED_AUTO_REFUND_AFTER (60 min after failed_at) → auto-refund
+      & cancel, reusing the same idempotent "refund & cancel" path as (d). Only
+      pre-pickup failures (picked_up_at IS NULL — once the food is with the driver
+      the disposition stays an owner decision, R7-06) and only undecided jobs
+      (resolution blank — an owner who already decided is never second-guessed).
+      Runs BEFORE rule (f) so a job refunded on this sweep is not re-alerted as
+      still-failed in the same pass. This is a FIXED 60-min policy, not the
+      Profile.delivery_auto_refund_minutes deadline: that field (default 30) is
+      rule (d)'s pre-pickup deadline, and no UI/API sets it.
   (c2) ASSIGNED/AT_RESTAURANT (not yet picked up) whose driver is still online but idle
       past the pickup SLA (default 15 min from the later of assignment and the
       food-ready time, see PICKUP_SLA_DEFAULT_MINUTES)
       → release back to the pool + re-offer + alert the restaurant. Rule (c) already
       released the stale/offline ones; this catches the online-but-idle driver.
   (f) FAILED jobs still awaiting an owner decision past 60 min → re-alert the restaurant
-      (throttled to once per hour per job via owner_alerted_at). No money moves here and
-      no auto-refund: the failed-job auto-refund timeout is an owner decision, not yet set.
+      (throttled to once per hour per job via owner_alerted_at). No money moves here:
+      the refundable ones (pre-pickup, undecided, past 60 min) were already auto-refunded
+      by rule (d2, D4); this pass re-alerts what remains — picked-up failures and jobs
+      the refund could not complete.
       (f2) Wave M M-12: the same hourly re-alert for long-UNCLAIMED SEARCHING jobs
       (no driver ever accepted) — rule (b) alerts once at 10 min, then the job went
       silent; past 60 min unclaimed it re-alerts hourly, same throttle.
@@ -86,6 +98,13 @@ _PUSH_THROTTLE_SECONDS = 170  # ~ one sweep interval, so re-push fires at most o
 PICKUP_SLA_DEFAULT_MINUTES = 15
 # D G4: a FAILED job re-alerts the owner once per hour once it is this old.
 FAILED_REALERT_AFTER = timedelta(minutes=60)
+# R10-D D4 (owner decision, 2026-12-01): auto-refund a FAILED job 60 min after
+# failed_at. A FIXED policy constant, deliberately NOT
+# Profile.delivery_auto_refund_minutes (default 30): that field is rule (d)'s
+# pre-pickup stuck deadline, and D4's 60-min figure is the owner decision for
+# FAILED jobs. Same clock as FAILED_REALERT_AFTER above, separate constant so
+# the two cadences can move independently.
+FAILED_AUTO_REFUND_AFTER = timedelta(minutes=60)
 # D G3 backfill grace: a delivery order this old with no job is stranded, not just slow.
 JOB_BACKFILL_GRACE = timedelta(minutes=5)
 # R10-D D3: a DELIVERED job this old whose order is still OUT_FOR_DELIVERY is
@@ -377,6 +396,11 @@ class Command(BaseCommand):
         #     so the release logic is unit-testable.
         sla_released = self._release_idle_assigned_jobs(now, alert_owner)
 
+        # (d2) R10-D D4: auto-refund FAILED jobs past 60 min (pre-pickup, undecided).
+        #     Runs BEFORE (f) so a job refunded on this sweep is not re-alerted
+        #     as still-failed in the same pass.
+        failed_refunded = self._auto_refund_failed_jobs(now, tenant_info, alert_owner)
+
         # (f) FAILED-job re-alert (D G4): escalate stuck failed jobs hourly. Extracted
         #     so the throttle logic is unit-testable.
         failed_realerted = self._realert_failed_jobs(now, alert_owner)
@@ -413,6 +437,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f"sweep_delivery_jobs: repushed={repushed} alerted={alerted} "
             f"released={released} sla_released={sla_released} "
+            f"failed_refunded={failed_refunded} "
             f"failed_realerted={failed_realerted} "
             f"searching_realerted={searching_realerted} "
             f"capped_realerted={capped_realerted} "
@@ -558,6 +583,108 @@ class Command(BaseCommand):
             released += 1
         return released
 
+    def _auto_refund_failed_jobs(self, now, tenant_info, alert_owner) -> int:
+        """D4: auto-refund & cancel FAILED delivery jobs still awaiting an owner
+        decision past FAILED_AUTO_REFUND_AFTER (60 min after failed_at).
+
+        Only PRE-PICKUP failures (picked_up_at IS NULL) and only UNDECIDED jobs
+        (resolution blank). A job whose food was already picked up stays an owner
+        decision (R7-06 — the food is with the driver); a job the owner already
+        decided (REFUNDED_CANCELLED / NOSHOW_PAID / ADMIN_CANCELLED) is never
+        second-guessed. The order must be live: COMPLETED/CANCELLED orders are
+        skipped (R6-04) and SCHEDULED orders too (R8-24 — an advance order must
+        never be cancelled because a premature job failed).
+
+        Reuses the owner's manual "refund & cancel" implementation
+        (menu.views.refund_and_cancel_delivery_order) so the two paths share ONE
+        idempotent, keyed-wallet-credit money path — exactly like rule (d).
+        The shared helper ALSO refuses picked-up jobs (and re-checks under the
+        lock, R8-07), so a pickup commit landing between the scan and the call
+        can never refund food that is already with a driver. Best-effort per
+        job: a failure logs + is retried next sweep. Returns the count refunded.
+        R8-09 pattern: after a successful refund the owner is alerted once
+        (title "Order auto-refunded — delivery failed"), naming the failure
+        reason and the refunded wallet amount when there was one.
+        """
+        from django_tenants.utils import schema_context
+        from accounts.models import DeliveryJob
+        from menu.views import refund_and_cancel_delivery_order
+
+        refunded = 0
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.FAILED,
+            resolution="",
+            failed_at__isnull=False,
+            failed_at__lte=now - FAILED_AUTO_REFUND_AFTER,
+            picked_up_at__isnull=True,
+        ):
+            _prepaid = None
+            try:
+                with transaction.atomic():
+                    # Re-lock and re-verify UNDER the lock — the job may have
+                    # been re-dispatched, decided, or picked up between the
+                    # scan and now. A FAILED job that left FAILED status, got a
+                    # resolution, or got picked up is not refundable here.
+                    j = (
+                        DeliveryJob.objects.select_for_update()
+                        .filter(
+                            pk=job.id,
+                            status=DeliveryJob.Status.FAILED,
+                            resolution="",
+                            picked_up_at__isnull=True,
+                        )
+                        .first()
+                    )
+                    if j is None:
+                        continue  # decided / re-dispatched / picked up since the scan
+                    _, schema = tenant_info(j.tenant_id)
+                    if not schema:
+                        continue
+                    with schema_context(schema):
+                        from menu.models import Order
+                        order = Order.objects.filter(order_number=j.order_number).first()
+                        if order is None:
+                            continue  # order gone — leave the orphan for reconcile_order_refs
+                        # R6-04: the owner already fulfilled (COMPLETED) or cancelled
+                        # this order — never refund it. R8-24: a SCHEDULED order is
+                        # an advance order — never cancel it over a failed job.
+                        if order.status in (Order.Status.COMPLETED, Order.Status.CANCELLED):
+                            continue
+                        if order.status == Order.Status.SCHEDULED:
+                            continue
+                        # R8-09: capture the prepaid wallet balance BEFORE the
+                        # helper refunds it — the owner alert must name the
+                        # amount that moved.
+                        _prepaid = getattr(order, "wallet_amount_paid", None)
+                        did_refund = refund_and_cancel_delivery_order(order, j.tenant_id)
+            except Exception:
+                logger.exception("failed-job auto-refund failed for delivery job %s", job.id)
+                continue
+            if did_refund:
+                refunded += 1
+                try:
+                    _reason = job.get_failure_reason_display()
+                except Exception:
+                    _reason = job.failure_reason or "failed"
+                _amount = _refund_amount_text(_prepaid)
+                if _amount is not None:
+                    _body = (
+                        f"Order #{job.order_number} failed ({_reason}) and was "
+                        f"auto-cancelled after 60 min; {_amount} MAD refunded to the "
+                        "customer's wallet."
+                    )
+                else:
+                    _body = (
+                        f"Order #{job.order_number} failed ({_reason}) and was "
+                        "auto-cancelled after 60 min; any wallet prepayment was "
+                        "refunded to the customer."
+                    )
+                alert_owner(
+                    job.tenant_id, job.order_number,
+                    "Order auto-refunded — delivery failed", _body,
+                )
+        return refunded
+
     def _realert_failed_jobs(self, now, alert_owner, order_is_terminal=None) -> int:
         """Re-alert the owner for FAILED jobs still awaiting a decision (D G4).
 
@@ -573,8 +700,10 @@ class Command(BaseCommand):
         already COMPLETED/CANCELLED was resolved by the owner delivering it
         themselves, so it is skipped per job (injectable `order_is_terminal` for
         tests; defaults to the real tenant-schema read, fail-open). No money moves
-        and no auto-refund here — the failed-job auto-refund timeout is an owner
-        decision, not yet set. Returns the count re-alerted.
+        here: the refundable FAILED jobs (pre-pickup, undecided, past 60 min)
+        were already auto-refunded by rule (d2, D4) earlier in this sweep — this
+        pass re-alerts what remains (picked-up failures and jobs the refund
+        could not complete). Returns the count re-alerted.
         """
         from django.db.models import Q
         from accounts.models import DeliveryJob
