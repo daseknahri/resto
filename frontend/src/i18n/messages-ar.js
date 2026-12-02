@@ -3010,6 +3010,7 @@ const arabicMessages = {
     "trackTitle": "التوصيل المباشر",
     "trackUnavailable": "التتبّع المباشر غير متاح لهذا الطلب بعد.",
     "cashierModalTitle": "المبلغ المستحق",
+    "cashierCashAmount": "المبلغ النقدي المستلم",
     "markedPaid": "تم تسجيل الدفع",
     "markPaidFailed": "تعذر تسجيل الدفع. حاول مرة أخرى.",
     "paymentShort": "تم تحصيل {collected} لكن إجمالي الطلب {total} — حصّل الباقي قبل التسوية.",

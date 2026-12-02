@@ -2220,16 +2220,28 @@ onUnmounted(() => { if (_trackPoll) clearInterval(_trackPoll); });
 // Customer trust ratings are no longer submitted from the owner dashboard — only
 // the staff/waiter who served the customer rates them (see the waiter view).
 const settlingOrderId = ref(null);
-const settleOrder = async (o) => {
+// R11-01: the cashier modal emits { order, cashAmount } — the cash
+// remainder collected at the table travels as cash_amount so mark-paid
+// can record the leg and settle in one call. A bare order (old callers)
+// still settles exactly as before.
+const settleOrder = async (payload) => {
+  const o = payload?.order ?? payload;
+  const cashAmount = payload?.cashAmount ?? null;
   if (settlingOrderId.value) return;
   settlingOrderId.value = o.id;
   try {
     // On a READY order, settling the bill also closes it out (dine-in "settle & close").
-    const res = await api.post(`/owner/orders/${o.id}/mark-paid/`, {
-      complete: o.status === "ready",
-    });
+    const body = { complete: o.status === "ready" };
+    const n = cashAmount !== null && cashAmount !== "" ? Number(cashAmount) : 0;
+    if (n > 0) body.cash_amount = cashAmount;
+    const res = await api.post(`/owner/orders/${o.id}/mark-paid/`, body);
     o.payment_status = res.data.payment_status;
     if (res.data.completed) o.status = res.data.status;
+    if (res.data.cash_recorded) {
+      const prev = Number(o.amount_paid) || 0;
+      o.amount_paid = (prev + Number(res.data.cash_recorded)).toFixed(2);
+      if (res.data.payment_status === "paid") o.outstanding = "0.00";
+    }
     toast.show(t("ownerOrders.markedPaid"), "success");
   } catch (err) {
     // Mirror the waiter path: when the order has tracked partial payments that don't
@@ -2247,6 +2259,8 @@ const settleOrder = async (o) => {
         collected: formatCurrency(d.collected, o.currency),
         total: formatCurrency(d.total, o.currency),
       }), "error");
+    } else if (d?.code === "invalid_cash_amount") {
+      toast.show(t("ownerOrders.markPaidFailed"), "error");
     } else {
       toast.show(t("ownerOrders.markPaidFailed"), "error");
     }

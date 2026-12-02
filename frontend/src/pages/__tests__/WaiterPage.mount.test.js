@@ -479,6 +479,111 @@ describe("WaiterPage S3-A — B-48 bill vs settle outstanding agree", () => {
   });
 });
 
+// ── R11-M1: board list rows carry the net outstanding ─────────────────────
+// The backend now ships `outstanding` on the staff list rows (same net
+// figure as the owner list, R10-09). The board must read it — the old
+// fallback (total − max(ledger, wallet)) is blind to void refunds, so the
+// R9-01 row read 0.00 owed while 10.00 was still due, and the wallet
+// charge-sheet prefilled the gross figure and 409d. The fallback stays as
+// a fallback only (covered by the S3-A tests above).
+describe("WaiterPage R11-M1 — board list rows carry the net outstanding", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountRow = async (overrides) => {
+    _routes = {
+      "/staff/orders/": {
+        data: {
+          count: 1,
+          results: [
+            tableOrder({ id: 1, order_number: "A100", status: "pending", total: "100.00", ...overrides }),
+          ],
+        },
+      },
+      // A live shift, or payWallet refuses at the clock-in guard.
+      "/staff/my-shift/": { data: { id: 9, clock_in: new Date().toISOString() } },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    const card = wrapper.findComponent({ name: "WaiterOrderCard" });
+    expect(card.exists()).toBe(true);
+    return card;
+  };
+
+  const openBill = async () => {
+    const card = wrapper.findComponent({ name: "WaiterOrderCard" });
+    await card.vm.$emit("overflow");
+    await flushPromises();
+    const hits = wrapper.findAll("button").filter((b) => b.text().includes("waiterPage.billBtn"));
+    expect(hits.length).toBeGreaterThan(0);
+    await hits.at(0).trigger("click");
+    await flushPromises();
+  };
+
+  it("shows the server outstanding (10.00) on the bill for the R9-01 row, not the fallback 0.00", async () => {
+    // Bare list row exactly as the backend now emits it: ledger 100,
+    // wallet counter 0, total 90 — the old fallback read 90 − max(100, 0)
+    // = 0.00, while the true net outstanding is 10.00.
+    await mountRow({
+      total: "90.00",
+      amount_paid: "100.00",
+      wallet_amount_paid: "0",
+      outstanding: "10.00",
+    });
+    await openBill();
+    const text = wrapper.text().replace(/\u00A0/g, " ");
+    expect(text).toContain("MAD 10.00");
+    expect(text).not.toContain("MAD 0.00");
+  });
+
+  it("prefills the settle sheet with the server outstanding (60.00) for a cash-partial row", async () => {
+    // Cash partial 40 on a 100 tab, no payments array (list-row shape):
+    // the settle splitAmount prefill must be 60.00.
+    const card = await mountRow({
+      total: "100.00",
+      amount_paid: "40.00",
+      wallet_amount_paid: "0",
+      outstanding: "60.00",
+    });
+    await card.vm.$emit("settle");
+    await flushPromises();
+    const sheet = wrapper.findComponent({ name: "WaiterSettleSheet" });
+    expect(sheet.exists()).toBe(true);
+    expect(sheet.props("splitAmount")).toBe("60.00");
+  });
+
+  it("prefills the wallet charge sheet with the server outstanding (60.00), locked, for a full wallet settle", async () => {
+    const card = await mountRow({
+      total: "100.00",
+      amount_paid: "40.00",
+      wallet_amount_paid: "0",
+      outstanding: "60.00",
+    });
+    await card.vm.$emit("settle");
+    await flushPromises();
+    const sheet = wrapper.findComponent({ name: "WaiterSettleSheet" });
+    expect(sheet.exists()).toBe(true);
+    await sheet.vm.$emit("pay-wallet");
+    await flushPromises();
+    const charge = wrapper.findComponent({ name: "WalletChargeSheet" });
+    expect(charge.exists()).toBe(true);
+    expect(charge.props("prefillAmount")).toBe("60.00");
+    expect(charge.props("locked")).toBe(true);
+  });
+});
+
 describe("WaiterPage S3-A — B-10 table QR failure toasts instead of silently doing nothing", () => {
   let wrapper;
 

@@ -90,13 +90,14 @@ describe("OwnerOrdersCashierModal", () => {
     expect(w.emitted("close")).toBeTruthy();
   });
 
-  it("emits settle with the order from the settle button", async () => {
+  it("emits settle with the order and the prefilled cash amount from the settle button", async () => {
     const o = order();
     const w = mountModal({ order: o });
     const settleBtn = w.findAll("button").find((b) => b.text().includes("ownerOrders.markPaid"));
     await settleBtn.trigger("click");
     expect(w.emitted("settle")).toBeTruthy();
-    expect(w.emitted("settle")[0]).toEqual([o]);
+    // No outstanding on the order → the cash input prefills with the total.
+    expect(w.emitted("settle")[0]).toEqual([{ order: o, cashAmount: "125.00" }]);
   });
 
   it("disables the settle button and shows a spinner while settling", () => {
@@ -104,6 +105,51 @@ describe("OwnerOrdersCashierModal", () => {
     const settleBtn = w.findAll("button").find((b) => b.attributes("disabled") !== undefined);
     expect(settleBtn).toBeTruthy();
     expect(settleBtn.find(".animate-spin").exists()).toBe(true);
+  });
+
+  // R11-01: the big number is the NET outstanding, with total + paid-so-far
+  // as sub-lines; the cash input prefills with the outstanding and travels
+  // with the settle emit.
+  it("shows the net outstanding big with total and paid-so-far sub-lines when partially paid", () => {
+    const w = mountModal({ order: order({ total: "100.00", outstanding: "60.00", amount_paid: "40.00" }) });
+    expect(w.text()).toContain("MAD 60.00");
+    expect(w.text()).toContain("MAD 100.00");
+    expect(w.text()).toContain("MAD 40");
+    expect(w.text()).toContain("ownerOrders.paidLine");
+  });
+
+  it("falls back to the total when the order carries no outstanding", () => {
+    const w = mountModal();
+    expect(w.text()).toContain("MAD 125.00");
+    expect(w.text()).not.toContain("ownerOrders.paidLine");
+  });
+
+  it("prefills the cash input with the outstanding", () => {
+    const w = mountModal({ order: order({ total: "100.00", outstanding: "60.00", amount_paid: "40.00" }) });
+    const input = w.find('input[type="number"]');
+    expect(input.exists()).toBe(true);
+    expect(input.element.value).toBe("60.00");
+  });
+
+  it("emits the typed cash amount on settle", async () => {
+    const o = order({ total: "100.00", outstanding: "60.00", amount_paid: "40.00" });
+    const w = mountModal({ order: o });
+    await w.find('input[type="number"]').setValue("55.00");
+    const settleBtn = w.findAll("button").find((b) => b.text().includes("ownerOrders.markPaid"));
+    await settleBtn.trigger("click");
+    // v-model on a number input coerces the typed value to a number (the
+    // prefilled value stays the string from the watcher); the parent and the
+    // backend both accept either.
+    expect(w.emitted("settle")[0]).toEqual([{ order: o, cashAmount: 55 }]);
+  });
+
+  it("emits a null cash amount when the cash input is cleared", async () => {
+    const o = order({ total: "100.00", outstanding: "60.00", amount_paid: "40.00" });
+    const w = mountModal({ order: o });
+    await w.find('input[type="number"]').setValue("");
+    const settleBtn = w.findAll("button").find((b) => b.text().includes("ownerOrders.markPaid"));
+    await settleBtn.trigger("click");
+    expect(w.emitted("settle")[0]).toEqual([{ order: o, cashAmount: null }]);
   });
 
   it("does not disable the settle button when not settling", () => {

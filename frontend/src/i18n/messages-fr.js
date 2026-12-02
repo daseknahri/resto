@@ -5194,6 +5194,7 @@ ownerOrders: {
   trackTitle: "Livraison en direct",
   trackUnavailable: "Le suivi en direct n'est pas encore disponible pour cette commande.",
   cashierModalTitle: "Montant a regler",
+  cashierCashAmount: "Especes recues",
   markedPaid: "Paiement enregistre",
   markPaidFailed: "Impossible d'enregistrer le paiement. Reessayez.",
   paymentShort: "Encaisse {collected} mais le total de la commande est {total} — encaissez le reste avant de regler.",

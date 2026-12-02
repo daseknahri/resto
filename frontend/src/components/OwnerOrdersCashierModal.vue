@@ -17,12 +17,27 @@
         <div class="relative z-10 w-full max-w-sm rounded-t-3xl border border-slate-700/60 bg-slate-900 px-6 pb-8 pt-6 text-center shadow-2xl sm:rounded-2xl">
           <p class="text-sm font-medium uppercase tracking-widest text-slate-400">{{ t('ownerOrders.cashierModalTitle') }}</p>
           <p class="mt-2 font-mono text-6xl font-extrabold tabular-nums text-emerald-300 sm:text-7xl">
-            {{ formatCurrency(order.total, order.currency) }}
+            {{ formatCurrency(outstandingAmount, order.currency) }}
+          </p>
+          <p v-if="paidSoFar > 0" class="mt-2 text-sm tabular-nums text-slate-400">
+            {{ t('ownerOrders.paidLine') }} {{ formatCurrency(paidSoFar, order.currency) }} · {{ t('ownerOrders.total') }} {{ formatCurrency(order.total, order.currency) }}
           </p>
           <p v-if="order.table_label" class="mt-2 text-sm text-slate-400">
             {{ t('ownerOrders.fulfillmentTable', { table: order.table_label }) }}
           </p>
           <p class="mt-1 text-sm text-slate-500">#{{ order.order_number }}</p>
+          <label class="mt-6 block text-left">
+            <span class="text-xs font-medium uppercase tracking-widest text-slate-400">{{ t('ownerOrders.cashierCashAmount') }}</span>
+            <input
+              v-model="cashAmount"
+              type="number"
+              step="0.01"
+              min="0"
+              inputmode="decimal"
+              class="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-right font-mono text-lg tabular-nums text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              :placeholder="outstandingAmount"
+            />
+          </label>
           <div class="mt-6 flex gap-3">
             <button
               type="button"
@@ -33,7 +48,7 @@
               type="button"
               class="ui-press flex-[2] rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-md hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               :disabled="settling"
-              @click="emit('settle', order)"
+              @click="emit('settle', { order, cashAmount: cashAmount || null })"
             >
               <span v-if="settling" class="inline-block animate-spin h-4 w-4 border-2 border-white/60 border-t-white rounded-full mr-2 align-middle" aria-hidden="true" />
               {{ t('ownerOrders.markPaid') }}
@@ -54,13 +69,13 @@
 // settle it via emits. `formatCurrency` is passed down as a function (same
 // convention as DriverPageDeliveryHistory's `fmtMoney`) so currency formatting
 // stays single-sourced in the parent.
-import { ref, watch, nextTick } from 'vue';
+import { computed, ref, watch, nextTick } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
 const props = defineProps({
-  /** The order driving the modal ({ total, currency, table_label, order_number, status, id }); null = closed. */
+  /** The order driving the modal ({ total, outstanding, amount_paid, currency, table_label, order_number, status, id }); null = closed. */
   order: { type: Object, default: null },
   /** True while this order's settle request is in flight (drives the spinner + disabled state). */
   settling: { type: Boolean, default: false },
@@ -69,6 +84,26 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'settle']);
+
+// R11-01: the big number is the NET outstanding (already in the payload
+// via R10-09), not the gross total; the total + paid-so-far ride as a
+// sub-line. The cash input is prefilled with the outstanding — the
+// remainder the owner collects at the table — and travels with the
+// settle emit as cashAmount (null when cleared).
+const outstandingAmount = computed(() => {
+  const o = props.order;
+  if (!o) return '0.00';
+  return o.outstanding !== undefined && o.outstanding !== null ? o.outstanding : o.total;
+});
+const paidSoFar = computed(() => {
+  const o = props.order;
+  if (!o) return 0;
+  return Math.max(0, (Number(o.total) || 0) - (Number(outstandingAmount.value) || 0));
+});
+const cashAmount = ref('');
+watch(() => props.order, (o) => {
+  cashAmount.value = o ? String(outstandingAmount.value ?? '') : '';
+}, { immediate: true });
 
 // Focus the dialog when it opens so Esc-to-close fires and assistive tech lands
 // inside the modal (mirrors the focus handling on the app's other dialogs).

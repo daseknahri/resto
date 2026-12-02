@@ -5172,6 +5172,55 @@ class StaffOrderListView(APIView):
         # ── Materialise query once so we can batch-join delivery jobs ─────────
         order_objects = list(qs[:100])
 
+        # R11-M1: per-page ledger totals + void/comp refunds for the NET
+        # outstanding (same _net_collected_from_parts formula the owner
+        # list uses, R10-09). The list polls every 15 s, so both are ONE
+        # extra query per page (batch, not N+1 per row). Best-effort: any
+        # read failure falls back to empty maps and the rows read the
+        # gross figure via _safe_ledger — the board never breaks over a
+        # money-read failure.
+        _staff_tenant_id = getattr(getattr(request, "tenant", None), "id", None)
+        _order_ids_page = [o.id for o in order_objects]
+        _payments_by_order: dict = {}
+        _ledger_wallet_by_order: dict = {}
+        if _order_ids_page:
+            try:
+                from menu.models import OrderPayment as _M1OP
+                for _pay in _M1OP.objects.filter(order_id__in=_order_ids_page).values("order_id", "method", "amount"):
+                    _payments_by_order.setdefault(_pay["order_id"], Decimal("0"))
+                    _payments_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+                    if str(_pay.get("method") or "").strip().lower() == "wallet":
+                        _ledger_wallet_by_order.setdefault(_pay["order_id"], Decimal("0"))
+                        _ledger_wallet_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+            except Exception:
+                _payments_by_order = {}
+                _ledger_wallet_by_order = {}
+        _refunds_by_order: dict = {}
+        _order_numbers_page = [o.order_number for o in order_objects if o.order_number]
+        if _order_numbers_page:
+            try:
+                from accounts.models import WalletTransaction as _M1WTx
+                from django.db.models import Q as _M1Q
+                from django.db.models import Sum as _M1Sum
+                _m1_f = {"type": _M1WTx.Type.REFUND, "reference__in": _order_numbers_page}
+                if _staff_tenant_id is not None:
+                    _m1_f["tenant_id"] = _staff_tenant_id
+                for _m1_row in _M1WTx.objects.filter(
+                    _M1Q(idempotency_key__startswith="voiditem:")
+                    | _M1Q(idempotency_key__startswith="compitem:"),
+                    **_m1_f,
+                ).values("reference").annotate(_s=_M1Sum("amount")):
+                    _refunds_by_order[_m1_row["reference"]] = Decimal(str(_m1_row["_s"] or "0"))
+            except Exception:
+                _refunds_by_order = {}
+
+        def _safe_ledger(value):
+            """Coerce to quantized Decimal; returns 0.00 for None/non-numeric."""
+            try:
+                return Decimal(str(value)).quantize(Decimal("0.01")) if value is not None else Decimal("0.00")
+            except Exception:
+                return Decimal("0.00")
+
         # ── Batch-load delivery job status for delivery orders (kitchen visibility) ─
         # Kitchen staff need to know whether a driver has been found, is en route,
         # etc. — without the full PII payload served to the owner view.
@@ -5220,6 +5269,25 @@ class StaffOrderListView(APIView):
                 "total": str(order.total),
                 "delivery_fee": str(order.delivery_fee),
                 "wallet_amount_paid": str(order.wallet_amount_paid) if order.wallet_amount_paid else "0",
+                # Split-bill ledger (R4) + net outstanding (R11-M1): the
+                # board rows carry the same net figure as the owner list
+                # (R10-09) so the settle sheet pre-fills the true
+                # remainder and the 15 s poll no longer wipes payload
+                # corrections. `amount_paid` stays ledger-only, like the
+                # owner list.
+                "amount_paid": str(_safe_ledger(_payments_by_order.get(order.id))),
+                "outstanding": str(
+                    max(
+                        Decimal("0"),
+                        _safe_ledger(getattr(order, "total", None))
+                        - _net_collected_from_parts(
+                            _safe_ledger(_payments_by_order.get(order.id)),
+                            _safe_ledger(_ledger_wallet_by_order.get(order.id)),
+                            _safe_ledger(getattr(order, "wallet_amount_paid", None)),
+                            _refunds_by_order.get(order.order_number, Decimal("0")),
+                        ),
+                    ).quantize(Decimal("0.01"))
+                ),
                 "currency": order.currency,
                 "items_count": sum(i.qty for i in order.items.all() if not i.is_voided),
                 "fired_course": getattr(order, "fired_course", 1),
@@ -10787,6 +10855,32 @@ class OwnerOrderMarkPaidView(APIView):
         # R8-12: parsed up here (was only parsed on the slow path) so the
         # already-paid fast paths below can honour `complete` too.
         _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
+        # R11-01 (MARK-PAID-ACCEPTS-AMOUNT, recorded decision): the owner
+        # cashier modal posts an optional `cash_amount` — cash collected at
+        # the table for the remainder. Parsed here (pure input validation,
+        # no order read); validated against the live outstanding and
+        # recorded as a CASH ledger leg inside the locked block below.
+        # Absent/blank/zero means "no cash leg" (the old settle
+        # behaviour). On an already-PAID order the fast path below returns
+        # before any leg is recorded (idempotent replay never
+        # double-records).
+        _cash_amount = None
+        _cash_raw = request.data.get("cash_amount", None)
+        if _cash_raw is not None and str(_cash_raw).strip() != "":
+            try:
+                _cash_amount = Decimal(str(_cash_raw))
+            except Exception:
+                return Response(
+                    {"detail": "Invalid cash amount.", "code": "invalid_cash_amount"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _cash_amount < 0:
+                return Response(
+                    {"detail": "Invalid cash amount.", "code": "invalid_cash_amount"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _cash_amount == 0:
+                _cash_amount = None
         if idempotency_key:
             from django.db import connection as _mark_paid_conn
             _idem_cache_key = f"mark_paid_idem:{_mark_paid_conn.schema_name}:{order_id}:{idempotency_key}"
@@ -10884,6 +10978,24 @@ class OwnerOrderMarkPaidView(APIView):
                     "table_dirtied": _fast_dirtied,
                 })
 
+            # R11-01: recorder identity for the cash legs this endpoint
+            # writes (the mark-paid remainder leg below, the POS-UX-2
+            # attestation row further down) — one helper, same shape the
+            # waiter settle sheet writes.
+            def _recorder_pair():
+                _user = getattr(request, "user", None)
+                if not _user or not _user.is_authenticated:
+                    return None, ""
+                return (
+                    getattr(_user, "id", None),
+                    (
+                        getattr(_user, "get_full_name", lambda: "")() or
+                        getattr(_user, "username", "") or
+                        getattr(_user, "email", "") or
+                        ""
+                    )[:80],
+                )
+
             # ── S1 reconciliation guard ────────────────────────────────────────
             # This endpoint used to flip payment_status straight to PAID/COMPLETED
             # with no check that the money actually collected covers order.total —
@@ -10933,6 +11045,43 @@ class OwnerOrderMarkPaidView(APIView):
                 ),
             ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
+            # R11-01: record the modal's cash remainder as a CASH leg BEFORE
+            # the S1 guard runs, so the guard sees the remainder as
+            # collected. The guard itself is unchanged — it still 409s
+            # overpay_cash when the leg would over-collect and 400s
+            # payment_short when the leg is short of the total. The leg is
+            # recorded only when it fits inside the live outstanding, so a
+            # refused (overpay) attempt writes nothing.
+            _cash_recorded = None
+            if _cash_amount is not None:
+                _outstanding = (_order_total - _collected).quantize(_CENT)
+                if _cash_amount > _outstanding:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Cash amount {_cash_amount} exceeds the outstanding "
+                                f"{_outstanding} by {(_cash_amount - _outstanding).quantize(_CENT)}. "
+                                "Resolve the cash overpay before settling."
+                            ),
+                            "code": "overpay_cash",
+                            "overpay_cash": str((_cash_amount - _outstanding).quantize(_CENT)),
+                            "collected": str((_collected + _cash_amount).quantize(_CENT)),
+                            "total": str(_order_total),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                _rec_id, _rec_name = _recorder_pair()
+                OrderPayment.objects.create(
+                    order=order,
+                    amount=_cash_amount.quantize(_CENT),
+                    method=OrderPayment.Method.CASH,
+                    recorded_by_user_id=_rec_id,
+                    recorded_by_name=_rec_name,
+                    note="Cash collected at owner mark-paid",
+                )
+                _collected = (_collected + _cash_amount).quantize(_CENT)
+                _has_tracked_payment = True
+                _cash_recorded = _cash_amount.quantize(_CENT)
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
             # void-created cash overpay) sailed through Mark Paid and silently
             # closed the bill, keeping the excess. Mirror the void/comp
@@ -10979,17 +11128,7 @@ class OwnerOrderMarkPaidView(APIView):
             # wallet row here would claim money that never moved. Card is not
             # offered: there is no card tender (POS-UX-1, owner decision D2).
             if not _has_tracked_payment:
-                _recorder_name = ""
-                _recorder_id = None
-                _user = getattr(request, "user", None)
-                if _user and _user.is_authenticated:
-                    _recorder_id = getattr(_user, "id", None)
-                    _recorder_name = (
-                        getattr(_user, "get_full_name", lambda: "")() or
-                        getattr(_user, "username", "") or
-                        getattr(_user, "email", "") or
-                        ""
-                    )[:80]
+                _recorder_id, _recorder_name = _recorder_pair()
                 OrderPayment.objects.create(
                     order=order,
                     amount=_order_total,
@@ -11048,7 +11187,7 @@ class OwnerOrderMarkPaidView(APIView):
         except Exception:
             pass
 
-        return Response({
+        _resp = {
             "id": order.id,
             "order_number": order.order_number,
             "payment_status": order.payment_status,
@@ -11057,7 +11196,10 @@ class OwnerOrderMarkPaidView(APIView):
             "already_paid": was_paid,
             "completed": completed,
             "table_dirtied": table_dirtied,
-        })
+        }
+        if _cash_recorded is not None:
+            _resp["cash_recorded"] = str(_cash_recorded)
+        return Response(_resp)
 
 
 class OwnerOrderExportView(APIView):
