@@ -40,10 +40,13 @@ from menu.management.commands.seed_test_data import (
     EXPECTED_DRIVER_BALANCE,
     EXPECTED_FLOAT_BALANCE,
     ORDER_MATRIX,
+    RESERVATION_SOURCE,
     TEST_SCHEMA,
     TEST_STAFF_PASSWORD,
+    TEST_TZ,
 )
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIRequestFactory, force_authenticate
+from sales.sla import RESERVATION_SOURCES
 
 _DB_AVAILABLE = _dbprobe.db_available()
 
@@ -120,6 +123,12 @@ class SeedMatrixShapeTests(SimpleTestCase):
         self.assertTrue(TEST_STAFF_PASSWORD)
         self.assertIsInstance(TEST_STAFF_PASSWORD, str)
         self.assertNotEqual(TEST_STAFF_PASSWORD, "password")
+
+    def test_reservation_source_is_a_recognised_reservation_source(self):
+        # GAP-6: the owner reservations list only shows Leads whose source
+        # is in sales/sla.py's RESERVATION_SOURCES; the seeder's constant
+        # must be one of them (the PG tests below prove the rows carry it).
+        self.assertIn(RESERVATION_SOURCE, RESERVATION_SOURCES)
 
     def test_planned_client_ledger_sums_to_expected_balance(self):
         wallet_in = {"topup", "refund", "bonus", "loyalty", "transfer_in", "earning"}
@@ -275,6 +284,96 @@ class SeedTestDataPgTests(TransactionTestCase):
         profile.refresh_from_db()
         self.assertTrue(profile.is_menu_published)
         self.assertIsNotNone(profile.published_at)
+
+    def test_seeded_reservations_carry_reservation_source(self):
+        # GAP-6 (a): after seeding, all 3 reservation Leads carry
+        # source="reservation" — the value the owner reservations
+        # queryset filters on (sales/sla.py RESERVATION_SOURCES).
+        from sales.models import Lead
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        leads = {lead.name: lead for lead in Lead.objects.filter(tenant_id=tenant.id)}
+        self.assertEqual(
+            set(leads),
+            {
+                "Test Reservation Soir",
+                "Test Reservation Confirmée",
+                "Test Reservation Absente",
+            },
+        )
+        for name, lead in leads.items():
+            with self.subTest(reservation=name):
+                self.assertEqual(lead.source, RESERVATION_SOURCE)
+        # The 20:00 one: booked for 20:00 tenant-local time tonight.
+        confirmed = leads["Test Reservation Confirmée"]
+        self.assertEqual(confirmed.booked_for.astimezone(TEST_TZ).hour, 20)
+
+    def test_owner_reservations_endpoint_lists_seeded_reservations(self):
+        # GAP-6 (b): with-PG, an owner client calling
+        # GET /api/owner/reservations/ sees the 3 seeded reservations
+        # (the live symptom was 200 with 0 rows while the data existed —
+        # table-1 detail surfaced reservation id 19, 20:00, "Test
+        # Reservation Confirmée").
+        from datetime import datetime
+
+        from accounts.models import User
+        from sales.views import OwnerReservationListView
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        owner = User.objects.get(username="test-owner@rostoy.test")
+        factory = APIRequestFactory()
+        req = factory.get("/api/owner/reservations/")
+        force_authenticate(req, user=owner)
+        req.tenant = tenant
+        resp = OwnerReservationListView.as_view()(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["pagination"]["total"], 3)
+        rows = resp.data["results"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(
+            {row["name"] for row in rows},
+            {
+                "Test Reservation Soir",
+                "Test Reservation Confirmée",
+                "Test Reservation Absente",
+            },
+        )
+        for row in rows:
+            with self.subTest(reservation=row["name"]):
+                self.assertEqual(row["source"], RESERVATION_SOURCE)
+        # The identifiable 20:00 row is visible with its 20:00 slot.
+        confirmed = next(
+            row for row in rows if row["name"] == "Test Reservation Confirmée"
+        )
+        booked_for = datetime.fromisoformat(
+            confirmed["booked_for"].replace("Z", "+00:00")
+        )
+        self.assertEqual(booked_for.astimezone(TEST_TZ).hour, 20)
+
+    def test_reseed_restores_reservation_source(self):
+        # GAP-6 (c): a plain re-run restores the source after deliberate
+        # corruption — same unconditional pattern as the GAP-2 password
+        # and GAP-3 publish fixes.
+        from sales.models import Lead
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        Lead.objects.filter(tenant_id=tenant.id).update(source="")
+        self.assertFalse(
+            Lead.objects.filter(tenant_id=tenant.id, source=RESERVATION_SOURCE).exists()
+        )
+        self._seed()
+        self.assertEqual(Lead.objects.filter(tenant_id=tenant.id).count(), 3)
+        self.assertFalse(
+            Lead.objects.filter(tenant_id=tenant.id)
+            .exclude(source=RESERVATION_SOURCE)
+            .exists()
+        )
 
     def test_tenant_is_pro_with_checkout(self):
         from tenancy.models import Domain, Profile, Tenant
