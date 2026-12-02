@@ -21,6 +21,10 @@ Ground rules (see ~/workspace/rostoy-waveM/test-seed-plan-2026-12-01.md):
   or clocked-out staff; set on every run, not just first creation.
 - The seed finishes by publishing the TEST menu (GAP-3): the public
   storefront gate requires ``Profile.is_menu_published``.
+- Seeded reservations carry ``source="reservation"`` (GAP-6): the owner
+  reservations list only shows Leads whose source is in
+  ``sales/sla.py``'s ``RESERVATION_SOURCES``; set on every run, not just
+  first creation, so an operator-cleared source is restored.
 - No notifications: the seeder writes rows directly through the ORM; it
   never calls a view, task, or notifier. As a guard it forces the TEST
   tenant's Profile notification switches OFF and sets every seeded
@@ -69,6 +73,18 @@ DRIVER_ZERO_PHONE = TEST_PHONE_PREFIX + "003"
 # password path (phone OTP / Google only) — no SMS is ever sent, so no
 # customer password exists to set here.
 TEST_STAFF_PASSWORD = "test-rostoy-2026"
+
+# Seeded-reservation source (GAP-6 fix, 2026-12-02): the owner reservations
+# list (`_owner_reservations_queryset`, sales/views.py) only shows Leads
+# whose source is in sales/sla.py's RESERVATION_SOURCES
+# ("table_reservation", "reservation", "reserve_table"). The Lead model's
+# source field defaults to "" (blank), so a seeded reservation without an
+# explicit source is invisible to every owner surface even though the row
+# exists (live: GET /api/owner/reservations/ returned 200 with 0 rows while
+# table-1 detail surfaced reservation id 19). Set unconditionally on every
+# seed run (not just first creation), same pattern as the GAP-2 password —
+# so an operator-cleared source is restored by a plain re-run.
+RESERVATION_SOURCE = "reservation"
 
 # ── Money plan (MAD) ──────────────────────────────────────────────────────
 # Client wallet, in application order (the ledger is replayed in this
@@ -1023,6 +1039,7 @@ class Command(BaseCommand):
                 "email": "test-resa1@rostoy.test",
                 "phone": TEST_PHONE_PREFIX + "101",
                 "status": Lead.Status.NEW, "party_size": 4,
+                "source": RESERVATION_SOURCE,
                 "table_slug": "test-table-3", "table_label": "Table 3",
                 "notes": f"{TEST_MARK} — réservation à venir",
             },
@@ -1034,20 +1051,30 @@ class Command(BaseCommand):
                 "email": "test-resa2@rostoy.test",
                 "phone": TEST_PHONE_PREFIX + "102",
                 "status": Lead.Status.WON, "party_size": 2,
+                "source": RESERVATION_SOURCE,
                 "table_slug": "test-table-1", "table_label": "Table 1",
                 "notes": f"{TEST_MARK} — réservation confirmée",
             },
         )
-        Lead.objects.get_or_create(
+        lead_absent, _ = Lead.objects.get_or_create(
             tenant=tenant, name="Test Reservation Absente",
             booked_for=yesterday,
             defaults={
                 "email": "test-resa3@rostoy.test",
                 "phone": TEST_PHONE_PREFIX + "103",
                 "status": Lead.Status.NO_SHOW, "party_size": 6,
+                "source": RESERVATION_SOURCE,
                 "notes": f"{TEST_MARK} — client absent",
             },
         )
+        # GAP-6: restore the reservation source on EVERY run —
+        # get_or_create defaults only apply on first creation, so a
+        # re-run would leave an operator-cleared (blank) source in place
+        # and the row would stay invisible to the owner reservations list.
+        for lead in (lead_new, lead_won, lead_absent):
+            if lead.source != RESERVATION_SOURCE:
+                lead.source = RESERVATION_SOURCE
+                lead.save(update_fields=["source"])
         ReservationTimelineEvent.objects.get_or_create(
             lead=lead_won, action=ReservationTimelineEvent.Actions.STATUS_CHANGE,
             defaults={
