@@ -215,11 +215,15 @@ def service_day_window(profile, now_local=None, date=None):
         day_start = _dt(yesterday.year, yesterday.month, yesterday.day, H, 0, 0, tzinfo=tz)
 
     # Build day_end as an explicit local datetime at H:00:00 on the next calendar
-    # day — mirrors the date-param path above.  Adding timedelta(days=1) is wrong
-    # for DST-observing timezones: on a spring-forward day the result lands one
-    # hour too late; on fall-back one hour too early.  ZoneInfo fold semantics
-    # guarantee that _dt(next_day, H, 0, 0, tzinfo=tz) resolves to the correct
-    # wall-clock hour even across the DST transition.
+    # day — mirrors the date-param path above. (T1: on CPython, adding
+    # timedelta(days=1) to an aware datetime is wall-clock arithmetic, so it
+    # would already give the right bounds here; the date-component form states
+    # the intent explicitly, matches the codebase convention, and stays correct
+    # if the arithmetic ever moves after an astimezone(UTC) conversion, where a
+    # 24 h absolute step WOULD land an hour late on spring-forward days and an
+    # hour early on fall-back days.) ZoneInfo fold semantics guarantee that
+    # _dt(next_day, H, 0, 0, tzinfo=tz) resolves to the correct wall-clock hour
+    # even across the DST transition.
     next_day_local = day_start.date() + _td(days=1)
     day_end = _dt(next_day_local.year, next_day_local.month, next_day_local.day, H, 0, 0, tzinfo=tz)
     return day_start, day_end
@@ -18072,7 +18076,9 @@ class DrawerHistoryView(APIView):
             return Response({"detail": "Tenant profile not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         date_param = (request.query_params.get("date") or "").strip() or None
-        # A bad ?date= raises ValueError in service_day_window's date.fromisoformat → 500.
+        # A bad ?date= would raise ValueError in service_day_window's
+        # date.fromisoformat and surface as a 500; validate up front so a
+        # malformed date is a clean 400 invalid_date.
         if date_param is not None:
             from datetime import date as _date
             try:

@@ -95,7 +95,7 @@ import logging
 import time
 
 from django.core.cache import cache
-from django.db import connection
+from django.db import connection, transaction
 from django.utils.timezone import now
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
@@ -119,6 +119,15 @@ _WORKER_HEARTBEAT_STALE_SECONDS = 120
 # above the staleness threshold so the first beat (within 60s) always lands before the
 # grace expires — a fresh deploy can never produce a false "degraded".
 _CELERY_HEARTBEAT_START_GRACE_SECONDS = 240
+
+# R11-I3: bound on the health-check DB probe. SELECT 1 itself is sub-ms on a
+# warm connection (burst profile 4 Dec 2026, local PG: cold first call ~375 ms
+# for connection setup, then ~0 ms; cache/heartbeat reads ~0 ms) - the live
+# 2 s p50 is connection setup under contention, not the query. 2 s is ~100x
+# the warm-query cost: a check slower than this is wedged, not slow. The
+# timeout bounds statement EXECUTION only; connection establishment is
+# bounded by the DSN connect_timeout (none is set - out of scope here).
+_HEALTH_DB_STATEMENT_TIMEOUT_SECONDS = 2
 
 
 logger = logging.getLogger(__name__)
@@ -325,11 +334,22 @@ def _check_tzdata() -> dict:
 
 
 def _check_db() -> dict:
-    """Ping the database with a minimal query and measure round-trip time."""
+    """Ping the database with a minimal query and measure round-trip time.
+
+    R11-I3: the probe runs under a statement timeout (SET LOCAL inside an
+    explicit transaction, so the setting dies with the transaction and never
+    leaks onto the connection) - a wedged DB fails fast with ok=False
+    instead of hanging the health-check thread. Response shape unchanged:
+    {"ok": bool, "latency_ms": int | None}.
+    """
     start = time.monotonic()
     try:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SET LOCAL statement_timeout = '{_HEALTH_DB_STATEMENT_TIMEOUT_SECONDS}s'"
+                )
+                cursor.execute("SELECT 1")
         latency_ms = round((time.monotonic() - start) * 1000)
         return {"ok": True, "latency_ms": latency_ms}
     except Exception:

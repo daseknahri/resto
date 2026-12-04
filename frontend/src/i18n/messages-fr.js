@@ -2688,7 +2688,7 @@ waiterPage: {
   qrCodeAlt: "QR code pour {label}",
   qrScanHint: "Le client scanne pour ouvrir le menu",
   floorNoOrders: "Pas de commandes ouvertes",
-  floorReservedAt: "Réservé {time}",
+  floorReservedAt: "Reserve {time}",
   floorReservedParty: "{count} convives",
   floorAllSections: "Toutes les sections",
   floorLegend: "Legende des statuts",

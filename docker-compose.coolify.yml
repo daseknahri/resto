@@ -24,6 +24,7 @@ services:
       <<: *frontend-build
     restart: unless-stopped
     init: true
+    # Frontend routing is Coolify-generated, not defined here.
     labels:
       - "traefik.enable=true"
       # nginx listens on 3000 (non-root UID 101 binds it; 3000 > 1024). Match Coolify's routing.

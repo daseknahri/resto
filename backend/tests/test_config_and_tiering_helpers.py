@@ -93,7 +93,9 @@ class CheckDbTests(SimpleTestCase):
         cursor_mock = MagicMock()
         cursor_mock.__enter__ = lambda s: cursor_mock
         cursor_mock.__exit__ = lambda s, *a: None
-        with patch("config.api.connection") as conn_mock:
+        txn_mock = MagicMock()
+        txn_mock.atomic.return_value.__exit__.return_value = False
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", txn_mock):
             conn_mock.cursor.return_value = cursor_mock
             result = config_api._check_db()
         self.assertTrue(result["ok"])
@@ -101,7 +103,9 @@ class CheckDbTests(SimpleTestCase):
         self.assertIsInstance(result["latency_ms"], int)
 
     def test_returns_ok_false_on_exception(self):
-        with patch("config.api.connection") as conn_mock:
+        txn_mock = MagicMock()
+        txn_mock.atomic.return_value.__exit__.return_value = False
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", txn_mock):
             conn_mock.cursor.side_effect = Exception("db down")
             result = config_api._check_db()
         self.assertFalse(result["ok"])

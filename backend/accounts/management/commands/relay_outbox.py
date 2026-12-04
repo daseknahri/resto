@@ -55,6 +55,72 @@ def _dispatch(row):
         return False, repr(exc)
 
 
+# R11-I2: positional-arg meaning per known task, so the FAILED log line can
+# name the order/customer a dead row was about. The notification tasks take
+# positional args (see accounts.tasks); without this map a failed
+# sms_order_ready row would only ever say 'task X failed', never which
+# order. Unknown tasks fall back to the generic dict scan in
+# _outbox_reference (kwargs / dict args); a row with nothing decodable
+# yields '' and the log line stays as before.
+_OUTBOX_REFERENCE_POSITIONS = {
+    "accounts.tasks.sms_order_ready": ("phone", "tenant_name", "order_number", "tenant_id"),
+    "accounts.tasks.whatsapp_new_order": ("schema_name", "order_id", "tenant_name", "whatsapp_phone", "tenant_id"),
+    "accounts.tasks.charge_request": ("customer_id", "restaurant_name", "amount"),
+    "accounts.tasks.reservation_confirmed_email": ("lead_id", "tenant_id"),
+    "accounts.tasks.driver_job_cancelled": ("driver_id", "order_number"),
+    "accounts.tasks.customer_order_milestone": ("order_number", "tenant_id", "event"),
+    "accounts.tasks.web_push_tenant": ("schema_name", "title", "body", "url"),
+}
+
+# Keys worth naming on the FAILED line, in order: the affected order first,
+# then the customer, then the tenant the task belonged to. Other keys
+# (amount, event, title, ...) are noise for the ops line - the task name
+# already says what the row was trying to do.
+_OUTBOX_REFERENCE_KEYS = (
+    "order_number", "order_id", "customer_id", "phone",
+    "tenant_id", "schema_name", "driver_id",
+)
+
+
+def _outbox_reference(row) -> str:
+    """Best-effort human reference for a FAILED outbox row (R11-I2).
+
+    The relay runs in the public schema across all tenants, so there is no
+    single owner to alert; the durable surface for FAILED rows is the Django
+    admin list (see accounts.admin.OutboxMessageAdmin) plus the logger.error
+    line on the FAILED transition. Decode the row's args/kwargs and name the
+    order/customer/tenant the task was about, where the payload carries one.
+    Returns "" when nothing decodable is present. Never raises: a bad
+    payload must not break the relay loop.
+    """
+    found = {}
+    try:
+        from accounts.tasks import _decode_map, _decode_seq
+
+        if not isinstance(getattr(row, "args", None), (list, tuple)):
+            return ""
+        if not isinstance(getattr(row, "kwargs", None), dict):
+            return ""
+        args = _decode_seq(row.args)
+        kwargs = _decode_map(row.kwargs)
+    except Exception:
+        return ""
+    positions = _OUTBOX_REFERENCE_POSITIONS.get(getattr(row, "task_name", "") or "")
+    if positions:
+        for key, value in zip(positions, args or []):
+            if value not in (None, ""):
+                found.setdefault(key, value)
+    for src in (kwargs,) + tuple(a for a in (args or []) if isinstance(a, dict)):
+        if not isinstance(src, dict):
+            continue
+        for key, value in src.items():
+            if value not in (None, ""):
+                found.setdefault(key, value)
+    return " ".join(
+        "%s=%s" % (key, found[key]) for key in _OUTBOX_REFERENCE_KEYS if key in found
+    )
+
+
 class Command(BaseCommand):
     help = "Re-dispatch outbox tasks left pending by a crashed inline run (RISK ASYNC-1)."
 
@@ -92,9 +158,11 @@ class Command(BaseCommand):
                     row.last_error = err[:500]
                     row.save(update_fields=["attempts", "status", "last_error", "updated_at"])
                     failed += 1
+                    ref = _outbox_reference(row)
                     logger.error(
-                        "ASYNC-1 outbox message %s (%s) FAILED after %s attempts: %s",
-                        row.pk, row.task_name, row.attempts, err,
+                        "ASYNC-1 outbox message %s (%s) FAILED after %s attempts%s: %s",
+                        row.pk, row.task_name, row.attempts,
+                        f" [{ref}]" if ref else "", err,
                     )
                 else:
                     row.last_error = err[:500]

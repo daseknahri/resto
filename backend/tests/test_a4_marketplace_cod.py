@@ -28,6 +28,36 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from accounts.views import MarketplacePlaceOrderView, MarketplaceMenuView
 
+import menu.models as _REAL_MENU_MODELS
+import menu.order_service as _ORDER_SERVICE
+
+
+# R11-12 - cross-file pollution (test-only). _run_order injects a fake
+# menu.models into sys.modules while the marketplace view runs. The view
+# imports menu.order_service function-locally, and order_service binds
+# `from menu.models import Order` at ITS module level - so the FIRST import
+# under the fake captured the fake Order permanently. PlaceOrderView's
+# prepay gate then read Order.FulfillmentType off the fake, requires_prepay
+# went False, and the wallet 402/403s never fired (the view ran on into
+# transaction.atomic() and died with DatabaseOperationForbidden in
+# SimpleTestCase). The import above forces order_service to bind the REAL
+# Order at collection time, before any fake is installed; the addCleanup
+# in each order-driving setUp pins both identities after every test.
+# (sys.modules['menu.models'] itself restores correctly, and the cache is
+# not the mechanism - the class bisection + identity probe proved it:
+# COD class pollutes, birthday class pollutes, menu-exposure class is
+# clean, and menu.order_service.Order was the fake MagicMock after a4.)
+
+
+def _assert_menu_models_real():
+    """R11-12 cleanup guard: no fake menu.models reference may leak past a test."""
+    assert sys.modules["menu.models"] is _REAL_MENU_MODELS, (
+        "sys.modules['menu.models'] is not the real module after the test"
+    )
+    assert _ORDER_SERVICE.Order is _REAL_MENU_MODELS.Order, (
+        "menu.order_service.Order is not the real Order after the test"
+    )
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -136,6 +166,11 @@ class MarketplaceCodPlaceOrderTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = MarketplacePlaceOrderView.as_view()
+        # R11-12: the menu cache is process-global (same reason the menu
+        # exposure class clears it); the cleanup pins that no fake
+        # menu.models reference leaks past the test (see the note above).
+        cache.clear()
+        self.addCleanup(_assert_menu_models_real)
 
     def _post(self, data, customer=None):
         req = self.factory.post("/api/marketplace/order/", data, format="json")
@@ -332,6 +367,11 @@ class MarketplaceBirthdayBonusTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = MarketplacePlaceOrderView.as_view()
+        # R11-12: the menu cache is process-global (same reason the menu
+        # exposure class clears it); the cleanup pins that no fake
+        # menu.models reference leaks past the test (see the note above).
+        cache.clear()
+        self.addCleanup(_assert_menu_models_real)
 
     def _post(self, data, customer=None):
         req = self.factory.post("/api/marketplace/order/", data, format="json")
@@ -473,6 +513,7 @@ class MarketplaceMenuCodExposureTests(SimpleTestCase):
         # MarketplaceMenuView now caches its anonymous body under mkt_menu:v1:{slug}. Clear
         # the process-global cache so each test builds fresh (both tests use slug "bistro").
         cache.clear()
+        self.addCleanup(_assert_menu_models_real)
 
     def _get(self, slug="bistro", customer_id=None):
         from accounts.models import Customer
