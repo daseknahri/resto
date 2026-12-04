@@ -95,6 +95,9 @@ def _make_order(
     fulfillment_type=Order.FulfillmentType.TABLE,
     table_label="T1",
     total=Decimal("50.00"),
+    promotion_discount=Decimal("0"),
+    loyalty_discount=Decimal("0"),
+    tip_amount=Decimal("0"),
     currency="MAD",
     payment_status=Order.PaymentStatus.UNPAID,
     items=None,
@@ -111,6 +114,9 @@ def _make_order(
     order.payment_status = payment_status
     order.fired_course = fired_course
     order.delivery_fee = Decimal("0")
+    order.promotion_discount = promotion_discount
+    order.loyalty_discount = loyalty_discount
+    order.tip_amount = tip_amount
     order.wallet_amount_paid = Decimal("0")
     order.customer_id = None
     order.customer_name = ""
@@ -385,6 +391,7 @@ class TestStaffSeatSplitView(SimpleTestCase):
         self.assertIn("seat", seat)
         self.assertIn("items", seat)
         self.assertIn("subtotal", seat)
+        self.assertIn("payable", seat)
         item_out = seat["items"][0]
         for key in ("id", "dish_name", "qty", "unit_price", "subtotal", "note", "options", "is_comped"):
             self.assertIn(key, item_out)

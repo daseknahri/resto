@@ -5663,6 +5663,10 @@ def _recompute_order_totals(order):
     """Recompute order.total/subtotal from non-voided/non-comped items +
     delivery_fee/tip/discount.
 
+    Returns the non-voided/non-comped food subtotal (the commission base):
+    void/comp callers reuse it instead of re-deriving the sum, so the base
+    can never drift from the totals predicate again (R11-M5).
+
     Mirrors the PlaceOrderView formula: food_subtotal = sum(item.subtotal for
     non-voided, non-comped), then subtract promotion_discount and loyalty_discount,
     add delivery_fee and tip. A comped item (V3) contributes 0, exactly like a
@@ -5677,6 +5681,69 @@ def _recompute_order_totals(order):
     tip_amount = Decimal(str(order.tip_amount or "0"))
     total = max(Decimal("0"), food_subtotal + delivery_fee - promo_discount - loyalty_discount + tip_amount)
     order.total = total
+    return food_subtotal
+
+
+def _allocate_seat_payables(seat_foods, *, total, promo=Decimal("0"), loyalty=Decimal("0"), tip=Decimal("0"), delivery_fee=Decimal("0")):
+    """Allocate an order total across seats pro-rata to food subtotal (R11-M3).
+
+    The seat split used to bill each seat its food subtotal only, so the
+    order-level adjustments (promo/loyalty/tip, plus any delivery fee) were
+    never collected when a table settled by seat. Each seat's payable is its
+    food share minus its pro-rata promo/loyalty shares plus its pro-rata
+    tip/delivery-fee shares:
+
+        payable_i = food_i - promo*w_i - loyalty*w_i + tip*w_i + fee*w_i
+        w_i = food_i / sum(food)   (equal weights when every seat is 0-food)
+
+    ALLOCATION RULE (product-visible, recorded here): pro-rata by food, and
+    the LARGEST seat (by food; ties go to the lowest seat number) takes the
+    rounding remainder -- total minus the sum of the other seats' quantized
+    payables -- so the payables sum to exactly `total`. Each payable is
+    quantized to cents and clamped at 0.00. With promo/loyalty <= food +
+    tip + fee (the checkout domain) no clamp ever fires and the sum is
+    exact; the clamp only guards the pathological promo-exceeds-food case.
+
+    Args:
+        seat_foods: list of (seat_number, food_subtotal) tuples.
+        total: the order total the payables must sum to.
+    Returns:
+        dict {seat_number: Decimal payable}, quantized to cents.
+    """
+    _CENT = Decimal("0.01")
+    if not seat_foods:
+        return {}
+    _total = Decimal(str(total))
+    _promo = Decimal(str(promo or "0"))
+    _loyalty = Decimal(str(loyalty or "0"))
+    _tip = Decimal(str(tip or "0"))
+    _fee = Decimal(str(delivery_fee or "0"))
+    _foods = [(s, Decimal(str(f))) for s, f in seat_foods]
+    _food_total = sum((f for _s, f in _foods), Decimal("0"))
+    if _food_total > 0:
+        _weights = {s: f / _food_total for s, f in _foods}
+    else:
+        _n = Decimal(len(_foods))
+        _weights = {s: Decimal("1") / _n for s, _f in _foods}
+    _remainder_seat = min(_foods, key=lambda sf: (-sf[1], sf[0]))[0]
+    _payables = {}
+    for _seat, _food in _foods:
+        if _seat == _remainder_seat:
+            continue
+        _w = _weights[_seat]
+        _raw = (
+            _food
+            - _promo * _w
+            - _loyalty * _w
+            + _tip * _w
+            + _fee * _w
+        )
+        _payables[_seat] = max(Decimal("0"), _raw.quantize(_CENT))
+    _payables[_remainder_seat] = max(
+        Decimal("0"),
+        _total - sum(_payables.values(), Decimal("0")),
+    )
+    return _payables
 
 
 def _recompute_marketplace_commission(order, remaining_food_subtotal):
@@ -6301,7 +6368,11 @@ class StaffVoidOrderItemView(APIView):
             # Capture pre-void food subtotal from the item being voided (already saved
             # as voided, so non-voided list won't include it after recompute).
             _voided_item_subtotal = Decimal(str(item.subtotal or "0"))
-            _recompute_order_totals(order)
+            # R11-M5: _recompute_order_totals returns the non-voided/non-comped
+            # food subtotal -- reuse it as the commission base instead of
+            # re-deriving the sum here (the old sum filtered voided only, so
+            # a comped line still attracted commission after a void).
+            _remaining_food_subtotal = _recompute_order_totals(order)
 
             # ── A5-followup FIX 2: reduce platform commission on the void ──────────
             # Voiding an item removes food revenue, so the commission the platform
@@ -6319,12 +6390,8 @@ class StaffVoidOrderItemView(APIView):
             # sum and over-stated commission on discounted orders.
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
-                _new_food_subtotal = sum(
-                    (Decimal(str(i.subtotal)) for i in order.items.all() if not i.is_voided),
-                    Decimal("0"),
-                )
                 _recompute_commission = _recompute_marketplace_commission(
-                    order, _new_food_subtotal
+                    order, _remaining_food_subtotal
                 )
 
             # ── Loyalty clawback ──────────────────────────────────────────────
@@ -6665,19 +6732,18 @@ class StaffCompOrderItemView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
             _comped_item_subtotal = Decimal(str(item.subtotal or "0"))
-            _recompute_order_totals(order)
+            # R11-M5: same shared base as the void path -- _recompute_order_totals
+            # returns the non-voided/non-comped food subtotal; the commission
+            # base is computed once, never re-derived per view.
+            _remaining_food_subtotal = _recompute_order_totals(order)
 
             # ── Commission recompute — identical basis to StaffVoidOrderItemView ──
             # D-02 (Run 8): post-discount basis via the shared helper (see
             # _recompute_marketplace_commission) — same as the void path.
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
-                _new_food_subtotal = sum(
-                    (Decimal(str(i.subtotal)) for i in order.items.all() if not i.is_voided and not i.is_comped),
-                    Decimal("0"),
-                )
                 _recompute_commission = _recompute_marketplace_commission(
-                    order, _new_food_subtotal
+                    order, _remaining_food_subtotal
                 )
 
             # Partial wallet refund — identical two-case handling to void (R6-02:
@@ -8031,7 +8097,7 @@ class StaffSeatSplitView(APIView):
     """GET /api/staff/orders/<order_id>/seat-split/
 
     Returns a read-only grouping of the order's non-voided items by seat number,
-    together with each seat's subtotal.  Used by the WaiterPage "Split by seat"
+    together with each seat's subtotal and payable.  Used by the WaiterPage "Split by seat"
     settle mode to let the waiter settle each cover individually.
 
     Response shape:
@@ -8056,6 +8122,11 @@ class StaffSeatSplitView(APIView):
             ],
             "subtotal": str         # sum of item.subtotal for this seat,
                                         # excluding comped items (R10-02)
+            "payable": str          # seat's share of order.total (R11-M3):
+                                        # food - pro-rata promo/loyalty +
+                                        # pro-rata tip/delivery fee; the
+                                        # largest seat takes the rounding
+                                        # remainder, so sum(payable) == total
           }
         ]
       }
@@ -8132,9 +8203,22 @@ class StaffSeatSplitView(APIView):
         unassigned = [s for s in seat_map.values() if s["seat"] == 0]
         seats = assigned + unassigned
 
-        # Stringify subtotals
+        # R11-M3: allocate the order-level adjustments across seats pro-rata
+        # to food (see _allocate_seat_payables) so sum(payable) == order.total
+        # exactly; the FE settles each seat's payable, not its food subtotal.
+        _payables = _allocate_seat_payables(
+            [(s["seat"], s["subtotal"]) for s in seats],
+            total=order.total,
+            promo=order.promotion_discount,
+            loyalty=order.loyalty_discount,
+            tip=order.tip_amount,
+            delivery_fee=order.delivery_fee,
+        )
+
+        # Stringify subtotals + payables
         for s in seats:
             s["subtotal"] = str(s["subtotal"].quantize(Decimal("0.01")))
+            s["payable"] = str(_payables[s["seat"]].quantize(Decimal("0.01")))
 
         return Response({
             "order_id": order.id,
