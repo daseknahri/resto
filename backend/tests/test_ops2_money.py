@@ -298,10 +298,13 @@ def _z_report_patches(cash=Decimal("100.00"), wallet=Decimal("50.00"),
     mock_wt_class.objects.filter.return_value = wt_qs
 
     # OrderItem.objects:
-    #   .select_related("order").filter(...) → voided-items iteration (empty)
+    #   .select_related("order").filter(...).exclude(...) → voided-items iteration (empty)
     #   .filter(...).annotate(...).filter(...).annotate(...).aggregate(...) → food-cost query (total=None)
     oi_qs = MagicMock()
     oi_qs.__iter__ = lambda s: iter([])
+    # R11-M4: the voids/comps querysets chain .exclude(order__status=CANCELLED);
+    # model it as a passthrough so the mocked chain stays iterable.
+    oi_qs.exclude.return_value = oi_qs
     food_cost_chain = MagicMock()
     food_cost_chain.annotate.return_value = food_cost_chain
     food_cost_chain.filter.return_value = food_cost_chain
@@ -457,6 +460,7 @@ class OwnerZReportResponseShapeTests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
         food_cost_chain = MagicMock()
         food_cost_chain.annotate.return_value = food_cost_chain
         food_cost_chain.filter.return_value = food_cost_chain
@@ -529,6 +533,9 @@ class OwnerZReportVoidItemShapeTests(SimpleTestCase):
         # One voided item
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([fake_item])
+        # R11-M4: the voids queryset chains .exclude(order__status=CANCELLED);
+        # model it as a passthrough so the mocked chain stays iterable.
+        oi_qs.exclude.return_value = oi_qs
 
         _void_shift_qs = MagicMock()
         _void_shift_qs.__iter__ = lambda s: iter([])
@@ -611,8 +618,12 @@ class OwnerZReportCompItemShapeTests(SimpleTestCase):
         # so we distinguish by inspecting the filter kwargs each call receives.
         empty_qs = MagicMock()
         empty_qs.__iter__ = lambda s: iter([])
+        empty_qs.exclude.return_value = empty_qs
         comp_qs = MagicMock()
         comp_qs.__iter__ = lambda s: iter([fake_item])
+        # R11-M4: the comps queryset chains .exclude(order__status=CANCELLED);
+        # model it as a passthrough so the mocked chain stays iterable.
+        comp_qs.exclude.return_value = comp_qs
 
         def _select_related_filter(**kwargs):
             return comp_qs if kwargs.get("is_comped") else empty_qs
@@ -705,8 +716,12 @@ class OwnerZReportCsvCompsSectionTests(SimpleTestCase):
         # same technique as OwnerZReportCompItemShapeTests.
         empty_qs = MagicMock()
         empty_qs.__iter__ = lambda s: iter([])
+        empty_qs.exclude.return_value = empty_qs
         comp_qs = MagicMock()
         comp_qs.__iter__ = lambda s: iter([fake_comp_item])
+        # R11-M4: the comps queryset chains .exclude(order__status=CANCELLED);
+        # model it as a passthrough so the mocked chain stays iterable.
+        comp_qs.exclude.return_value = comp_qs
 
         def _select_related_filter(**kwargs):
             return comp_qs if kwargs.get("is_comped") else empty_qs
@@ -808,6 +823,7 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
 
         _rf_shift_qs = MagicMock()
         _rf_shift_qs.__iter__ = lambda s: iter([])
@@ -884,6 +900,7 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
 
         wt_qs = MagicMock()
         wt_qs.filter.return_value = wt_qs
@@ -946,6 +963,7 @@ class ZReportRefundTenantFilterTests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
 
         wt_qs = MagicMock()
         wt_qs.filter.return_value = wt_qs
@@ -1460,6 +1478,7 @@ class ZReportCollectedPredicateTests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
 
         wt_qs = MagicMock()
         wt_qs.filter.return_value = wt_qs
@@ -1528,6 +1547,7 @@ class ZReportR6Tests(SimpleTestCase):
 
         oi_qs = MagicMock()
         oi_qs.__iter__ = lambda s: iter([])
+        oi_qs.exclude.return_value = oi_qs
         food_cost_chain = MagicMock()
         food_cost_chain.annotate.return_value = food_cost_chain
         food_cost_chain.filter.return_value = food_cost_chain
