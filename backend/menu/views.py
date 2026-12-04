@@ -8426,13 +8426,22 @@ class OwnerDeliveryJobActionView(APIView):
             # second driver on a phantom delivery and pay them for it, and paying a
             # no-show on a resolved order is equally wrong. Refund/cancel is the
             # only safe path left (and it is itself a no-op on a completed order).
-            if action in ("redispatch", "confirm_noshow") and _fresh_status in (
+            # R11-D5: the same guard for "unassign" — standing a driver down
+            # on a resolved order re-offers a phantom delivery (the companion
+            # of R11-D1). The detail is action-aware; the codes match
+            # redispatch/confirm_noshow.
+            if action in ("redispatch", "confirm_noshow", "unassign") and _fresh_status in (
                 Order.Status.COMPLETED,
                 Order.Status.CANCELLED,
             ):
                 _code = "order_completed" if _fresh_status == Order.Status.COMPLETED else "order_cancelled"
+                _detail = (
+                    "This order is already resolved; the driver can't be unassigned."
+                    if action == "unassign"
+                    else "This order is already resolved; the delivery job can't be re-dispatched or paid out."
+                )
                 return Response(
-                    {"detail": "This order is already resolved; the delivery job can't be re-dispatched or paid out.",
+                    {"detail": _detail,
                      "code": _code},
                     status=status.HTTP_409_CONFLICT,
                 )

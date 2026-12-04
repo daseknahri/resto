@@ -60,6 +60,17 @@ def _q_has(q, key, value):
     return False
 
 
+def _q_leaves(q):
+    """All (key, value) leaves of a (possibly nested/negated) Q object."""
+    leaves = []
+    for child in getattr(q, "children", []):
+        if isinstance(child, tuple):
+            leaves.append(child)
+        elif hasattr(child, "children"):
+            leaves.extend(_q_leaves(child))
+    return leaves
+
+
 # ── D G5: pickup SLA ──────────────────────────────────────────────────────────
 
 class ReleaseIdleAssignedJobsTests(SimpleTestCase):
@@ -605,6 +616,8 @@ class BackfillMissingJobsTests(SimpleTestCase):
             DJ.Status.SEARCHING = "searching"
             DJ.Status.CANCELLED = "cancelled"
             DJ.Resolution.ADMIN_CANCELLED = "admin_cancelled"
+            DJ.Resolution.REFUNDED_CANCELLED = "refunded_cancelled"
+            DJ.Resolution.NOSHOW_PAID = "noshow_paid"
             # R7-22: job_numbers now excludes CANCELLED jobs (exclude chain).
             (DJ.objects.filter.return_value.exclude.return_value
                 .values_list.return_value) = list(job_numbers or [])
@@ -1094,12 +1107,12 @@ class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
         self.assertTrue(cancelled.pickup_arrival_notified)
 
     def test_backfill_excludes_admin_cancelled_from_missing_set(self):
-        """R10-D D1: the job_numbers query excludes CANCELLED rows EXCEPT
-        admin-cancelled ones — an admin stand-down counts as 'has a job',
+        """R10-D D1 + R11-11: the job_numbers query excludes CANCELLED rows
+        EXCEPT decided ones — an admin stand-down counts as 'has a job',
         so the order never reaches get_or_create at all. The mocked scan
         feeds the order directly, so the predicate itself is the assertion:
-        the exclude Q must carry both the CANCELLED arm and the negated
-        ADMIN_CANCELLED arm."""
+        the exclude Q must carry the CANCELLED arm and the negated
+        resolution__in arm with all three decided resolutions."""
         cancelled = MagicMock()
         cancelled.status = "cancelled"
         cancelled.resolution = "admin_cancelled"
@@ -1111,7 +1124,13 @@ class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
         dispatch.assert_not_called()
         _exclude = DJ.objects.filter.return_value.exclude.call_args
         self.assertTrue(_q_has(_exclude.args[0], "status", "cancelled"))
-        self.assertTrue(_q_has(_exclude.args[0], "resolution", "admin_cancelled"))
+        # R11-11: the negated arm is now resolution__in with ALL decided
+        # resolutions, not just ADMIN_CANCELLED.
+        _leaves = _q_leaves(_exclude.args[0])
+        _in = [v for (k, v) in _leaves if k == "resolution__in"]
+        self.assertEqual(len(_in), 1)
+        self.assertEqual(set(_in[0]),
+                         {"refunded_cancelled", "noshow_paid", "admin_cancelled"})
 # ── R10-D D3: reconcile stranded DELIVERED jobs ─────────────────────────────
 
 class ReconcileStrandedDeliveredJobsTests(SimpleTestCase):
@@ -1162,8 +1181,10 @@ class ReconcileStrandedDeliveredJobsTests(SimpleTestCase):
         alert_owner.assert_not_called()
         _scan = DJ.objects.filter.call_args_list[0]
         self.assertEqual(_scan.kwargs.get("status"), "delivered")
-        self.assertEqual(_scan.kwargs.get("delivered_at__lte"),
-                         _NOW - timedelta(minutes=5))
+        # R11-D2: the grace arm now lives inside the scan Q (a NULL stamp is
+        # a second OR arm), not as a flat kwarg.
+        self.assertTrue(_q_has(_scan.args[0], "delivered_at__lte",
+                               _NOW - timedelta(minutes=5)))
 
     def test_retry_repasses_recorded_cash(self):
         """R10-D D3 cash discipline: the first attempt already recorded a 50

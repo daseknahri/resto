@@ -7717,6 +7717,20 @@ class DriverJobAcceptView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
+            # R11-D1: the order behind this job is already terminal
+            # (COMPLETED/CANCELLED) — a driver must not sit ASSIGNED on a
+            # dead order. Refuse 409. Fail-OPEN toward allowing, mirroring
+            # the SCHEDULED check above: _read_admin_order_status returns
+            # None when the order cannot be read, and None never refuses.
+            _order_status = _read_admin_order_status(job.tenant_id, job.order_number)
+            if _order_status in ("completed", "cancelled"):
+                _code = "order_completed" if _order_status == "completed" else "order_cancelled"
+                return Response(
+                    {"detail": "This order is already resolved; the delivery can't be accepted.",
+                     "code": _code},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             # Ranked-offer gate: while a job is exclusively offered to another driver
             # (offer still live), only that driver may claim it. Once it lapses or the
             # job opens to the pool, anyone free may take it.
@@ -10417,6 +10431,28 @@ class AdminCreateDeliveryJobView(APIView):
         except (InvalidOperation, ValueError, TypeError):
             return Response({"detail": "Invalid delivery_fee or driver_payout."}, status=400)
 
+        # R11-D4: a manual create moves a driver — read the order first and
+        # refuse unless it is a live DELIVERY order. Fail CLOSED (unlike the
+        # driver accept, which fail-opens): an unreadable/missing order is a
+        # 404, a resolved order or a non-delivery order is a 409, mirroring
+        # R8-20. A SCHEDULED delivery order is still allowed: the admin board
+        # creates jobs for advance orders today (release re-uses them), and
+        # the accept + dispatch paths already refuse to move a driver on one
+        # until release. The gate sits AFTER the input validation above:
+        # cheap 400s (bad coords/fees) answer before the cross-schema read.
+        _order_read = _read_admin_order(tenant_id, order_number)
+        if _order_read is None:
+            return Response({"detail": "Order not found or could not be read.",
+                             "code": "order_not_found"}, status=status.HTTP_404_NOT_FOUND)
+        _order_status, _order_fulfillment = _order_read
+        if _order_status in ("completed", "cancelled"):
+            _code = "order_completed" if _order_status == "completed" else "order_cancelled"
+            return Response({"detail": "This order is already resolved; a delivery job can't be created for it.",
+                             "code": _code}, status=status.HTTP_409_CONFLICT)
+        if _order_fulfillment != "delivery":
+            return Response({"detail": "This order is not a delivery order.",
+                             "code": "not_delivery_order"}, status=status.HTTP_409_CONFLICT)
+
         try:
             from tenancy.models import Profile as _Profile
             _admin_bt = (
@@ -10492,6 +10528,32 @@ class AdminCreateDeliveryJobView(APIView):
         )
         _bt = job.business_type or "restaurant"
         return Response(_serialize_delivery_job(job, business_type=_bt), status=status.HTTP_201_CREATED)
+
+
+def _read_admin_order(tenant_id, order_number):
+    """R11-D4: read the tenant-schema order behind a platform-admin job
+    action — status + fulfillment_type, for the admin job-create gate (a
+    manual create moves a driver, so the order must be a live DELIVERY
+    order). Returns a (status, fulfillment_type) tuple, or None when the
+    tenant/order can't be read. Like _read_admin_order_status below, None
+    is UNREADABLE, not "live" — the create caller fails CLOSED on it (404),
+    mirroring R8-20."""
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            row = _Order.objects.filter(order_number=order_number).values_list(
+                "status", "fulfillment_type").first()
+        if row is None:
+            return None
+        return (row[0], row[1])
+    except Exception:
+        return None
 
 
 def _read_admin_order_status(tenant_id, order_number):

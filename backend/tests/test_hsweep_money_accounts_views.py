@@ -611,6 +611,13 @@ class AdminCreateDeliveryJobNegativeMoneyTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = AdminCreateDeliveryJobView.as_view()
+        # R11-D4: the create gate reads the tenant-schema order; the
+        # pre-existing tests drive the view with a mocked DeliveryJob and
+        # no order row, so default the read to a live delivery order.
+        self._read_order = patch("accounts.views._read_admin_order",
+                                 return_value=("ready", "delivery"))
+        self._read_order.start()
+        self.addCleanup(self._read_order.stop)
 
     def _post(self, data, user=None):
         req = self.factory.post("/api/admin/delivery-jobs/", data, format="json")

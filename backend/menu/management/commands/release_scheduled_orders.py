@@ -314,16 +314,41 @@ class Command(BaseCommand):
                                                 order.order_number, _job.redispatch_count,
                                             )
                                     elif _job.status != _DJob.Status.SEARCHING:
-                                        # Any other status (ASSIGNED with a live
+                                        # R11-D3: an ADMIN_CANCELLED job is the
+                                        # stranding case — the order is live now
+                                        # but its job was stood down by an admin,
+                                        # and rule (g) backfill treats the admin
+                                        # stand-down as "has a job", so nothing
+                                        # else will ever dispatch it. Do NOT
+                                        # resurrect the human decision (no fresh
+                                        # job, no reset); alert the owner to
+                                        # re-dispatch or refund instead. Any
+                                        # other status (ASSIGNED with a live
                                         # driver, terminal, ...) is already live
                                         # or finished — dispatching would re-offer
                                         # or resurrect it. Log loudly, dispatch
                                         # nothing; the order still releases.
-                                        logger.warning(
-                                            "release: existing delivery job for %s "
-                                            "is %s — not dispatched",
-                                            order.order_number, _job.status,
-                                        )
+                                        if (_job.status == _DJob.Status.CANCELLED
+                                                and _job.resolution == _DJob.Resolution.ADMIN_CANCELLED):
+                                            logger.error(
+                                                "release: existing delivery job for %s "
+                                                "was cancelled by an admin — order "
+                                                "released with no live job, owner alerted",
+                                                order.order_number,
+                                            )
+                                            _alert_owner(
+                                                tenant, order.order_number,
+                                                "Delivery job cancelled by admin — action needed",
+                                                f"Order #{order.order_number} was released "
+                                                "but its delivery job was cancelled by an "
+                                                "admin — please re-dispatch or refund it.",
+                                            )
+                                        else:
+                                            logger.warning(
+                                                "release: existing delivery job for %s "
+                                                "is %s — not dispatched",
+                                                order.order_number, _job.status,
+                                            )
                                         _dispatch = False
                                 if _dispatch:
                                     from accounts.dispatch import start_dispatch

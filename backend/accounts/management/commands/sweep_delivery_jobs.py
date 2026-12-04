@@ -73,6 +73,16 @@ Rules (policy: re-dispatch + alert restaurant; refund only as a bounded last res
       (drivercash:{job.id}) and the earning credit (earning:{job.id}) are
       idempotent, so the retry never double-books or double-pays. Still stranded
       after the retry → alert the owner hourly (same throttle as (f)/(h)).
+      R11-D2: a NULL delivered_at counts as stranded only when the job is old
+      enough by created_at (the M-15 fallback) — a just-delivered legacy row is
+      never raced.
+  (j) R11-D1: live (SEARCHING/ASSIGNED/AT_RESTAURANT) jobs whose order is already
+      terminal (COMPLETED/CANCELLED) → cancel the job via cancel_delivery_job_for_order
+      (no money moves — the order is already resolved) + alert the owner once. The
+      stand-down at cancel time runs outside the order-cancel transaction, so a crash
+      or a swallowed error between the two can orphan a live job on a dead order; this
+      pass is the defence-in-depth reconciler. PICKED_UP jobs are never touched here
+      (the food is with the driver — R7-06, an owner decision).
 Picked-up jobs are NEVER auto-touched or auto-refunded (the food is with the driver — that
 stays a `failed` case + owner decision).
 """
@@ -302,6 +312,11 @@ class Command(BaseCommand):
         # (b) Escalate to the restaurant once when still unclaimed after 10 min.
         alerted += self._alert_unclaimed_searching_jobs(now, alert_owner)
 
+        # (j) R11-D1: stand down live jobs whose order is already terminal
+        #     (cancelled/completed elsewhere) before any rule below re-offers,
+        #     re-pushes or refunds them.
+        terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
+
         # (c) Release abandoned pre-pickup jobs back to the pool.
         # Wave M M-11/M-15 scan: (assigned 2+ min ago AND driver offline) OR
         # (assigned 10+ min ago) OR (no assigned_at stamp at all — the clock
@@ -436,6 +451,7 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"sweep_delivery_jobs: repushed={repushed} alerted={alerted} "
+            f"terminal_reconciled={terminal_reconciled} "
             f"released={released} sla_released={sla_released} "
             f"failed_refunded={failed_refunded} "
             f"failed_realerted={failed_realerted} "
@@ -865,6 +881,54 @@ class Command(BaseCommand):
             alerted += 1
         return alerted
 
+    def _reconcile_terminal_order_live_jobs(self, now, alert_owner,
+                                            order_is_terminal=None) -> int:
+        """R11-D1: cancel live jobs whose order is already terminal.
+
+        The job stand-down at cancel time runs OUTSIDE the order-cancel
+        transaction (customer cancel, refund_cancel helper), so a crash or a
+        swallowed error between the two leaves a live SEARCHING/ASSIGNED/
+        AT_RESTAURANT job on a CANCELLED/COMPLETED order — a driver can still
+        be offered it (the cascade never asked) and accept it. This pass is
+        the defence-in-depth reconciler: for each live pre-pickup job whose
+        order reads terminal, cancel it via cancel_delivery_job_for_order
+        (same path, no money moves — the order is already resolved) and alert
+        the owner once. A cancelled job is never re-scanned, so the alert is
+        once by construction. PICKED_UP jobs are never touched (the food is
+        with the driver — R7-06, an owner decision); FAILED/DELIVERED jobs are
+        terminal already. The order check is injectable (order_is_terminal)
+        for tests and defaults to the shared _order_is_terminal read
+        (fail-open False — an unreadable order is left for the next sweep,
+        never cancelled blind). A job that left live status between the scan
+        and the cancel (accepted/picked up) is left alone: the helper is a
+        no-op on terminal/PICKED_UP rows, and only a row that actually
+        flipped to CANCELLED counts + alerts. Returns the count cancelled.
+        """
+        from accounts.delivery_service import cancel_delivery_job_for_order
+        from accounts.models import DeliveryJob
+
+        _order_done = order_is_terminal or _order_is_terminal
+        reconciled = 0
+        for job in DeliveryJob.objects.filter(
+            status__in=[
+                DeliveryJob.Status.SEARCHING,
+                DeliveryJob.Status.ASSIGNED,
+                DeliveryJob.Status.AT_RESTAURANT,
+            ],
+        ):
+            if not _order_done(job.tenant_id, job.order_number):
+                continue  # live order, or unreadable (next sweep)
+            cancelled = cancel_delivery_job_for_order(
+                job.tenant_id, job.order_number)
+            if cancelled is None or cancelled.status != DeliveryJob.Status.CANCELLED:
+                continue  # already terminal / picked up since the scan
+            alert_owner(job.tenant_id, job.order_number,
+                        "Delivery cancelled — order already resolved",
+                        f"Order #{job.order_number} was already resolved, so its "
+                        "live delivery job was cancelled.")
+            reconciled += 1
+        return reconciled
+
     def _reconcile_stranded_delivered_jobs(self, now, alert_owner,
                                            order_is_out_for_delivery=None) -> int:
         """R10-D D3: retry the order flip for DELIVERED jobs whose order is
@@ -913,7 +977,8 @@ class Command(BaseCommand):
         is left for the next sweep, never retried blind). The scan gates
         on delivered_at past the grace so an in-flight completion (the
         driver request just committed DELIVERED and is mid-flip) is never
-        raced. Returns the count finalised.
+        raced; a NULL delivered_at is gated on created_at instead (R11-D2).
+        Returns the count finalised.
         """
         from decimal import Decimal as _D
         from django.db.models import Q
@@ -922,9 +987,15 @@ class Command(BaseCommand):
 
         _order_stranded = order_is_out_for_delivery or _order_is_out_for_delivery
         reconciled = 0
+        # R11-D2: a NULL delivered_at is a legacy row whose stamp predates
+        # the tracking — it counts as stranded only when the JOB is old
+        # enough by created_at (the M-15 created_at fallback rule (c)
+        # already uses), so a just-delivered legacy row is never raced.
         for job in DeliveryJob.objects.filter(
+            Q(delivered_at__lte=now - DELIVERED_RECONCILE_GRACE)
+            | Q(delivered_at__isnull=True,
+                created_at__lte=now - DELIVERED_RECONCILE_GRACE),
             status=DeliveryJob.Status.DELIVERED,
-            delivered_at__lte=now - DELIVERED_RECONCILE_GRACE,
         ):
             if not _order_stranded(job.tenant_id, job.order_number):
                 continue  # order already closed, or unreadable (next sweep)
@@ -1044,8 +1115,14 @@ class Command(BaseCommand):
                 # R10-D D1: EXCEPT an admin-cancelled job (resolution
                 # ADMIN_CANCELLED) — the platform admin explicitly stood
                 # the order down, so the order is NOT missing a job and
-                # must not be backfilled. The exclude below therefore
-                # keeps admin-cancelled rows in the set (they count as
+                # must not be backfilled. R11-11 extends the same
+                # "decided" treatment to every decided resolution
+                # (REFUNDED_CANCELLED, NOSHOW_PAID): a job the owner
+                # already resolved must never be resurrected either.
+                # (Defence-in-depth: on current paths a decided row can
+                # only pair with a live order via a race; if the guard
+                # ever fires, that itself is a signal.) The exclude below
+                # therefore keeps decided rows in the set (they count as
                 # "has a job"); every other CANCELLED row stays "no
                 # live job" as R7-22 intended.
                 from django.db.models import Q as _Q
@@ -1053,7 +1130,11 @@ class Command(BaseCommand):
                     DeliveryJob.objects.filter(tenant_id=tenant.id)
                     .exclude(
                         _Q(status=DeliveryJob.Status.CANCELLED)
-                        & ~_Q(resolution=DeliveryJob.Resolution.ADMIN_CANCELLED)
+                        & ~_Q(resolution__in=[
+                            DeliveryJob.Resolution.REFUNDED_CANCELLED,
+                            DeliveryJob.Resolution.NOSHOW_PAID,
+                            DeliveryJob.Resolution.ADMIN_CANCELLED,
+                        ])
                     )
                     .values_list("order_number", flat=True)
                 )
@@ -1099,13 +1180,18 @@ class Command(BaseCommand):
                             # R10-D D1: EXCEPT an admin-cancelled row — the
                             # admin may have cancelled between the scan and
                             # this read, so the set-exclusion above is not
-                            # enough on its own. An admin stand-down is a
-                            # terminal human decision: never resurrect it,
-                            # keep every audit field (cancelled_at,
-                            # resolution, failure fields) and dispatch
-                            # nothing.
+                            # enough on its own. R11-11: the same holds for
+                            # every decided resolution (REFUNDED_CANCELLED,
+                            # NOSHOW_PAID) — a decided row is a terminal
+                            # human decision: never resurrect it, keep every
+                            # audit field (cancelled_at, resolution, failure
+                            # fields) and dispatch nothing.
                             if job.status == DeliveryJob.Status.CANCELLED and \
-                                    job.resolution == DeliveryJob.Resolution.ADMIN_CANCELLED:
+                                    job.resolution in (
+                                        DeliveryJob.Resolution.REFUNDED_CANCELLED,
+                                        DeliveryJob.Resolution.NOSHOW_PAID,
+                                        DeliveryJob.Resolution.ADMIN_CANCELLED,
+                                    ):
                                 continue
                             if job.status != DeliveryJob.Status.CANCELLED:
                                 continue  # a racing checkout created it first
