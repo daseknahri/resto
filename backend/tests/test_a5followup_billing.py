@@ -438,6 +438,13 @@ class VoidCommissionRecomputeTests(SimpleTestCase):
         _p = patch("menu.views._can_access_order", return_value=True)
         self._access = _p.start()
         self.addCleanup(_p.stop)
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(
@@ -583,6 +590,13 @@ class CompCommissionRecomputeTests(SimpleTestCase):
         _p2 = patch("menu.views._can_access_order", return_value=True)
         self._access = _p2.start()
         self.addCleanup(_p2.stop)
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(
