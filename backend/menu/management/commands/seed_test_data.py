@@ -128,6 +128,26 @@ EXPECTED_FLOAT_BALANCE = Decimal("1500.00")
 _WALLET_IN = {"topup", "refund", "bonus", "loyalty", "transfer_in", "earning"}
 _WALLET_OUT = {"payment", "transfer_out", "cashout", "adjustment"}
 
+
+def _ledger_balance(customer, tenant_id):
+    """Signed sum of the ACTUAL wallet ledger for one customer (+ tenant).
+
+    R11-M6 / R11-D6: the stored wallet_balance is derived from the DB ledger,
+    never from the seeder's own movement list — a hand-added row (e.g. a D4
+    cancel refund minted outside the seed) must survive a plain re-seed
+    instead of being silently dropped from the stored balance. Direction
+    follows _WALLET_IN (in = +, everything else = −), the same convention
+    the balance readers use.
+    """
+    from accounts.models import WalletTransaction
+
+    total = Decimal("0.00")
+    for tx_type, amount in WalletTransaction.objects.filter(
+        customer=customer, tenant_id=tenant_id
+    ).values_list("type", "amount"):
+        total += amount if tx_type in _WALLET_IN else -amount
+    return total
+
 # ── Menu (MAD, French) ────────────────────────────────────────────────────
 SUPER_CATEGORIES = [
     # slug, name, published, temporarily_disabled
@@ -893,25 +913,33 @@ class Command(BaseCommand):
             float_balance=EXPECTED_FLOAT_BALANCE
         )
 
-        # Client wallet ledger — replayed in fixed order; balance_after is
-        # recomputed from the ledger every run, so a re-run can never double
-        # -count and an interrupted run self-heals.
-        running = Decimal("0.00")
+        # Client wallet ledger — replayed in fixed order; get_or_create on
+        # the idempotency key means a re-run can never double-count and an
+        # interrupted run self-heals. R11-M6: the STORED balance is
+        # recomputed from the DB ledger after the loop (not from this list
+        # — the old comment claimed "recomputed from the ledger" but the
+        # code summed the seeder's own movements, so a hand-added row was
+        # silently dropped from the stored balance on re-seed). `running`
+        # starts at the ledger total before the loop, so a newly minted
+        # row's balance_after stays consistent with the ledger-derived
+        # total; rows that already exist keep their stored balance_after.
+        running = _ledger_balance(client, tenant.id)
         for tx_type, amount, reference, key in CLIENT_MOVEMENTS:
             amount = Decimal(amount)
             signed = amount if tx_type in _WALLET_IN else -amount
-            running += signed
-            WalletTransaction.objects.get_or_create(
+            _tx, created = WalletTransaction.objects.get_or_create(
                 idempotency_key=key,
                 defaults={
                     "customer": client, "type": tx_type, "amount": amount,
                     "reference": reference, "tenant_id": tenant.id,
                     "note": f"{TEST_MARK} — {tx_type} {reference}",
-                    "balance_after": running, "currency": "MAD",
+                    "balance_after": running + signed, "currency": "MAD",
                 },
             )
+            if created:
+                running += signed
         Customer.objects.filter(pk=client.pk).update(
-            wallet_balance=running, loyalty_points=120
+            wallet_balance=_ledger_balance(client, tenant.id), loyalty_points=120
         )
 
         # Driver wallet: top-up 300 + earning 8 (TEST-014 delivered) = 308.
@@ -919,21 +947,27 @@ class Command(BaseCommand):
         # (below) so it can carry the reconciler key `earning:{job.id}`;
         # only the top-up is seeded here. The stored balance is updated
         # with the earning, in the same step.
-        driver_running = Decimal("0.00")
+        # R11-M6: same ledger-derived pattern as the client loop — the
+        # top-up's balance_after continues the ledger total, and the stored
+        # balance is recomputed from the ledger (with the earning, below)
+        # instead of from this list.
+        driver_running = _ledger_balance(driver, tenant.id)
         for tx_type, amount, reference, key in [
             ("topup", "300.00", "TEST-DRIVER-TOPUP", "test-seed-topup-driver"),
         ]:
             amount = Decimal(amount)
-            driver_running += amount
-            WalletTransaction.objects.get_or_create(
+            signed = amount if tx_type in _WALLET_IN else -amount
+            _tx, created = WalletTransaction.objects.get_or_create(
                 idempotency_key=key,
                 defaults={
                     "customer": driver, "type": tx_type, "amount": amount,
                     "reference": reference, "tenant_id": tenant.id,
                     "note": f"{TEST_MARK} — {tx_type} {reference}",
-                    "balance_after": driver_running, "currency": "MAD",
+                    "balance_after": driver_running + signed, "currency": "MAD",
                 },
             )
+            if created:
+                driver_running += signed
         Customer.objects.filter(pk=driver_zero.pk).update(wallet_balance=Decimal("0.00"))
 
         # Driver payout record for the delivered job + a PENDING cash-out
@@ -1050,17 +1084,25 @@ class Command(BaseCommand):
             WalletTransaction.objects.filter(
                 idempotency_key="test-seed-earning-014", customer=driver,
             ).update(idempotency_key=earning_key)
-        driver_running += Decimal("8.00")
+        # R11-M6: balance_after for a newly minted earning row is the
+        # ledger-derived total (ledger before minting + 8.00); the stored
+        # balance is recomputed from the ledger after the mint, so a
+        # hand-added driver row survives a plain re-seed. (Do NOT add 8.00
+        # to the top-up loop's running total: on a re-seed the earning is
+        # already in the ledger and would be double-counted.)
+        driver_ledger = _ledger_balance(driver, tenant.id)
         WalletTransaction.objects.get_or_create(
             idempotency_key=earning_key,
             defaults={
                 "customer": driver, "type": "earning", "amount": Decimal("8.00"),
                 "reference": "TEST-014", "tenant_id": tenant.id,
                 "note": f"{TEST_MARK} — earning TEST-014",
-                "balance_after": driver_running, "currency": "MAD",
+                "balance_after": driver_ledger + Decimal("8.00"), "currency": "MAD",
             },
         )
-        Customer.objects.filter(pk=driver.pk).update(wallet_balance=driver_running)
+        Customer.objects.filter(pk=driver.pk).update(
+            wallet_balance=_ledger_balance(driver, tenant.id)
+        )
 
         # Reservations (sales.Lead, R10-06 table link) — TEST tenant only.
         tomorrow = (now + timedelta(days=1)).astimezone(TEST_TZ).replace(

@@ -199,11 +199,16 @@ TENANT_DOMAIN_MODEL = "tenancy.Domain"
 PUBLIC_SCHEMA_NAME = "public"
 
 # CONN_MAX_AGE — how long (seconds) Django keeps a persistent DB connection open
-# for reuse. Env-tunable so the outage lever "release idle connections sooner"
-# (docs/INCIDENT_2026-09-18…) can be pulled without a code deploy: a lower value
-# frees Postgres slots faster (at the cost of more reconnect churn), a higher one
-# reduces reconnect overhead. Default 600 preserves the prior behaviour exactly.
-DB_CONN_MAX_AGE = int(os.getenv("DB_CONN_MAX_AGE", "600"))
+# for reuse. Default 0 (R11-I1 pins the deployed G1 value in the repo): a
+# connection is closed after each request, so idle backends do not accumulate
+# on Postgres at rest — the G1 §9 census expects <20 backends. The deployed
+# value used to live only as a Coolify env var (DB_CONN_MAX_AGE=0); the repo
+# default is now the same, so a fresh environment cannot silently drift back
+# to persistent connections. Env-tunable: set DB_CONN_MAX_AGE explicitly to
+# override (parse_int_env: empty/invalid falls back to this default instead
+# of crashing on int("")). W10-K stays superseded: no pool-cap change, no
+# PG_MAX_CONNECTIONS change (still 100), no idle_session_timeout.
+DB_CONN_MAX_AGE = parse_int_env("DB_CONN_MAX_AGE", 0)
 DATABASES = {
     "default": dj_database_url.config(
         default=os.getenv("DATABASE_URL", "postgres://user:pass@localhost:5432/resto"),

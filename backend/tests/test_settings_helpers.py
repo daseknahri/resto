@@ -174,3 +174,64 @@ class NormalizeCookieDomainTests(SimpleTestCase):
 
     def test_subdomain_gets_dot_prefix(self):
         self.assertEqual(normalize_cookie_domain("menu.ibnbatoutaweb.com"), ".menu.ibnbatoutaweb.com")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DB_CONN_MAX_AGE default (R11-I1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class DbConnMaxAgeTests(SimpleTestCase):
+    """R11-I1: the repo default for DB_CONN_MAX_AGE is 0 (the deployed G1 value).
+
+    The deployed value used to live only as a Coolify env var; a fresh
+    environment (or a plain env re-seed) silently drifted back to the old
+    600 default and its idle persistent connections. The settings module
+    reads the env var at import time, so these tests reload it with a
+    patched environment and assert the resolved value — both the module
+    attribute and the DATABASES CONN_MAX_AGE it feeds. Each test restores
+    the default (reload with the var unset) on cleanup.
+    """
+
+    def _resolved(self, env_value=None):
+        import importlib
+        import os
+
+        import config.settings as settings_module
+
+        if env_value is None:
+            os.environ.pop("DB_CONN_MAX_AGE", None)
+        else:
+            os.environ["DB_CONN_MAX_AGE"] = env_value
+        self.addCleanup(self._restore_default)
+        importlib.reload(settings_module)
+        return (
+            settings_module.DB_CONN_MAX_AGE,
+            settings_module.DATABASES["default"]["CONN_MAX_AGE"],
+        )
+
+    def _restore_default(self):
+        import importlib
+        import os
+
+        import config.settings as settings_module
+
+        os.environ.pop("DB_CONN_MAX_AGE", None)
+        importlib.reload(settings_module)
+
+    def test_default_is_zero_with_env_var_unset(self):
+        value, conn_max_age = self._resolved()
+        self.assertEqual(value, 0)
+        self.assertEqual(conn_max_age, 0)
+
+    def test_explicit_env_var_still_wins(self):
+        value, conn_max_age = self._resolved("120")
+        self.assertEqual(value, 120)
+        self.assertEqual(conn_max_age, 120)
+
+    def test_empty_env_var_falls_back_to_default(self):
+        # Coolify forwards unset compose vars as "" — that must resolve to
+        # the default, not crash on int("") (the pre-R11-I1 line did).
+        value, conn_max_age = self._resolved("")
+        self.assertEqual(value, 0)
+        self.assertEqual(conn_max_age, 0)
+

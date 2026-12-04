@@ -536,6 +536,11 @@ class SeedTestDataPgTests(TransactionTestCase):
         for txn in WalletTransaction.objects.filter(customer=client):
             recomputed += txn.amount if txn.type in wallet_in else -txn.amount
         self.assertEqual(recomputed, EXPECTED_CLIENT_BALANCE)
+        # R11-D6: the driver ledger ties too (top-up 300 + earning 8).
+        driver_recomputed = Decimal("0.00")
+        for txn in WalletTransaction.objects.filter(customer=driver):
+            driver_recomputed += txn.amount if txn.type in wallet_in else -txn.amount
+        self.assertEqual(driver_recomputed, EXPECTED_DRIVER_BALANCE)
         # Every seeded wallet row is TEST-marked.
         self.assertFalse(
             WalletTransaction.objects.filter(customer=client)
@@ -545,6 +550,89 @@ class SeedTestDataPgTests(TransactionTestCase):
         # Owner float: FUND 2000 − DISTRIBUTION 500 = 1500.
         tenant = Tenant.objects.get(slug="test")
         self.assertEqual(tenant.float_balance, EXPECTED_FLOAT_BALANCE)
+
+    def test_reseed_keeps_hand_added_client_refund_in_stored_balance(self):
+        # R11-M6 / R11-D6: the stored balance is recomputed from the DB
+        # ledger, not from the seeder's own movement list. Seed, add one
+        # extra ledger row by hand (a +20.00 refund with a non-seed key,
+        # mimicking a D4 cancel refund minted outside the seed), plain
+        # re-seed: the stored balance must equal the ledger sum (255.00),
+        # no seed row duplicated, no seed row dropped. Cleanup restores
+        # the plain-seed state so the suite stays order-safe.
+        from accounts.models import Customer, WalletTransaction
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        client = Customer.objects.get(phone="+212600971001")
+        seed_keys = {row[3] for row in CLIENT_MOVEMENTS}
+        hand_key = "hand-added-d4-refund-r11d"
+        try:
+            WalletTransaction.objects.create(
+                customer=client, type="refund", amount=Decimal("20.00"),
+                reference="TEST-018", tenant_id=tenant.id,
+                note="HAND-ADDED test refund (not seed)",
+                idempotency_key=hand_key, balance_after=Decimal("255.00"),
+                currency="MAD",
+            )
+            self._seed()
+            client.refresh_from_db()
+            self.assertEqual(client.wallet_balance, Decimal("255.00"))
+            # Ledger sum agrees with the stored balance.
+            wallet_in = {"topup", "refund", "bonus", "loyalty", "transfer_in", "earning"}
+            recomputed = Decimal("0.00")
+            for txn in WalletTransaction.objects.filter(customer=client):
+                recomputed += txn.amount if txn.type in wallet_in else -txn.amount
+            self.assertEqual(recomputed, Decimal("255.00"))
+            # No seed row duplicated, no seed row dropped, hand row kept once.
+            kept_keys = set(
+                WalletTransaction.objects.filter(customer=client).values_list(
+                    "idempotency_key", flat=True
+                )
+            )
+            self.assertEqual(kept_keys, seed_keys | {hand_key})
+        finally:
+            WalletTransaction.objects.filter(idempotency_key=hand_key).delete()
+            self._seed()
+
+    def test_reseed_keeps_hand_added_driver_earning_in_stored_balance(self):
+        # R11-M6 / R11-D6 (driver): same ledger-derived rule — an extra
+        # +5.00 earning minted outside the seed survives a plain re-seed
+        # in the stored driver balance (313.00), with the seed earning
+        # still exactly one row under its reconciler key.
+        from accounts.models import Customer, DeliveryJob, WalletTransaction
+        from tenancy.models import Tenant
+
+        self._seed()
+        tenant = Tenant.objects.get(slug="test")
+        driver = Customer.objects.get(phone="+212600971002")
+        job_014 = DeliveryJob.objects.get(
+            tenant_id=tenant.id, order_number="TEST-014"
+        )
+        earning_key = f"earning:{job_014.id}"
+        hand_key = "hand-added-driver-earning-r11d"
+        try:
+            WalletTransaction.objects.create(
+                customer=driver, type="earning", amount=Decimal("5.00"),
+                reference="TEST-014", tenant_id=tenant.id,
+                note="HAND-ADDED test earning (not seed)",
+                idempotency_key=hand_key, balance_after=Decimal("313.00"),
+                currency="MAD",
+            )
+            self._seed()
+            driver.refresh_from_db()
+            self.assertEqual(driver.wallet_balance, Decimal("313.00"))
+            seed_earnings = WalletTransaction.objects.filter(
+                customer=driver, type="earning", idempotency_key=earning_key
+            )
+            self.assertEqual(seed_earnings.count(), 1)
+            hand = WalletTransaction.objects.filter(
+                customer=driver, idempotency_key=hand_key
+            )
+            self.assertEqual(hand.count(), 1)
+        finally:
+            WalletTransaction.objects.filter(idempotency_key=hand_key).delete()
+            self._seed()
 
     def test_delivery_jobs_cover_every_state(self):
         from accounts.models import DeliveryJob
