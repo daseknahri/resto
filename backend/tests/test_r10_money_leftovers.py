@@ -576,10 +576,13 @@ class _VoidCompHarness(SimpleTestCase):
             patch("menu.models.OrderPayment"),
             patch("accounts.wallet_service.credit_wallet"),
         ]
-        if prior_refunds is not None:
-            patchers.append(patch(
-                "menu.views._prior_wallet_refunds",
-                return_value=D(prior_refunds)))
+        # R11-M7: the void/comp refund read is strict now - always
+        # stub the aggregate in this no-DB harness (explicit value
+        # when the test passes prior_refunds, else 0 = the old
+        # swallowed-error behaviour).
+        patchers.append(patch(
+            "menu.views._prior_wallet_refunds",
+            return_value=D(prior_refunds) if prior_refunds is not None else D("0")))
         cust_mock = None
         if customer is not None:
             cust_patch = patch("accounts.models.Customer")

@@ -638,7 +638,7 @@ class SettleOrderIfWalletCoversNetTests(SimpleTestCase):
         ):
             mock_objects.filter.return_value.only.return_value.first.return_value = order
             _settle_order_if_wallet_covers("ORD-9", tenant_id=7)
-        mock_net.assert_called_once_with(order, 7)
+        mock_net.assert_called_once_with(order, 7, strict=True)
         self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
 
 

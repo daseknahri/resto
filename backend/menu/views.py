@@ -4376,8 +4376,15 @@ class CustomerOrderStatusView(APIView):
                     order, getattr(getattr(request, "tenant", None), "id", None)
                 )
             except Exception:
-                pass  # keep the wallet-only figure
-            if order_outstanding > Decimal("0"):
+                # _customer_order_amount_due returns None on a failed read
+                # rather than raising; this only guards a surprise raise.
+                order_outstanding = None
+            # R11-M9: a None outstanding means the net read failed - the
+            # amount is UNAVAILABLE, not the wallet-only figure computed
+            # above (wrong in exactly the cash-partial case). Hide the
+            # self-pay button (same as outstanding <= 0) until the next
+            # poll reads clean; amount_due serialises as null below.
+            if order_outstanding is not None and order_outstanding > Decimal("0"):
                 try:
                     from accounts.models import Customer as _Cust
                     _c = _Cust.objects.filter(pk=order.customer_id).only("wallet_balance").first()
@@ -4443,7 +4450,11 @@ class CustomerOrderStatusView(APIView):
             # Wallet self-pay affordance (only for the signed-in order owner).
             "can_pay_with_wallet": can_pay_with_wallet,
             "wallet_balance": wallet_balance,
-            "amount_due": str(order_outstanding if order_outstanding > Decimal("0") else Decimal("0.00")),
+            "amount_due": (
+                str(order_outstanding)
+                if order_outstanding is not None and order_outstanding > Decimal("0")
+                else (None if order_outstanding is None else "0.00")
+            ),
             "owner_note": order.owner_note,
             "estimated_ready_minutes": order.estimated_ready_minutes,
             # Absolute "ready by" anchor for the countdown (the owner's from-now intent). The
@@ -6481,10 +6492,28 @@ class StaffVoidOrderItemView(APIView):
             # collected figure on the second void/comp for legacy/mixed
             # orders (legacy pay-wallet 100, void 50, second void 20: old
             # collected 0 → no refund owed; true collected 50 → 20 refund).
-            _prior_refunds = _prior_wallet_refunds(
-                order.order_number,
-                getattr(getattr(request, "tenant", None), "id", None),
-            )
+            # R11-M7: strict - the refund read is load-bearing for the
+            # overpay math below. A swallowed failure reads refunds 0 and
+            # over-refunds on the second void (ledger WALLET 100, counter
+            # 50, true refunds 50: true refund 20, swallowed refund 50).
+            # Fail closed: roll the void back and 409 so staff can retry.
+            try:
+                _prior_refunds = _prior_wallet_refunds(
+                    order.order_number,
+                    getattr(getattr(request, "tenant", None), "id", None),
+                    strict=True,
+                )
+            except Exception:
+                import logging as _logging
+                _logging.getLogger("payments").warning(
+                    "Void of item %s on order %s refused: prior wallet refunds unreadable - retry",
+                    item_id, getattr(order, "order_number", "?"),
+                )
+                transaction.set_rollback(True)
+                return Response(
+                    {"detail": "Prior wallet refunds could not be read - try again.", "code": "refunds_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             _collected_before = _net_collected_from_parts(
                 _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
@@ -6767,10 +6796,28 @@ class StaffCompOrderItemView(APIView):
             # — same double-subtraction as the void path (legacy pay-wallet
             # 100, comp 50, second comp 20: old collected 0 → no refund owed;
             # true collected 50 → 20 refund).
-            _prior_refunds = _prior_wallet_refunds(
-                order.order_number,
-                getattr(getattr(request, "tenant", None), "id", None),
-            )
+            # R11-M7: strict - the refund read is load-bearing for the
+            # overpay math below. A swallowed failure reads refunds 0 and
+            # over-refunds on the second comp (ledger WALLET 100, counter
+            # 50, true refunds 50: true refund 20, swallowed refund 50).
+            # Fail closed: roll the comp back and 409 so staff can retry.
+            try:
+                _prior_refunds = _prior_wallet_refunds(
+                    order.order_number,
+                    getattr(getattr(request, "tenant", None), "id", None),
+                    strict=True,
+                )
+            except Exception:
+                import logging as _logging
+                _logging.getLogger("payments").warning(
+                    "Comp of item %s on order %s refused: prior wallet refunds unreadable - retry",
+                    item_id, getattr(order, "order_number", "?"),
+                )
+                transaction.set_rollback(True)
+                return Response(
+                    {"detail": "Prior wallet refunds could not be read - try again.", "code": "refunds_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             _collected_before = _net_collected_from_parts(
                 _ledger_paid, _ledger_wallet, wallet_paid, _prior_refunds
             )
@@ -7898,9 +7945,26 @@ class StaffOrderPaymentView(APIView):
                 order_total = Decimal(str(order.total or "0")).quantize(self._CENT)
                 # R8-03: net figure -- a void/comp wallet refund must not count
                 # as still collected, or the guard 409s an overstated overpay_cash.
-                existing_paid = _order_collected_net(
-                    order, getattr(getattr(request, "tenant", None), "id", None)
-                ).quantize(self._CENT)
+                # R11-M7: strict - the reconcile guard below flips the bill
+                # to PAID on this figure. A swallowed refund-read failure
+                # reads the refunded money as still collected and flips a
+                # void-shrunk bill PAID short (R9-01). Fail closed with a
+                # retryable 409 before any payment row is written.
+                try:
+                    existing_paid = _order_collected_net(
+                        order, getattr(getattr(request, "tenant", None), "id", None),
+                        strict=True,
+                    ).quantize(self._CENT)
+                except Exception:
+                    import logging as _logging
+                    _logging.getLogger("payments").warning(
+                        "Staff payment on order %s refused: prior wallet refunds unreadable - retry",
+                        getattr(order, "order_number", "?"),
+                    )
+                    return Response(
+                        {"detail": "Prior wallet refunds could not be read - try again.", "code": "refunds_unreadable"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 outstanding = max(Decimal("0"), order_total - existing_paid).quantize(self._CENT)
 
                 # ── Reconcile guard ───────────────────────────────────────────
@@ -11128,14 +11192,31 @@ class OwnerOrderMarkPaidView(APIView):
             # collected figure for legacy/mixed orders and the guard 400d
             # payment_short on a bill that was in fact settled (legacy
             # pay-wallet 100, void 50 → total 50, old collected 0, true 50).
+            # R11-M7: strict - the S1 guard settles the bill on this figure,
+            # so a swallowed refund-read failure would settle a void-shrunk
+            # bill short (or 409 a settled one). Fail closed with a
+            # retryable 409 before any leg is recorded.
+            try:
+                _prior_refunds = _prior_wallet_refunds(
+                    order.order_number,
+                    getattr(getattr(request, "tenant", None), "id", None),
+                    strict=True,
+                )
+            except Exception:
+                import logging as _logging
+                _logging.getLogger("payments").warning(
+                    "Mark-paid on order %s refused: prior wallet refunds unreadable - retry",
+                    getattr(order, "order_number", "?"),
+                )
+                return Response(
+                    {"detail": "Prior wallet refunds could not be read - try again.", "code": "refunds_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             _collected = _net_collected_from_parts(
                 _ledger_paid,
                 _ledger_wallet_paid,
                 _wallet_amount_paid,
-                _prior_wallet_refunds(
-                    order.order_number,
-                    getattr(getattr(request, "tenant", None), "id", None),
-                ),
+                _prior_refunds,
             ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
             # R11-01: record the modal's cash remainder as a CASH leg BEFORE
@@ -15477,7 +15558,7 @@ class OwnerWalletResolveTokenView(APIView):
         })
 
 
-def _prior_wallet_refunds(order_number, tenant_id):
+def _prior_wallet_refunds(order_number, tenant_id, strict=False):
     """R7-09 + R8-04: wallet money already refunded for this order (prior void/comp refunds).
 
     The OrderPayment ledger rows are never reversed by a void/comp refund — the
@@ -15486,8 +15567,13 @@ def _prior_wallet_refunds(order_number, tenant_id):
     overpay_cash. Net it off here. WalletTransaction lives in the shared public
     schema; scope by reference=order_number AND tenant_id (every refund row
     carries both — see the Z-report refund section) so one tenant's refunds
-    never net off another tenant's bill. Best-effort: any read failure returns
-    0 (the old gross figure) rather than failing the void/comp.
+    never net off another tenant's bill. Best-effort by default (strict=False):
+    any read failure returns 0 (the old gross figure) rather than failing the
+    void/comp - but that 0 is exactly wrong for money-applying callers, so
+    strict=True re-raises instead (R11-M7): the sync defers, void/comp and
+    the settle doors 409, and the charge recheck 503s. Display-only readers
+    (staff payload, owner list) keep the best-effort 0, now with a
+    payments-channel warning log so a silently-gross figure is visible.
     """
     if not order_number:
         return Decimal("0")
@@ -15513,6 +15599,20 @@ def _prior_wallet_refunds(order_number, tenant_id):
         ).aggregate(_s=_Sum("amount"))["_s"]
         return Decimal(str(_total or "0"))
     except Exception:
+        if strict:
+            # R11-M7: a money-applying caller asked for the true figure -
+            # re-raise so it fails closed (sync defers, void/comp 409)
+            # instead of reading refunds 0 and over-collecting/refunding.
+            raise
+        # Best-effort (display-only callers: staff payload, owner list):
+        # any read failure returns 0 (the old gross figure) rather than
+        # failing the read - but log it on the payments channel so a
+        # silently-gross figure is reconcilable instead of invisible.
+        import logging as _logging
+        _logging.getLogger("payments").warning(
+            "Prior wallet refunds unreadable for order %s (tenant %s) - reading 0",
+            order_number, tenant_id,
+        )
         return Decimal("0")
 
 
@@ -15593,7 +15693,7 @@ def _net_collected_from_parts(ledger_paid, ledger_wallet, wallet_amount_paid, pr
     return _lp + max(Decimal("0"), _wp - _lw) - _unreflected
 
 
-def _order_collected_net(order, tenant_id=None):
+def _order_collected_net(order, tenant_id=None, strict=False):
     """R8-03 / R10-08: net collected — gross _order_collected() minus ONLY
     the unreflected part of _prior_wallet_refunds() (R8-04: void/comp
     refunds only; see _net_collected_from_parts for why the full refund
@@ -15607,13 +15707,32 @@ def _order_collected_net(order, tenant_id=None):
     guard, pay-wallet, wallet-charge validation, charge sync) must read this
     net figure. Net with the corrected function only -- netting with the old
     over-subtracting function inverted the error.
+
+    R11-M7: strict=True propagates a refund-read failure instead of
+    swallowing it one level down - the M4 fail-closed deferral covers the
+    ledger read but the old _prior_wallet_refunds() returned 0 on ANY
+    read failure, so a dead refund table applied charges and refunds on
+    a gross figure. Money-applying callers (sync, void/comp, Mark Paid
+    S1, staff reconcile, pay-wallet, settle-cover, charge validation)
+    pass strict=True; display-only readers keep the default.
     """
     ledger_paid, ledger_wallet, wallet_paid = _order_collected_breakdown(order)
+    if strict:
+        # R11-M7: propagate a refund-read failure to the money-applying
+        # caller instead of swallowing it one level down (the old call
+        # passed no strict flag, so _prior_wallet_refunds returned 0 and
+        # the M4 fail-closed deferral never saw the failure). The default
+        # call shape is kept byte-identical so existing call-arg pins hold.
+        _prior = _prior_wallet_refunds(
+            getattr(order, "order_number", None), tenant_id, strict=True
+        )
+    else:
+        _prior = _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id)
     return _net_collected_from_parts(
         ledger_paid,
         ledger_wallet,
         wallet_paid,
-        _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
+        _prior,
     )
 
 
@@ -15623,8 +15742,17 @@ def _customer_order_amount_due(order, tenant_id=None):
     netted; the same figure CustomerOrderPayWalletView charges). The old
     gross read (total − _order_collected) told the customer 0.00 was due
     after a void-refund + append while 5.00 was still owed, hiding the
-    self-pay button. Falls back to the wallet-only figure if the net read
-    fails, so a transient ledger error never breaks the status page.
+    self-pay button.
+
+    R11-M9: returns None when the net read fails - the caller must treat
+    the amount as UNAVAILABLE (hide the self-pay button), never fall back
+    to the wallet-only figure: total - wallet_amount_paid is wrong in
+    exactly the cash-partial case (a 60 cash partial reads as 60 still
+    due when only 40 is owed), so showing it as the "Pay X" label
+    over-charges the customer. There is no stored last-known-good figure
+    to fall back to, so unavailable (not a stale number) is the honest
+    answer; the status page itself never breaks - only the pay affordance
+    hides until the next poll reads clean.
     """
     try:
         return max(
@@ -15632,11 +15760,7 @@ def _customer_order_amount_due(order, tenant_id=None):
             Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id),
         )
     except Exception:
-        return max(
-            Decimal("0"),
-            Decimal(str(order.total or "0"))
-            - Decimal(str(order.wallet_amount_paid or "0")),
-        )
+        return None
 
 
 def _settle_order_if_wallet_covers(order_number, tenant_id=None):
@@ -15649,6 +15773,10 @@ def _settle_order_if_wallet_covers(order_number, tenant_id=None):
     void-refund + append the gross figure can clear the total while net money
     is still owed, flipping the bill PAID short. tenant_id scopes the refund
     netting to this tenant (see _prior_wallet_refunds).
+
+    R11-M7: strict - a refund-read failure must NOT flip the bill on a
+    gross figure. The outer try/except already swallows failures, so a
+    failed read simply does not flip (fail closed), never flips short.
     """
     if not order_number:
         return
@@ -15666,7 +15794,7 @@ def _settle_order_if_wallet_covers(order_number, tenant_id=None):
             # Ledger-aware: a cash/card partial (OrderPayment rows) + wallet together can
             # cover the tab even when wallet_amount_paid alone does not.
             # R9-01: net, not gross — see the docstring.
-            and _order_collected_net(o, tenant_id) >= o.total
+            and _order_collected_net(o, tenant_id, strict=True) >= o.total
         ):
             o.mark_paid()  # sets payment_status=PAID + paid_at + saves
             _broadcast_order_change(o)
@@ -15746,7 +15874,25 @@ class CustomerOrderPayWalletView(APIView):
             # over-collecting by the 60 already taken in cash.
             # R8-03: read the NET collected figure -- a void/comp wallet refund
             # must not count as still collected, or the excess is overstated.
-            collected = _order_collected_net(locked, tenant.id if tenant else None)
+            # R11-M7: strict - the wallet debit below charges total minus
+            # this figure. A swallowed refund-read failure overstates the
+            # collected money and under-charges the customer (or flips a
+            # void-shrunk bill PAID short). Fail closed with a retryable
+            # 409 before any debit is attempted.
+            try:
+                collected = _order_collected_net(
+                    locked, tenant.id if tenant else None, strict=True
+                )
+            except Exception:
+                import logging as _logging
+                _logging.getLogger("payments").warning(
+                    "Wallet pay on order %s refused: prior wallet refunds unreadable - retry",
+                    getattr(locked, "order_number", "?"),
+                )
+                return Response(
+                    {"detail": "Prior wallet refunds could not be read - try again.", "code": "refunds_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             _pay_total = locked.total or Decimal("0")
             outstanding = max(Decimal("0"), _pay_total - collected)
             # R8-01: mirror the staff reconcile guard (R7-02): an over-collected
@@ -15873,7 +16019,11 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     try:
         # R8-03: net outstanding -- a void/comp wallet refund must not shrink
         # the room for a legitimate charge.
-        _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id)
+        # R11-M7: strict=strict - the refund read must fail the same way
+        # the ledger read does: the strict recheck 503s (and the caller
+        # reverses the debit), the fail-open request path still degrades
+        # to the sync-time check (which now defers via strict too).
+        _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id, strict=strict)
     except Exception:
         if strict:
             # R9-13: fail closed in the instant-charge recheck only — the
@@ -16299,7 +16449,10 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
         else:
             try:
                 # R8-03: net figure, same as _validate_wallet_charge_order.
-                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id)
+                # R11-M7: strict - a refund-read failure must defer here too
+                # (before this wave _prior_wallet_refunds swallowed it and
+                # the sync applied on the gross figure).
+                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id, strict=True)
             except Exception:
                 # R10 M4: fail CLOSED — an unreadable outstanding is a
                 # distinct skip, NOT a pass. The old fall-through left
