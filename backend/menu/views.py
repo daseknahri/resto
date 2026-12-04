@@ -11521,11 +11521,17 @@ class OwnerZReportView(APIView):
         # OrderItem.is_voided=True AND voided_at in [start, end).
         # voided_by: the model stores void attribution in OrderItem.void_reason only
         # (free text) — there is no voided_by_user_id field.  We use None → null.
+        # R11-M4: scope to non-CANCELLED orders. A void line on a
+        # cancelled order is not waste on a served tab - the cancel refund
+        # already lives on the refunds/uncollected line, so counting the
+        # line here too double-reports it. Voided lines on PAID-but-
+        # not-yet-completed orders stay visible: the voids section is the
+        # waste log, and those lines are real waste.
         voided_items_qs = OrderItem.objects.select_related("order").filter(
             is_voided=True,
             voided_at__gte=window_start,
             voided_at__lt=window_end,
-        )
+        ).exclude(order__status=Order.Status.CANCELLED)
         voids_list = []
         voids_total = Decimal("0.00")
         for item in voided_items_qs:
@@ -11543,11 +11549,14 @@ class OwnerZReportView(APIView):
         # ── Comps in window (V3) ──────────────────────────────────────────────
         # OrderItem.is_comped=True AND comped_at in [start, end). Parallel to the
         # voids section above so comps show alongside voids and reconcile.
+        # R11-M4: same non-CANCELLED scope as the voids section above
+        # (cancelled-order comp lines belong on the refunds/uncollected
+        # line with the cancel refund, not in the comps waste log).
         comped_items_qs = OrderItem.objects.select_related("order").filter(
             is_comped=True,
             comped_at__gte=window_start,
             comped_at__lt=window_end,
-        )
+        ).exclude(order__status=Order.Status.CANCELLED)
         comps_list = []
         comps_total = Decimal("0.00")
         for item in comped_items_qs:
@@ -11693,8 +11702,10 @@ class OwnerZReportView(APIView):
         # order's WALLET-row recorders pro-rata to their rows (exact when, as
         # usual, one staffer recorded the order's wallet payments). Refunds
         # are read for collected orders regardless of creation window, the
-        # same set the split nets, so the table keeps summing to the header
-        # even for a void created before the completion day. Best-effort
+        # the same set the split nets, so the table keeps summing to the header
+        # even for a void created before the completion day. R11-M8: the
+        # shares are remainder-to-last (see the loop below), so they sum to
+        # exactly U instead of stranding a cent per recorder. Best-effort
         # (like the fold-in above): a read failure leaves the gross table
         # rather than breaking the report.
         try:
@@ -11753,10 +11764,31 @@ class OwnerZReportView(APIView):
                     _m2_u = max(Decimal("0"), min(_m2_refunds, _m2_l - _m2_c))
                     if _m2_u <= Decimal("0"):
                         continue
-                    for _m2_name, _m2_amt in _m2_recorders.get(_m2_o.get("id"), []):
-                        if _m2_l <= Decimal("0") or _m2_amt <= Decimal("0"):
-                            continue
-                        _m2_share = (_m2_u * _m2_amt / _m2_l).quantize(Decimal("0.01"))
+                    # R11-M8: remainder-to-last - round all but the last
+                    # recorder normally and give the last recorder
+                    # U - sum(previous shares), so the shares sum to exactly
+                    # U. Independent rounding strands up to a cent per
+                    # recorder (e.g. three equal shares of 10.00 quantize
+                    # to 3.33 x 3 = 9.99). Recorders are sorted by name so
+                    # the remainder lands deterministically.
+                    _m2_rec_list = sorted(
+                        (
+                            (_m2_name, _m2_amt)
+                            for _m2_name, _m2_amt in _m2_recorders.get(_m2_o.get("id"), [])
+                            if _m2_l > Decimal("0") and _m2_amt > Decimal("0")
+                        ),
+                        key=lambda _t: _t[0],
+                    )
+                    _m2_shares = []
+                    _m2_running = Decimal("0")
+                    for _m2_idx, (_m2_name, _m2_amt) in enumerate(_m2_rec_list):
+                        if _m2_idx < len(_m2_rec_list) - 1:
+                            _m2_share = (_m2_u * _m2_amt / _m2_l).quantize(Decimal("0.01"))
+                        else:
+                            _m2_share = (_m2_u - _m2_running).quantize(Decimal("0.01"))
+                        _m2_shares.append((_m2_name, _m2_share))
+                        _m2_running += _m2_share
+                    for _m2_name, _m2_share in _m2_shares:
                         _m2_row = _m2_by_name.get(_m2_name)
                         if _m2_row is None:
                             continue
@@ -17276,6 +17308,54 @@ def _driver_held_cash(tenant_id, order_numbers):
     return _driver_held_cash_checked(tenant_id, order_numbers)[0]
 
 
+def _drawer_partial_cash_checked(lower, lower_exclusive, upper):
+    """R11-M2: CASH OrderPayment rows on non-cancelled, non-PAID orders.
+
+    A dine-in tab settled in instalments holds real till cash before the
+    order is PAID - the split over PAID orders never sees it, so the drawer
+    used to read a phantom overage at close. This term counts exactly those
+    cash legs whose created_at falls in the session window (same R8-06
+    window-start rule as the PAID predicate: exclusive lower bound when the
+    window starts at a previous close, inclusive at opened_at otherwise).
+
+    Excludes CANCELLED orders (R7-01: a cancelled tab's cash never counts)
+    and PAID orders (their cash - including earlier partial legs - is
+    already in split["cash"]; counting it here would double-count).
+
+    Best-effort, mirroring _driver_held_cash_checked: a read failure returns
+    0 with unverified=True instead of breaking the close - the caller must
+    surface the flag (a silent 0 restores the R7-05 phantom shortfall).
+    """
+    try:
+        from django.db.models import Sum as _Sum
+
+        _kwargs = {
+            "method": OrderPayment.Method.CASH,
+            "created_at__lte": upper,
+        }
+        if lower_exclusive:
+            _kwargs["created_at__gt"] = lower
+        else:
+            _kwargs["created_at__gte"] = lower
+        _agg = (
+            OrderPayment.objects.filter(**_kwargs)
+            .exclude(order__status=Order.Status.CANCELLED)
+            .exclude(order__payment_status=Order.PaymentStatus.PAID)
+            .aggregate(_s=_Sum("amount"))["_s"]
+        )
+        return Decimal(str(_agg or 0)).quantize(Decimal("0.01")), False
+    except Exception as _exc:  # noqa: BLE001 - flagged, never silent
+        import logging as _logging
+
+        _logging.getLogger("payments").warning(
+            "drawer partial cash unreadable (lower=%s); close proceeds with "
+            "partial_cash_unverified=True: %s",
+            lower,
+            _exc,
+        )
+        return Decimal("0"), True
+
+
 def _compute_expected_total(session, cash_collected):
     """Compute the expected total for a DrawerSession at close time.
 
@@ -17596,6 +17676,17 @@ class DrawerCloseView(APIView):
                 list(collected_qs.values_list("order_number", flat=True)),
             )
             cash_collected = max(Decimal("0"), split["cash"] - _driver_held)
+            # R11-M2: partial cash on UNPAID tabs - cash legs recorded
+            # in-session on orders that are not yet PAID (and not
+            # CANCELLED). Same R8-06 window-start rule as the PAID
+            # predicate above; the subtotal is surfaced on the response
+            # (like cash_with_drivers) so the close reconciles.
+            _partial_cash, _partial_unverified = _drawer_partial_cash_checked(
+                _window_start if _window_from_prev else session.opened_at,
+                _window_from_prev,
+                now,
+            )
+            cash_collected = cash_collected + _partial_cash
 
             expected_total = _compute_expected_total(session, cash_collected)
             over_short = (counted_total - expected_total).quantize(Decimal("0.01"))
@@ -17619,6 +17710,8 @@ class DrawerCloseView(APIView):
         _close_data = _drawer_session_dict(session)
         _close_data["cash_with_drivers"] = str(_driver_held.quantize(Decimal("0.01")))
         _close_data["driver_cash_unverified"] = _driver_unverified
+        _close_data["partial_cash"] = str(_partial_cash.quantize(Decimal("0.01")))
+        _close_data["partial_cash_unverified"] = _partial_unverified
         return Response(_close_data)
 
 
@@ -17690,9 +17783,19 @@ class DrawerHistoryView(APIView):
                     Decimal("0"),
                     split_revenue_for_orders(_collected_qs, tenant_id=getattr(_hist_tenant, "id", None))["cash"] - _hist_held,
                 )
+                # R11-M2: same partial-cash term as DrawerCloseView, so the
+                # live expected total counts till cash on UNPAID tabs too.
+                _hist_partial, _hist_partial_unverified = _drawer_partial_cash_checked(
+                    _hist_start if _hist_from_prev else sess.opened_at,
+                    _hist_from_prev,
+                    _now,
+                )
+                _cash = _cash + _hist_partial
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
                 sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))
                 sess_dict["driver_cash_unverified"] = _hist_unverified
+                sess_dict["partial_cash"] = str(_hist_partial.quantize(Decimal("0.01")))
+                sess_dict["partial_cash_unverified"] = _hist_partial_unverified
             result.append({
                 **sess_dict,
                 "transactions": [_drawer_transaction_dict(t) for t in txs],
