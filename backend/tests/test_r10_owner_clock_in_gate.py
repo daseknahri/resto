@@ -9,16 +9,22 @@ INSIDE the Owner* endpoints (owners are exempt inside the helper) — the
 endpoints are NOT restricted to owners.
 
 GATED_ENDPOINTS is the sweep registry: every staff-reachable Owner*
-MUTATION in menu/views.py + menu/waiter_views.py. The three sweep tests
-drive each entry as clocked-out staff (409), clocked-in staff (past the
-gate) and owner (past the gate, Shift never consulted). Add any new
-staff-reachable Owner* mutation to this registry — if it lacks the gate,
+MUTATION in menu/views.py + menu/waiter_views.py, PLUS the pre-charge
+wallet-resolve read (R11-09 — reads are gated too: resolving a presented
+token exposes a customer's wallet state, so pre-charge reads are NOT
+exempt from the clock-in rule). The three sweep tests drive each entry
+as clocked-out staff (409), clocked-in staff (past the gate) and owner
+(past the gate, Shift never consulted). Add any new staff-reachable
+Owner* mutation — or pre-charge read — to this registry; if it lacks
+the gate, the clocked-out sweep test fails loudly instead of hiding
+the gap.
 the clocked-out sweep test fails loudly instead of hiding the gap.
 
 Deliberate exclusions (reads, not mutations — same posture as the
 StaffSeatSplitView GET, which is deliberately ungated):
-  - OwnerWalletResolveTokenView.post (resolves a pay-code, no write).
   - All Owner* GETs (list / detail / track / export / notifications).
+  (OwnerWalletResolveTokenView.post was excluded here until R11-09, which
+  clock-gated it: pre-charge reads are NOT exempt — see above.)
 Out of scope for this wave (different permission class, not an order
 mutation — needs its own decision, not this gate):
   - OwnerMenuImportView.post (staff-reachable via _can_edit_menu, not
@@ -54,6 +60,7 @@ from menu.views import (
     OwnerOrderStatusUpdateView,
     OwnerRatingReplyView,
     OwnerWalletChargeView,
+    OwnerWalletResolveTokenView,
 )
 from menu.waiter_views import OwnerWaiterCallAcknowledgeView
 
@@ -215,6 +222,14 @@ GATED_ENDPOINTS = [
         "view": OwnerWalletChargeView, "method": "post",
         "url": "/api/owner/wallet/charge/",
         "body": {"token": "x", "amount": "10"}, "kwargs": {},
+        "wire": None,  # invalid token -> 400 past the gate, no mocks needed
+        "past_gate_status": status.HTTP_400_BAD_REQUEST, "past_gate_code": "invalid",
+    },
+    {
+        "name": "OwnerWalletResolveTokenView.post",
+        "view": OwnerWalletResolveTokenView, "method": "post",
+        "url": "/api/owner/wallet/resolve-token/",
+        "body": {"token": "x"}, "kwargs": {},
         "wire": None,  # invalid token -> 400 past the gate, no mocks needed
         "past_gate_status": status.HTTP_400_BAD_REQUEST, "past_gate_code": "invalid",
     },

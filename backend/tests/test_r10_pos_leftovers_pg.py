@@ -539,15 +539,16 @@ class PosLeftoversPgTests(TransactionTestCase):
             f"/api/owner/orders/{o['b_pickup'].id}/status/",
             {"status": "confirmed"}, self.staff_b, order_id=o["b_pickup"].id)
         self.assertEqual(resp.status_code, 200, resp.data)
-        # The detail endpoint is branch-gated ONLY: reading the claimed t1
-        # order succeeds (the section gate never applied to the owner detail
-        # endpoint -- pre-existing read behaviour, NOT something R10-05
-        # introduced; recorded as a new gap for the round-11 hunt).
+        # R11-14 (flip of the round-10 documented 200): the section gate
+        # now applies to the owner detail endpoint too — reading the
+        # claimed t1 order as a waiter with no sections 403s
+        # section_denied.
         resp = self._call(
             OwnerOrderDetailView, "get",
             f"/api/owner/orders/{o['a_table'].id}/", None, self.staff_b,
             order_id=o["a_table"].id)
-        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.status_code, 403, resp.data)
+        self.assertEqual(resp.data.get("code"), "section_denied")
         # But a MUTATION on that same order still hits the section gate.
         from menu.views import StaffAppendOrderItemsView
 

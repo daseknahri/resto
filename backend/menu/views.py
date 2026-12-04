@@ -4842,8 +4842,11 @@ def _can_edit_tenant_order(request) -> bool:
 
 
 def _staff_clocked_in(request) -> bool:
-    """True when the actor may mutate orders under the clock-in rule (R P1-2).
+    """True when the actor may act on orders under the clock-in rule (R P1-2).
 
+    R11-09: the rule covers reads too, not just mutations — the pre-charge
+    wallet-resolve read (OwnerWalletResolveTokenView) is gated the same way,
+    because resolving a presented token exposes a customer's wallet state.
     The frontend (WaiterPage.vue) already hides mutation buttons until clock-in,
     but that is not enforcement — any staff session could call the endpoints
     directly. Owners, superusers and platform admins are exempt (they do not
@@ -4959,6 +4962,31 @@ def _cross_branch_response_for_order_ids(request, order_ids):
 def _cross_branch_response_for_order_id(request, order_id):
     """Single-id form of _cross_branch_response_for_order_ids (R10-05)."""
     return _cross_branch_response_for_order_ids(request, [order_id])
+
+
+def _customer_has_order_at_staff_branch(request, customer_id) -> bool:
+    """True when the customer-scoped branch rule (R11-15) allows the call.
+
+    Wallet charge and customer rating are customer-scoped, not order-scoped:
+    a staff actor may act for a customer only when that customer has an
+    order at one of the actor's branches (403 cross_branch otherwise).
+    Owners and unscoped staff (None branch set) are always allowed. An
+    order with a NULL branch is shared, like the transfer/merge guard and
+    the list filters, so it counts as "at" every branch. No customer
+    (None) is allowed here -- the caller's own no_customer 400 answers
+    that case.
+    Fail-open (True) on a read error, like _cross_branch_response_for_order_ids:
+    the order-level guards below still validate the bill.
+    """
+    _ids = _staff_branch_ids(request)
+    if _ids is None or not customer_id:
+        return True
+    try:
+        return Order.objects.filter(customer_id=customer_id).filter(
+            Q(branch_id__in=_ids) | Q(branch_id__isnull=True)
+        ).exists()
+    except Exception:
+        return True
 
 
 def _access_denied_response(request, order):
@@ -8427,6 +8455,13 @@ class OwnerDeliveryJobActionView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
+        # R11-15: staff actors may not act on a delivery job from another
+        # branch (same as mark-paid) — checked up front, before any action
+        # (refund_cancel included) can touch the order or its job.
+        _cross_branch = _cross_branch_response(request, order)
+        if _cross_branch is not None:
+            return _cross_branch
+
         from django.db import transaction as _tx
         from django.utils import timezone as _tz
         from accounts.models import DeliveryJob as _DJob
@@ -8874,6 +8909,24 @@ class OwnerOrderListView(APIView):
         if _staff_branches is not None:
             qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
 
+        # R11-14: the staff section filter, same predicate the staff list
+        # (StaffOrderListView) uses — a waiter sees only their assigned
+        # sections' table orders, plus every pickup/delivery order (shared),
+        # plus any orphan table order (no section or a section with no
+        # assigned server). Owners see everything. Applies to every mode
+        # (hot / history / explicit-status) — all three slice from qs.
+        if not _is_tenant_owner(request):
+            from .waiter_views import _section_slugs_for
+            my_slugs, claimed_slugs = _section_slugs_for(request.user)
+            # Only filter once the floor is actually divided into served sections.
+            # With no assignments every waiter sees all orders (pre-section behaviour).
+            if claimed_slugs:
+                qs = qs.filter(
+                    ~Q(fulfillment_type=Order.FulfillmentType.TABLE)   # pickup/delivery: shared
+                    | Q(table_slug__in=my_slugs)                       # my section's tables
+                    | ~Q(table_slug__in=claimed_slugs)                 # orphan tables (no server)
+                )
+
         # ── Route to correct status filter / pagination mode ──────────────────
         # NOTE: date-fence (?from= / ?to=) is intentionally parsed and applied
         # INSIDE the non-active branches only.  The active hot-path must never
@@ -9240,11 +9293,13 @@ class OwnerOrderDetailView(APIView):
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # R10-05: the single-order detail is staff-reachable via
-        # _can_edit_tenant_order -- a cross-branch staff read 403s here.
-        _cross_branch = _cross_branch_response(request, order)
-        if _cross_branch is not None:
-            return _cross_branch
+        # R11-14: the single-order detail is staff-reachable via
+        # _can_edit_tenant_order -- a cross-branch staff read 403s with the
+        # transfer's shape, and a same-branch other-section read 403s with
+        # section_denied (the section gate never applied here before).
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
 
         # ── Customer trust info (public schema) ───────────────────────────────
         from accounts.models import CustomerRating as _CR
@@ -9397,6 +9452,7 @@ class OwnerCustomerRatingView(APIView):
         200 OK — rating saved or updated; body: {score, note, avg_score, rating_count}
         400 Bad Request — invalid score or order has no linked customer
         403 Forbidden — caller did not handle/serve this order
+        403 Forbidden — customer has no order at the caller's branch (code cross_branch, R11-15)
         404 Not Found — unknown order_id
     """
 
@@ -9417,6 +9473,16 @@ class OwnerCustomerRatingView(APIView):
         order = Order.objects.select_related("customer").filter(id=order_id).first()
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # R11-15 (customer-scoped rule): a staff actor may rate a customer
+        # only when that customer has an order at one of the actor's
+        # branches (403 cross_branch otherwise). Branch is checked before
+        # the not_server gate, like _access_denied_response (branch first).
+        if order.customer_id and not _customer_has_order_at_staff_branch(request, order.customer_id):
+            return Response(
+                {"detail": "This customer has no orders at your branch.", "code": "cross_branch"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # Only the person who actually served the customer may rate them — the
         # staff/waiter (or owner) who handled this order. An owner who never met
@@ -10748,11 +10814,10 @@ class OwnerOrderBulkStatusView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "'order_ids' must be a list of integers."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # R10-05: a bulk confirm touching ANY order outside the actor's
-        # branches is refused whole (no partial cross-branch confirm).
-        _cross_branch = _cross_branch_response_for_order_ids(request, order_ids)
-        if _cross_branch is not None:
-            return _cross_branch
+        # R11-15: a bulk confirm touching an order outside the actor's
+        # branches skips THAT order (counted in `skipped`), instead of
+        # refusing the whole call — one foreign id must not block the
+        # caller's own orders (the R10-05 whole-call 403 is replaced).
 
         now = timezone.now()
         handler_id = getattr(request.user, "id", None)
@@ -10774,17 +10839,22 @@ class OwnerOrderBulkStatusView(APIView):
                 ).select_related("customer")[:self._MAX]
             )
 
-            updated_count = 0
+            confirmed = []
             for order in orders:
+                # R11-15: cross-branch ids are skipped per order (they stay
+                # in `skipped` via len(order_ids) - updated_count below).
+                if _is_cross_branch_order(request, order):
+                    continue
                 order.status = Order.Status.CONFIRMED
                 order.status_updated_at = now
                 if not order.handled_by_user_id and handler_id:
                     order.handled_by_user_id = handler_id
-                updated_count += 1
+                confirmed.append(order)
 
-            if orders:
+            updated_count = len(confirmed)
+            if confirmed:
                 update_fields = ["status", "status_updated_at", "handled_by_user_id", "updated_at"]
-                Order.objects.bulk_update(orders, update_fields)
+                Order.objects.bulk_update(confirmed, update_fields)
 
         # Fire realtime + email for each confirmed order (best-effort, outside
         # the lock so slow broadcast never holds the row locks).
@@ -10795,7 +10865,7 @@ class OwnerOrderBulkStatusView(APIView):
         # order_status_email task re-fetches the order under the tenant schema and reuses
         # the SAME _send_order_status_email builder, so content/recipients are unchanged.
         from accounts.tasks import enqueue, order_status_email
-        for order in orders:
+        for order in confirmed:
             try:
                 _broadcast_order_change(order)
             except Exception:
@@ -15519,6 +15589,15 @@ class OwnerWalletResolveTokenView(APIView):
         # Waiter capability: resolving a pay code is part of taking payment.
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R11-09: pre-charge reads are NOT exempt from the clock-in rule —
+        # resolving a presented token exposes the customer's wallet state,
+        # so the same _staff_clocked_in 409 as the charge endpoint applies.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         from django.core import signing
         from accounts.models import Customer
@@ -16058,7 +16137,9 @@ class OwnerWalletChargeView(APIView):
     The pay-code token (from the customer's QR) is their consent; this debits their
     wallet for the amount (a payment to this restaurant). Fails with 402 if the balance
     is short, returning the balance so staff can collect the remainder in cash.
-    Owner/staff only. No order-history gate — the customer is present and authorising.
+    Owner/staff only. R11-15: a staff actor may charge only a customer who has an
+    order at the actor's branch (403 cross_branch otherwise) — the customer
+    being present and authorising is consent for the debit, not a branch exemption.
     """
 
     permission_classes = [IsAuthenticated]
@@ -16109,6 +16190,17 @@ class OwnerWalletChargeView(APIView):
         except signing.BadSignature:
             return Response({"detail": "Invalid pay code.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
         customer_id = payload.get("cid")
+
+        # R11-15 (customer-scoped rule): a staff actor may charge a
+        # customer's wallet only when that customer has an order at one of
+        # the actor's branches (403 cross_branch otherwise). Checked before
+        # any money moves, on both the above-threshold (request) and the
+        # instant (debit) paths. Owners / unscoped staff are unaffected.
+        if customer_id is not None and not _customer_has_order_at_staff_branch(request, customer_id):
+            return Response(
+                {"detail": "This customer has no orders at your branch.", "code": "cross_branch"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
