@@ -714,6 +714,8 @@
             :wallet-deduction="walletDeduction"
             :grand-total="orderGrandTotal"
             :checkout-eta="checkoutEta"
+            :is-open="isRestaurantOpen"
+            :is-scheduled="isScheduledOrder"
             :format-price="formatPrice"
           />
 

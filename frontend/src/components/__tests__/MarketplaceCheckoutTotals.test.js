@@ -60,3 +60,38 @@ describe("MarketplaceCheckoutTotals", () => {
     expect(mountIt({ prepEta: { min: 20, max: 30 } }).text()).toContain('menu.etaReadyIn:{"min":20,"max":30}');
   });
 });
+
+
+describe("MarketplaceCheckoutTotals — ETA chip while closed (R11-03)", () => {
+  const eta = { min: 20, max: 30 };
+
+  it("shows the normal ETA when open (explicit isOpen)", () => {
+    const w = mountIt({ prepEta: eta, isOpen: true, isScheduled: false });
+    expect(w.text()).toContain('menu.etaReadyIn:{"min":20,"max":30}');
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+
+  it("hides the chip while closed for an immediate order", () => {
+    const w = mountIt({ prepEta: eta, isOpen: false, isScheduled: false });
+    expect(w.text()).not.toContain("menu.etaReadyIn");
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+
+  it("relabels as prep duration while closed for a scheduled order", () => {
+    const w = mountIt({ prepEta: eta, isOpen: false, isScheduled: true });
+    expect(w.text()).toContain('menu.prepTakes:{"min":20,"max":30}');
+    expect(w.text()).not.toContain("menu.etaReadyIn");
+  });
+
+  it("shows the normal arrival ETA for a scheduled order while open (delivery)", () => {
+    const w = mountIt({ prepEta: eta, fulfillmentType: "delivery", isOpen: true, isScheduled: true });
+    expect(w.text()).toContain('mktMenu.etaArrivesIn:{"min":20,"max":30}');
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+
+  it("relabels (not arrival) while closed for a scheduled delivery order", () => {
+    const w = mountIt({ prepEta: eta, fulfillmentType: "delivery", isOpen: false, isScheduled: true });
+    expect(w.text()).toContain('menu.prepTakes:{"min":20,"max":30}');
+    expect(w.text()).not.toContain("mktMenu.etaArrivesIn");
+  });
+});

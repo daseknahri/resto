@@ -123,3 +123,36 @@ describe("CartOrderSummary", () => {
     expect(w.text()).not.toContain("cartPage.subtotal");
   });
 });
+
+
+describe("CartOrderSummary — pre-order ETA while closed (R11-03)", () => {
+  it("shows the normal ETA when open", () => {
+    const w = mountIt({ checkoutEta: { type: "pickup", min: 15, max: 20 }, isOpen: true });
+    expect(w.text()).toContain('menu.etaReadyIn:{"min":15,"max":20}');
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+
+  it("hides the ETA while closed for an immediate order", () => {
+    const w = mountIt({ checkoutEta: { type: "pickup", min: 15, max: 20 }, isOpen: false, isScheduled: false });
+    expect(w.text()).not.toContain("menu.etaReadyIn");
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+
+  it("relabels as prep duration while closed for a scheduled order", () => {
+    const w = mountIt({ checkoutEta: { type: "pickup", min: 15, max: 20 }, isOpen: false, isScheduled: true });
+    expect(w.text()).toContain('menu.prepTakes:{"min":15,"max":20}');
+    expect(w.text()).not.toContain("menu.etaReadyIn");
+  });
+
+  it("relabels (not delivery ETA) while closed for a scheduled delivery order", () => {
+    const w = mountIt({ checkoutEta: { type: "delivery", min: 30, max: 45 }, isOpen: false, isScheduled: true });
+    expect(w.text()).toContain('menu.prepTakes:{"min":30,"max":45}');
+    expect(w.text()).not.toContain("cartPage.etaDelivery");
+  });
+
+  it("shows the normal delivery ETA for a scheduled order while open", () => {
+    const w = mountIt({ checkoutEta: { type: "delivery", min: 30, max: 45 }, isOpen: true, isScheduled: true });
+    expect(w.text()).toContain('cartPage.etaDelivery:{"min":30,"max":45}');
+    expect(w.text()).not.toContain("menu.prepTakes");
+  });
+});

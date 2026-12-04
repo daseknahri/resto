@@ -652,3 +652,59 @@ describe("OrderStatus - tenant timeline scheduled step (C-01 follow-up, coordina
     expect(props.progressPercent).toBeGreaterThan(0);
   });
 });
+
+
+// ── W11-G (R11-06) ───────────────────────────────────────────────────────────
+// The table banner's hint line must track the order state: the live statusHint
+// while the order is in flight, a terminal-state line once it is served /
+// paid & closed / cancelled — never the stale "being prepared" hint on a
+// completed order.
+describe("OrderStatus W11-G (R11-06) — table banner hint follows order state", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    realtime.state.value = "polling";
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    realtime.state.value = "polling";
+  });
+
+  const loadTable = async (overrides) => {
+    _routes = { "/order-status/": { data: ownerOrder({ fulfillment_type: "table", table_label: "Table 7", ...overrides }) } };
+    wrapper = mountPage("B1");
+    await flushPromises();
+    return wrapper.text();
+  };
+
+  it("a preparing table order shows the live status hint, not the static hint", async () => {
+    const text = await loadTable({ status: "preparing" });
+    expect(text).toContain("orderStatus.tableOrderLabel");
+    expect(text).toContain("orderStatus.hintPreparing");
+    expect(text).not.toContain("orderStatus.tableOrderHint");
+  });
+
+  it("a completed table order shows 'Paid & closed', not 'being prepared'", async () => {
+    const text = await loadTable({ status: "completed", payment_status: "paid" });
+    expect(text).toContain("orderStatus.stepPaidClosed");
+    expect(text).not.toContain("orderStatus.tableOrderHint");
+  });
+
+  it("a cancelled table order shows the cancelled line, not 'being prepared'", async () => {
+    const text = await loadTable({ status: "cancelled" });
+    expect(text).toContain("orderStatus.statusCancelled");
+    expect(text).not.toContain("orderStatus.tableOrderHint");
+  });
+
+  it("a ready (served) table order shows 'Served', not 'being prepared'", async () => {
+    const text = await loadTable({ status: "ready" });
+    expect(text).toContain("orderStatus.stepServed");
+    expect(text).not.toContain("orderStatus.tableOrderHint");
+  });
+});

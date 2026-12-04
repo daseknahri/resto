@@ -418,3 +418,98 @@ describe("OwnerTables W10-G (U6) — operational status on table rows", () => {
     expect(wrapper.text()).not.toContain("waiterPage.tableStatus_");
   });
 });
+
+
+// ── W11-G (R11-04) ───────────────────────────────────────────────────────────
+// The status filter must offer the operational statuses (dirty / occupied /
+// reserved) alongside active/disabled, wired to table.status — a dirty table
+// must be findable without scrolling the whole list, and the strip under the
+// filter must name the active filter (not fall back to "Disabled").
+describe("OwnerTables W11-G (R11-04) — operational-status filter", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountRows = async (rows) => {
+    _routes = { "/tables/": { data: rows } };
+    wrapper = mountTables();
+    await flushPromises();
+    await flushPromises(); // drain applyTables -> generateQrBatch (async qrcode import)
+  };
+  const rows4 = () => [
+    makeTable({ id: 1, label: "Table 1", slug: "table-1", status: "occupied", open_orders: 1 }),
+    makeTable({ id: 2, label: "Table 2", slug: "table-2", status: "dirty", open_orders: 0 }),
+    makeTable({ id: 3, label: "Table 3", slug: "table-3", status: "open", open_orders: 0 }),
+    makeTable({ id: 4, label: "Table 4", slug: "table-4", status: "reserved", open_orders: 0 }),
+  ];
+  // The filter select is the only <select> rendered at mount (the setup-dialog
+  // selects are v-if-gated and the dialog is closed).
+  const setFilter = async (value) => {
+    const selects = wrapper.findAll("select");
+    expect(selects.length).toBe(1);
+    await selects[0].setValue(value);
+    await flushPromises();
+  };
+  // Strips rendered: header [count, active, disabled, (open-orders)] + filter-row
+  // [filtered count, (search)] + the filter label LAST — :82 is the last
+  // .ui-data-strip in the template, so .at(-1) is the filter strip while a
+  // filter is active.
+  const filterStripText = () => wrapper.findAll(".ui-data-strip").at(-1).text();
+
+  it("offers dirty / occupied / reserved filter options", async () => {
+    await mountRows(rows4());
+    expect(wrapper.find('option[value="dirty"]').exists()).toBe(true);
+    expect(wrapper.find('option[value="occupied"]').exists()).toBe(true);
+    expect(wrapper.find('option[value="reserved"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("ownerTables.dirtyTables");
+    expect(wrapper.text()).toContain("ownerTables.occupiedTables");
+    expect(wrapper.text()).toContain("ownerTables.reservedTables");
+  });
+
+  it("filters to the dirty table only and names the filter in the strip", async () => {
+    await mountRows(rows4());
+    await setFilter("dirty");
+    expect(wrapper.text()).toContain("Table 2");
+    expect(wrapper.text()).not.toContain("Table 1");
+    expect(wrapper.text()).not.toContain("Table 3");
+    expect(wrapper.text()).not.toContain("Table 4");
+    expect(filterStripText()).toContain("ownerTables.dirtyTables");
+    expect(filterStripText()).not.toContain("ownerTables.disabledTables");
+  });
+
+  it("filters to the occupied and reserved tables", async () => {
+    await mountRows(rows4());
+    await setFilter("occupied");
+    expect(wrapper.text()).toContain("Table 1");
+    expect(wrapper.text()).not.toContain("Table 2");
+    expect(filterStripText()).toContain("ownerTables.occupiedTables");
+    await setFilter("reserved");
+    expect(wrapper.text()).toContain("Table 4");
+    expect(wrapper.text()).not.toContain("Table 1");
+    expect(filterStripText()).toContain("ownerTables.reservedTables");
+  });
+
+  it("keeps the active / disabled filters working", async () => {
+    await mountRows([
+      makeTable({ id: 1, label: "Table 1", slug: "table-1", status: "open", is_active: true }),
+      makeTable({ id: 2, label: "Table 2", slug: "table-2", status: "open", is_active: false }),
+    ]);
+    await setFilter("active");
+    expect(wrapper.text()).toContain("Table 1");
+    expect(wrapper.text()).not.toContain("Table 2");
+    await setFilter("disabled");
+    expect(wrapper.text()).toContain("Table 2");
+    expect(wrapper.text()).not.toContain("Table 1");
+  });
+});

@@ -51,15 +51,18 @@
       <span class="text-xl font-bold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(grandTotal) }}</span>
     </div>
     <!-- Pre-order ETA: a time estimate shown BEFORE the customer pays -->
+    <!-- While closed: hidden for an immediate order, relabelled as prep duration for a scheduled order (R11-03). -->
     <div
-      v-if="checkoutEta && !deliveryOutOfRange"
+      v-if="checkoutEta && !deliveryOutOfRange && (isOpen || isScheduled)"
       class="flex items-center gap-1.5 pt-1 text-sky-300"
     >
       <AppIcon name="clock" class="h-3.5 w-3.5 shrink-0" />
       <span class="font-medium">
-        {{ checkoutEta.type === 'delivery'
-          ? t('cartPage.etaDelivery', { min: checkoutEta.min, max: checkoutEta.max })
-          : t('menu.etaReadyIn', { min: checkoutEta.min, max: checkoutEta.max }) }}
+        {{ !isOpen
+          ? t('menu.prepTakes', { min: checkoutEta.min, max: checkoutEta.max })
+          : checkoutEta.type === 'delivery'
+            ? t('cartPage.etaDelivery', { min: checkoutEta.min, max: checkoutEta.max })
+            : t('menu.etaReadyIn', { min: checkoutEta.min, max: checkoutEta.max }) }}
       </span>
     </div>
   </div>
@@ -109,6 +112,13 @@ defineProps({
   grandTotal: { type: [Number, String], default: 0 },
   /** Pre-order ETA ({ type, min, max }) or null. */
   checkoutEta: { type: Object, default: null },
+  /** Whether the restaurant is open now (isRestaurantOpenNow). The ETA chip hides
+   *  while closed for an immediate order (R11-03). Defaults true so mounts that
+   *  do not pass it keep the old behaviour. */
+  isOpen: { type: Boolean, default: true },
+  /** Whether the order is scheduled for later. While closed, a scheduled order
+   *  still shows the chip, relabelled as a prep duration (R11-03). */
+  isScheduled: { type: Boolean, default: false },
   /** Currency formatter (amount) => string, owned by the parent. */
   formatPrice: { type: Function, required: true },
 });
