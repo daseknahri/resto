@@ -205,3 +205,34 @@ describe("WaiterSettleSheet", () => {
     expect(byText(w, "waiterPage.payWalletForSeat")[0].attributes("disabled")).toBeDefined();
   });
 });
+
+// ── W11-C (R11-M3): the seat pay buttons guard on `payable`, not `subtotal` ──
+// A seat whose promo share zeroes its payable (subtotal > 0, payable 0.00)
+// must not offer a pay button that silently does nothing (R10-10 again).
+describe("WaiterSettleSheet R11-M3 — seat pay buttons guard on payable", () => {
+  it("disables both seat pay buttons when payable is 0.00 even though subtotal is 30.00", async () => {
+    const seats = [{ seat: 1, subtotal: "30.00", payable: "0.00", items: [{ id: 1, is_comped: false }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    const cashBtn = byText(w, "waiterPage.payCash")[0];
+    const walletBtn = byText(w, "waiterPage.payWalletForSeat")[0];
+    expect(cashBtn.attributes("disabled")).toBeDefined();
+    expect(walletBtn.attributes("disabled")).toBeDefined();
+    await cashBtn.trigger("click");
+    await walletBtn.trigger("click");
+    expect(w.emitted("payCashForSeat")).toBeUndefined();
+    expect(w.emitted("payWalletForSeat")).toBeUndefined();
+  });
+
+  it("keeps both seat pay buttons enabled when payable is 25.00 (control)", async () => {
+    const seats = [{ seat: 1, subtotal: "30.00", payable: "25.00", items: [{ id: 1, is_comped: false }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    expect(byText(w, "waiterPage.payCash")[0].attributes("disabled")).toBeUndefined();
+    expect(byText(w, "waiterPage.payWalletForSeat")[0].attributes("disabled")).toBeUndefined();
+  });
+
+  it("falls back to subtotal when a seat carries no payable (older responses)", async () => {
+    const seats = [{ seat: 1, subtotal: "30.00", items: [{ id: 1, is_comped: false }] }];
+    const w = mountIt({ splitBySeatMode: true, seatGroups: seats });
+    expect(byText(w, "waiterPage.payCash")[0].attributes("disabled")).toBeUndefined();
+  });
+});

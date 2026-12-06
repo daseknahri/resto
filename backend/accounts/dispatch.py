@@ -154,6 +154,32 @@ def _order_is_scheduled(tenant_id, order_number) -> bool:
         return False
 
 
+def _order_is_terminal(tenant_id, order_number) -> bool:
+    """R11-D1: is the tenant order behind this job already terminal
+    (COMPLETED/CANCELLED)? True ONLY on a positive terminal read. Any read
+    failure / missing tenant / missing order returns False — fail-OPEN
+    toward offering, so a lookup hiccup never strands a live job (same
+    direction as _order_is_scheduled above, and as the accept guard in
+    DriverJobAcceptView; deliberately opposite to R8-20's fail-closed
+    admin redispatch, which moves money)."""
+    if tenant_id is None or not order_number:
+        return False
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return False
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first() in (
+                    _Order.Status.COMPLETED, _Order.Status.CANCELLED)
+    except Exception:
+        return False
+
+
 def offer_to_next_driver(job_id):
     """Offer a SEARCHING job to the next-nearest free driver, or open the pool.
 
@@ -175,6 +201,14 @@ def offer_to_next_driver(job_id):
         # not seen. Returns None WITHOUT opening the pool (no offer, no
         # broadcast); the job is offered for real at release time.
         if _order_is_scheduled(job.tenant_id, getattr(job, "order_number", None)):
+            return None
+        # R11-D1: never offer a job whose order is already terminal — the
+        # cascade must not put a driver on a cancelled/completed order
+        # (orphaned live job on a dead order). Returns None WITHOUT opening
+        # the pool; the sweep's terminal-order reconciler stands the job
+        # down. Fail-open on an unreadable order, mirroring the SCHEDULED
+        # check above.
+        if _order_is_terminal(job.tenant_id, getattr(job, "order_number", None)):
             return None
         # Idempotency against concurrent callers (e.g. two overlapping sweep runs):
         # if a live exclusive offer already exists, leave it alone rather than

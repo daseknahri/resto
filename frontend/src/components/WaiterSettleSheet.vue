@@ -244,11 +244,12 @@ const isSeatFullyComped = (seat) =>
 // already explains the 0.00, and a disabled button is visible before the
 // tap instead of failing after it. The parent's early-return stays as the
 // backstop for any other caller. The payable figure is the same one the
-// parent guards on: seat.subtotal (the backend R10-02 net figure); when a
-// seat carries no subtotal, fall back to summing its non-comped lines.
+// parent guards on: seat.payable (R11-M3: the seat's share of the order
+// total incl. its promo/tip shares); when a seat carries no payable,
+// fall back to seat.subtotal, then to summing its non-comped lines.
 const seatPayableAmount = (seat) => {
-  const subtotal = Number(seat?.subtotal);
-  if (Number.isFinite(subtotal)) return subtotal;
+  const payable = Number(seat?.payable ?? seat?.subtotal);
+  if (Number.isFinite(payable)) return payable;
   return (seat?.items || []).reduce(
     (sum, item) => sum + (item?.is_comped ? 0 : Number(item?.subtotal ?? (item?.unit_price ?? 0) * (item?.qty ?? 0)) || 0),
     0,

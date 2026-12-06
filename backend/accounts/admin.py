@@ -6,6 +6,7 @@ from sales.models import AdminAuditLog
 
 from .models import (
     Customer,
+    OutboxMessage,
     PasswordResetToken,
     PlatformConfig,
     PlatformFlashSale,
@@ -188,3 +189,39 @@ class WalletVoucherAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(OutboxMessage)
+class OutboxMessageAdmin(admin.ModelAdmin):
+    # R11-I2: FAILED outbox rows had no surface - the relay logged loudly and
+    # moved on, so a poisoned notification sat invisible until someone grepped
+    # the logs. The admin list is the durable ops surface for them: filter by
+    # status, see the last error, and re-queue by hand. There is no owner to
+    # alert (rows live in the public schema across all tenants and carry no
+    # uniform tenant reference), so no alert is sent - the log line on the
+    # FAILED transition (relay_outbox._outbox_reference) names the affected
+    # order/customer where the payload carries one.
+    list_display = ("task_name", "status", "attempts", "created_at", "updated_at")
+    list_filter = ("status", "created_at")
+    search_fields = ("task_name", "last_error")
+    ordering = ("-created_at",)
+    actions = ("requeue_failed_rows",)
+    # Rows are created by accounts.tasks.enqueue, never by hand; the change
+    # form is read-only and the re-queue action is the only mutation path
+    # (besides deleting a poison row outright).
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    @admin.action(description="Re-queue selected FAILED rows for relay")
+    def requeue_failed_rows(self, request, queryset):
+        # Manual re-queue only: a human looked at the failure, fixed the
+        # cause, and wants another relay window. Reset attempts so the
+        # 5-attempt cap grants a fresh window; keep last_error as the
+        # historical record of why it failed.
+        updated = queryset.filter(status=OutboxMessage.Status.FAILED).update(
+            status=OutboxMessage.Status.PENDING, attempts=0
+        )
+        self.message_user(request, "Re-queued %d failed outbox row(s)." % updated)

@@ -54,6 +54,9 @@
               <option value="all">{{ t("ownerTables.statusAll") }}</option>
               <option value="active">{{ t("ownerTables.activeTables") }}</option>
               <option value="disabled">{{ t("ownerTables.disabledTables") }}</option>
+              <option value="dirty">{{ t("ownerTables.dirtyTables") }}</option>
+              <option value="occupied">{{ t("ownerTables.occupiedTables") }}</option>
+              <option value="reserved">{{ t("ownerTables.reservedTables") }}</option>
             </select>
           </label>
         </div>
@@ -77,7 +80,7 @@
         <span class="ui-data-strip tabular-nums">{{ t("ownerTables.tableLinksCount", { count: filteredTables.length }) }}</span>
         <span v-if="searchQuery" class="ui-data-strip">{{ t("common.search") }}: {{ searchQuery }}</span>
         <span v-if="statusFilter !== 'all'" class="ui-data-strip">
-          {{ statusFilter === 'active' ? t("ownerTables.activeTables") : t("ownerTables.disabledTables") }}
+          {{ statusFilterLabel() }}
         </span>
       </div>
       <details class="mt-3 rounded-xl border border-slate-800/80 bg-slate-950/35 p-2.5 md:hidden">
@@ -594,12 +597,28 @@ const filteredTables = computed(() => {
   return tables.value.filter((table) => {
     if (statusFilter.value === "active" && !table.is_active) return false;
     if (statusFilter.value === "disabled" && table.is_active) return false;
+    if (statusFilter.value === "dirty" && table.status !== "dirty") return false;
+    if (statusFilter.value === "occupied" && table.status !== "occupied") return false;
+    if (statusFilter.value === "reserved" && table.status !== "reserved") return false;
     if (!query) return true;
     return [table.label, table.slug]
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(query));
   });
 });
+
+// R11-04: label for the active filter strip under the filter — covers the
+// operational-status filters too, not just active/disabled. A plain function
+// (not a computed) so the label re-evaluates on every render.
+const statusFilterLabel = () => {
+  if (statusFilter.value === "active") return t("ownerTables.activeTables");
+  if (statusFilter.value === "disabled") return t("ownerTables.disabledTables");
+  if (statusFilter.value === "dirty") return t("ownerTables.dirtyTables");
+  if (statusFilter.value === "occupied") return t("ownerTables.occupiedTables");
+  if (statusFilter.value === "reserved") return t("ownerTables.reservedTables");
+  return "";
+};
+
 // Thin wrapper preserving OwnerTables' default fallback; delegates to the shared extractor.
 const parseError = (err, fallback = t("ownerTables.requestFailed")) => extractApiErrorMessage(err, fallback);
 

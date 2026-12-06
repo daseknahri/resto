@@ -91,6 +91,13 @@ class OwnerOrderMarkPaidViewTests(SimpleTestCase):
         self._op_objects_mock = _op_patcher.start()
         self.addCleanup(_op_patcher.stop)
         self._op_objects_mock.filter.return_value = []
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _set_payment_rows(self, rows):
         """Configure OrderPayment.objects.filter(order_id=...) to return `rows`."""
@@ -370,6 +377,13 @@ class OwnerOrderMarkPaidOverpayTests(SimpleTestCase):
         self._op_objects_mock = _op_patcher.start()
         self.addCleanup(_op_patcher.stop)
         self._op_objects_mock.filter.return_value = []
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _order(self, **kw):
         defaults = dict(
@@ -448,6 +462,13 @@ class _MarkPaidR7Harness(SimpleTestCase):
         self._op_objects_mock = _op_patcher.start()
         self.addCleanup(_op_patcher.stop)
         self._op_objects_mock.filter.return_value = []
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _order(self, **kw):
         defaults = dict(

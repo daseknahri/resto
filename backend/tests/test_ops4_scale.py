@@ -147,6 +147,14 @@ class OrderListActivePatchMixin:
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = OwnerOrderListView.as_view()
+        # R11-14: the owner list now consults the section lookup for staff
+        # callers — stub it as an undivided floor (no filter) so these
+        # pagination/ledger tests keep proving their own behaviour, not
+        # the section predicate (covered in test_r11_wave_h.py).
+        _slugs = patch("menu.waiter_views._section_slugs_for",
+                       return_value=(set(), set()))
+        _slugs.start()
+        self.addCleanup(_slugs.stop)
 
     def _get(self, user=None, tenant=None, params=None):
         req = self.factory.get("/api/owner/orders/", params or {})

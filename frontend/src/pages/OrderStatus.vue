@@ -208,7 +208,7 @@
           {{ orderData.customer_name }}
         </p>
         <p class="mt-2 text-sm text-emerald-300/75">
-          {{ t("orderStatus.tableOrderHint") }}
+          {{ tableBannerHint }}
         </p>
       </div>
 
@@ -1045,6 +1045,20 @@ const statusHint = computed(() => {
   if (s === 'preparing') return t('orderStatus.hintPreparing');
   if (s === 'out_for_delivery') return t('orderStatus.hintOutForDelivery');
   return null;
+});
+
+// R11-06: the table banner's hint line must track the order state. While the
+// order is in flight it shows the live statusHint; once it is served / paid &
+// closed / cancelled it shows the terminal-state line instead of tableOrderHint
+// ("being prepared, stay at your table"), which was stale on a completed order.
+// Reuses existing keys only — no new strings.
+const tableBannerHint = computed(() => {
+  if (statusHint.value) return statusHint.value;
+  const s = orderData.value?.status;
+  if (s === "completed") return t("orderStatus.stepPaidClosed");
+  if (s === "cancelled") return t("orderStatus.statusCancelled");
+  if (s === "ready") return t("orderStatus.stepServed");
+  return t("orderStatus.tableOrderHint");
 });
 
 // ── Money breakdown ───────────────────────────────────────────────────────────

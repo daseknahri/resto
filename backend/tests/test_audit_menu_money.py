@@ -183,7 +183,8 @@ class _VoidCompSettleHarness(SimpleTestCase):
                 patch("menu.views.OrderItem") as oi_mock, \
                 patch("menu.views.Dish.objects") as dish_om, \
                 patch("menu.views._broadcast_order_change"), \
-                patch("menu.models.OrderPayment") as op_mock:
+                patch("menu.models.OrderPayment") as op_mock, \
+                patch("menu.views._prior_wallet_refunds", return_value=Decimal("0")):
             tx_mock.atomic.return_value = _FakeAtomic()
             order_om.prefetch_related.return_value.filter.return_value.first.return_value = initial
             order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = locked
@@ -751,9 +752,10 @@ class CustomerOrderAmountDueNetTests(SimpleTestCase):
             Decimal("0.00"),
         )
 
-    def test_unreadable_net_read_falls_back_to_wallet_only(self):
-        """A failed net read must not break the status page: fall back to
-        the wallet-only figure (total − wallet_amount_paid)."""
+    def test_unreadable_net_read_returns_none(self):
+        """R11-M9: a failed net read returns None - the status page
+        shows the amount as unavailable instead of a wallet-only
+        figure that is wrong in exactly the cash-partial case."""
         order = _order(
             total=Decimal("90.00"),
             payment_status=Order.PaymentStatus.UNPAID,
@@ -763,6 +765,4 @@ class CustomerOrderAmountDueNetTests(SimpleTestCase):
         with patch(
             "menu.views._order_collected_net", side_effect=Exception("ledger down")
         ):
-            self.assertEqual(
-                _customer_order_amount_due(order, tenant_id=1), Decimal("85.00")
-            )
+            self.assertIsNone(_customer_order_amount_due(order, tenant_id=1))

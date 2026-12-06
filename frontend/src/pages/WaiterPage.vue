@@ -1977,7 +1977,7 @@ const pendingWalletSettle = ref(null);  // order being settled via the wallet ch
 // of the standard amount input. Switches back to false on close or full settle.
 const splitBySeatMode = ref(false);
 const splitSectionOpen = ref(false); // collapsed "Split amount" accordion in the settle sheet
-const seatGroups = ref([]);      // [{seat, items, subtotal}] from GET seat-split
+const seatGroups = ref([]);      // [{seat, items, subtotal, payable}] from GET seat-split
 const seatGroupsLoading = ref(false);
 const seatGroupsError = ref('');
 
@@ -2000,7 +2000,7 @@ const loadSeatGroups = async (order) => {
 const seatGroupLabel = (seat) => {
   if (!settleChooser.value) return '';
   const currency = settleChooser.value.currency;
-  const amount = fmtOrderPrice(seat.subtotal, currency);
+  const amount = fmtOrderPrice(seat.payable ?? seat.subtotal, currency);
   return seat.seat === 0
     ? t('waiterPage.seatUnassignedSubtotal', { amount })
     : t('waiterPage.seatSubtotal', { n: seat.seat, amount });
@@ -2030,14 +2030,14 @@ const showSettleFeedback = async (data, order) => {
   }
 };
 
-// Pay cash for a specific seat's subtotal (uses the existing split-bill path).
+// Pay cash for a specific seat's payable (uses the existing split-bill path).
 const payCashForSeat = async (order, seat) => {
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
   // take payments (owner decision #11). This is an independent payment path, so
   // it needs the guard too. Stop before the confirm() dialog.
   // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
   if (!(await ensureShiftForAction())) return;
-  const amount = parseFloat(seat.subtotal);
+  const amount = parseFloat(seat.payable ?? seat.subtotal);
   if (!amount || amount <= 0) return;
   const ok = await confirm({
     title: t('waiterPage.splitCashConfirmTitle'),
@@ -2061,7 +2061,7 @@ const payCashForSeat = async (order, seat) => {
   await showSettleFeedback(data, order);
 };
 
-// Pay via wallet for a specific seat's subtotal — mirrors payCashForSeat.
+// Pay via wallet for a specific seat's payable — mirrors payCashForSeat.
 // Fixes split-by-seat under the wallet-only model where cash is not accepted.
 const payWalletForSeat = async (order, seat) => {
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
@@ -2069,7 +2069,7 @@ const payWalletForSeat = async (order, seat) => {
   // it needs the guard too. Stop before the confirm() dialog.
   // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
   if (!(await ensureShiftForAction())) return;
-  const amount = parseFloat(seat.subtotal);
+  const amount = parseFloat(seat.payable ?? seat.subtotal);
   if (!amount || amount <= 0) return;
   const ok = await confirm({
     title: t('waiterPage.splitWalletConfirmTitle'),

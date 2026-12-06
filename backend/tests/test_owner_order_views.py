@@ -176,8 +176,13 @@ class OwnerOrderListViewTests(SimpleTestCase):
         self.assertIn("limit", resp.data)
         self.assertIn("offset", resp.data)
 
+    # R11-14: the owner list now consults the section lookup for staff
+    # callers — stub it as an undivided floor (no filter) so this test
+    # keeps proving staff access, not the section predicate (covered in
+    # test_r11_wave_h.py).
+    @patch("menu.waiter_views._section_slugs_for", return_value=(set(), set()))
     @patch("menu.views.Order.objects")
-    def test_staff_can_access_owner_list(self, objects_mock):
+    def test_staff_can_access_owner_list(self, objects_mock, _slugs_mock):
         qs_mock = MagicMock()
         qs_mock.filter.return_value = qs_mock
         qs_mock.__iter__ = lambda s: iter([])

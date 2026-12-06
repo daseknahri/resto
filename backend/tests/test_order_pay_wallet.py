@@ -49,6 +49,13 @@ class PayWalletTests(SimpleTestCase):
         self.addCleanup(_op.stop)
         self.MockOP.objects.filter.return_value = []
         self.MockOP.Method.WALLET = "wallet"
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, session):
         """`session` keeps its {"customer_id": N} / {} shape — it now drives BOTH the
@@ -185,6 +192,13 @@ class PayWalletOverpayTests(SimpleTestCase):
         self.addCleanup(_op.stop)
         self.MockOP.objects.filter.return_value = []
         self.MockOP.Method.WALLET = "wallet"
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, session):
         req = self.factory.post("/api/orders/ORD-1/pay-wallet/")

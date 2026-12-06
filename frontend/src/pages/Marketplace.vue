@@ -583,7 +583,7 @@
                 </span>
                 <!-- ETA chip — the single most decision-relevant signal -->
                 <span
-                  v-if="r.prep_eta_min != null && r.prep_eta_max != null"
+                  v-if="r.prep_eta_min != null && r.prep_eta_max != null && r.is_open"
                   class="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300"
                   :title="t('common.estimate')"
                 >

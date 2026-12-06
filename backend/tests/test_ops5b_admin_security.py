@@ -454,7 +454,8 @@ class TestAdminWriteAudits(SimpleTestCase):
              patch("accounts.models.DeliveryJob.objects", mock_dj_qs) as _dj, \
              patch("accounts.models.DeliveryZone.objects", mock_dz_qs), \
              patch("accounts.views._batch_business_types", return_value={1: "restaurant"}), \
-             patch("accounts.views._serialize_delivery_job", return_value={}):
+             patch("accounts.views._serialize_delivery_job", return_value={}), \
+             patch("accounts.views._read_admin_order", return_value=("ready", "delivery")):
             mock_dj_qs.create.return_value = mock_job
             # push_new_job_to_drivers is imported inside a try/except — let it fail silently
             view = AdminCreateDeliveryJobView.as_view()

@@ -24,6 +24,7 @@ services:
       <<: *frontend-build
     restart: unless-stopped
     init: true
+    # Frontend routing is Coolify-generated, not defined here.
     labels:
       - "traefik.enable=true"
       # nginx listens on 3000 (non-root UID 101 binds it; 3000 > 1024). Match Coolify's routing.
@@ -285,8 +286,10 @@ services:
     # Performance tuning: env-driven so values can be overridden per VPS size without
     # rebuilding.
     # max_connections=100: the app's steady-state need at the default GUNICORN_WORKERS=3
-    # is ~workers*4 + ~10 ≈ 22 (each uvicorn worker holds persistent DB connections,
-    # DB_CONN_MAX_AGE=600) + celery worker (concurrency 2) + beat ≈ ~25-30 total. 100
+    # is ~workers*4 + ~10 ≈ 22 (each uvicorn worker holds a DB connection only while
+    # serving a request, DB_CONN_MAX_AGE=0) + celery worker (concurrency 2) + beat ≈
+    # ~25-30 total at peak. 100 — R11-I1 pins the deployed 0 in the repo (the G1 fix:
+    # the old 600 kept idle backends open at rest).
     # gives ~3-4x headroom so a slow/failed deploy that transiently leaves stale
     # containers holding connections can't exhaust the pool ("too many clients already")
     # before they're reaped — the 2026-09-18 outage failure mode. The *real* fix for that

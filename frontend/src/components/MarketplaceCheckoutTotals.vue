@@ -2,9 +2,12 @@
   <!-- Totals -->
   <div class="ui-panel px-4 py-3 space-y-1.5 text-sm">
     <!-- ETA chip — shown above totals when available -->
-    <div v-if="prepEta" class="flex items-center gap-1.5 text-[11px] text-emerald-400/80 pb-0.5">
+    <!-- While closed: hidden for an immediate order, relabelled as prep duration for a scheduled order (R11-03). -->
+    <div v-if="prepEta && (isOpen || isScheduled)" class="flex items-center gap-1.5 text-[11px] text-emerald-400/80 pb-0.5">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 2"/></svg>
-      {{ t(fulfillmentType === 'delivery' ? 'mktMenu.etaArrivesIn' : 'menu.etaReadyIn', { min: prepEta.min, max: prepEta.max }) }}
+      {{ isOpen
+        ? t(fulfillmentType === 'delivery' ? 'mktMenu.etaArrivesIn' : 'menu.etaReadyIn', { min: prepEta.min, max: prepEta.max })
+        : t('menu.prepTakes', { min: prepEta.min, max: prepEta.max }) }}
     </div>
     <div class="flex justify-between text-slate-400">
       <span>{{ t('mktMenu.subtotal') }}</span>
@@ -53,6 +56,13 @@ const { t } = useI18n();
 defineProps({
   /** Prep-time estimate ({ min, max }) or null (prepEta). */
   prepEta: { type: Object, default: null },
+  /** Whether the restaurant is open now (restaurant.is_open). The ETA chip hides
+   *  while closed for an immediate order (R11-03). Defaults true so mounts that
+   *  do not pass it keep the old behaviour. */
+  isOpen: { type: Boolean, default: true },
+  /** Whether the order is scheduled for later. While closed, a scheduled order
+   *  still shows the chip, relabelled as a prep duration (R11-03). */
+  isScheduled: { type: Boolean, default: false },
   /** Cart subtotal (cartTotal). */
   cartTotal: { type: Number, default: 0 },
   /** Fulfillment type (form.fulfillment_type) — gates the delivery-fee row. */

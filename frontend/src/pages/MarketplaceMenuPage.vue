@@ -756,6 +756,8 @@
           <!-- Totals (RISK FE-2) -->
           <MarketplaceCheckoutTotals
             :prep-eta="checkoutEta"
+            :is-open="restaurant?.is_open"
+            :is-scheduled="isScheduledOrder"
             :cart-total="cartTotal"
             :fulfillment-type="form.fulfillment_type"
             :delivery-fee-is-distance="deliveryFeeIsDistance"

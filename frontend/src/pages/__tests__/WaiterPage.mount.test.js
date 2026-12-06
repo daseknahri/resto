@@ -1278,3 +1278,122 @@ describe("WaiterPage S3-A — U3 (R10-J) floor tap targets", () => {
     expect(markOpen.classes()).toContain("ui-touch-target");
   });
 });
+
+// ── W11-C (R11-M3): seat split posts the seat's payable, not its food subtotal ──
+// The backend now returns per-seat `payable` (food - pro-rata promo/loyalty +
+// pro-rata tip, largest seat takes the rounding remainder). The label shows the
+// payable and both seat pay handlers post it; a seat without `payable` falls
+// back to `subtotal` (older responses).
+describe("WaiterPage R11-M3 — seat split posts payable", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const seatSplitRoutes = () => ({
+    // Longest fragment FIRST: _match returns the first key the URL includes,
+    // and "/staff/orders/1/seat-split/" also includes "/staff/orders/".
+    "/staff/orders/1/seat-split/": {
+      data: {
+        order_id: 1,
+        currency: "MAD",
+        seats: [
+          { seat: 1, items: [{ id: 1, dish_name: "Dish 1", subtotal: "30.00" }], subtotal: "30.00", payable: "25.00" },
+          { seat: 2, items: [{ id: 2, dish_name: "Dish 2", subtotal: "30.00" }], subtotal: "30.00", payable: "25.00" },
+        ],
+      },
+    },
+    "/staff/orders/": {
+      data: {
+        count: 1,
+        results: [tableOrder({ id: 1, order_number: "A100", status: "pending", total: "50.00" })],
+      },
+    },
+    // A live shift, or payCashForSeat refuses at the clock-in guard.
+    "/staff/my-shift/": { data: { id: 9, clock_in: new Date().toISOString() } },
+  });
+
+  const mountSettleOrder = async () => {
+    _routes = seatSplitRoutes();
+    wrapper = mountPage();
+    await flushPromises();
+    const card = wrapper.findComponent({ name: "WaiterOrderCard" });
+    expect(card.exists()).toBe(true);
+    await card.vm.$emit("settle");
+    await flushPromises();
+    const sheet = wrapper.findComponent({ name: "WaiterSettleSheet" });
+    expect(sheet.exists()).toBe(true);
+    return sheet;
+  };
+
+  const spyPostPayment = async () => {
+    const { useWaiterStore } = await import("../../stores/waiter");
+    const waiter = useWaiterStore();
+    return vi.spyOn(waiter, "postPayment").mockResolvedValue({ data: { completed: true }, errorCode: null });
+  };
+
+  // Let the handler reach the confirm() dialog, assert it opened, then answer yes.
+  const answerConfirmYes = async () => {
+    await flushPromises();
+    const { useConfirmModal } = await import("../../composables/useConfirmModal");
+    expect(useConfirmModal().visible.value).toBe(true);
+    useConfirmModal()._settle(true);
+    await flushPromises();
+  };
+
+  it("loads seat groups with payable and labels each seat by its payable", async () => {
+    const sheet = await mountSettleOrder();
+    await sheet.vm.$emit("load-seat-groups");
+    await flushPromises();
+    const groups = sheet.props("seatGroups");
+    expect(groups).toHaveLength(2);
+    expect(groups[0].payable).toBe("25.00");
+    const label = sheet.props("seatGroupLabel");
+    const text = label(groups[0]);
+    expect(text).toContain("25.00");
+    expect(text).not.toContain("30.00");
+  });
+
+  it("posts the payable (25) on pay-cash-for-seat, not the food subtotal (30)", async () => {
+    const sheet = await mountSettleOrder();
+    const postPayment = await spyPostPayment();
+    const seat = { seat: 1, subtotal: "30.00", payable: "25.00", items: [{ id: 1 }] };
+    await sheet.vm.$emit("pay-cash-for-seat", seat);
+    await answerConfirmYes();
+    expect(postPayment).toHaveBeenCalledTimes(1);
+    expect(postPayment.mock.calls[0][0]).toBe(1);
+    expect(postPayment.mock.calls[0][1]).toBe("cash");
+    expect(postPayment.mock.calls[0][2]).toBe(25);
+  });
+
+  it("posts the payable (25) on pay-wallet-for-seat", async () => {
+    const sheet = await mountSettleOrder();
+    const postPayment = await spyPostPayment();
+    const seat = { seat: 1, subtotal: "30.00", payable: "25.00", items: [{ id: 1 }] };
+    await sheet.vm.$emit("pay-wallet-for-seat", seat);
+    await answerConfirmYes();
+    expect(postPayment).toHaveBeenCalledTimes(1);
+    expect(postPayment.mock.calls[0][1]).toBe("wallet");
+    expect(postPayment.mock.calls[0][2]).toBe(25);
+  });
+
+  it("falls back to the subtotal when a seat carries no payable", async () => {
+    const sheet = await mountSettleOrder();
+    const postPayment = await spyPostPayment();
+    const seat = { seat: 1, subtotal: "30.00", items: [{ id: 1 }] };
+    await sheet.vm.$emit("pay-cash-for-seat", seat);
+    await answerConfirmYes();
+    expect(postPayment).toHaveBeenCalledTimes(1);
+    expect(postPayment.mock.calls[0][2]).toBe(30);
+  });
+});

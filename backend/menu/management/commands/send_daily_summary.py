@@ -68,11 +68,11 @@ def _tenant_yesterday(tenant) -> tuple[datetime, datetime, date]:
     R9-22: the window is the service day that started yesterday, built via
     service_day_window(profile, date=yesterday) — the SAME window definition
     the Z-report uses — so the digest and the Z-report never disagree about
-    which day a late-night order belongs to. The old code built yesterday's
-    midnight as today_midnight - timedelta(days=1) on an aware datetime,
-    which is absolute-time arithmetic: on a spring-forward day it landed an
-    hour late (the 00:00-01:00 hour was never summarised) and on a fall-back
-    day an hour early (the 23:00-00:00 hour was summarised twice).
+    which day a late-night order belongs to. The old code built yesterday
+    from today's calendar midnight, so a late-night order belonged to the
+    wrong day; the window is now the service day that started yesterday
+    (same definition as the Z-report), so the digest and the Z-report never
+    disagree about which day a late-night order belongs to.
 
     CUTOVER DECISION (recorded explicitly): the digest FOLLOWS the cutover
     hour — yes, it is the "end-of-day" summary of the same service day the

@@ -430,7 +430,7 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
     @patch("menu.views._order_collected_net", side_effect=RuntimeError("ledger down"))
     @patch("accounts.models.Customer.objects")
     @patch("menu.views.Order.objects")
-    def test_ledger_read_failure_falls_back_to_wallet_only_figure(
+    def test_ledger_read_failure_hides_amount_and_pay_button(
         self, objects_mock, cust_objects, _collected_mock
     ):
         order = self._open_tab(total="100.00", wallet_paid="30.00")
@@ -441,5 +441,6 @@ class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):
         resp = self._owner_get(order, objects_mock)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["amount_due"], "70.00")
-        self.assertTrue(resp.data["can_pay_with_wallet"])
+        self.assertIsNone(resp.data["amount_due"])
+        self.assertFalse(resp.data["can_pay_with_wallet"])
+        cust_objects.filter.assert_not_called()

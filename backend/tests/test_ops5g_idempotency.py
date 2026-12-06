@@ -81,6 +81,13 @@ class CustomerOrderPayWalletKeyTests(SimpleTestCase, _OrderPayWalletHelpers):
         self.addCleanup(_op.stop)
         _mock_op.objects.filter.return_value = []
         _mock_op.Method.WALLET = "wallet"
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, session):
         """`session` keeps its {"customer_id": N} shape — it now drives BOTH the request
@@ -235,6 +242,13 @@ class StaffOrderPaymentKeyTests(SimpleTestCase):
         self._shift_mock = _shift.start()
         self.addCleanup(_shift.stop)
         self._shift_mock.objects.filter.return_value.exists.return_value = True
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _post(self, order_id=10, body=None):
         body = body or {"method": "wallet", "amount": "20.00"}
@@ -308,6 +322,13 @@ class VoidItemRefundKeyTests(SimpleTestCase):
         self._shift_mock = _shift.start()
         self.addCleanup(_shift.stop)
         self._shift_mock.objects.filter.return_value.exists.return_value = True
+        # R11-M7: money views now read prior wallet refunds strictly -
+        # a no-DB harness must stub the refund aggregate (0 = the old
+        # swallowed-error behaviour). Tests that care patch it themselves.
+        _refunds_patcher = patch(
+            "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
+        _refunds_patcher.start()
+        self.addCleanup(_refunds_patcher.stop)
 
     def _make_item(self, item_id=901, subtotal=Decimal("20.00"), is_voided=False):
         item = MagicMock()

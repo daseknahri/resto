@@ -195,3 +195,30 @@ describe("Marketplace — card delivery pricing (M12)", () => {
     expect(free).not.toContain("marketplace.freeDeliveryOver");
   });
 });
+
+
+// ── W11-G (R11-02) ───────────────────────────────────────────────────────────
+// The hub-listing ETA chip must not show while the restaurant is closed — the
+// same flag the card's own closed pill uses (r.is_open, the W10-L P3-C fix).
+describe("Marketplace — hub-listing ETA chip while closed (R11-02)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("shows the ETA chip for an open restaurant", async () => {
+    const wrapper = await mountWith(page([
+      restaurant("open-place", { is_open: true, prep_eta_min: 15, prep_eta_max: 30 }),
+    ]));
+    expect(wrapper.text()).toContain('menu.etaReadyIn({"min":15,"max":30})');
+  });
+
+  it("hides the ETA chip for a closed restaurant", async () => {
+    const wrapper = await mountWith(page([
+      restaurant("closed-place", { is_open: false, prep_eta_min: 15, prep_eta_max: 30 }),
+    ]));
+    expect(wrapper.text()).not.toContain("menu.etaReadyIn");
+    // The card itself still renders, with the closed pill.
+    expect(wrapper.text()).toContain("Place closed-place");
+    expect(wrapper.text()).toContain("marketplace.closed");
+  });
+});
