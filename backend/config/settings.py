@@ -217,6 +217,13 @@ DATABASES = {
 }
 DATABASES["default"]["ENGINE"] = "django_tenants.postgresql_backend"
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+DATABASES["default"]["OPTIONS"] = {
+    # R12-P08: bound connection establishment, not just statement
+    # execution (R11-I3's statement_timeout never fires if connect hangs).
+    # 5 s: well above a healthy connect (~ms on this host), well below
+    # the uptime monitor's timeout.
+    "connect_timeout": 5,
+}
 
 DATABASE_ROUTERS = (
     "django_tenants.routers.TenantSyncRouter",

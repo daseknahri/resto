@@ -483,6 +483,28 @@ class VoidStrictRefundTests(_VoidCompHarness):
         locked.mark_paid.assert_called_once_with(save=False)
 
 
+class VoidSluglessItemTests(_VoidCompHarness):
+    view = staticmethod(StaffVoidOrderItemView.as_view())
+    is_comp = False
+
+    def test_slugless_componentless_item_voids_without_500(self):
+        """R12-M3: an OrderItem with dish_slug='' and combo_components=[]
+        used to 500 (UnboundLocalError on _all_locked, so the whole
+        transaction rolled back and the line could never be voided).
+        Now it voids 200 with nothing to restock, and the mark stands."""
+        to_void = _item(item_id=901, dish_slug="", subtotal=D("20.00"))
+        initial = _order(items=[to_void], wallet_amount_paid=D("0"))
+        locked_item = _item(item_id=901, dish_slug="", subtotal=D("20.00"), is_voided=False)
+        locked = _order(items=[locked_item], wallet_amount_paid=D("0"))
+        p, _ = _wtx_healthy("0")
+        self.addCleanup(p.stop)
+        resp, m = self._run(initial, locked, [])
+        self.assertIn(resp.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
+        # `item` is fetched from the initial order (views.py:6274), so the
+        # in-memory void mark lands on to_void, not on the locked re-fetch.
+        self.assertTrue(to_void.is_voided)
+
+
 class CompStrictRefundTests(_VoidCompHarness):
     view = staticmethod(StaffCompOrderItemView.as_view())
     is_comp = True

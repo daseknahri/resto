@@ -6360,6 +6360,10 @@ class StaffVoidOrderItemView(APIView):
             # Merged single select_for_update across combo dish (by slug) AND
             # components (by pk) so lock acquisition order is identical to
             # placement/append and cannot interleave with concurrent placement.
+            # R12-M3: pre-bind so the ingredient loop below never raises
+            # UnboundLocalError when both restock maps are empty (slug-less,
+            # component-less item); the loop then iterates an empty list.
+            _all_locked = []
             if _void_slugs_to_restock or _void_component_pks:
                 from django.db.models import Q as _Q
                 _slug_list = [s for s, _ in _void_slugs_to_restock]
@@ -14164,10 +14168,13 @@ class OwnerWaitlistView(APIView):
             # R9-21: waitlist entries are tenant-local bookings — build the day
             # window in the TENANT tz (not the server tz, which is UTC), from
             # date components (mirroring service_day_window's date-param path).
-            # Adding timedelta(days=1) to an aware midnight is wrong across DST
-            # (spring-forward lands an hour late, fall-back an hour early) —
-            # this was the sole get_current_timezone() call in non-test backend
-            # code and the last instance of that anti-pattern.
+            # R12-P07: the waitlist day window is built from date components in the
+            # tenant tz (mirroring service_day_window's date-param path). Aware
+            # datetime ± timedelta is wall-clock arithmetic, so adding a day to an
+            # aware midnight already gives the right bounds — the date-component form
+            # states the intent and survives a move past astimezone(UTC), where a
+            # 24 h absolute step WOULD land an hour off (spring-forward an hour late,
+            # fall-back an hour early).
             _tenant = getattr(request, "tenant", None)
             local_tz = tenant_timezone(getattr(_tenant, "profile", None))
             day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=local_tz)

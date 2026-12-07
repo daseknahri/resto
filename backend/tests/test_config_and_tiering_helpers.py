@@ -111,6 +111,133 @@ class CheckDbTests(SimpleTestCase):
         self.assertFalse(result["ok"])
         self.assertIsNone(result["latency_ms"])
 
+    def _reset_probe_cache(self):
+        config_api._schema_probe_cache = {"at": None, "schema": None, "result": None}
+
+    def _probe_cursor(self, found_tables):
+        cursor_mock = MagicMock()
+        cursor_mock.__enter__ = lambda s: cursor_mock
+        cursor_mock.__exit__ = lambda s, *a: None
+        cursor_mock.fetchall.return_value = [(t,) for t in found_tables]
+        return cursor_mock
+
+    def _probe_txn(self):
+        txn_mock = MagicMock()
+        txn_mock.atomic.return_value.__exit__.return_value = False
+        return txn_mock
+
+    def _probe_calls(self, cursor_mock):
+        return [c for c in cursor_mock.execute.call_args_list if "information_schema" in str(c)]
+
+    def test_schema_probe_healthy_schema_ok(self):
+        """R12-P09: healthy tenant schema -> db ok, schema_ok True, no missing."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = self._probe_cursor(tables)
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            result = config_api._check_db()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["schema_ok"])
+        self.assertEqual(result["missing_tables"], [])
+
+    def test_schema_probe_flags_missing_table(self):
+        """R12-P09: a schema missing one expected table -> schema_ok False,
+        missing_tables names exactly the missing table; db ok stays True."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = self._probe_cursor(tables[:-1])
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            result = config_api._check_db()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["schema_ok"])
+        self.assertEqual(result["missing_tables"], [tables[-1]])
+
+    def test_schema_probe_skipped_on_public_schema(self):
+        """R12-P09: on the public host the probe is skipped (tenant tables
+        do not exist there) - schema_ok True, and the information_schema
+        query never runs."""
+        self._reset_probe_cache()
+        cursor_mock = self._probe_cursor([])
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "public"
+            conn_mock.cursor.return_value = cursor_mock
+            result = config_api._check_db()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["schema_ok"])
+        self.assertEqual(result["missing_tables"], [])
+        self.assertEqual(self._probe_calls(cursor_mock), [])
+
+    def test_schema_probe_error_reports_schema_not_down(self):
+        """R12-P09: a probe query failure must not flip ok to False (down) -
+        connectivity already proved fine, so it reports schema_ok False
+        (degraded) with every table unproven."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = MagicMock()
+        cursor_mock.__enter__ = lambda s: cursor_mock
+        cursor_mock.__exit__ = lambda s, *a: None
+        cursor_mock.fetchall.side_effect = Exception("information_schema down")
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            result = config_api._check_db()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["schema_ok"])
+        self.assertEqual(result["missing_tables"], tables)
+
+    def test_schema_probe_failed_is_not_cached(self):
+        """R12-P09: a failed probe is re-checked on the next request, never
+        cached - a schema that recovers must stop reporting degraded."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = self._probe_cursor(tables[:-1])
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            first = config_api._check_db()
+            self.assertFalse(first["schema_ok"])
+            cursor_mock.fetchall.return_value = [(t,) for t in tables]
+            second = config_api._check_db()
+        self.assertTrue(second["schema_ok"])
+        self.assertEqual(second["missing_tables"], [])
+
+    def test_schema_probe_ok_is_cached_within_ttl(self):
+        """R12-P09: an evaluated ok probe is cached 1h per schema - a second
+        call does not re-run the information_schema query."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = self._probe_cursor(tables)
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            first = config_api._check_db()
+            self.assertTrue(first["schema_ok"])
+            cursor_mock.fetchall.return_value = []
+            second = config_api._check_db()
+        self.assertTrue(second["schema_ok"])
+        self.assertEqual(len(self._probe_calls(cursor_mock)), 1)
+
+    def test_schema_probe_recaches_on_schema_change(self):
+        """R12-P09: the cache is keyed by schema name - a different schema
+        re-probes instead of reusing the first schema's verdict."""
+        self._reset_probe_cache()
+        tables = list(config_api._SCHEMA_PROBE_TABLES)
+        cursor_mock = self._probe_cursor(tables)
+        with patch("config.api.connection") as conn_mock, patch("config.api.transaction", self._probe_txn()):
+            conn_mock.schema_name = "tenant1"
+            conn_mock.cursor.return_value = cursor_mock
+            first = config_api._check_db()
+            self.assertTrue(first["schema_ok"])
+            conn_mock.schema_name = "tenant2"
+            cursor_mock.fetchall.return_value = []
+            second = config_api._check_db()
+        self.assertFalse(second["schema_ok"])
+        self.assertEqual(second["missing_tables"], tables)
+
 
 class CheckCacheTests(SimpleTestCase):
     def test_returns_ok_true_when_value_round_trips(self):
@@ -132,6 +259,18 @@ class CheckCacheTests(SimpleTestCase):
             result = config_api._check_cache()
         self.assertFalse(result["ok"])
         self.assertIsNone(result["latency_ms"])
+
+
+class DatabaseOptionsTests(SimpleTestCase):
+    """R12-P08: DATABASES default OPTIONS carry a bounded connect_timeout."""
+
+    def test_databases_has_connect_timeout(self):
+        from django.conf import settings
+
+        options = settings.DATABASES["default"].get("OPTIONS", {})
+        self.assertIn("connect_timeout", options)
+        self.assertGreaterEqual(options["connect_timeout"], 2)
+        self.assertLessEqual(options["connect_timeout"], 5)
 
 
 class HealthViewTests(SimpleTestCase):
@@ -242,6 +381,68 @@ class HealthViewTests(SimpleTestCase):
                 response = config_api.health_view(self._request(tenant=None, user=self._admin_user()))
         body = response.data
         self.assertIsNone(body["tenant"])
+
+    def test_schema_probe_failed_returns_200_degraded(self):
+        """R12-P09: a failed schema probe maps to degraded (200), never down -
+        one tenant broken is not a platform outage."""
+        with (
+            patch.object(config_api, "_check_db", return_value={"ok": True, "latency_ms": 5, "schema_ok": False, "missing_tables": ["menu_order"]}),
+            patch.object(config_api, "_check_cache", return_value={"ok": True, "latency_ms": 2}),
+            patch.object(config_api, "_check_celery", return_value=self._CELERY_OK),
+            patch.object(config_api, "_check_channel_layer", return_value=self._CHANNEL_OK),
+            patch.object(config_api, "_check_media", return_value=self._MEDIA_OK),
+        ):
+            response = config_api.health_view(self._request())
+        self.assertEqual(response.status_code, 200)
+        body = response.data
+        self.assertEqual(body["status"], "degraded")
+
+    def test_schema_probe_healthy_keeps_ok(self):
+        """R12-P09: healthy schema -> db ok unchanged, status ok, new keys present
+        (authenticated request, so missing_tables is not A-49-stripped)."""
+        with (
+            patch.object(config_api, "_check_db", return_value={"ok": True, "latency_ms": 5, "schema_ok": True, "missing_tables": []}),
+            patch.object(config_api, "_check_cache", return_value={"ok": True, "latency_ms": 2}),
+            patch.object(config_api, "_check_celery", return_value=self._CELERY_OK),
+            patch.object(config_api, "_check_channel_layer", return_value=self._CHANNEL_OK),
+            patch.object(config_api, "_check_media", return_value=self._MEDIA_OK),
+        ):
+            response = config_api.health_view(self._request(user=self._admin_user()))
+        self.assertEqual(response.status_code, 200)
+        body = response.data
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["checks"]["db"]["schema_ok"])
+        self.assertEqual(body["checks"]["db"]["missing_tables"], [])
+
+    def test_missing_tables_hidden_from_anonymous(self):
+        """R12-P09 / A-49: anonymous callers keep the schema_ok boolean but
+        never the missing_tables list (schema internals)."""
+        with (
+            patch.object(config_api, "_check_db", return_value={"ok": True, "latency_ms": 5, "schema_ok": False, "missing_tables": ["menu_order"]}),
+            patch.object(config_api, "_check_cache", return_value={"ok": True, "latency_ms": 2}),
+            patch.object(config_api, "_check_celery", return_value=self._CELERY_OK),
+            patch.object(config_api, "_check_channel_layer", return_value=self._CHANNEL_OK),
+            patch.object(config_api, "_check_media", return_value=self._MEDIA_OK),
+        ):
+            response = config_api.health_view(self._request())
+        body = response.data
+        self.assertEqual(body["status"], "degraded")
+        self.assertFalse(body["checks"]["db"]["schema_ok"])
+        self.assertNotIn("missing_tables", body["checks"]["db"])
+
+    def test_missing_tables_shown_to_authenticated(self):
+        """R12-P09 / A-49: authenticated callers see the missing_tables list."""
+        with (
+            patch.object(config_api, "_check_db", return_value={"ok": True, "latency_ms": 5, "schema_ok": False, "missing_tables": ["menu_order"]}),
+            patch.object(config_api, "_check_cache", return_value={"ok": True, "latency_ms": 2}),
+            patch.object(config_api, "_check_celery", return_value=self._CELERY_OK),
+            patch.object(config_api, "_check_channel_layer", return_value=self._CHANNEL_OK),
+            patch.object(config_api, "_check_media", return_value=self._MEDIA_OK),
+        ):
+            response = config_api.health_view(self._request(user=self._admin_user()))
+        body = response.data
+        self.assertEqual(body["status"], "degraded")
+        self.assertEqual(body["checks"]["db"]["missing_tables"], ["menu_order"])
 
 
 # ══════════════════════════════════════════════════════════════════════════════
