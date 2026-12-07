@@ -17645,9 +17645,16 @@ def _drawer_transaction_dict(tx):
 def _driver_held_cash_checked(tenant_id, order_numbers):
     """R8-16: un-remitted COD cash held by drivers, with a trust flag.
 
-    Returns (amount, unverified). Sums DeliveryJob.cash_collected (public
-    schema) for the tenant's jobs whose order is in `order_numbers`. There is
-    no remit flow yet (D5, still open), so every recorded amount is
+    Returns (amount, unverified). R12-M1: sums the idempotent `drivercash:`
+    OrderPayment ledger rows (tenant schema) for the orders in
+    `order_numbers` — the ledger row is the record of driver-held cash,
+    and the DeliveryJob.cash_collected field is only informational. The
+    two used to be written in separate steps (ledger row inside the
+    tenant-schema try, job stamp outside it), so a partial failure split
+    them and the drawer counted driver cash as till cash; reading the
+    ledger here makes a split impossible. Tenant scoping comes from the
+    active tenant schema (the callers are tenant views). There is no
+    remit flow yet (D5, still open), so every recorded amount is
     un-remitted by definition. The aggregate is retried once; if it still
     cannot be read, the failure is logged on the `payments` channel and
     unverified=True — the caller must surface the flag instead of silently
@@ -17660,13 +17667,11 @@ def _driver_held_cash_checked(tenant_id, order_numbers):
     for _attempt in (0, 1):
         try:
             from django.db.models import Sum as _Sum
-            from accounts.models import DeliveryJob as _DJ
 
-            _agg = _DJ.objects.filter(
-                tenant_id=tenant_id,
-                order_number__in=list(order_numbers),
-                cash_collected__gt=0,
-            ).aggregate(_s=_Sum("cash_collected"))["_s"]
+            _agg = OrderPayment.objects.filter(
+                order__order_number__in=list(order_numbers),
+                idempotency_key__startswith="drivercash:",
+            ).aggregate(_s=_Sum("amount"))["_s"]
             return Decimal(str(_agg or 0)), False
         except Exception as _exc:  # noqa: BLE001 — retried once, then flagged
             _last_exc = _exc
@@ -17685,8 +17690,8 @@ def _driver_held_cash_checked(tenant_id, order_numbers):
 def _driver_held_cash(tenant_id, order_numbers):
     """Un-remitted COD cash held by drivers for the given orders (R7-05).
 
-    Sums DeliveryJob.cash_collected (public schema) for the tenant's jobs whose
-    order is in `order_numbers`. There is no remit flow yet (D5, still open), so
+    Sums the `drivercash:` ledger rows (R12-M1) for the orders in
+    `order_numbers`. There is no remit flow yet (D5, still open), so
     every recorded amount is un-remitted by definition. Best-effort: any read
     failure returns 0 rather than blocking a drawer close. R8-16: callers
     that reconcile (drawer close / history) must use

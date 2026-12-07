@@ -8042,15 +8042,22 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
             # (wallet + any staff-collected cash/card partials, via the shared
             # NET _order_collected_net measure, R9-02: a gross read double-counts
             # wallet money refunded by a void/comp and flips the order PAID
-            # short). 0 for a prepaid order. The ledger read is
-            # best-effort: if it fails, fall back to the wallet counter, which is
-            # exact for the standard COD / prepaid cases.
+            # short). 0 for a prepaid order.
+            # R12-M1: strict net read (R11-M7 contract) — a failed read fails
+            # CLOSED. There is no safe fallback figure: the wallet counter is
+            # wrong exactly when staff partials or void/comp refunds exist.
+            # Leave the order OUT_FOR_DELIVERY for the next sweep retry rather
+            # than flipping PAID on a guessed figure.
             from decimal import Decimal as _D
+            from menu.views import _order_collected_net as _collected
             try:
-                from menu.views import _order_collected_net as _collected
-                _already = _collected(order, job.tenant_id)
+                _already = _collected(order, job.tenant_id, strict=True)
             except Exception:
-                _already = _D(str(order.wallet_amount_paid or "0"))
+                logger.warning(
+                    "Refusing delivery completion for %s: net collected unreadable",
+                    getattr(job, "order_number", "?"),
+                )
+                return  # order stays OUT_FOR_DELIVERY; sweep retry re-attempts
             _total = _D(str(order.total or "0"))
             _outstanding = max(_D("0"), (_total - _already))
             # R6-10: the driver-entered amount wins; None (old clients) defaults to
@@ -8390,13 +8397,20 @@ class DriverJobStatusUpdateView(APIView):
                                 _ord15 = _O15.objects.filter(
                                     order_number=job.order_number).first()
                                 if _ord15 is not None:
+                                    # R12-M2: strict net read in the guard — the
+                                    # wallet-only fallback is removed. On failure
+                                    # the guard 503s order_unreadable (the
+                                    # _outstanding is None branch below), exactly
+                                    # like the outer branch already does for an
+                                    # unreadable order.
                                     try:
-                                        _already15 = _oc15(_ord15, job.tenant_id)
+                                        _already15 = _oc15(_ord15, job.tenant_id, strict=True)
                                     except Exception:
-                                        _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
-                                    _outstanding = max(
-                                        _D15("0"),
-                                        _D15(str(_ord15.total or "0")) - _already15)
+                                        _outstanding = None
+                                    else:
+                                        _outstanding = max(
+                                            _D15("0"),
+                                            _D15(str(_ord15.total or "0")) - _already15)
                     except Exception:
                         _outstanding = None
                     if _outstanding is None:

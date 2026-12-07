@@ -26,11 +26,16 @@ def _patched_order(order):
 
 class CompleteDeliveredOrderTests(SimpleTestCase):
     def test_marks_ready_order_completed_and_paid(self):
+        # R12-M1: the helper reads the net strictly now — the unmocked real
+        # read raises under SimpleTestCase, so the net is mocked to 0 here
+        # (prepaid nothing collected, total 0 by default).
+        from decimal import Decimal
         order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID, order_number="ORD-1")
         order.save = MagicMock()
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
-             patch("menu.models.Order") as O:
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")):
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -42,11 +47,14 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
         order.save.assert_called_once()
 
     def test_idempotent_when_already_completed_and_paid(self):
+        # R12-M1: mock the strict net read (see above).
+        from decimal import Decimal
         order = Order(status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID, order_number="ORD-2")
         order.save = MagicMock()
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
-             patch("menu.models.Order") as O:
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected_net", return_value=Decimal("0")):
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -394,3 +402,165 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
         self.assertEqual(job.cash_collected, Decimal("50.00"))
         kwargs = self._mock_op.objects.create.call_args.kwargs
         self.assertEqual(kwargs["amount"], Decimal("50.00"))
+
+
+class R12M1StrictReadTests(SimpleTestCase):
+    """R12-M1: the completion helper reads the NET collected strictly and
+    defers — leaves the order OUT_FOR_DELIVERY, records nothing — when the
+    read fails. There is no wallet-counter fallback any more."""
+
+    _UNSET = object()
+
+    def _run(self, order, cash_collected=_UNSET):
+        """Drive _complete_delivered_order with the net read raising."""
+        job = _job(order_number=order.order_number)
+        with patch("tenancy.models.Tenant") as T, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected_net",
+                   side_effect=Exception("ledger down")), \
+             patch("menu.models.OrderPayment") as mock_op, \
+             patch("accounts.views._credit_driver_earnings") as credit:
+            T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
+            O.objects.filter.return_value.first.return_value = order
+            O.Status = Order.Status
+            O.PaymentStatus = Order.PaymentStatus
+            if cash_collected is self._UNSET:
+                _complete_delivered_order(job)
+            else:
+                _complete_delivered_order(job, cash_collected=cash_collected)
+            return job, mock_op, credit
+
+    def _run_completion(self, order, collected, cash_collected=_UNSET):
+        """Drive _complete_delivered_order with the NET collected mocked to
+        `collected` (same shape as the other harnesses in this file)."""
+        job = _job(order_number=order.order_number)
+        with patch("tenancy.models.Tenant") as T, \
+             patch("django_tenants.utils.schema_context"), \
+             patch("menu.models.Order") as O, \
+             patch("menu.views._order_collected_net", return_value=collected), \
+             patch("menu.models.OrderPayment") as mock_op, \
+             patch("accounts.views._credit_driver_earnings") as credit:
+            self._mock_op = mock_op
+            T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
+            O.objects.filter.return_value.first.return_value = order
+            O.Status = Order.Status
+            O.PaymentStatus = Order.PaymentStatus
+            if cash_collected is self._UNSET:
+                _complete_delivered_order(job)
+            else:
+                _complete_delivered_order(job, cash_collected=cash_collected)
+        return job
+
+    def test_completion_net_read_failure_defers(self):
+        """R12-M1: net read raises inside _complete_delivered_order → order
+        stays OUT_FOR_DELIVERY (status and payment_status unchanged), no
+        drivercash: row, no job.cash_collected stamp, no earnings credit;
+        the sweep retry re-attempts on the next pass."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job, mock_op, credit = self._run(order, cash_collected=Decimal("100.00"))
+        self.assertEqual(order.status, Order.Status.OUT_FOR_DELIVERY)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.assertIsNone(order.paid_at)
+        order.save.assert_not_called()
+        job.save.assert_not_called()
+        mock_op.objects.create.assert_not_called()
+        credit.assert_not_called()
+
+    def test_completion_sweep_recompute_failure_defers(self):
+        """R12-M1: the sweep recompute path (_recorded_cash=None, no amount
+        passed) fails the same way — the helper defers instead of
+        completing on a guessed figure. The sweep's retry + hourly-alert
+        shape is pinned by test_still_stranded_after_retry_alerts_once."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.OUT_FOR_DELIVERY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("150.00"),
+                      wallet_amount_paid=Decimal("0"))
+        order.save = MagicMock()
+        job, mock_op, credit = self._run(order)
+        self.assertEqual(order.status, Order.Status.OUT_FOR_DELIVERY)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        order.save.assert_not_called()
+        job.save.assert_not_called()
+        mock_op.objects.create.assert_not_called()
+        credit.assert_not_called()
+
+    def test_completion_staff_cash_partial_and_wallet(self):
+        """R12-M1 regression (worked case): total 100, staff cash partial 30,
+        wallet 50 → net collected 80, true outstanding 20. Driver enters
+        20 → PAID, ledger row 20, job.cash_collected 20."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("100.00"),
+                      wallet_amount_paid=Decimal("50.00"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("80.00"), cash_collected=Decimal("20.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("20.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("20.00"))
+        self.assertTrue(kwargs["idempotency_key"].startswith("drivercash:"))
+
+    def test_completion_over_entry_clamped_to_true_outstanding(self):
+        """R12-M1 regression (R8-08 clamp): same 100/30/50 shape, driver
+        enters 50 (above the true outstanding 20) → clamped to 20, PAID,
+        ledger row 20, job.cash_collected 20."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("100.00"),
+                      wallet_amount_paid=Decimal("50.00"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("80.00"), cash_collected=Decimal("50.00"))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(job.cash_collected, Decimal("20.00"))
+        kwargs = self._mock_op.objects.create.call_args.kwargs
+        self.assertEqual(kwargs["amount"], Decimal("20.00"))
+
+    def test_completion_short_payment_stays_unpaid(self):
+        """R12-M1 regression (R6-10): same shape, driver enters 10 (< 20
+        outstanding) → order COMPLETED but UNPAID, shortfall visible."""
+        from decimal import Decimal
+        order = Order(status=Order.Status.READY, payment_status=Order.PaymentStatus.UNPAID,
+                      order_number="ORD-1", total=Decimal("100.00"),
+                      wallet_amount_paid=Decimal("50.00"))
+        order.save = MagicMock()
+        job = self._run_completion(order, Decimal("80.00"), cash_collected=Decimal("10.00"))
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.assertEqual(job.cash_collected, Decimal("10.00"))
+
+
+class DriverHeldCashLedgerTests(SimpleTestCase):
+    """R12-M1 (preferred variant): the drawer derives driver-held cash from
+    the idempotent drivercash: ledger rows, not the separately-stamped
+    DeliveryJob.cash_collected field — so a ledger-row-without-job-stamp
+    split can no longer make the drawer count driver cash as till cash."""
+
+    def test_drawer_held_cash_reads_ledger_rows_not_job_field(self):
+        from decimal import Decimal
+
+        from menu.views import _driver_held_cash_checked
+        with patch("menu.views.OrderPayment") as mock_op:
+            mock_op.objects.filter.return_value.aggregate.return_value = {"_s": Decimal("20.00")}
+            amount, unverified = _driver_held_cash_checked(1, ["ORD-1"])
+        self.assertEqual(amount, Decimal("20.00"))
+        self.assertFalse(unverified)
+        _args, kwargs = mock_op.objects.filter.call_args
+        self.assertEqual(kwargs["order__order_number__in"], ["ORD-1"])
+        self.assertEqual(kwargs["idempotency_key__startswith"], "drivercash:")
+
+    def test_drawer_held_cash_unreadable_is_flagged(self):
+        """R8-16: a ledger read failure is retried once, then flagged — never
+        silently read as 0."""
+        from decimal import Decimal
+
+        from menu.views import _driver_held_cash_checked
+        with patch("menu.views.OrderPayment") as mock_op:
+            mock_op.objects.filter.side_effect = Exception("ledger down")
+            amount, unverified = _driver_held_cash_checked(1, ["ORD-1"])
+        self.assertEqual(amount, Decimal("0"))
+        self.assertTrue(unverified)
