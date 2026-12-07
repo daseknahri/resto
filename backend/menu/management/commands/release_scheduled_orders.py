@@ -100,13 +100,15 @@ def _hold_alert_throttled(tenant, order, reason) -> bool:
         _title = "Scheduled order held — stale slot"
         _body = (
             f"Order #{order.order_number} is past its scheduled slot and was "
-            f"NOT released (stale, not late) — please re-schedule or refund it."
+            f"NOT released (stale, not late) — please refund it to the customer's "
+            f"wallet. A meal 2 hours past its slot is not reschedulable."
         )
     else:  # "closed"
         _title = "Scheduled order held — shop closed"
         _body = (
             f"Order #{order.order_number}'s slot is now closed (closure date "
-            f"or changed hours) — it was NOT released and stays SCHEDULED."
+            f"or changed hours) — it was NOT released and stays SCHEDULED. "
+            f"Please re-schedule it to a new slot or refund it to the customer's wallet."
         )
     _alert_owner(tenant, order.order_number, _title, _body)
     return True

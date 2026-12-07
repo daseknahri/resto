@@ -347,8 +347,8 @@ class OwnerChargeRequestPollClockInGateTests(SimpleTestCase):
     """The owner poll of a wallet charge request is a pre-charge read (R11-09
     class): a clocked-out staff session polling a sequential id learns wallet
     state, so it carries the same clock-in gate as the charge confirm step.
-    Clock-gate ONLY — the customer-scoping rule (decision 4) is not tested
-    here and must not be assumed from these tests."""
+    Customer-scoped (decision 4, 7 Dec 2026): the same helper as the charge
+    confirm step gates the poll — the 403 fires before any side effect."""
 
     def setUp(self):
         self.factory = APIRequestFactory()
@@ -477,3 +477,49 @@ class OwnerChargeRequestPollClockInGateTests(SimpleTestCase):
         _guarded = [c for c in mock_objs.filter.call_args_list
                     if c.kwargs.get("status") == WalletChargeRequest.Status.PENDING]
         self.assertEqual(len(_guarded), 1, "expiry filter must be status-guarded")
+
+    def test_poll_cross_branch_customer_403_before_side_effects(self):
+        """R12-P06b (decision 4): clocked-in staff polling a charge request for
+        a customer with no order at their branch → 403 cross_branch, and the
+        stale PENDING request is NOT lazy-expired (the 403 fires first)."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr(expires_in_hours=-1)
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=False), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=False):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "cross_branch")
+        self.assertEqual(cr.status, WalletChargeRequest.Status.PENDING)
+        mock_objs.filter.return_value.update.assert_not_called()
+
+    def test_poll_same_branch_200_unchanged(self):
+        """R12-P06b (decision 4): staff at the customer's branch poll → 200 with
+        the same payload as before the scoping rule."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=False), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=True):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")
+        self.assertEqual(resp.data["amount"], "100.00")
+        self.assertEqual(resp.data["request_id"], 7)
+        self.assertNotIn("new_balance", resp.data)
+        mock_objs.filter.return_value.update.assert_not_called()
+
+    def test_poll_owner_bypasses_scope(self):
+        """R12-P06b (decision 4): the owner polls a cross-branch customer's
+        request → 200 (the helper would refuse, but owners bypass the scope)."""
+        self._shift(clocked_in=False)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=True), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=False):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._owner())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")

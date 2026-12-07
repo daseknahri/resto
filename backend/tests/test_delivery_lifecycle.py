@@ -611,6 +611,35 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertEqual(resp.data.get("code"), "order_completed")
         helper.assert_not_called()
 
+    def test_refund_cancel_on_scheduled_order_calls_helper(self):
+        """R12-D10/D11: a held SCHEDULED order refunds through the existing
+        refund_cancel action — the shared helper runs (cancel + keyed wallet
+        credit); PATCH-cancel is NOT the refund path. The wallet-credit-once
+        behaviour itself is the helper's (test_sweep_auto_refund.py); the COD
+        no-credit case is _refund_wallet_for_cancelled_order's own early
+        return (test_ops5h_refund_logging.py::test_zero_wallet_paid_is_a_noop)."""
+        from menu.models import Order
+        order = SimpleNamespace(order_number="ORD-1", status=Order.Status.SCHEDULED,
+                                pk=1, payment_status="paid")
+        req = self.factory.post("/api/owner/orders/1/delivery-action/",
+                                {"action": "refund_cancel"}, format="json")
+        force_authenticate(req, user=MagicMock(is_authenticated=True))
+        req.tenant = SimpleNamespace(id=1, name="R")
+
+        def _flip(o, tenant_id, **kwargs):
+            o.status = Order.Status.CANCELLED
+            return True
+
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.views.refund_and_cancel_delivery_order",
+                   side_effect=_flip) as helper:
+            om.filter.return_value.first.return_value = order
+            resp = self.view(req, order_id=1)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data.get("order_status"), "cancelled")
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+
     def test_redispatch_blocked_by_noshow_ledger_backstop(self):
         """Even if resolution was overwritten, a wallet noshow:{job.id} credit on the ledger
         blocks redispatch — money already left, so refund/cancel is the only safe path."""
@@ -621,12 +650,28 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
     # ── confirm_noshow must re-check driver approval before paying (OPS-5f) ───────
 
     def _confirm_noshow(self, *, driver_approved, driver_id=7, driver_payout=20,
-                        order_status="failed"):
+                        order_status="failed", payment_status="paid",
+                        wallet_amount_paid=None, order_obj=None, job_obj=None):
         """Drive a `confirm_noshow` action on a FAILED + CUSTOMER_NO_SHOW job with the DB
-        collaborators mocked. `driver_approved` drives the Customer.exists() re-check."""
+        collaborators mocked. `driver_approved` drives the Customer.exists() re-check.
+        R12-D02: the order carries a save mock + payment fields so the close can be
+        asserted (prepaid stays PAID, COD stays UNPAID); pass order_obj/job_obj to
+        re-drive the same mocks (second-call test)."""
         import contextlib
-        order = SimpleNamespace(order_number="ORD-1", status=order_status, pk=1)
-        job = MagicMock()
+        from decimal import Decimal
+        if wallet_amount_paid is None:
+            wallet_amount_paid = Decimal("50")
+        if order_obj is not None:
+            order = order_obj
+        else:
+            order = SimpleNamespace(order_number="ORD-1", status=order_status, pk=1,
+                                    save=MagicMock(), payment_status=payment_status,
+                                    wallet_amount_paid=wallet_amount_paid,
+                                    review_prompt_sent_at=None, status_updated_at=None)
+        if job_obj is not None:
+            job = job_obj
+        else:
+            job = MagicMock()
         job.id = 55
         job.status = "failed"
         job.failure_reason = "customer_no_show"
@@ -653,13 +698,13 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job
             Cust.objects.filter.return_value.exists.return_value = driver_approved
             resp = self.view(req, order_id=1)
-            return resp, cw, Cust, job
+            return resp, cw, Cust, job, order
 
     def test_confirm_noshow_revoked_driver_rejected_and_not_credited(self):
         """Bug 3 regression: a driver approved when the job was created but SINCE revoked
         must not bank a no-show payout. The credit path re-checks driver_approved (like the
         two DELIVERED paths) and returns 409 driver_not_approved without crediting."""
-        resp, cw, Cust, job = self._confirm_noshow(driver_approved=False)
+        resp, cw, Cust, job, order = self._confirm_noshow(driver_approved=False)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "driver_not_approved")
         # The approval re-check is scoped to this driver AND driver_approved=True.
@@ -671,7 +716,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
     def test_confirm_noshow_on_completed_order_returns_409(self):
         """R6-05: paying a no-show on an already-COMPLETED order → 409; no money moves."""
         from menu.models import Order
-        resp, cw, Cust, job = self._confirm_noshow(
+        resp, cw, Cust, job, order = self._confirm_noshow(
             driver_approved=True, order_status=Order.Status.COMPLETED)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "order_completed")
@@ -679,13 +724,84 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         job.save.assert_not_called()
 
     def test_confirm_noshow_approved_driver_is_paid(self):
-        """Control: an approved driver IS credited and the job is stamped NOSHOW_PAID."""
-        resp, cw, Cust, job = self._confirm_noshow(driver_approved=True)
+        """Control: an approved driver IS credited and the job is stamped NOSHOW_PAID.
+        R12-D02: the order is ALSO closed here as COMPLETED (prepaid stays PAID)."""
+        from menu.models import Order
+        with patch("menu.views._broadcast_order_change") as bc:
+            resp, cw, Cust, job, order = self._confirm_noshow(
+                driver_approved=True, order_status=Order.Status.OUT_FOR_DELIVERY)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data.get("resolution"), "noshow_paid")
         cw.assert_called_once()
         self.assertEqual(job.resolution, "noshow_paid")
         job.save.assert_called_once_with(update_fields=["resolution"])
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertIsNotNone(order.review_prompt_sent_at)
+        order.save.assert_called_once()
+        self.assertIn("status", order.save.call_args.kwargs["update_fields"])
+        self.assertIn("review_prompt_sent_at", order.save.call_args.kwargs["update_fields"])
+        self.assertEqual(order.payment_status, "paid")
+        bc.assert_called_once_with(order)
+
+    def test_confirm_noshow_closes_order_completed_no_refund(self):
+        """R12-D02 (decision 1): post-pickup OUT_FOR_DELIVERY, prepaid → 200
+        noshow_paid; the order closes COMPLETED, payment stays PAID, the wallet
+        is untouched except the single driver payout, and no refund path runs."""
+        from decimal import Decimal
+        from menu.models import Order
+        with patch("menu.views._broadcast_order_change") as bc, \
+             patch("menu.views.refund_and_cancel_delivery_order") as helper:
+            resp, cw, Cust, job, order = self._confirm_noshow(
+                driver_approved=True, order_status=Order.Status.OUT_FOR_DELIVERY,
+                payment_status="paid", wallet_amount_paid=Decimal("50"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data.get("resolution"), "noshow_paid")
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, "paid")
+        self.assertEqual(order.wallet_amount_paid, Decimal("50"))
+        self.assertIsNotNone(order.review_prompt_sent_at)
+        # Exactly one wallet movement: the driver payout (noshow:{job.id}).
+        cw.assert_called_once()
+        self.assertEqual(cw.call_args.kwargs["idempotency_key"], "noshow:55")
+        self.assertEqual(job.resolution, "noshow_paid")
+        bc.assert_called_once_with(order)
+        helper.assert_not_called()
+
+    def test_confirm_noshow_cod_order_closes_unpaid(self):
+        """R12-D02 (decision 1): COD order → COMPLETED + payment stays UNPAID
+        (R6-10 chaseable outstanding); no cash ledger row is written."""
+        from decimal import Decimal
+        from menu.models import Order
+        with patch("menu.views._broadcast_order_change") as bc, \
+             patch("menu.views.OrderPayment") as mock_op:
+            resp, cw, Cust, job, order = self._confirm_noshow(
+                driver_approved=True, order_status=Order.Status.OUT_FOR_DELIVERY,
+                payment_status="unpaid", wallet_amount_paid=Decimal("0"))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, "unpaid")
+        self.assertEqual(order.wallet_amount_paid, Decimal("0"))
+        cw.assert_called_once()
+        mock_op.objects.create.assert_not_called()
+        mock_op.objects.bulk_create.assert_not_called()
+        bc.assert_called_once_with(order)
+
+    def test_confirm_noshow_second_call_409_no_double_close(self):
+        """R12-D02 (decision 1): a second confirm on the now-COMPLETED order →
+        409 (R6-05 order_completed); no second payout, order stays COMPLETED."""
+        from menu.models import Order
+        with patch("menu.views._broadcast_order_change"):
+            resp1, cw1, _, job, order = self._confirm_noshow(
+                driver_approved=True, order_status=Order.Status.OUT_FOR_DELIVERY)
+        self.assertEqual(resp1.status_code, status.HTTP_200_OK)
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        with patch("menu.views._broadcast_order_change"):
+            resp2, cw2, _, _, _ = self._confirm_noshow(
+                driver_approved=True, order_obj=order, job_obj=job)
+        self.assertEqual(resp2.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp2.data.get("code"), "order_completed")
+        cw2.assert_not_called()
+        self.assertEqual(order.status, Order.Status.COMPLETED)
 
     # ── unassign: owner stands down an assigned-but-idle driver (D G5) ─────────
 

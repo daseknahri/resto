@@ -35,9 +35,20 @@ StaffSeatSplitView GET, which is deliberately ungated):
   (OwnerWalletResolveTokenView.post was excluded here until R11-09, which
   clock-gated it: pre-charge reads are NOT exempt — see above.)
 Out of scope for this wave (different permission class, not an order
-mutation — needs its own decision, not this gate):
-  - OwnerMenuImportView.post (staff-reachable via _can_edit_menu, not
-    _can_edit_tenant_order).
+mutation — decision 2, 7 Dec 2026: EXEMPT). Menu work stays open to staff
+even when not clocked in, because the owner/manager does menu work
+off-shift (e.g. from home, before opening) — the control is the
+perm_edit_menu grant itself, not the shift. Exempted endpoints (all
+staff-reachable via _can_edit_menu / IsTenantEditorOrReadOnly, never
+via _can_edit_tenant_order):
+  - All seven menu ViewSets: SuperCategoryViewSet, CategoryViewSet,
+    DishViewSet, DishOptionViewSet, OptionGroupViewSet, HappyHourViewSet,
+    TableLinkViewSet (menu/views.py:792/:854/:949/:1126/:1151/:1188/:1213)
+  - The four bulk dish endpoints: DishBulkAvailabilityResetView,
+    DishBulkResetAvailabilityView, DishBulkMarkUnavailableView,
+    DishBulkPriceUpdateView (menu/views.py:12561/:12611/:12672/:12699)
+  - OwnerMenuImportView.post (menu/views.py:15358), ApplyTemplateView.post
+    (menu/views.py:15449), TableBulkGenerateView.post (menu/views.py:1510)
 
 Two endpoints below were NOT in the R10-01 hunt list but are the same
 class (staff-reachable via _can_edit_tenant_order, mutating) and were

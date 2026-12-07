@@ -222,14 +222,15 @@ def _order_is_terminal(tenant_id, order_number) -> bool:
 
 
 # R6-06: en-route allowance — how long an ASSIGNED driver gets to REACH the
-# restaurant before the (c2) release treats them as idle. PROPOSED default, 30 min:
-# twice the pickup SLA — the owner has NOT confirmed this value (D G5 family).
+# restaurant before the (c2) release treats them as idle. CONFIRMED 30 min
+# (decision 7, 7 Dec 2026): twice the D3 pickup SLA (15 min), and the
+# industry's first serious lateness band (Toast / Uber Direct 20-30 min).
 # Override with the DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES Django setting.
 EN_ROUTE_ALLOWANCE_DEFAULT_MINUTES = 30
 
 
 def _en_route_allowance() -> timedelta:
-    """En-route allowance (R6-06) as a timedelta, from settings or the proposed default."""
+    """En-route allowance (R6-06) as a timedelta, from settings or the confirmed default (30 min, decision 7)."""
     from django.conf import settings
     try:
         minutes = int(getattr(settings, "DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES", EN_ROUTE_ALLOWANCE_DEFAULT_MINUTES)

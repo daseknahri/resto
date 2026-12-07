@@ -858,8 +858,26 @@ class ReleaseAdminCancelledTests(SimpleTestCase):
             OrderM.Status.PENDING = "pending"
             OrderM.Status.CONFIRMED = "confirmed"
             OrderM.FulfillmentType.DELIVERY = "delivery"
-            OrderM.objects.filter.return_value.order_by.return_value.__getitem__.return_value = [order]
-            OrderM.objects.filter.return_value.update.return_value = 1
+            # R12-D11: the command now issues a second Order query (the stale
+            # held loop, scheduled_for__lt = now - 2h). The old blanket wiring
+            # returned [order] for every filter call, so the just-released
+            # FRESH order was also "held" and the stale alert fired spuriously
+            # (enqueue called twice). Dispatch on the kwargs the way the real
+            # DB would: due (scheduled_for__gte) -> [order], stale -> [] (this
+            # order is fresh, scheduled_for = now). The claim .update() carries
+            # neither key, so it lands on the due mock as before.
+            _due_qs = MagicMock()
+            _due_qs.order_by.return_value.__getitem__.return_value = [order]
+            _due_qs.update.return_value = 1
+            _held_qs = MagicMock()
+            _held_qs.order_by.return_value.__getitem__.return_value = []
+
+            def _filter_dispatch(**kwargs):
+                if "scheduled_for__lt" in kwargs:
+                    return _held_qs
+                return _due_qs
+
+            OrderM.objects.filter.side_effect = _filter_dispatch
             DJ.Status.SEARCHING = "searching"
             DJ.Status.FAILED = "failed"
             DJ.Status.CANCELLED = "cancelled"

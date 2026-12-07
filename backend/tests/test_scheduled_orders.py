@@ -488,11 +488,16 @@ class ReleaseHoldTests(SimpleTestCase):
                 "claim_qs": claim_qs,
                 "due_qs": due_qs,
                 "held_qs": held_qs,
+                "stdout": cmd.stdout,
             }, seen
 
     def _titles(self, enqueue_mock):
         # _alert_owner enqueues (web_push_tenant, schema, title, body, url).
         return [c.args[2] for c in enqueue_mock.call_args_list]
+
+    def _bodies(self, enqueue_mock):
+        # _alert_owner enqueues (web_push_tenant, schema, title, body, url).
+        return [c.args[3] for c in enqueue_mock.call_args_list]
 
     def test_release_closed_slot_holds(self):
         """R12-D10: closure declared after placement -- release run holds the
@@ -594,3 +599,194 @@ class ReleaseHoldTests(SimpleTestCase):
         mocks["claim_qs"].update.assert_called_once()
         self.assertNotIn("scheduled_for__gte", seen["due"])
         self.assertIsNone(seen["held"])
+
+    def test_release_stale_bound_default_is_two_hours(self):
+        """R12-D11 (decision 6): the production default bound is 2 hours."""
+        import menu.views as _views
+        self.assertEqual(_views._SCHEDULE_STALE_AFTER_HOURS, 2)
+
+    def test_release_stale_boundary_two_hours(self):
+        """R12-D11 (bound 2h): an order 1h59m past its slot releases normally;
+        an order 2h1m past its slot is held with the stale alert. The due
+        query's lower bound sits at now - 2h."""
+        from django.utils import timezone
+        from datetime import timedelta
+        now = timezone.now()
+        fresh = self._mk_order(31, "ORD-B1", now - timedelta(hours=1, minutes=59))
+        stale = self._mk_order(32, "ORD-B2", now - timedelta(hours=2, minutes=1))
+        mocks, seen = self._run_release(due=[fresh], held=[stale], stale_hours=2)
+        self.assertEqual(fresh.status, "pending")
+        mocks["claim_qs"].update.assert_called_once()
+        mocks["start_dispatch"].assert_called_once()
+        self.assertEqual(stale.status, "scheduled")
+        self.assertEqual(self._titles(mocks["enqueue"]),
+                         ["Scheduled order held — stale slot"])
+        _gte = seen["due"]["scheduled_for__gte"]
+        self.assertLess(abs((_gte - (now - timedelta(hours=2))).total_seconds()), 120)
+
+    def test_release_closed_slot_alert_names_options(self):
+        """R12-D10 (decision 5): a closed-slot hold tells the owner both options —
+        re-schedule or refund to the wallet."""
+        from django.utils import timezone
+        order = self._mk_order(33, "ORD-A1", timezone.now())
+        mocks, _ = self._run_release(due=[order], within_hours=False)
+        self.assertEqual(order.status, "scheduled")
+        _bodies = self._bodies(mocks["enqueue"])
+        self.assertEqual(len(_bodies), 1)
+        self.assertIn("re-schedule", _bodies[0])
+        self.assertIn("refund", _bodies[0])
+
+    def test_release_stale_alert_names_wallet_refund(self):
+        """R12-D11 (decision 6): a stale hold names the wallet refund only —
+        a 2h-late meal is not reschedulable."""
+        from django.utils import timezone
+        from datetime import timedelta
+        order = self._mk_order(34, "ORD-A2", timezone.now() - timedelta(hours=3))
+        mocks, _ = self._run_release(due=[], held=[order], stale_hours=2)
+        self.assertEqual(order.status, "scheduled")
+        _bodies = self._bodies(mocks["enqueue"])
+        self.assertEqual(len(_bodies), 1)
+        self.assertIn("refund", _bodies[0])
+        self.assertIn("wallet", _bodies[0])
+        self.assertNotIn("re-schedule", _bodies[0])
+
+    def test_release_dry_run_lists_stale_as_held_without_alert(self):
+        """R12-D11 dry-run gate: --dry-run lists a stale order as HELD (not
+        released) and fires no owner alert, no claim, no notification row.
+        The dev DB cannot run the command (its schema predates the R6-H
+        migration -- pre-existing drift), so the gate runs on the test seed."""
+        from django.utils import timezone
+        from datetime import timedelta
+        now = timezone.now()
+        stale = self._mk_order(41, "ORD-S41", now - timedelta(hours=3))
+        mocks, seen = self._run_release(due=[], held=[stale], stale_hours=2,
+                                        dry_run=True)
+        self.assertIsNotNone(seen["held"])
+        mocks["claim_qs"].update.assert_not_called()
+        mocks["enqueue"].assert_not_called()
+        mocks["record_notification"].assert_not_called()
+        self.assertEqual(stale.status, "scheduled")
+        _out = " ".join(str(c.args[0])
+                        for c in mocks["stdout"].write.call_args_list)
+        self.assertIn("ORD-S41", _out)
+        self.assertIn("stale", _out)
+        self.assertIn("HELD", _out)
+
+class OwnerRescheduleHeldOrderTests(SimpleTestCase):
+    """R12-D10/D11 (decisions 5+6): the status PATCH accepts a pure scheduled_for
+    change for SCHEDULED orders only — the owner re-schedule path for held orders."""
+
+    def setUp(self):
+        from rest_framework.test import APIRequestFactory
+        from menu.views import OwnerOrderStatusUpdateView
+        self.factory = APIRequestFactory()
+        self.view = OwnerOrderStatusUpdateView.as_view()
+        # Hold the ClosureDate lookup neutral (no DB) — default "not a closure date".
+        p = patch("menu.views.is_closure_date", return_value=False)
+        self.closure = p.start()
+        self.addCleanup(p.stop)
+        # OPS-3 contract B: the view wraps ALL transitions in transaction.atomic()
+        # + select_for_update(). Patch menu.views.transaction with a passthrough
+        # _Atomic so SimpleTestCase (no real DB) can exercise the view — same
+        # idiom as test_owner_order_views.OwnerOrderStatusUpdateViewTests.
+        from unittest.mock import patch as _patch
+
+        class _Atomic:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        _tx_patcher = _patch("menu.views.transaction")
+        self._tx_mock = _tx_patcher.start()
+        self.addCleanup(_tx_patcher.stop)
+        self._tx_mock.atomic.return_value = _Atomic()
+
+    def _drive(self, *, order_status, fulfillment_type="delivery", data):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        order = MagicMock()
+        order.id = 1
+        order.order_number = "ORD-R1"
+        order.status = order_status
+        order.fulfillment_type = fulfillment_type
+        order.payment_status = "paid"
+        order.scheduled_for = None
+        req = self.factory.patch("/api/owner/orders/1/status/", data, format="json")
+        req.user = MagicMock(is_authenticated=True)
+        req.tenant = SimpleNamespace(id=1, name="Test Restaurant", profile=_profile())
+        with patch("menu.views._can_edit_tenant_order", return_value=True), \
+             patch("menu.views._staff_clocked_in", return_value=True), \
+             patch("menu.views._cross_branch_response_for_order_id", return_value=None), \
+             patch("menu.views.Order.objects") as objects_mock:
+            objects_mock.select_for_update.return_value.filter.return_value.first.return_value = order
+            resp = self.view(req, order_id=1)
+        return resp, order
+
+    def test_owner_reschedule_held_order(self):
+        """A SCHEDULED order moves to a valid future slot: 200, scheduled_for
+        changed, status still SCHEDULED."""
+        from django.utils import timezone
+        from datetime import timedelta
+        from menu.models import Order
+        slot = timezone.now() + timedelta(hours=3)
+        resp, order = self._drive(order_status=Order.Status.SCHEDULED,
+                                  data={"scheduled_for": slot.isoformat()})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["status"], "scheduled")
+        self.assertEqual(resp.data["scheduled_for"], slot.isoformat())
+        self.assertEqual(resp.data["order_number"], "ORD-R1")
+        order.save.assert_called_once_with(update_fields=["scheduled_for", "updated_at"])
+        self.assertEqual(order.scheduled_for, slot)
+
+    def test_owner_reschedule_rejects_past_or_closed_slot(self):
+        """A past slot 400s (schedule_too_soon); a closure-date slot 400s
+        (schedule_closed) — the placement validator's errors, verbatim."""
+        from django.utils import timezone
+        from datetime import timedelta
+        from menu.models import Order
+        past = timezone.now() - timedelta(hours=1)
+        resp, _ = self._drive(order_status=Order.Status.SCHEDULED,
+                              data={"scheduled_for": past.isoformat()})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("code"), "bad_request")
+        self.assertEqual(resp.data.get("detail"), "schedule_too_soon")
+        self.closure.return_value = True
+        future = timezone.now() + timedelta(hours=3)
+        resp, _ = self._drive(order_status=Order.Status.SCHEDULED,
+                              data={"scheduled_for": future.isoformat()})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("detail"), "schedule_closed")
+
+    def test_owner_reschedule_rejects_live_order(self):
+        """Only a SCHEDULED order can be re-scheduled — a live order 409s."""
+        from django.utils import timezone
+        from datetime import timedelta
+        from menu.models import Order
+        slot = timezone.now() + timedelta(hours=3)
+        resp, _ = self._drive(order_status=Order.Status.PENDING,
+                              data={"scheduled_for": slot.isoformat()})
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data.get("code"), "bad_transition")
+
+    def test_owner_reschedule_and_status_do_not_compose(self):
+        """status + scheduled_for in one call → 400."""
+        from django.utils import timezone
+        from datetime import timedelta
+        from menu.models import Order
+        slot = timezone.now() + timedelta(hours=3)
+        resp, _ = self._drive(order_status=Order.Status.SCHEDULED,
+                              data={"status": "confirmed",
+                                    "scheduled_for": slot.isoformat()})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("code"), "bad_request")
+
+    def test_owner_reschedule_rejects_naive_datetime(self):
+        """A datetime without a timezone offset → 400 (the placement validator
+        would silently read it as UTC; the re-schedule path refuses instead)."""
+        from menu.models import Order
+        resp, _ = self._drive(order_status=Order.Status.SCHEDULED,
+                              data={"scheduled_for": "2026-12-08T12:00:00"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("code"), "bad_request")

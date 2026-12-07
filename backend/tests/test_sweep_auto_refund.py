@@ -86,6 +86,23 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
 
+    def test_scheduled_order_is_cancelled_and_refunded(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R12-D10/D11: the owner refund path for a held SCHEDULED order — the
+        shared helper cancels it (no delivery job exists yet) and runs the full
+        reversal, including the keyed wallet credit."""
+        self._wire_lock(order_m, locked_status="scheduled")
+        order = self._order("scheduled")
+        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+
+        self.assertTrue(result)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+        loyalty_m.assert_called_once_with(order)
+        restock_m.assert_called_once_with(order)
+        broadcast_m.assert_called_once_with(order)
+
     def test_already_cancelled_order_replays_wallet_only(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
     ):

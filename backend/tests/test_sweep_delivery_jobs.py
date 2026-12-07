@@ -1482,3 +1482,19 @@ class SweepRuleJFirstTests(SimpleTestCase):
         self.assertNotIn("Delivery cancelled — order already resolved",
                          self._titles(enqueue))
         self.assertEqual(job.status, "searching")
+
+
+class EnRouteAllowanceTests(SimpleTestCase):
+    """R12-D01 / decision 7: the 30 min en-route allowance is CONFIRMED."""
+
+    def test_en_route_allowance_default_is_30_confirmed(self):
+        from datetime import timedelta
+        from accounts.management.commands.sweep_delivery_jobs import _en_route_allowance
+        self.assertEqual(_en_route_allowance(), timedelta(minutes=30))
+
+    def test_en_route_allowance_settings_override_still_works(self):
+        from datetime import timedelta
+        from django.test import override_settings
+        from accounts.management.commands.sweep_delivery_jobs import _en_route_allowance
+        with override_settings(DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES=45):
+            self.assertEqual(_en_route_allowance(), timedelta(minutes=45))
