@@ -101,6 +101,12 @@ def _make_order(
     order.promotion_discount = promotion_discount
     order.loyalty_discount = loyalty_discount
     order.wallet_amount_paid = wallet_amount_paid
+    # Money rail (7 Dec 2026): the void/comp views read commission_amount
+    # (and the adjust helper reads commission_captured) — real Orders always
+    # carry real Decimals here (both default 0); stub them like the other
+    # Decimal fields above so Decimal(str(...)) never sees a Mock.
+    order.commission_amount = Decimal("0")
+    order.commission_captured = Decimal("0")
     order.customer_id = customer_id
     order.table_label = "T1"
     order.customer_name = "Alice"

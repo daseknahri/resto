@@ -229,7 +229,7 @@ class Command(BaseCommand):
 
     def _fix_balance(self, head):
         """Repair a drifted platform balance to the ledger head, under a row lock."""
-        from accounts.models import PlatformBalance, PlatformBalanceTransaction as _PBT
+        from accounts.models import PlatformBalanceTransaction as _PBT
         from accounts.wallet_service import _platform_balance_locked
 
         with transaction.atomic():

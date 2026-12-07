@@ -361,6 +361,12 @@ class VoidItemRefundKeyTests(SimpleTestCase):
         o.promotion_discount = Decimal("0")
         o.loyalty_discount = Decimal("0")
         o.wallet_amount_paid = wallet_paid
+        # Money rail (7 Dec 2026): the void/comp views read commission_amount
+        # (and the adjust helper reads commission_captured) — real Orders always
+        # carry real Decimals here (both default 0); stub them like the other
+        # Decimal fields above so Decimal(str(...)) never sees a Mock.
+        o.commission_amount = Decimal("0")
+        o.commission_captured = Decimal("0")
         o.customer_id = customer_id
         o.points_earned = 0  # loyalty-clawback branch reads this; 0 → skipped cleanly
         o.table_label = "T1"

@@ -556,6 +556,12 @@ def _r7_order(items):
     order.status = Order.Status.PENDING
     order.payment_status = Order.PaymentStatus.UNPAID
     order.wallet_amount_paid = Decimal("30.00")
+    # Money rail (7 Dec 2026): the void/comp views read commission_amount
+    # (and the adjust helper reads commission_captured) — real Orders always
+    # carry real Decimals here (both default 0); stub them like the other
+    # Decimal fields above so Decimal(str(...)) never sees a Mock.
+    order.commission_amount = Decimal("0")
+    order.commission_captured = Decimal("0")
     order.customer_id = 7
     order.total = Decimal("50.00")
     order.points_earned = 0
@@ -756,6 +762,13 @@ class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
         order.payment_status = Order.PaymentStatus.UNPAID
         # After the correction: wallet counter back to 0, BOTH ledger rows cash.
         order.wallet_amount_paid = Decimal("0")
+        # After the correction: wallet counter back to 0, BOTH ledger rows cash.
+        order.wallet_amount_paid = Decimal("0")
+        # Money rail (7 Dec 2026): the void view reads commission_amount
+        # (and the adjust helper reads commission_captured) — stub both
+        # as real Decimals, like the other fields above.
+        order.commission_amount = Decimal("0")
+        order.commission_captured = Decimal("0")
         order.customer_id = 7
         order.total = Decimal("80.00")  # post-void total (100 - 20), recompute mocked
         order.points_earned = 0
