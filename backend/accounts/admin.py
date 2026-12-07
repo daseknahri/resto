@@ -29,6 +29,27 @@ class UserAdmin(DjangoUserAdmin):
     # A-43: no search_fields meant finding a user required paging.
     search_fields = ("username", "email")
 
+    # H-9: privilege fields are read-only for non-superusers. Any is_staff user
+    # holding auth.change_user could otherwise edit their own (or any) user and
+    # set is_superuser=True / role=platform_superadmin — Django does not block
+    # this for staff with change permission. Combined with H-7 (password-only
+    # /admin/ login) that was full platform takeover from one phished password.
+    # Fix together with H-7 as one P0 unit. `tenant` is included: reassigning
+    # your own tenant is cross-tenant access (IsTenantOwner keys on user.tenant_id).
+    _PRIVILEGE_FIELDS = ("role", "is_superuser", "is_staff", "groups", "user_permissions", "tenant")
+
+    def get_readonly_fields(self, request, obj=None):
+        base = super().get_readonly_fields(request, obj) or ()
+        if request.user.is_superuser:
+            return base
+        return tuple(base) + self._PRIVILEGE_FIELDS
+
+    def has_delete_permission(self, request, obj=None):
+        # H-9 companion: a staff user with auth.delete_user could otherwise
+        # delete accounts (including superusers). Legitimate platform admins
+        # are superusers, so this blocks no legitimate flow.
+        return bool(request.user.is_superuser)
+
     def save_model(self, request, obj, form, change):
         previous_role = None
         if change:

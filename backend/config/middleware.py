@@ -337,3 +337,32 @@ class RequestLoggingMiddleware:
 
             if response is not None:
                 response["X-Request-ID"] = request_id
+
+class MFAAdminMiddleware:
+    """H-7: /admin/ requires an MFA-verified session.
+
+    Any authenticated staff user reaching the Django admin must have
+    completed TOTP verification in THIS session (session["mfa_verified_at"],
+    set by MFAVerifyView / MFAConfirmView). Otherwise redirect to the SPA
+    sign-in with ?next=<admin url>; the SPA's own MFA step (LoginView 202)
+    completes verification and returns the user via doPostLoginRedirect.
+    Unauthenticated requests fall through to the stock admin login page —
+    after that password-only login the NEXT request still lacks the flag and
+    bounces to the SPA, so /admin/login/ is a dead end by design: all admin
+    access flows through SPA login + MFA.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from django.conf import settings as _settings
+        from django.shortcuts import redirect as _redirect
+        from urllib.parse import quote as _quote
+        prefix = "/" + str(getattr(_settings, "ADMIN_URL_PREFIX", "admin/")).strip("/")
+        if request.path == prefix or request.path.startswith(prefix + "/"):
+            user = getattr(request, "user", None)
+            if user is not None and getattr(user, "is_authenticated", False):
+                if not request.session.get("mfa_verified_at"):
+                    return _redirect(f"/signin?next={_quote(request.get_full_path(), safe='')}")
+        return self.get_response(request)

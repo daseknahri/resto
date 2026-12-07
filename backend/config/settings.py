@@ -181,6 +181,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # H-7: /admin/ requires an MFA-verified session — runs AFTER
+    # AuthenticationMiddleware (needs request.user) and BEFORE
+    # CrossTenantSessionGuardMiddleware. See config/middleware.py.
+    "config.middleware.MFAAdminMiddleware",
     # AUTHZ-1 backstop: must run AFTER AuthenticationMiddleware (needs
     # request.user) and before any view logic — downgrades a staff session
     # to anonymous on a foreign tenant's host so forgotten per-view tenant

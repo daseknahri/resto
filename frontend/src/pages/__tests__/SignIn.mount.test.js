@@ -194,3 +194,52 @@ describe("SignIn — C-20 forced password change length check", () => {
     });
   });
 });
+
+// ── H-7: post-login redirect to /admin/ leaves the SPA ───────────────────────
+// doPostLoginRedirect with next=/admin/... must call window.location.assign
+// (a full navigation) — router.push would render the SPA 404 since /admin/
+// is not an SPA route. sanitizeNext must pass the /admin/ path through.
+import { sanitizeNext } from "../SignIn.vue";
+
+describe("SignIn — H-7 admin post-login redirect", () => {
+  let wrapper;
+  let assignSpy;
+  let origAssign;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    routeState.query = {};
+    vi.clearAllMocks();
+    origAssign = window.location.assign;
+    assignSpy = vi.fn();
+    window.location.assign = assignSpy;
+  });
+
+  afterEach(() => {
+    window.location.assign = origAssign;
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  it("sanitizeNext passes /admin/ paths through unchanged", () => {
+    expect(sanitizeNext("/admin/accounts/user/")).toBe("/admin/accounts/user/");
+    expect(sanitizeNext("/admin")).toBe("/admin");
+  });
+
+  it("redirects to /admin/ via window.location.assign, not router.push", async () => {
+    routeState.query = { next: "/admin/accounts/user/" };
+    wrapper = mountPage();
+    await flushPromises();
+    wrapper.vm.doPostLoginRedirect({});
+    expect(assignSpy).toHaveBeenCalledWith("/admin/accounts/user/");
+  });
+
+  it("uses router.push (no full navigation) for a non-admin next", async () => {
+    routeState.query = { next: "/owner" };
+    wrapper = mountPage();
+    await flushPromises();
+    wrapper.vm.doPostLoginRedirect({});
+    expect(assignSpy).not.toHaveBeenCalled();
+  });
+});
