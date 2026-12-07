@@ -924,6 +924,7 @@ const arabicMessages = {
     "marketplaceOrders": "طلبات السوق",
     "marketplaceRevenue": "الإيرادات",
     "marketplaceCommission": "العمولة",
+    "marketplaceCaptured": "المحصّل من المنصة",
     "marketplaceNet": "الصافي بعد العمولة",
     "marketplacePeriod": "آخر 7 أيام",
     "marketplaceEmpty": "لا توجد طلبات سوق في آخر 7 أيام.",

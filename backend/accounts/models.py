@@ -213,6 +213,9 @@ class WalletTransaction(models.Model):
         ADJUSTMENT = "adjustment", "Adjustment"             # admin/policy correction
         EARNING = "earning", "Delivery earning"             # driver payout for a delivered job
         CASHOUT = "cashout", "Cash-out"                     # driver redeemed wallet for cash at a restaurant
+        COMMISSION_DEBIT = "commission_debit", "Commission debit"  # settlement leg ONLY (see wallet_service §3.4) — never written by capture
+        PAYOUT = "payout", "Platform payout"               # platform balance -> customer wallet (driver/partner off-ramp leg)
+        COMMISSION_REVERSAL = "commission_reversal", "Commission reversal"  # settlement-leg reversal of a commission debit
 
     customer = models.ForeignKey(
         Customer,
@@ -600,6 +603,75 @@ class TenantFloatTransaction(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_type_display()} {self.amount} — tenant {self.tenant_id}"
+
+
+class PlatformBalance(models.Model):
+    """The platform's own settlement balance — ONE row (pk=1), public schema.
+
+    Accrual-only in this wave: commission captures add to it, reversals
+    subtract, payouts (settlement out) subtract. It is a RECEIVABLE /
+    settlement record, not a bank balance — no cash moves until the
+    settlement leg (FLAG U1) is decided and built. NEVER mixed with any
+    tenant float: the float is per-tenant distribution money; this is the
+    platform's own pool. Mirrors the PlatformConfig pk=1 single-row
+    pattern (accounts/models.py:506). Lives in the public schema
+    (``accounts`` is a SHARED app, so migrate_schemas --tenant never
+    creates it per-tenant).
+    """
+
+    balance = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default="MAD")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1  # single row, like PlatformConfig
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"Platform balance {self.balance} {self.currency}"
+
+
+class PlatformBalanceTransaction(models.Model):
+    """Append-only journal for the platform balance (cf. TenantFloatTransaction).
+
+    ``amount`` is always a positive magnitude; ``type`` records direction.
+    Every row snapshots ``balance_after`` so the balance is reconcilable
+    (same invariant as reconcile_wallet_balances: denormalized balance ==
+    journal head). ``tenant_id`` + ``order_number`` make every capture
+    attributable to the restaurant and order it came from; the per-order
+    sums are what the statement's captured column reads (§6).
+    ``tenant_id`` 0 marks a platform-level row with no restaurant
+    (e.g. a payout to a customer wallet).
+    """
+
+    class Type(models.TextChoices):
+        CAPTURE = "capture", "Commission capture"      # order confirmed: receivable +
+        REVERSAL = "reversal", "Commission reversal"  # cancel / void-comp delta: receivable -
+        PAYOUT = "payout", "Payout"                    # settlement out to bank/wallet: balance -
+        ADJUSTMENT = "adjustment", "Adjustment"        # admin/policy correction, either way
+
+    type = models.CharField(max_length=20, choices=Type.choices)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    balance_after = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    tenant_id = models.IntegerField(db_index=True)
+    order_number = models.CharField(max_length=20, blank=True, db_index=True)
+    # Who initiated it (platform admin for PAYOUT/ADJUSTMENT; None for system CAPTURE/REVERSAL).
+    actor_user_id = models.IntegerField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    reference = models.CharField(max_length=120, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    currency = models.CharField(max_length=8, default="MAD")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("tenant_id", "type", "created_at"),
+                         name="platbal_tid_type_cat_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_type_display()} {self.amount} — tenant {self.tenant_id} order {self.order_number}"
 
 
 class WalletVoucher(models.Model):

@@ -254,7 +254,8 @@ class OwnerCommissionStatementViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         for field in ("year", "month", "month_name", "summary", "orders"):
             self.assertIn(field, resp.data, f"Missing field: {field}")
-        for field in ("order_count", "total_revenue", "total_commission", "net_payout"):
+        for field in ("order_count", "total_revenue", "total_commission", "net_payout",
+                    "total_commission_captured"):
             self.assertIn(field, resp.data["summary"], f"Missing summary field: {field}")
 
     def test_defaults_to_current_month(self):
@@ -292,6 +293,7 @@ class OwnerCommissionStatementViewTests(SimpleTestCase):
                 delivery_fee=_D("0.00"),
                 commission_amount=_D("10.00"),
                 commission_rate_applied=_D("0.10"),
+                commission_captured=_D("10.00"),
                 currency="MAD",
                 status="completed",
             )
@@ -314,6 +316,11 @@ class OwnerCommissionStatementViewTests(SimpleTestCase):
         self.assertAlmostEqual(resp.data["summary"]["total_revenue"], 1000.0)
         self.assertAlmostEqual(resp.data["summary"]["total_commission"], 100.0)
         self.assertAlmostEqual(resp.data["summary"]["net_payout"], 900.0)
+        # Money rail: every row fully captured, so the captured total equals
+        # the recorded total and each row reads "captured".
+        self.assertAlmostEqual(resp.data["summary"]["total_commission_captured"], 100.0)
+        self.assertEqual(resp.data["orders"][0]["commission_captured"], 10.0)
+        self.assertEqual(resp.data["orders"][0]["capture_status"], "captured")
 
 
 # ── OwnerDataExportView ───────────────────────────────────────────────────────

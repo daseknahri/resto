@@ -615,6 +615,10 @@ class Order(models.Model):
         default=Decimal("0"),
         help_text="Snapshot of the commission rate applied (fraction, 0.10 = 10%).",
     )
+    commission_captured = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0,
+        help_text="Commission actually accrued into the platform balance for this order (capture at confirm, less reversals). The PlatformBalanceTransaction journal is the truth; reconcile_platform_balance asserts this equals the journal sum.",
+    )
     promotion_discount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -1748,6 +1752,9 @@ class CommissionStatementLine(models.Model):
     commission_rate_applied = models.DecimalField(
         max_digits=5, decimal_places=2, default=Decimal("0")
     )
+    commission_captured = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # "captured" | "partial" | "reversed" | "pending" — capture state at freeze time.
+    capture_status = models.CharField(max_length=16, blank=True, default="")
     net_payout = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     currency = models.CharField(max_length=8, default="MAD")
     status = models.CharField(max_length=20, blank=True, default="")

@@ -4614,6 +4614,18 @@ class CustomerOrderCancelView(APIView):
             if _newly_cancelled:
                 _reverse_loyalty_for_cancelled_order(order)  # claw back earned / restore spent points
                 _restock_cancelled_order(order)
+                # Money rail (7 Dec 2026): customer self-cancel of a
+                # CONFIRMED order — same full reversal as §5.1 (same
+                # "cancel" key; the paths can never double-reverse).
+                try:
+                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                    _reverse_comm(order, tenant_id=_cancel_tenant_id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                except Exception:
+                    import logging as _mr_logging
+                    _mr_logging.getLogger("payments").exception(
+                        "commission reversal failed order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"), _cancel_tenant_id,
+                    )
 
         # Stand down any assigned delivery driver (public-schema job; best-effort).
         tenant = getattr(request, "tenant", None)
@@ -6431,6 +6443,11 @@ class StaffVoidOrderItemView(APIView):
             # promo/loyalty, which _recompute_order_totals keeps whole), the same
             # basis checkout bills on. Previously it used the pre-discount line
             # sum and over-stated commission on discounted orders.
+            # Money rail (7 Dec 2026): R11-M5 already shrinks the RECORDED
+            # commission on void — shrink the CAPTURED one by the same
+            # delta, so captured never exceeds recorded. Old amount is read
+            # before _recompute_marketplace_commission runs.
+            _old_commission = Decimal(str(order.commission_amount or "0"))
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -6585,6 +6602,20 @@ class StaffVoidOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # Money rail (7 Dec 2026): shrink the CAPTURED commission by the
+            # same delta the recompute just applied to the RECORDED one.
+            # Best-effort; the reconcile command surfaces a miss.
+            try:
+                from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
+                _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
+                             item_id=item_id, kind="void")
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission void adjustment failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
 
             # R10 M5: a void that empties the order restores a redeemed loyalty
             # discount (points back, discount zeroed) — otherwise the points
@@ -6801,6 +6832,11 @@ class StaffCompOrderItemView(APIView):
             # ── Commission recompute — identical basis to StaffVoidOrderItemView ──
             # D-02 (Run 8): post-discount basis via the shared helper (see
             # _recompute_marketplace_commission) — same as the void path.
+            # Money rail (7 Dec 2026): R11-M5 already shrinks the RECORDED
+            # commission on comp — shrink the CAPTURED one by the same
+            # delta, so captured never exceeds recorded. Old amount is read
+            # before _recompute_marketplace_commission runs.
+            _old_commission = Decimal(str(order.commission_amount or "0"))
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -6883,6 +6919,20 @@ class StaffCompOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # Money rail (7 Dec 2026): shrink the CAPTURED commission by the
+            # same delta the recompute just applied to the RECORDED one.
+            # Best-effort; the reconcile command surfaces a miss.
+            try:
+                from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
+                _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
+                             item_id=item_id, kind="comp")
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission comp adjustment failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
 
             # R10 M5: a comp that empties the order restores a redeemed loyalty
             # discount too — the customer paid points for a discount on a meal
@@ -10297,6 +10347,27 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
     except Exception:
         pass
 
+    # Money rail (7 Dec 2026): a cancelled order was never earned — reverse
+    # any capture in full. Runs for every caller of this helper (owner
+    # refund_cancel, D4 auto-refund sweep, escalate auto-cancel, R12-D10/D11
+    # held-order refund) so no cancel path can forget it. Only on the call
+    # that actually cancelled (newly_cancelled); a replay replays the
+    # reversal via its idempotency key. Best-effort with payments logging;
+    # the reconcile command surfaces a missed reversal. No reversal when
+    # nothing was captured (helper returns None — e.g. a PENDING order
+    # cancelled before confirm).
+    if newly_cancelled:
+        try:
+            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+            _captured = Decimal(str((locked.commission_captured if locked is not None else order.commission_captured) or "0"))
+            _reverse_comm(order, tenant_id=tenant_id, amount=_captured, reason="cancel", reference_suffix="cancel")
+        except Exception:
+            import logging as _mr_logging
+            _mr_logging.getLogger("payments").exception(
+                "commission reversal failed order=%s tenant_id=%s",
+                getattr(order, "order_number", "?"), tenant_id,
+            )
+
     _broadcast_order_change(order)
     return newly_cancelled
 
@@ -10601,6 +10672,20 @@ class OwnerOrderStatusUpdateView(APIView):
                 _refund_wallet_for_cancelled_order(order, tenant_id=_ct.id if _ct else None)
                 _reverse_loyalty_for_cancelled_order(order)
                 _restock_cancelled_order(order)
+                # Money rail (7 Dec 2026): owner-board cancel — same full
+                # reversal as refund_and_cancel_delivery_order (§5.1).
+                # This path refunds inline, not via the helper, so the
+                # reversal must live here too (same "cancel" key — the
+                # two paths can never double-reverse one order).
+                try:
+                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                    _reverse_comm(order, tenant_id=_ct.id if _ct else None, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                except Exception:
+                    import logging as _mr_logging
+                    _mr_logging.getLogger("payments").exception(
+                        "commission reversal failed order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"), _ct.id if _ct else "?",
+                    )
             else:
                 order.save(update_fields=update_fields)
 
@@ -10662,6 +10747,19 @@ class OwnerOrderStatusUpdateView(APIView):
         # already ran them.
         if new_status == Order.Status.CONFIRMED:
             _mark_table_occupied(order)
+            # Money rail (7 Dec 2026): commission is EARNED at confirm
+            # (menu/commission.py) — accrue it now. Best-effort: a capture
+            # failure must never break the owner's confirm; the reconcile
+            # command + statement captured column surface a miss.
+            try:
+                from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                _capture_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission capture failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
         if new_status == Order.Status.CANCELLED:
             _release_table_for_cancelled_order(order)
 
@@ -10895,6 +10993,17 @@ class OwnerOrderBulkStatusView(APIView):
                     )
                 except Exception:
                     pass
+            # Money rail: capture per confirmed order (bulk_update cannot
+            # move money — one capture call per order, best-effort each).
+            try:
+                from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                _capture_comm(order, tenant_id=getattr(tenant, "id", None))
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission capture failed (bulk) order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(tenant, "id", "?"),
+                )
 
         skipped = len(order_ids) - updated_count
         return Response({"updated": updated_count, "skipped": skipped})

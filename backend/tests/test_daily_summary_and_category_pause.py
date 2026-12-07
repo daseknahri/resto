@@ -82,6 +82,7 @@ def _order_qs_mock_with_wallet(wallet_total=30.0, grand_total=100.0, order_count
         "mkt_count": 0,
         "mkt_revenue": None,
         "mkt_commission": None,
+        "mkt_commission_captured": None,
         "promo_discount_total": None,
         "loyalty_discount_total": None,
         "points_earned_total": None,

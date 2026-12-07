@@ -315,6 +315,7 @@
           <div>
             <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceCommission') }}</p>
             <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceStats.commission_total) }}</p>
+            <p class="text-xs text-slate-500">{{ t('ownerHome.marketplaceCaptured') }}: {{ fmtMarketplaceMoney(marketplaceStats.commission_captured) }}</p>
           </div>
           <div>
             <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceNet') }}</p>

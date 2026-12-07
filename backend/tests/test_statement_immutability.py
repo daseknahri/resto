@@ -119,7 +119,7 @@ class StatementImmutabilityTests(TransactionTestCase):
 
     def _order(self, number, *, total, commission, rate="0.10", currency="MAD",
                status_val="completed", delivery_fee="0.00", day=15,
-               payment_status=None):
+               payment_status=None, captured="0.00"):
         with schema_context(SCHEMA):
             order = Order.objects.create(
                 order_number=number,
@@ -134,6 +134,7 @@ class StatementImmutabilityTests(TransactionTestCase):
                 delivery_fee=Decimal(delivery_fee),
                 commission_amount=Decimal(commission),
                 commission_rate_applied=Decimal(rate),
+                commission_captured=Decimal(captured),
                 currency=currency,
             )
             # created_at is placement-stamped; pin it inside the target month.
@@ -293,6 +294,46 @@ class StatementImmutabilityTests(TransactionTestCase):
         text = "".join(page.extract_text() for page in reader.pages)
         self.assertIn("MAD 30.00", text)   # frozen commission total
         self.assertIn("MAD 300.00", text)  # frozen revenue total
+
+    def test_issue_freezes_captured_figures(self):
+        """Money rail (7 Dec 2026): issuing freezes the captured figures
+        alongside the recorded ones — a later capture change or cancel must
+        not move the served statement."""
+        a = self._order("ORD-A", total="100.00", commission="10.00",
+                        captured="10.00")
+        b = self._order("ORD-B", total="200.00", commission="20.00",
+                        captured="6.00")
+
+        issued = self._post_issue()
+        self.assertEqual(issued.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(issued.data["issued"], True)
+        self.assertEqual(issued.data["revision"], 1)
+        self.assertEqual(issued.data["summary"]["total_commission"], 30.0)
+        self.assertEqual(issued.data["summary"]["total_commission_captured"], 16.0)
+
+        # Post-issue mutations that move the LIVE captured figures: A's
+        # capture is reversed to 0; B is cancelled (leaves the billable set).
+        with schema_context(SCHEMA):
+            a.commission_captured = Decimal("0.00")
+            a.save(update_fields=["commission_captured"])
+            b.status = Order.Status.CANCELLED
+            b.save(update_fields=["status"])
+            live = compute_statement(_tenant_ns().profile, YEAR, MONTH)
+        self.assertEqual(live["summary"]["total_commission_captured"], 0.0)
+        self.assertEqual(live["summary"]["order_count"], 1)
+
+        # GET JSON: still the frozen month, captured figures included.
+        resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["issued"], True)
+        self.assertEqual(resp.data["summary"]["total_commission"], 30.0)
+        self.assertEqual(resp.data["summary"]["total_commission_captured"], 16.0)
+        self.assertEqual(len(resp.data["orders"]), 2)
+        by_num = {r["order_number"]: r for r in resp.data["orders"]}
+        self.assertEqual(by_num["ORD-A"]["commission_captured"], 10.0)
+        self.assertEqual(by_num["ORD-A"]["capture_status"], "captured")
+        self.assertEqual(by_num["ORD-B"]["commission_captured"], 6.0)
+        self.assertEqual(by_num["ORD-B"]["capture_status"], "partial")
 
     def _pdf(self, user=None):
         """GET ?format=pdf through the direct-view call (the a5 suites'

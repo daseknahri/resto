@@ -3190,11 +3190,16 @@ class OwnerDashboardView(APIView):
             mkt_count=Count("id"),
             mkt_revenue=Sum("total"),
             mkt_commission=Sum("commission_amount"),
+            mkt_commission_captured=Sum("commission_captured"),
         )
         marketplace_stats = {
             "order_count": _mkt_agg["mkt_count"] or 0,
             "revenue": float(_mkt_agg["mkt_revenue"] or 0),
             "commission_total": float(_mkt_agg["mkt_commission"] or 0),
+            # Money rail: actually accrued into the platform balance (<= 
+            # commission_total; the gap is confirmed-but-not-yet-captured or
+            # reversed commission — the reconcile command explains it).
+            "commission_captured": float(_mkt_agg["mkt_commission_captured"] or 0),
         }
 
         # ── Payment split (ledger-aware wallet/cash) ──────────────────────────

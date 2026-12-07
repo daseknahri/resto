@@ -5669,6 +5669,15 @@ class MarketplacePlaceOrderView(APIView):
                             [_OI(order_id=order.pk, **item_data) for item_data in order_items_data]
                         )
 
+                        # Money rail (7 Dec 2026): auto-accepted marketplace
+                        # orders are born CONFIRMED — commission is earned at
+                        # placement, not at a later status PATCH. Capture here,
+                        # inside the checkout transaction, so a failed checkout
+                        # rolls the capture back with the order.
+                        if _mkt_status == _Order.Status.CONFIRMED:
+                            from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                            _capture_comm(order, tenant_id=tenant.id)
+
                         # Debit redeemed loyalty points atomically (guarded UPDATE; rolls
                         # back if the balance changed under us).
                         if _loyalty_points_spent > 0 and _linked_customer:
@@ -6261,6 +6270,18 @@ class MarketplaceOrderCancelView(APIView):
                     if newly_cancelled:
                         _revloy(order)
                         _restock(order)
+                    # Money rail (7 Dec 2026): marketplace self-cancel of a
+                    # CONFIRMED order — same full reversal as §5.1 (same
+                    # "cancel" key; the paths can never double-reverse).
+                    if newly_cancelled:
+                        try:
+                            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                            _reverse_comm(order, tenant_id=tenant.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                        except Exception:
+                            payments_logger.exception(
+                                "commission reversal failed order=%s tenant_id=%s",
+                                getattr(order, "order_number", "?"), tenant.id,
+                            )
                 # Stand down any assigned delivery driver (public-schema job; best-effort,
                 # outside the lock so a hiccup doesn't roll back the cancel). Without this a
                 # cancelled+refunded marketplace delivery order leaves its live DeliveryJob

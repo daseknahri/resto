@@ -8,6 +8,8 @@ from .models import (
     Customer,
     OutboxMessage,
     PasswordResetToken,
+    PlatformBalance,
+    PlatformBalanceTransaction,
     PlatformConfig,
     PlatformFlashSale,
     RideRequest,
@@ -113,6 +115,53 @@ class WalletTransactionAdmin(admin.ModelAdmin):
 # A-42: Django-admin registrations for the key platform models, so the admin
 # is a fallback ops surface when the Vue console is down. Money rows are
 # read-first: created by the app flows, never fabricated or deleted here.
+@admin.register(PlatformBalance)
+class PlatformBalanceAdmin(admin.ModelAdmin):
+    # Money rail (7 Dec 2026): the platform's own settlement balance is
+    # read-only in the panel — it moves only via the wallet service
+    # (capture / reversal / payout), never by hand-edit.
+    list_display = ("balance", "currency", "updated_at")
+    readonly_fields = ("balance", "currency", "updated_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PlatformBalanceTransaction)
+class PlatformBalanceTransactionAdmin(admin.ModelAdmin):
+    # Money rail (7 Dec 2026): append-only journal. Rows are created by the
+    # wallet service, never by the admin form, and never deleted.
+    list_display = ("created_at", "type", "amount", "balance_after", "tenant_id", "order_number")
+    list_filter = ("type", "tenant_id", "created_at")
+    search_fields = ("order_number", "reference", "idempotency_key")
+    readonly_fields = (
+        "type",
+        "amount",
+        "balance_after",
+        "tenant_id",
+        "order_number",
+        "actor_user_id",
+        "idempotency_key",
+        "reference",
+        "note",
+        "currency",
+        "created_at",
+    )
+    ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(PlatformConfig)
 class PlatformConfigAdmin(admin.ModelAdmin):
     # Guarded edit (not readonly): fares/threshold are the values a platform
