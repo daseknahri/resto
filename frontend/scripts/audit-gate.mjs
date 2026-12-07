@@ -17,14 +17,11 @@ import { execSync } from 'node:child_process'
 
 // GHSA id -> justification. Every deferral MUST be dev/build-tooling only.
 const ALLOWLIST = {
-  'GHSA-vfj7-8cjw-p6xm':
-    'braces stack-exhaustion DoS on deeply nested patterns (affects <=3.0.3). braces 3.0.3 is ' +
-    'dev/build-tooling only (dev:true in the lockfile) — pulled solely by chokidar + micromatch ' +
-    "under tailwindcss 3.4 (a devDependency) to expand our own content globs at build/dev time; " +
-    'never in the shipped bundle and never fed untrusted input. No fix exists: 3.0.3 is the ' +
-    "latest braces release and the advisory covers it, so no override can help — npm's only " +
-    'fix is the deferred tailwindcss 4 major (#154). Mirrored in .trivyignore. Remove when ' +
-    'tailwind 4 lands or braces ships a patched release.',
+  // Currently empty. The one former entry, GHSA-vfj7-8cjw-p6xm (braces),
+  // was withdrawn by GitHub 2026-10-23 (not practically exploitable) and is
+  // no longer reported by npm audit or Trivy. Removed 2026-12-07.
+  // Add entries here ONLY per the rules in the header comment above.
+  // Keep the allowlist in lockstep with the repo-root .trivyignore.
 }
 
 // Match the old gate: fail on moderate and above (low stays informational).
