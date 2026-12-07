@@ -40,6 +40,7 @@ from accounts.driver_service import (
     CASHOUT_CONFIRM_MAX_FAILURES,
     _cashout_fail_cache_key,
 )
+from accounts.models import User
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -235,6 +236,110 @@ class CashoutLookupLockoutTests(SimpleTestCase):
         self.assertEqual(resp.data["request_id"], 7)
         self.assertFalse(cache.get(key))
 
+
+
+class CashoutLookupClockInGateTests(SimpleTestCase):
+    """R12-P06a: the cashout lookup is a pre-charge read (R11-09 class) — a
+    clocked-out staff session resolving a presented code learns wallet state,
+    so the lookup carries the same clock-in gate as confirm, firing BEFORE
+    the OPS-5e lockout check."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        from menu.views import OwnerDriverCashoutLookupView
+        self.view = OwnerDriverCashoutLookupView.as_view()
+
+    def _staff(self, actor_id=8, tenant_id=3):
+        u = MagicMock(spec=User)
+        u.is_authenticated = True
+        u.is_superuser = False
+        u.is_platform_admin = False
+        u.role = User.Roles.TENANT_STAFF
+        u.tenant_id = tenant_id
+        u.id = actor_id
+        u.effective_perm_manage_orders = MagicMock(return_value=True)
+        return u
+
+    def _owner(self, actor_id=10, tenant_id=3):
+        u = MagicMock(spec=User)
+        u.is_authenticated = True
+        u.is_superuser = False
+        u.is_platform_admin = False
+        u.role = User.Roles.TENANT_OWNER
+        u.tenant_id = tenant_id
+        u.id = actor_id
+        u.effective_perm_manage_orders = MagicMock(return_value=True)
+        return u
+
+    def _get(self, user, code="123456", tenant_id=3):
+        req = self.factory.get("/api/owner/driver-cashout/", {"code": code})
+        force_authenticate(req, user=user)
+        req.tenant = SimpleNamespace(id=tenant_id)
+        # Disable throttling so we isolate the clock-in gate from the 10/min cap.
+        with patch.object(self.view.cls, "throttle_classes", []):
+            return self.view(req)
+
+    def _shift(self, clocked_in):
+        p = patch("menu.models.Shift")
+        m = p.start()
+        self.addCleanup(p.stop)
+        m.objects.filter.return_value.exists.return_value = clocked_in
+        return m
+
+    def test_clocked_out_staff_gets_409_and_counter_unchanged(self):
+        """Clocked-out staff GET with a presented (valid) code → 409
+        not_clocked_in, and the OPS-5e failure counter is NOT incremented
+        (the gate fires before the lockout check — a clocked-out probe cannot
+        burn the lockout budget)."""
+        from django.core.cache import cache
+        cache.clear()
+        key = _cashout_fail_cache_key(actor_user_id=8, tenant_id=3)
+        self._shift(clocked_in=False)
+        with patch("accounts.models.Customer") as cust, \
+                patch("accounts.models.DriverCashoutRequest") as dcr:
+            (dcr.objects.filter.return_value.order_by.return_value.first.return_value) = \
+                _pending_request()
+            cust.objects.filter.return_value.only.return_value.first.return_value = \
+                SimpleNamespace(name="Sam", phone="+212600000000")
+            resp = self._get(self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "not_clocked_in")
+        self.assertFalse(cache.get(key))
+        dcr.objects.filter.assert_not_called()
+
+    def test_clocked_in_staff_gets_200_with_same_payload(self):
+        """Clocked-in staff GET with a valid code → 200 with the same payload
+        as before the gate."""
+        from django.core.cache import cache
+        cache.clear()
+        key = _cashout_fail_cache_key(actor_user_id=8, tenant_id=3)
+        self._shift(clocked_in=True)
+        with patch("accounts.models.Customer") as cust, \
+                patch("accounts.models.DriverCashoutRequest") as dcr:
+            (dcr.objects.filter.return_value.order_by.return_value.first.return_value) = \
+                _pending_request()
+            cust.objects.filter.return_value.only.return_value.first.return_value = \
+                SimpleNamespace(name="Sam", phone="+212600000000")
+            resp = self._get(self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["request_id"], 7)
+        self.assertEqual(resp.data["amount"], "120.00")
+        self.assertEqual(resp.data["driver_name"], "Sam")
+        self.assertFalse(cache.get(key))
+
+    def test_owner_gets_200_without_shift_consult(self):
+        """Owners do not clock in — the lookup proceeds past the gate without
+        consulting the Shift table at all."""
+        shift = self._shift(clocked_in=False)
+        with patch("accounts.models.Customer") as cust, \
+                patch("accounts.models.DriverCashoutRequest") as dcr:
+            (dcr.objects.filter.return_value.order_by.return_value.first.return_value) = \
+                _pending_request()
+            cust.objects.filter.return_value.only.return_value.first.return_value = \
+                SimpleNamespace(name="Sam", phone="+212600000000")
+            resp = self._get(self._owner())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["request_id"], 7)
 
 # ═════════════════════════════════════════════════════════════════════════════
 # B. Wallet idempotency replay hardening

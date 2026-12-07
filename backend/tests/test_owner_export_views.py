@@ -13,7 +13,7 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
-from menu.views import OwnerOrderExportView, OwnerCommissionStatementView, OwnerDataExportView
+from menu.views import OwnerOrderExportView, OwnerDeliveryTrackView, OwnerCommissionStatementView, OwnerDataExportView
 from accounts.models import User
 
 
@@ -45,6 +45,56 @@ def _outsider(tenant_id=99):
 
 def _tenant(tenant_id=1, slug="myrestaurant"):
     return SimpleNamespace(id=tenant_id, slug=slug, schema_name="tenant1")
+
+
+def _staff(tenant_id=1):
+    u = MagicMock(spec=User)
+    u.is_authenticated = True
+    u.is_superuser = False
+    u.is_staff = False
+    u.is_platform_admin = False
+    u.role = User.Roles.TENANT_STAFF
+    u.tenant_id = tenant_id
+    u.Roles = User.Roles
+    u.effective_perm_manage_orders = MagicMock(return_value=True)
+    return u
+
+
+def _export_row(order_number, **over):
+    """One CSV row the export writer can render (mirrors the R9-20 row)."""
+    from datetime import datetime as _dt, timezone as _utc
+    from decimal import Decimal as _D
+    row = SimpleNamespace(
+        order_number=order_number,
+        created_at=_dt(2026, 11, 29, 0, 30, tzinfo=_utc.utc),
+        status="completed",
+        payment_status="paid",
+        fulfillment_type="pickup",
+        table_label="",
+        customer_name="Alice",
+        customer_phone="",
+        customer_note="",
+        owner_note="",
+        delivery_address="",
+        total=_D("10.00"),
+        delivery_fee=_D("0"),
+        tip_amount=_D("0"),
+        loyalty_discount=_D("0"),
+        promotion_discount=_D("0"),
+        wallet_amount_paid=_D("10.00"),
+        paid_at=_dt(2026, 11, 29, 1, 0, tzinfo=_utc.utc),
+        commission_amount=_D("0"),
+        currency="MAD",
+    )
+    row.items = MagicMock()
+    row.items.all.return_value = [
+        SimpleNamespace(qty=1, dish_name="Burger", options=[], is_voided=False)
+    ]
+    row.payments = MagicMock()
+    row.payments.all.return_value = []
+    for _k, _v in over.items():
+        setattr(row, _k, _v)
+    return row
 
 
 # ── OwnerOrderExportView ──────────────────────────────────────────────────────
@@ -207,6 +257,133 @@ class OwnerOrderExportViewTests(SimpleTestCase):
         self.assertNotIn(b"00:30:00+00:00", content)
         self.assertNotIn(b"01:00:00+00:00", content)
 
+    # ── R12-P01: export is scoped like the order list ─────────────────────
+    # Mock-level proof: the branch Q and the section Q are applied to the
+    # queryset (asserted on the filter call args), the total/count and the
+    # iterated rows come from the SCOPED queryset, and the base queryset's
+    # count is never consulted.
+
+    def _scoped_run(self, user, *, base_rows, scoped_rows, scoped_total,
+                    staff_branches={2}, is_owner=False):
+        """Run the export with a chained mock queryset.
+
+        base_qs.filter(branch Q) -> scoped_qs; scoped_qs.filter(section Q)
+        -> scoped_qs. Returns (resp, content, base_qs, scoped_qs, mock_order).
+        """
+        with patch("menu.views.Order") as mock_order, \
+                patch("menu.views._is_tenant_owner", return_value=is_owner), \
+                patch("menu.views._staff_branch_ids", return_value=staff_branches), \
+                patch("menu.waiter_views._section_slugs_for",
+                      return_value=(["sec-a"], ["sec-a", "sec-b"])):
+            base_qs = MagicMock()
+            scoped_qs = MagicMock()
+            mock_order.objects.prefetch_related.return_value.order_by.return_value = base_qs
+            base_qs.filter.return_value = scoped_qs
+            scoped_qs.filter.return_value = scoped_qs
+            base_qs.count.return_value = len(base_rows)
+            base_qs.__getitem__ = lambda s, k: base_rows
+            scoped_qs.count.return_value = scoped_total
+            scoped_qs.__getitem__ = lambda s, k: scoped_rows
+            mock_order.Status = MagicMock()
+            mock_order.Status.__iter__ = lambda s: iter([])
+            resp = self._get(user=user)
+            content = b"".join(resp.streaming_content) if hasattr(resp, "streaming_content") else resp.content
+            return resp, content, base_qs, scoped_qs, mock_order
+
+    def test_export_sectioned_staff_excludes_cross_section_rows(self):
+        """R12-P01: sectioned staff (section A, branch 2) — the export applies
+        the list view's branch predicate AND the section Q, the total comes
+        from the scoped set, and the CSV holds only scoped rows."""
+        from django.db.models import Q as _Q
+        scoped_rows = [
+            _export_row("ORD-A", fulfillment_type="table", table_label="A1"),
+            _export_row("ORD-P", fulfillment_type="pickup"),
+        ]
+        resp, content, base_qs, scoped_qs, mock_order = self._scoped_run(
+            _staff(), base_rows=scoped_rows + [
+                _export_row("ORD-B", fulfillment_type="table", table_label="B1"),
+                _export_row("ORD-X", fulfillment_type="delivery"),
+            ],
+            scoped_rows=scoped_rows, scoped_total=2,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Branch predicate applied to the base queryset (staff branch 2 only).
+        base_qs.filter.assert_called_once()
+        _branch_q = base_qs.filter.call_args[0][0]
+        self.assertEqual(_branch_q, _Q(branch_id__in={2}) | _Q(branch_id__isnull=True))
+        # Section predicate applied to the scoped queryset.
+        scoped_qs.filter.assert_called_once()
+        _section_q = scoped_qs.filter.call_args[0][0]
+        self.assertEqual(_section_q,
+                         ~_Q(fulfillment_type=mock_order.FulfillmentType.TABLE)
+                         | _Q(table_slug__in=["sec-a"])
+                         | ~_Q(table_slug__in=["sec-a", "sec-b"]))
+        # Total + rows come from the scoped set, never the base set.
+        self.assertEqual(resp.get("X-Kepoli-Export-Total"), "2")
+        base_qs.count.assert_not_called()
+        self.assertIn(b"ORD-A", content)
+        self.assertIn(b"ORD-P", content)
+        self.assertNotIn(b"ORD-B", content)
+        self.assertNotIn(b"ORD-X", content)
+
+    def test_export_owner_full_export_unchanged(self):
+        """R12-P01 regression: the owner export is unscoped — no branch/section
+        filter, same rows, same columns, same total."""
+        rows = [
+            _export_row("ORD-A", fulfillment_type="table", table_label="A1"),
+            _export_row("ORD-B", fulfillment_type="table", table_label="B1"),
+            _export_row("ORD-P", fulfillment_type="pickup"),
+            _export_row("ORD-X", fulfillment_type="delivery"),
+        ]
+        resp, content, base_qs, scoped_qs, mock_order = self._scoped_run(
+            _owner(), base_rows=rows, scoped_rows=rows, scoped_total=4,
+            staff_branches=None, is_owner=True,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        base_qs.filter.assert_not_called()
+        self.assertEqual(resp.get("X-Kepoli-Export-Total"), "4")
+        for _n in (b"ORD-A", b"ORD-B", b"ORD-P", b"ORD-X"):
+            self.assertIn(_n, content)
+
+    def test_export_same_section_rows_present_for_staff(self):
+        """R12-P01 regression: same-section rows still reach the sectioned
+        staff caller (the scoping is a filter, not a block)."""
+        scoped_rows = [_export_row("ORD-A", fulfillment_type="table", table_label="A1")]
+        resp, content, base_qs, scoped_qs, mock_order = self._scoped_run(
+            _staff(), base_rows=scoped_rows, scoped_rows=scoped_rows, scoped_total=1,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn(b"ORD-A", content)
+        self.assertEqual(resp.get("X-Kepoli-Export-Total"), "1")
+
+    def test_export_cap_still_5000(self):
+        """R12-P01 regression: with >5,000 SCOPED rows the response still
+        truncates at 5,000 with X-Kepoli-Export-Truncated: true — the cap is
+        applied to the scoped set, not weakened."""
+        seen = {}
+        with patch("menu.views.Order") as mock_order, \
+                patch("menu.views._is_tenant_owner", return_value=False), \
+                patch("menu.views._staff_branch_ids", return_value={2}), \
+                patch("menu.waiter_views._section_slugs_for",
+                      return_value=(["sec-a"], ["sec-a", "sec-b"])):
+            base_qs = MagicMock()
+            scoped_qs = MagicMock()
+            mock_order.objects.prefetch_related.return_value.order_by.return_value = base_qs
+            base_qs.filter.return_value = scoped_qs
+            scoped_qs.filter.return_value = scoped_qs
+            scoped_qs.count.return_value = 6000
+
+            def _get_slice(s, k):
+                seen["slice"] = k
+                return []
+            scoped_qs.__getitem__ = _get_slice
+            mock_order.Status = MagicMock()
+            mock_order.Status.__iter__ = lambda s: iter([])
+            resp = self._get(user=_staff())
+        self.assertEqual(resp.get("X-Kepoli-Export-Total"), "6000")
+        self.assertEqual(resp.get("X-Kepoli-Export-Truncated"), "true")
+        self.assertEqual(seen["slice"], slice(None, 5000, None))
+
 
 # ── OwnerCommissionStatementView ──────────────────────────────────────────────
 
@@ -359,3 +536,80 @@ class OwnerDataExportViewTests(SimpleTestCase):
         content_type = resp.get("Content-Type", "")
         self.assertIn("json", content_type)
         self.assertIn("attachment", resp.get("Content-Disposition", ""))
+# ── OwnerDeliveryTrackView ──────────────────────────────────────────────────
+
+class OwnerDeliveryTrackViewTests(SimpleTestCase):
+    """R12-P05a: delivery-track carries the branch-first + section gate of the
+    single-order detail (R11-14) — staff see only their own branch/section."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerDeliveryTrackView.as_view()
+
+    def _get_track(self, *, order, user, is_owner=False, staff_branches={1}):
+        """Run the track view with the gate helpers patched.
+
+        Returns (resp, job_mock, serializer_mock). The DeliveryJob lookup and
+        the serializer only run when the gate passes (200 cases).
+        """
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            mock_order = stack.enter_context(patch("menu.views.Order"))
+            mock_order.FulfillmentType.TABLE = "table"
+            mock_order.objects.filter.return_value.first.return_value = order
+            stack.enter_context(patch("menu.views._is_tenant_owner", return_value=is_owner))
+            stack.enter_context(patch("menu.views._staff_branch_ids", return_value=staff_branches))
+            stack.enter_context(patch("menu.waiter_views._section_slugs_for",
+                                      return_value=(["sec-a"], ["sec-a", "sec-b"])))
+            job = MagicMock()
+            mock_dj = stack.enter_context(patch("accounts.models.DeliveryJob"))
+            mock_dj.objects.select_related.return_value.filter.return_value.first.return_value = job
+            ser = stack.enter_context(patch("accounts.views._serialize_delivery_job",
+                                            return_value={"order_number": "ORD-1", "driver": "D"}))
+            req = self.factory.get("/api/owner/orders/10/delivery-track/")
+            req.user = user
+            req.tenant = _tenant()
+            resp = self.view(req, order_id=10)
+            return resp, job, ser
+
+    def _track_order(self, *, branch_id=1, fulfillment_type="table", table_slug="sec-b"):
+        order = MagicMock()
+        order.order_number = "ORD-1"
+        order.branch_id = branch_id
+        order.fulfillment_type = fulfillment_type
+        order.table_slug = table_slug
+        return order
+
+    def test_delivery_track_other_section_403(self):
+        """Sectioned staff (section A) tracking another section's table order
+        → 403 section_denied."""
+        order = self._track_order(branch_id=1, table_slug="sec-b")
+        resp, _, _ = self._get_track(order=order, user=_staff())
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "section_denied")
+
+    def test_delivery_track_cross_branch_403(self):
+        """Staff at branch 1 tracking an order at branch 2 → 403 cross_branch
+        (branch check fires first, even for the staff member's own section)."""
+        order = self._track_order(branch_id=2, table_slug="sec-a")
+        resp, _, _ = self._get_track(order=order, user=_staff())
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "cross_branch")
+
+    def test_delivery_track_owner_unchanged(self):
+        """Regression: the owner sees the same payload as before (same keys,
+        include_driver_position=True)."""
+        order = self._track_order(branch_id=2, table_slug="sec-b")
+        resp, job, ser = self._get_track(order=order, user=_owner(),
+                                         is_owner=True, staff_branches=None)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data, {"order_number": "ORD-1", "driver": "D"})
+        ser.assert_called_once_with(job, include_driver_position=True)
+
+    def test_delivery_track_own_section_200(self):
+        """Regression: same-section staff still get 200."""
+        order = self._track_order(branch_id=1, table_slug="sec-a")
+        resp, job, ser = self._get_track(order=order, user=_staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data, {"order_number": "ORD-1", "driver": "D"})
+        ser.assert_called_once_with(job, include_driver_position=True)

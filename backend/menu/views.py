@@ -8332,6 +8332,16 @@ class OwnerDriverCashoutLookupView(APIView):
     def get(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R12-P06a: pre-charge read — a clocked-out session resolving a presented
+        # code learns wallet state (R11-09 class). Same gate as confirm. The gate
+        # fires BEFORE the OPS-5e lockout check, so a clocked-out probe cannot
+        # burn the lockout budget.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         code = (request.query_params.get("code") or "").strip()
         if not code:
@@ -8734,7 +8744,9 @@ class OwnerDeliveryJobActionView(APIView):
 class OwnerDeliveryTrackView(APIView):
     """GET /api/owner/orders/<order_id>/delivery-track/ — live driver position +
     route + ETA so the restaurant can follow the delivery on a map (same payload the
-    customer tracker uses). Owner/manager of the tenant only.
+    customer tracker uses). Staff-reachable via _can_edit_tenant_order; the
+    branch-first + section gate (R12-P05a, same rule as the single-order detail)
+    applies — staff see only their own branch/section's orders, owners see all.
     """
     permission_classes = [IsAuthenticated]
 
@@ -8747,6 +8759,11 @@ class OwnerDeliveryTrackView(APIView):
         order = Order.objects.filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        # R12-P05a: staff-reachable delivery tracking — same branch-first +
+        # section gate as the single-order detail (R11-14).
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
         from accounts.models import DeliveryJob as _DJob
         job = (
             _DJob.objects.select_related("driver")
@@ -11453,6 +11470,9 @@ class OwnerOrderMarkPaidView(APIView):
 class OwnerOrderExportView(APIView):
     """GET /api/owner/orders/export/ — download all orders as CSV (max 5000 rows).
 
+    Staff callers see only their own branch + section's orders (R12-P01, same
+    scoping as the order list); owners see all.
+
     Supports optional query filters:
       - status: filter by order status value
       - from: ISO date (YYYY-MM-DD) — include orders created on or after this date
@@ -11487,6 +11507,22 @@ class OwnerOrderExportView(APIView):
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
 
         qs = Order.objects.prefetch_related("items", "payments").order_by("-created_at")
+        # R12-P01: scope the export exactly like OwnerOrderListView — branch
+        # first, then the staff section Q predicate; owners exempt. The scoping
+        # composes (AND) with the status/from/to filters below, and total_count
+        # / the truncation headers are computed over the SCOPED set.
+        if not _is_tenant_owner(request):
+            _staff_branches = _staff_branch_ids(request)
+            if _staff_branches is not None:
+                qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
+            from .waiter_views import _section_slugs_for
+            my_slugs, claimed_slugs = _section_slugs_for(request.user)
+            if claimed_slugs:
+                qs = qs.filter(
+                    ~Q(fulfillment_type=Order.FulfillmentType.TABLE)
+                    | Q(table_slug__in=my_slugs)
+                    | ~Q(table_slug__in=claimed_slugs)
+                )
         if status_filter:
             qs = qs.filter(status=status_filter)
         if from_date:
@@ -16676,6 +16712,16 @@ class OwnerWalletChargeRequestStatusView(APIView):
         # Waiter capability: polling the outcome of a charge they initiated.
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R12-P06b: clock-gate the poll — a clocked-out session polling a charge
+        # request learns wallet state (R11-09 class). Same gate as the charge
+        # confirm step. Clock-gate ONLY: the customer-scoping rule is undecided
+        # (decision 4) and is deliberately NOT implemented here.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         from accounts.models import WalletChargeRequest, Customer
         from django.utils import timezone as _tz
