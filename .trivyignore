@@ -14,8 +14,6 @@
 # NEVER add entries without justification; never add wildcards or ecosystem-
 # wide ignores.  The goal is zero entries here through timely patching.
 
-# braces stack-exhaustion DoS (<=3.0.3, no patched release exists). dev/build-tooling
-# only — chokidar + micromatch under tailwindcss 3.4 (devDependency) expanding our own
-# content globs; never shipped, never fed untrusted input. Fix = tailwind 4 major (#154).
-# Mirror of the ALLOWLIST in frontend/scripts/audit-gate.mjs.
-GHSA-vfj7-8cjw-p6xm  # braces deeply-nested-pattern stack exhaustion
+# Former entry GHSA-vfj7-8cjw-p6xm (braces) removed 2026-12-07: GitHub withdrew
+# the advisory 2026-10-23 (not practically exploitable); no longer reported by
+# npm audit or Trivy. Mirror of the ALLOWLIST in frontend/scripts/audit-gate.mjs.

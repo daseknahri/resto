@@ -182,14 +182,12 @@ jobs:
         # `npm audit --json` that still fails on ANY moderate+ advisory EXCEPT a
         # small, documented ALLOWLIST of dev-only advisories that have no in-range
         # fix (npm audit has no native per-advisory ignore, unlike pip-audit's
-        # --ignore-vuln or Trivy's .trivyignore). One entry today:
-        # GHSA-vfj7-8cjw-p6xm (braces stack-exhaustion DoS on deeply nested
-        # patterns, braces <=3.0.3) — present only in build/lint/test tooling
-        # (chokidar + micromatch under tailwindcss 3.4), never shipped, never
-        # fed untrusted input; no patched braces release exists, so there is
-        # no in-range fix — the fix is the deferred tailwindcss 4 major
-        # (#154). Keep the allowlist in lockstep with the repo-root
-        # .trivyignore. Never re-add a blanket --omit=dev that hides critical advisories.
+        # --ignore-vuln or Trivy's .trivyignore). The allowlist is currently
+        # empty: its one former entry, GHSA-vfj7-8cjw-p6xm (braces), was
+        # withdrawn by GitHub 2026-10-23 (not practically exploitable) and is
+        # no longer reported — removed 2026-12-07. Keep the allowlist in
+        # lockstep with the repo-root .trivyignore. Never re-add a blanket
+        # --omit=dev that hides critical advisories.
         run: |
           cd frontend
           node scripts/audit-gate.mjs
