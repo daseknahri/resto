@@ -167,6 +167,65 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
 
     @patch("sales.audit.log_admin_action")
     @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "searching"})
+    def test_redispatch_restamps_food_ready(self, _mock_ser, mock_log):
+        """R12-D06: ETA pushed later while the job was FAILED, then admin
+        redispatch → the food-ready mirror re-stamps to the new ETA."""
+        from datetime import datetime, timezone
+        old_ready = datetime(2026, 8, 12, 11, 0, tzinfo=timezone.utc)
+        new_anchor = datetime(2026, 8, 12, 11, 45, tzinfo=timezone.utc)
+        job = _make_job(food_ready_at=old_ready)
+        self._mock_models(job)
+        tenant = MagicMock()
+        tenant.id = 3
+        tenant.schema_name = "resto3"
+        order = MagicMock()
+        order.order_number = "1042"
+        order.estimated_ready_minutes = 25
+        order.estimated_ready_at = new_anchor
+        with patch("accounts.dispatch.offer_to_next_driver") as offer, \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("menu.models.Order") as mock_order_m, \
+                patch("django_tenants.utils.schema_context"), \
+                patch("menu.views._delivery_job_ready_minutes", return_value=25), \
+                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
+            mock_tenant.objects.filter.return_value.select_related.return_value.first.return_value = tenant
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mirror.assert_called_once_with(3, "1042", 25)
+
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "searching"})
+    def test_redispatch_eta_unchanged_anchor_unchanged(self, _mock_ser, mock_log):
+        """R12-D06 regression: ETA unchanged → the 30-s tolerance in
+        should_restamp_food_ready_on_redispatch holds the anchor — no
+        re-stamp."""
+        from datetime import datetime, timezone
+        anchor = datetime(2026, 8, 12, 11, 30, tzinfo=timezone.utc)
+        job = _make_job(food_ready_at=anchor)
+        self._mock_models(job)
+        tenant = MagicMock()
+        tenant.id = 3
+        tenant.schema_name = "resto3"
+        order = MagicMock()
+        order.order_number = "1042"
+        order.estimated_ready_minutes = 25
+        order.estimated_ready_at = anchor
+        with patch("accounts.dispatch.offer_to_next_driver") as offer, \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("menu.models.Order") as mock_order_m, \
+                patch("django_tenants.utils.schema_context"), \
+                patch("menu.views._delivery_job_ready_minutes", return_value=25), \
+                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
+            mock_tenant.objects.filter.return_value.select_related.return_value.first.return_value = tenant
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            resp = self._post(9001, {"action": "redispatch"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mirror.assert_not_called()
+
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "searching"})
+
     def test_redispatch_resets_arrival_flag(self, _mock_ser, mock_log):
         """R7-29: an admin redispatch re-enters the pool — the arrival flag from
         the failed cycle must not silence the next driver's approach push."""

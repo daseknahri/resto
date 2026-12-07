@@ -295,6 +295,14 @@ class Command(BaseCommand):
 
         repushed = alerted = released = 0
 
+        # (j) R11-D1 FIRST (R12-D07): stand down live jobs whose order is already
+        #     terminal (cancelled/completed elsewhere) before any rule below
+        #     re-offers, re-pushes or refunds them. (a)/(b) previously ran before
+        #     (j) and broadcast + nagged orphans in the same sweep that cancelled
+        #     them. Placed after (0) — the cascade is already terminal-safe — and
+        #     before (a).
+        terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
+
         # (a) Re-push unclaimed OPEN-POOL SEARCHING jobs (cache-throttled). Exclusive
         #     offers are advanced by the cascade above, not broadcast here.
         for job in DeliveryJob.objects.filter(
@@ -311,11 +319,6 @@ class Command(BaseCommand):
 
         # (b) Escalate to the restaurant once when still unclaimed after 10 min.
         alerted += self._alert_unclaimed_searching_jobs(now, alert_owner)
-
-        # (j) R11-D1: stand down live jobs whose order is already terminal
-        #     (cancelled/completed elsewhere) before any rule below re-offers,
-        #     re-pushes or refunds them.
-        terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
 
         # (c) Release abandoned pre-pickup jobs back to the pool.
         # Wave M M-11/M-15 scan: (assigned 2+ min ago AND driver offline) OR
@@ -1215,6 +1218,22 @@ class Command(BaseCommand):
                             # R7-29: a re-used row re-enters the pool — reset the
                             # arrival flag with everything else.
                             job.pickup_arrival_notified = False
+                            # R12-D04: the cancelled row's platform_commission was
+                            # zeroed by cancel_delivery_job_for_order — re-split
+                            # the fee so the resurrected row satisfies
+                            # delivery_fee == driver_payout + platform_commission.
+                            # Mirrors the create branch exactly (all three split
+                            # figures come from the CURRENT profile rate, so the
+                            # invariant holds even if the rate changed since the
+                            # original job; with an unchanged rate the payout is
+                            # identical to the original one).
+                            try:
+                                _dsplit = _split_fee(profile, order.delivery_fee)
+                                job.driver_payout = _dsplit["driver_payout"]
+                                job.platform_commission = _dsplit["platform_commission"]
+                                job.delivery_commission_rate_applied = _dsplit["commission_pct"]
+                            except Exception:
+                                pass  # best-effort: a failed re-split must not block the backfill
                             job.save(update_fields=[
                                 "driver", "status", "assigned_at",
                                 "picked_up_at", "failed_at", "failure_reason",
@@ -1223,6 +1242,8 @@ class Command(BaseCommand):
                                 "cancelled_at", "offered_to", "offer_expires_at",
                                 "declined_by", "offer_round", "is_open_pool",
                                 "resolution", "pickup_arrival_notified",
+                                "driver_payout", "platform_commission",
+                                "delivery_commission_rate_applied",
                             ])
                         try:
                             start_dispatch(job)

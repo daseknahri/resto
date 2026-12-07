@@ -595,7 +595,7 @@ class AlertUnclaimedSearchingTests(SimpleTestCase):
 
 class BackfillMissingJobsTests(SimpleTestCase):
     def _run(self, *, tenant, orders, job_numbers=None, created=True,
-             existing_job=None):
+             existing_job=None, split=None):
         """Drive Command._backfill_missing_jobs with the DB mocked.
 
         tenant: the tenant mock (profile attached). orders: tenant-schema orders the
@@ -630,7 +630,7 @@ class BackfillMissingJobsTests(SimpleTestCase):
                 setattr(OrderM.Status, name, val)
             (OrderM.objects.filter.return_value.exclude.return_value
                 .exclude.return_value) = list(orders)
-            split_fee.return_value = {
+            split_fee.return_value = split or {
                 "driver_payout": Decimal("10.00"),
                 "platform_commission": Decimal("0.00"),
                 "commission_pct": Decimal("0"),
@@ -1106,6 +1106,59 @@ class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
         self.assertEqual(cancelled.cancelled_at, _NOW - timedelta(minutes=10))
         self.assertTrue(cancelled.pickup_arrival_notified)
 
+
+    def test_backfill_reuse_restores_commission(self):
+        """R12-D04: a cancelled row whose platform_commission was zeroed by
+        cancel_delivery_job_for_order is resurrected with the fee re-split —
+        delivery_fee == driver_payout + platform_commission again, and the
+        admin serialization shows the restored commission."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        cancelled.driver_payout = Decimal("10.00")
+        cancelled.platform_commission = Decimal("0.00")
+        cancelled.delivery_commission_rate_applied = Decimal("0")
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+            split={"driver_payout": Decimal("12.00"),
+                   "platform_commission": Decimal("3.00"),
+                   "commission_pct": Decimal("20")},
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.platform_commission, Decimal("3.00"))
+        self.assertEqual(cancelled.delivery_commission_rate_applied, Decimal("20"))
+        self.assertEqual(cancelled.driver_payout, Decimal("12.00"))
+        # Model invariant (accounts/models.py:1048): fee == payout + commission.
+        self.assertEqual(Decimal("15.00"),
+                         cancelled.driver_payout + cancelled.platform_commission)
+        _fields = cancelled.save.call_args[1]["update_fields"]
+        for _f in ("driver_payout", "platform_commission",
+                  "delivery_commission_rate_applied"):
+            self.assertIn(_f, _fields)
+
+    def test_backfill_reuse_zero_rate_still_zero(self):
+        """R12-D04 regression: reuse with a zero rate still yields 0 — no
+        phantom commission."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        # Harness fixture split pays 10.00 at a zero rate (fee 15, payout 10,
+        # commission 0); the D04 fix mirrors the create branch, so the
+        # resurrected payout is the split figure, not the stale row value.
+        cancelled.driver_payout = Decimal("10.00")
+        cancelled.platform_commission = Decimal("0.00")
+        cancelled.delivery_commission_rate_applied = Decimal("0")
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.platform_commission, Decimal("0.00"))
+        self.assertEqual(cancelled.delivery_commission_rate_applied, Decimal("0"))
+        self.assertEqual(cancelled.driver_payout, Decimal("10.00"))
     def test_backfill_excludes_admin_cancelled_from_missing_set(self):
         """R10-D D1 + R11-11: the job_numbers query excludes CANCELLED rows
         EXCEPT decided ones — an admin stand-down counts as 'has a job',
@@ -1276,3 +1329,101 @@ class OrderIsOutForDeliveryTests(SimpleTestCase):
     def test_unreadable_tenant_returns_false(self):
         """Fail-closed: a lookup hiccup never triggers a blind retry."""
         self.assertFalse(self._run(tenant_ok=False))
+
+
+# ── R12-D07: rule (j) runs before (a)/(b) ───────────────────────────────────────
+
+class SweepRuleJFirstTests(SimpleTestCase):
+    """R12-D07: rule (j) stands down a live SEARCHING job on a terminal order
+    BEFORE (a) can broadcast it and (b) can nag the owner about it.
+
+    Drives the full sweep handle() with the DB collaborators mocked (same
+    shape as RuleCFreshDriverTests). The mocked scan stands in for every
+    rule's fresh DB query: it yields the job only while it is still live
+    AND only for the (j)/(a)/(b) passes — later rules must not see it,
+    because their scans would act on a live job with mocked collaborators.
+    """
+
+    def _run_handle(self, *, order_terminal):
+        job = _job(status="searching", driver_id=None,
+                   created_at=_NOW - timedelta(minutes=20))
+        job.is_open_pool = True
+        job.owner_alerted_at = None
+        scan = MagicMock()
+        _state = {"iters": 0}
+
+        def _iter():
+            _state["iters"] += 1
+            if _state["iters"] <= 3 and job.status == "searching":
+                return iter([job])
+            return iter([])
+
+        scan.__iter__.side_effect = _iter
+        scan.select_related.return_value = []
+        scan.update.return_value = 1
+
+        def _cancelled_job(tid, num):
+            job.status = "cancelled"
+            done = MagicMock()
+            done.status = "cancelled"
+            return done
+
+        with patch("accounts.models.DeliveryJob") as DJ, \
+                patch("accounts.dispatch.expire_and_cascade_stale_offers", return_value=0), \
+                patch("accounts.dispatch.offer_to_next_driver") as offer, \
+                patch("accounts.push.push_new_job_to_drivers") as push, \
+                patch("accounts.tasks.enqueue") as enqueue, \
+                patch("accounts.notifications.record_notification"), \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("accounts.models.DriverCashoutRequest"), \
+                patch("django.core.cache.cache") as cache, \
+                patch("django.db.transaction.atomic", _noop_cm), \
+                patch("accounts.management.commands.sweep_delivery_jobs.timezone") as mock_tz, \
+                patch("accounts.management.commands.sweep_delivery_jobs._order_is_terminal",
+                      return_value=order_terminal), \
+                patch("accounts.dispatch._order_is_scheduled", return_value=False), \
+                patch("accounts.delivery_service.cancel_delivery_job_for_order",
+                      side_effect=_cancelled_job) as cancel:
+            mock_tz.now.return_value = _NOW
+            for name, val in [
+                ("SEARCHING", "searching"), ("ASSIGNED", "assigned"),
+                ("AT_RESTAURANT", "at_restaurant"), ("PICKED_UP", "picked_up"),
+                ("DELIVERED", "delivered"), ("FAILED", "failed"),
+                ("CANCELLED", "cancelled"),
+            ]:
+                setattr(DJ.Status, name, val)
+            DJ.Resolution.REFUNDED_CANCELLED = "refunded_cancelled"
+            DJ.objects.filter.return_value = scan
+            (DJ.objects.select_for_update.return_value
+                .filter.return_value.first.return_value) = None
+            mock_tenant.objects.filter.return_value.exclude.return_value.select_related.return_value = []
+            cache.get.return_value = None
+            Command().handle()
+        return job, push, enqueue, offer, cancel
+
+    def _titles(self, enqueue):
+        return [c.args[2] for c in enqueue.call_args_list]
+
+    def test_sweep_orphan_job_no_broadcast_no_nag(self):
+        """R12-D07: live SEARCHING job on a CANCELLED order, one sweep run →
+        no broadcast to drivers (no redispatch_push), no 'No driver yet'
+        owner alert, exactly one 'Delivery cancelled — order already
+        resolved' alert."""
+        job, push, enqueue, offer, cancel = self._run_handle(order_terminal=True)
+        cancel.assert_called_once_with(1, "ORD-1")
+        push.assert_not_called()
+        offer.assert_not_called()
+        self.assertEqual(self._titles(enqueue),
+                         ["Delivery cancelled — order already resolved"])
+        self.assertEqual(job.status, "cancelled")
+
+    def test_sweep_live_job_still_broadcasts_and_nags(self):
+        """R12-D07 regression: live job on a live order still broadcasts (a)
+        and nags (b) as before."""
+        job, push, enqueue, offer, cancel = self._run_handle(order_terminal=False)
+        cancel.assert_not_called()
+        push.assert_called_once()
+        self.assertIn("No driver yet", self._titles(enqueue))
+        self.assertNotIn("Delivery cancelled — order already resolved",
+                         self._titles(enqueue))
+        self.assertEqual(job.status, "searching")
