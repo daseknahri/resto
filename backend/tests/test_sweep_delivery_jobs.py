@@ -113,6 +113,31 @@ class ReleaseIdleAssignedJobsTests(SimpleTestCase):
         offer.assert_called_once_with(job.id)
         alert_owner.assert_called_once()
 
+    def test_rule_c2_release_tells_stood_down_driver(self):
+        """R12-D09: a rule (c2) release enqueues exactly one driver_job_cancelled
+        push to the previous driver."""
+        from accounts.tasks import driver_job_cancelled
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=40))
+        with patch("accounts.tasks.enqueue") as enqueue:
+            count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 1)
+        _cancel_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is driver_job_cancelled
+        ]
+        self.assertEqual(len(_cancel_calls), 1)
+        self.assertEqual(_cancel_calls[0].args[1:], (99, "ORD-1"))
+
+    def test_rule_c2_capped_job_sends_no_driver_push(self):
+        """R12-D09 control: a capped (c2) escalation KEEPS its driver, so no
+        stand-down push is sent."""
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=40),
+                   redispatch_count=3, owner_alerted_at=None)
+        with patch("accounts.tasks.enqueue") as enqueue:
+            count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 0)
+        enqueue.assert_not_called()
+
     def test_assigned_driver_within_en_route_allowance_is_held(self):
         """R6-06 (pack sketch): ASSIGNED 16 min ago, food ready 20 min ago, driver
         position fresh → NOT released. Under the old single 15-min clock this job
@@ -920,6 +945,36 @@ class RuleCFreshDriverTests(SimpleTestCase):
         _fields = job.save.call_args.kwargs.get("update_fields")
         self.assertIn("pickup_arrival_notified", _fields)
         offer.assert_called_with(job.id)
+
+    def test_rule_c_release_tells_stood_down_driver(self):
+        """R12-D09: a rule (c) release enqueues exactly one driver_job_cancelled
+        push to the previous driver, alongside the owner alert.
+
+        Why 2 pushes here, not 1: this harness drives the FULL handle(), and
+        its shared scan mock re-yields the already-released job to rule (c2),
+        which re-releases it (the mock never reflects the SEARCHING status
+        change, and the mock's driver_id stays set after `j.driver = None`).
+        In production (c2)'s scan excludes SEARCHING jobs, so a (c) release
+        is never re-released by (c2) -- and a real re-release would find
+        driver_id already None and send nothing. The invariant pinned here
+        is one push per release, no more, no less."""
+        from accounts.tasks import driver_job_cancelled, web_push_tenant
+        job, offer, enqueue, fresh = self._run_handle(
+            fresh_online=False, fresh_pos_at=_NOW - timedelta(minutes=20))
+        self.assertEqual(job.status, "searching")
+        _cancel_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is driver_job_cancelled
+        ]
+        self.assertEqual(len(_cancel_calls), 2)
+        for _c in _cancel_calls:
+            self.assertEqual(_c.args[1:], (job.driver_id, job.order_number))
+        # One owner alert per release, no double alert.
+        _owner_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is web_push_tenant
+        ]
+        self.assertEqual(len(_owner_calls), 2)
 
 
 # ── R6-11: watch-only alerts for silent picked-up drivers ─────────────────────

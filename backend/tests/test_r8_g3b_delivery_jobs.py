@@ -289,6 +289,20 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         mock_log.assert_called_once()
         self.assertEqual(mock_log.call_args[1]["action"], "delivery_job_actioned")
 
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.views._serialize_delivery_job", return_value={"id": 9001, "status": "cancelled"})
+    def test_cancel_tells_stood_down_driver(self, _mock_ser, mock_log):
+        """R12-D09: an admin cancel enqueues exactly one driver_job_cancelled
+        push to the previous driver (same push cancel_delivery_job_for_order
+        already sends)."""
+        job = _make_job(status="searching", is_terminal=False)
+        self._mock_models(job)
+        with patch("accounts.tasks.enqueue") as enqueue, \
+                patch("accounts.tasks.driver_job_cancelled") as cancelled:
+            resp = self._post(9001, {"action": "cancel"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        enqueue.assert_called_once_with(cancelled, 7, "1042")
+
     def test_cancel_terminal_job_returns_409(self):
         job = _make_job(status="delivered", is_terminal=True)
         self._mock_models(job)

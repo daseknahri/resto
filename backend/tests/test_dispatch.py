@@ -142,6 +142,45 @@ class OfferToNextDriverTests(SimpleTestCase):
         self.assertEqual(out.id, 7)
         self.assertEqual(job.offered_to.id, 7)
 
+    # R12-D08: the reservation read must run under a lock on the live-offer
+    # rows — two concurrent offerers must serialize instead of both reading
+    # an empty reservation for one driver. The lock query (same predicate as
+    # the `reserved` set in pick_nearest_driver) is issued BEFORE pick runs.
+    @patch("accounts.dispatch._do_push")
+    @patch("accounts.dispatch.pick_nearest_driver")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_offer_locks_live_offer_rows_before_pick(self, mock_dj, _atomic, mock_pick, mock_push):
+        mock_dj.Status.SEARCHING = "searching"
+        job = _job()
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        _seen_at_pick = {}
+
+        def _pick(j, exclude):
+            # Snapshot the lock queries issued so far: the live-offer-row lock
+            # must already be held when the pick's reservation read runs.
+            _seen_at_pick["filters"] = list(
+                mock_dj.objects.select_for_update.return_value.filter.call_args_list
+            )
+            return SimpleNamespace(id=7)
+
+        mock_pick.side_effect = _pick
+
+        from accounts.dispatch import offer_to_next_driver
+        out = offer_to_next_driver(1)
+
+        self.assertEqual(out.id, 7)
+        _lock_kwargs = [c[1] for c in _seen_at_pick["filters"]]
+        _reservation_locks = [
+            kw for kw in _lock_kwargs
+            if kw.get("status") == "searching" and kw.get("is_open_pool") is False
+        ]
+        self.assertEqual(len(_reservation_locks), 1)
+        self.assertIn("offer_expires_at__gt", _reservation_locks[0])
+        # The offered job itself was locked first (pk filter before the
+        # reservation lock) — lock order is job-first, offer-rows second.
+        self.assertEqual(_lock_kwargs[0].get("pk"), 1)
+
     @patch("accounts.dispatch._do_push")
     @patch("django.db.transaction.atomic", return_value=_noop_atomic())
     @patch("accounts.models.DeliveryJob")

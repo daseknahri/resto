@@ -759,6 +759,26 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertEqual(resp.data.get("code"), "no_driver")
         offer.assert_not_called()
 
+    def test_unassign_tells_stood_down_driver(self):
+        """R12-D09: an owner unassign enqueues exactly one driver_job_cancelled
+        push to the previous driver (same push cancel_delivery_job_for_order
+        already sends)."""
+        with patch("accounts.tasks.enqueue") as enqueue, \
+                patch("accounts.tasks.driver_job_cancelled") as cancelled:
+            resp, offer, job = self._unassign(job_status="assigned", driver_id=7)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        enqueue.assert_called_once_with(cancelled, 7, "ORD-1")
+
+    def test_redispatch_does_not_tell_driver(self):
+        """R12-D09 control: a redispatch is not a stand-down — the job is
+        re-offered, so no driver_job_cancelled push is sent."""
+        with patch("accounts.tasks.enqueue") as enqueue, \
+                patch("accounts.tasks.driver_job_cancelled") as cancelled:
+            resp = self._redispatch(job_resolution="", ledger_exists=False,
+                                    redispatch_count=0)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        enqueue.assert_not_called()
+
     def test_redispatch_blocked_when_order_completed_between_fetch_and_lock(self):
         """R7-28: the view fetched the order as READY, but a peer completed it
         before the lock — the under-lock re-read must 409, not re-dispatch."""

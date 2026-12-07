@@ -402,6 +402,14 @@ def _delivery_job_ready_minutes(order, tenant):
 _SCHEDULE_MIN_LEAD_MINUTES = 30      # can't schedule for sooner than this (that's just ASAP)
 _SCHEDULE_MAX_AHEAD_DAYS = 14        # furthest out an advance order may be placed
 _SCHEDULE_RELEASE_LEAD_MINUTES = 45  # how early before scheduled_for the kitchen receives it
+# R12-D11: a SCHEDULED order this far past its slot is stale, not late —
+# hold it for the owner instead of releasing it as fresh. Bound N is
+# decision 6 (the "2 hours" example in the decision doc is NOT a decision);
+# None = bound inactive — the mechanism (due-query lower bound + held-set
+# query + throttled owner alert) activates only when the constant is set.
+# Tests must override it explicitly in-test, never ship a test that depends
+# on a guessed production value.
+_SCHEDULE_STALE_AFTER_HOURS = None
 
 
 def _within_business_hours(profile, dt_local_source) -> bool:
@@ -8674,6 +8682,7 @@ class OwnerDeliveryJobActionView(APIView):
                 # Same reset as redispatch (re-enters the ranked-offer cascade) and the
                 # same redispatch_count increment — a manual unassign is a dispatch cycle
                 # too, so it counts toward the cap that bounds re-offer loops.
+                _prev_driver_id = job.driver_id
                 job.driver = None
                 job.status = _DJob.Status.SEARCHING
                 job.assigned_at = None
@@ -8709,6 +8718,15 @@ class OwnerDeliveryJobActionView(APIView):
                 offer_to_next_driver(job.id)
             except Exception:
                 pass
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends. Redispatch does NOT
+            # send it: the driver is not stood down, the job is re-offered.
+            if action == "unassign" and _prev_driver_id:
+                try:
+                    from accounts.tasks import driver_job_cancelled, enqueue
+                    enqueue(driver_job_cancelled, _prev_driver_id, order.order_number)
+                except Exception:
+                    pass
             # Wave M M-14(b): while the job was FAILED the mirror no-op'd
             # (terminal), so an ETA edit made while the job awaited a decision
             # never reached the job. Now the job is SEARCHING again — re-mirror,

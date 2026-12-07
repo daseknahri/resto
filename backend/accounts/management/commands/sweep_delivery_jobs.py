@@ -264,7 +264,7 @@ class Command(BaseCommand):
         from accounts.models import DeliveryJob
         from accounts.dispatch import expire_and_cascade_stale_offers, offer_to_next_driver
         from accounts.push import push_new_job_to_drivers
-        from accounts.tasks import enqueue, web_push_tenant
+        from accounts.tasks import driver_job_cancelled, enqueue, web_push_tenant
         from tenancy.models import Tenant
 
         now = timezone.now()
@@ -379,6 +379,7 @@ class Command(BaseCommand):
                         j.save(update_fields=["owner_alerted_at"])
                         first_escalation = True
                 else:
+                    _prev_driver_id = j.driver_id
                     j.driver = None
                     j.status = DeliveryJob.Status.SEARCHING
                     j.assigned_at = None
@@ -408,6 +409,13 @@ class Command(BaseCommand):
             offer_to_next_driver(job.id)
             alert_owner(job.tenant_id, job.order_number, "Driver dropped — re-assigning",
                         f"Order #{job.order_number}'s driver went offline; finding another.")
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends.
+            if _prev_driver_id:
+                try:
+                    enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                except Exception:
+                    pass
             released += 1
 
         # (c2) Pickup SLA: release online-but-idle assigned drivers (D G5). Extracted
@@ -510,6 +518,7 @@ class Command(BaseCommand):
         """
         from accounts.dispatch import offer_to_next_driver
         from accounts.models import DeliveryJob
+        from accounts.tasks import driver_job_cancelled, enqueue
 
         from django.db.models import Q as _Q
         sla = _pickup_sla()
@@ -576,6 +585,7 @@ class Command(BaseCommand):
                                     f"SLA after {MAX_AUTO_REDISPATCH} tries — please reassign or refund "
                                     f"from Orders.")
                     continue
+                _prev_driver_id = j.driver_id
                 j.driver = None
                 j.status = DeliveryJob.Status.SEARCHING
                 j.assigned_at = None
@@ -599,6 +609,13 @@ class Command(BaseCommand):
             alert_owner(job.tenant_id, job.order_number, "Driver idle — re-assigning",
                         f"Order #{job.order_number}'s driver was idle past the pickup SLA; "
                         f"finding another.")
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends.
+            if _prev_driver_id:
+                try:
+                    enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                except Exception:
+                    pass
             released += 1
         return released
 

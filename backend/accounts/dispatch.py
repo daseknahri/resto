@@ -222,6 +222,23 @@ def offer_to_next_driver(job_id):
             return None
         tenant_id = job.tenant_id
         exclude = set(job.declined_by or [])
+        # R12-D08: the R6-12 reservation read in pick_nearest_driver was a
+        # plain read while the lock covered only this job row — two concurrent
+        # offerers could both read an empty reservation for one driver and both
+        # write an exclusive offer to them. Lock the live-offer rows (the same
+        # predicate as the `reserved` set) BEFORE picking, so concurrent
+        # offerers serialize on the same rows and the pick's reservation read
+        # runs under the lock. Lock order is always this job first, then the
+        # offer rows — never the reverse — so two offerers cannot deadlock.
+        # The list() takes the row locks; the rows are only the lock set,
+        # the pick still decides.
+        _live_offer_locks = list(
+            DeliveryJob.objects.select_for_update().filter(
+                status=DeliveryJob.Status.SEARCHING,
+                is_open_pool=False,
+                offer_expires_at__gt=timezone.now(),
+            )
+        )
         driver = None
         if (job.offer_round or 0) < MAX_OFFER_ROUNDS:
             driver = pick_nearest_driver(job, exclude)

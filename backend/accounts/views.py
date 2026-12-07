@@ -10771,6 +10771,7 @@ class AdminDeliveryJobActionView(APIView):
                 # DISTINCT stamp from FULFILLED_BY_OWNER (R8-25: that one
                 # is owner-completion only) — the resolution now records
                 # WHO cancelled, and the backfill keys on it.
+                _prev_driver_id = job.driver_id
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
                 job.resolution = _DJob.Resolution.ADMIN_CANCELLED
@@ -10781,6 +10782,14 @@ class AdminDeliveryJobActionView(APIView):
                     "status", "cancelled_at", "resolution", "offered_to",
                     "offer_expires_at", "is_open_pool",
                 ])
+                # R12-D09: tell the stood-down driver — same push
+                # cancel_delivery_job_for_order already sends.
+                if _prev_driver_id:
+                    try:
+                        from accounts.tasks import enqueue, driver_job_cancelled
+                        enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                    except Exception:
+                        pass
                 resolution = "cancelled"
 
         if action == "redispatch":
