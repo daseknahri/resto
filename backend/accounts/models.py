@@ -1080,6 +1080,12 @@ class DeliveryJob(models.Model):
         # FULFILLED_BY_OWNER (owner-completion only, R8-25) — the resolution
         # now records WHO cancelled.
         ADMIN_CANCELLED = "admin_cancelled", "Cancelled by admin"
+        # H-5: the driver was de-approved between accepting/picking up and
+        # settle time, so the platform retained the payout (journal-only
+        # ADJUSTMENT, driver banks nothing). The job is deliberately left
+        # un-transitioned (not DELIVERED) so reconcile_driver_earnings
+        # cannot re-pay the revoked driver.
+        DRIVER_REVOKED_UNPAID = "driver_revoked_unpaid", "Driver payout withheld (revoked)"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")
@@ -1181,7 +1187,7 @@ class DeliveryJob(models.Model):
     # How many times this job has been re-offered (bounds re-dispatch loops; audit).
     redispatch_count = models.PositiveSmallIntegerField(default=0)
     # How the owner/system resolved a failed job.
-    resolution = models.CharField(max_length=20, choices=Resolution.choices, blank=True)
+    resolution = models.CharField(max_length=21, choices=Resolution.choices, blank=True)
     # Proof-of-delivery code brute-force guard.
     code_attempts = models.PositiveSmallIntegerField(default=0)
     code_locked_until = models.DateTimeField(null=True, blank=True)
