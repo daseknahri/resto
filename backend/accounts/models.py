@@ -647,6 +647,7 @@ class PlatformBalanceTransaction(models.Model):
         CAPTURE = "capture", "Commission capture"      # order confirmed: receivable +
         REVERSAL = "reversal", "Commission reversal"  # cancel / void-comp delta: receivable -
         PAYOUT = "payout", "Payout"                    # settlement out to bank/wallet: balance -
+        SETTLEMENT = "settlement", "Commission settlement"  # wallet collection: receivable -
         ADJUSTMENT = "adjustment", "Adjustment"        # admin/policy correction, either way
 
     type = models.CharField(max_length=20, choices=Type.choices)
@@ -671,6 +672,87 @@ class PlatformBalanceTransaction(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_type_display()} {self.amount} — tenant {self.tenant_id} order {self.order_number}"
+
+
+class TenantCustomerLink(models.Model):
+    """Stored admin link between a tenant and its owner's Customer wallet.
+
+    Settlement (option C, 8 Dec 2026): no reliable owner User -> Customer
+    mapping exists in code (see settlement-apply-2026-12-07.md), so a platform
+    admin links a chosen Customer account to a tenant once, in the admin
+    interface. Settlement resolves Tenant -> linked Customer through this row.
+    One active link per tenant (conditional unique constraint); un-linking
+    stamps unlinked_at instead of deleting, so the link history stays
+    auditable. A Customer may be linked to several tenants (an owner with
+    several restaurants); a tenant has at most one active link.
+    """
+
+    tenant_id = models.IntegerField(db_index=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        related_name="tenant_links",
+    )
+    linked_by_user_id = models.IntegerField()
+    linked_at = models.DateTimeField(auto_now_add=True)
+    unlinked_at = models.DateTimeField(null=True, blank=True)
+    unlinked_by_user_id = models.IntegerField(null=True, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ("-linked_at",)
+        indexes = [
+            models.Index(fields=("tenant_id", "unlinked_at"),
+                         name="tclink_tid_unlinked_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("tenant_id",),
+                condition=models.Q(unlinked_at__isnull=True),
+                name="tenant_customer_link_active_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        state = "active" if self.unlinked_at is None else "unlinked"
+        return f"Tenant {self.tenant_id} -> customer {self.customer_id} ({state})"
+
+
+class PartnerCashReceipt(models.Model):
+    """Cash a partner handed to a platform admin, backing a wallet top-up.
+
+    Append-only: a receipt is never edited or deleted; a wrong receipt is
+    corrected by a reversing receipt (negative adjustment via the settle
+    service), never by editing the row. The wallet TOPUP that this receipt
+    backs references it by id; the receipt references the wallet transaction
+    back. Either leg without the other is a reconciler finding.
+    ``settled_amount`` records how much of this top-up was collected by the
+    combined cash-top-up-with-settle call, so an idempotent replay returns
+    truthful figures without re-running the settle leg.
+    """
+
+    tenant_id = models.IntegerField(db_index=True)
+    customer_id = models.IntegerField(db_index=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    settled_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default="MAD")
+    receipt_reference = models.CharField(max_length=120, db_index=True)
+    received_by_user_id = models.IntegerField()  # the admin who took the cash
+    received_at = models.DateTimeField()
+    wallet_transaction_id = models.IntegerField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=120, unique=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("tenant_id", "receipt_reference"),
+                                    name="cashreceipt_tenant_ref_unique"),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"Cash receipt {self.receipt_reference} {self.amount} {self.currency} — tenant {self.tenant_id}"
 
 
 class WalletVoucher(models.Model):

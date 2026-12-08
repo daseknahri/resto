@@ -74,15 +74,20 @@ class WalletTransactionTypeTests(SimpleTestCase):
         from accounts.models import PlatformBalanceTransaction
 
         values = set(PlatformBalanceTransaction.Type.values)
-        self.assertEqual(values, {"capture", "reversal", "payout", "adjustment"})
+        # "settlement" joined the set with the settlement wave (8 Dec 2026).
+        self.assertEqual(
+            values, {"capture", "reversal", "payout", "adjustment", "settlement"}
+        )
 
 
 class CommissionGrepGuardTests(SimpleTestCase):
-    """T2 grep guard: capture writes NO WalletTransaction rows, and the only
-    production writer of the new WalletTransaction types is
-    wallet_service.payout_to_customer (PAYOUT). COMMISSION_DEBIT /
-    COMMISSION_REVERSAL are defined for the future settlement leg (FLAG U1)
-    and written by nothing yet."""
+    """T2 grep guard (updated by the settlement wave, 8 Dec 2026, S12): the
+    settlement leg is now built, so COMMISSION_DEBIT / COMMISSION_REVERSAL
+    have exactly one writer each — settle_partner_commission /
+    reverse_partner_settlement in wallet_service.py — and cash-backed TOPUP
+    rows (reference "cash:...") are written only by record_cash_topup.
+    Capture still writes NO WalletTransaction rows, and PAYOUT is still
+    written only by payout_to_customer."""
 
     _SCANNED = (
         "backend/accounts/wallet_service.py",
@@ -104,11 +109,38 @@ class CommissionGrepGuardTests(SimpleTestCase):
         with open(path, encoding="utf-8") as f:
             return f.read()
 
-    def test_nothing_writes_settlement_types_yet(self):
-        for rel in self._SCANNED:
-            text = self._read(rel)
-            self.assertNotIn("COMMISSION_DEBIT", text, rel)
-            self.assertNotIn("COMMISSION_REVERSAL", text, rel)
+    def test_only_settle_writes_commission_debit(self):
+        # S12: exactly one writer of the COMMISSION_DEBIT wallet type, and it
+        # sits inside settle_partner_commission.
+        text = self._read("backend/accounts/wallet_service.py")
+        self.assertEqual(text.count("WalletTransaction.Type.COMMISSION_DEBIT"), 1)
+        body = text.split("def settle_partner_commission", 1)[1]
+        self.assertIn("WalletTransaction.Type.COMMISSION_DEBIT", body)
+        for rel in self._SCANNED[1:]:
+            self.assertNotIn("COMMISSION_DEBIT", self._read(rel), rel)
+
+    def test_only_reverse_writes_commission_reversal(self):
+        # S12: exactly one writer of the COMMISSION_REVERSAL wallet type, and
+        # it sits inside reverse_partner_settlement.
+        text = self._read("backend/accounts/wallet_service.py")
+        self.assertEqual(text.count("WalletTransaction.Type.COMMISSION_REVERSAL"), 1)
+        body = text.split("def reverse_partner_settlement", 1)[1]
+        self.assertIn("WalletTransaction.Type.COMMISSION_REVERSAL", body)
+        for rel in self._SCANNED[1:]:
+            self.assertNotIn("COMMISSION_REVERSAL", self._read(rel), rel)
+
+    def test_only_record_cash_topup_writes_cash_reference(self):
+        # S12: only record_cash_topup writes a cash-backed TOPUP with a
+        # "cash:" reference. (Bare "cash:" appears in older comments, so the
+        # guard pins the exact write site: reference=f"cash:".)
+        text = self._read("backend/accounts/wallet_service.py")
+        self.assertEqual(text.count('f"cash:'), 1)
+        body = text.split("def record_cash_topup", 1)[1].split(
+            "def settle_partner_commission", 1
+        )[0]
+        self.assertIn('f"cash:', body)
+        for rel in self._SCANNED[1:]:
+            self.assertNotIn('f"cash:', self._read(rel), rel)
 
     def test_only_payout_to_customer_writes_payout(self):
         text = self._read("backend/accounts/wallet_service.py")

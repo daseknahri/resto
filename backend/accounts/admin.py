@@ -7,12 +7,14 @@ from sales.models import AdminAuditLog
 from .models import (
     Customer,
     OutboxMessage,
+    PartnerCashReceipt,
     PasswordResetToken,
     PlatformBalance,
     PlatformBalanceTransaction,
     PlatformConfig,
     PlatformFlashSale,
     RideRequest,
+    TenantCustomerLink,
     User,
     WalletTransaction,
     WalletVoucher,
@@ -175,6 +177,61 @@ class PlatformBalanceTransactionAdmin(admin.ModelAdmin):
         "created_at",
     )
     ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PartnerCashReceipt)
+class PartnerCashReceiptAdmin(admin.ModelAdmin):
+    # Settlement (8 Dec 2026): append-only cash receipts. Rows are created by
+    # the cash-top-up endpoint, never by the admin form, and never deleted.
+    list_display = ("created_at", "tenant_id", "customer_id", "amount", "currency", "receipt_reference", "wallet_transaction_id")
+    list_filter = ("tenant_id", "created_at")
+    search_fields = ("receipt_reference", "idempotency_key")
+    readonly_fields = (
+        "tenant_id",
+        "customer_id",
+        "amount",
+        "settled_amount",
+        "currency",
+        "receipt_reference",
+        "received_by_user_id",
+        "received_at",
+        "wallet_transaction_id",
+        "idempotency_key",
+        "note",
+        "created_at",
+    )
+    ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(TenantCustomerLink)
+class TenantCustomerLinkAdmin(admin.ModelAdmin):
+    # Settlement (8 Dec 2026, option C): the stored partner link. Rows are
+    # created/unlinked by the admin link endpoints, never by the admin form.
+    list_display = ("linked_at", "tenant_id", "customer", "unlinked_at")
+    list_filter = ("tenant_id", "unlinked_at")
+    search_fields = ("customer__phone", "note")
+    readonly_fields = (
+        "tenant_id",
+        "customer",
+        "linked_by_user_id",
+        "linked_at",
+        "unlinked_at",
+        "unlinked_by_user_id",
+        "note",
+    )
+    ordering = ("-linked_at",)
 
     def has_add_permission(self, request):
         return False

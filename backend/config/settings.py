@@ -615,6 +615,12 @@ SERVE_MEDIA_FROM_DJANGO = parse_bool_env("SERVE_MEDIA_FROM_DJANGO", False)
 # markets and must not go live without a license + KYC/AML controls. The transfer
 # engine and endpoint exist but stay inert until this flag is explicitly enabled.
 WALLET_P2P_ENABLED = parse_bool_env("WALLET_P2P_ENABLED", False)
+# Partner-to-partner wallet transfers (settlement, 8 Dec 2026): a linked
+# partner may top up another wallet when this flag is on, while consumer
+# gifting stays gated by WALLET_P2P_ENABLED. OFF by default: legal sign-off
+# for B2B partner transfers is a go-live prerequisite (settlement spec
+# 5/7.9) — do not enable without it.
+WALLET_PARTNER_P2P_ENABLED = parse_bool_env("WALLET_PARTNER_P2P_ENABLED", False)
 # Default dial code (digits only, e.g. "212" for Morocco) used to normalize local
 # recipient numbers like "0612…" into E.164 "+212612…" for P2P transfers. Empty means
 # strict mode: senders must type the full international "+…" number (no guessing).

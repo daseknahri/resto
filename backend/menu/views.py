@@ -16866,9 +16866,13 @@ class OwnerWalletTopupView(APIView):
     POST /api/owner/wallet/topup/
     Body: { "customer_id": 42, "amount": "10.00", "note": "Goodwill credit" }
 
-    Top-up a customer's wallet from the restaurant's prepaid float.  Owner can only
-    credit customers who have placed at least one order at their restaurant, and only
-    up to the funded float — the transfer is blocked (402) if the float is too low.
+    Top-up the LINKED partner wallet from the restaurant's prepaid float.
+    Settlement (option C, 8 Dec 2026): the target is the tenant's linked
+    partner customer (TenantCustomerLink) — an owner can no longer credit an
+    arbitrary customer_id gated only on order history (that was the hole). A
+    supplied customer_id must match the link; without one the link is used.
+    Only up to the funded float — the transfer is blocked (402) if the float
+    is too low.
     """
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Access denied.").
@@ -16888,19 +16892,32 @@ class OwnerWalletTopupView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
-        customer_id = request.data.get("customer_id")
-        if not customer_id:
-            return Response({"detail": "customer_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
+        # partner customer — an owner can no longer credit an arbitrary
+        # customer_id gated only on order history (that was the hole). A
+        # supplied customer_id must match the link; without one the link is
+        # used. The partner need not have ordered at the restaurant.
+        from accounts.wallet_service import resolve_partner_customer as _resolve_partner
 
-        # Security: only allow topping up customers who have ordered at this restaurant.
-        # Already in this restaurant's schema, so Order.objects is scoped to it (Order
-        # has no tenant FK — schema isolation does the scoping).
-        has_orders = Order.objects.filter(customer_id=customer_id).exists()
-        if not has_orders:
+        _partner = _resolve_partner(tenant.id)
+        if _partner is None:
             return Response(
-                {"detail": "Customer has no orders at this restaurant."},
+                {"detail": "No linked partner customer account for this restaurant. Ask a platform admin to link the owner's customer account first."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        customer_id = request.data.get("customer_id")
+        if customer_id:
+            try:
+                customer_id = int(customer_id)
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+            if customer_id != _partner.id:
+                return Response(
+                    {"detail": "customer_id does not match the linked partner account for this restaurant."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            customer_id = _partner.id
 
         # H-6: never top up a suspended customer's wallet (target-side).
         if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():

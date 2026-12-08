@@ -395,6 +395,12 @@ class AdminAuditLog(models.Model):
         # Run 8 G3b A2-31: admin customer suspend/reactivate + profile edit.
         CUSTOMER_SUSPENDED = "customer_suspended", "Customer suspended"
         CUSTOMER_PROFILE_UPDATED = "customer_profile_updated", "Customer profile updated"
+        # Settlement (8 Dec 2026, option C): cash hand-in + commission collection.
+        PARTNER_CASH_TOPUP = "partner_cash_topup", "Partner cash top-up"
+        COMMISSION_SETTLED = "commission_settled", "Commission settled"
+        COMMISSION_SETTLEMENT_REVERSED = "commission_settlement_reversed", "Commission settlement reversed"
+        TENANT_CUSTOMER_LINKED = "tenant_customer_linked", "Tenant customer linked"
+        TENANT_CUSTOMER_UNLINKED = "tenant_customer_unlinked", "Tenant customer unlinked"
 
     action = models.CharField(max_length=64, choices=Actions.choices)
     actor = models.ForeignKey(
