@@ -11,19 +11,20 @@ order-status IDOR class arose.
 full `Customer`, so views can use `IsAuthenticated` / `IsCustomer` / `IsOrderOwner` instead
 of hand-rolling the check.
 
-CSRF (the critical design point): this is deliberately a plain `BaseAuthentication`, NOT a
-subclass of DRF's `SessionAuthentication`. The latter calls `enforce_csrf()` for any
-authenticated session request; customer POSTs today run with an empty auth stack and thus
-NO CSRF enforcement, so subclassing would newly 403 every customer POST/PATCH/DELETE on
-CSRF. Preserving today's behavior avoids that regression (customer CSRF hardening is a
-separate, deliberate follow-up). `authenticate_header` is set so an unauthenticated request
-to a customer-gated view yields DRF's 401 (matching the old hand-rolled
-"Not authenticated" responses) rather than a 403.
+CSRF (H-8): this IS a subclass of DRF's `SessionAuthentication`, so `enforce_csrf()`
+runs for any authenticated customer request — unsafe methods without a valid X-CSRFToken
+403, safe methods are unaffected (enforce_csrf() is a no-op for GET/HEAD/OPTIONS). The SPA
+already sends X-CSRFToken on every unsafe method (frontend/src/lib/api.js) with a mismatch
+re-fetch-and-retry, so this does not 403 legitimate clients. The old BaseAuthentication
+docstring warned subclassing would 403 every customer POST — that was true when written,
+but the double-submit + retry have since landed, so the risk no longer exists.
+`authenticate_header` is set so an unauthenticated request to a customer-gated view yields
+DRF's 401 (matching the old hand-rolled "Not authenticated" responses) rather than a 403.
 """
-from rest_framework.authentication import BaseAuthentication
+from rest_framework.authentication import SessionAuthentication
 
 
-class CustomerSessionAuthentication(BaseAuthentication):
+class CustomerSessionAuthentication(SessionAuthentication):
     """Set request.user to the signed-in Customer from session["customer_id"].
 
     Returns ``(customer, None)`` for a valid customer session, else ``None`` so DRF leaves
@@ -56,6 +57,13 @@ class CustomerSessionAuthentication(BaseAuthentication):
             # None makes every IsCustomer view 401 and every optional-auth view
             # treat them as anonymous (customer_or_none -> None).
             return None
+        # H-8: CSRF-enforce for the authenticated customer principal.
+        # enforce_csrf() is a no-op for safe methods (GET/HEAD/OPTIONS),
+        # so reads are unaffected; unsafe methods without a valid token 403.
+        # Do NOT call super().authenticate() here: it would resolve a staff
+        # User, which this class must never do (EITHER a customer_id OR a
+        # staff user, never both).
+        self.enforce_csrf(request)
         return (customer, None)
 
     def authenticate_header(self, request):

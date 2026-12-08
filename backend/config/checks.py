@@ -163,3 +163,41 @@ def redis_has_auth_credentials(app_configs, **kwargs):
             id="kepoli.W002",
         )]
     return []
+
+@register(deploy=True)
+def session_cookie_samesite_validated(app_configs, **kwargs):
+    # H-8: SESSION/CSRF_COOKIE_SAMESITE come from env vars and are never
+    # validated at boot. SameSite=None without Secure would silently drop
+    # the cookie on cross-site requests (and is rejected by modern browsers);
+    # an unknown value is a typo that fails closed here instead of at runtime.
+    errors = []
+    for name in ("SESSION_COOKIE_SAMESITE", "CSRF_COOKIE_SAMESITE"):
+        value = getattr(settings, name, "Lax")
+        if value not in ("Lax", "Strict", "None"):
+            errors.append(Error(
+                f"{name} must be Lax, Strict or None (got {value!r}).",
+                id="rostoy.E001",
+            ))
+        elif value == "None":
+            secure_name = name.replace("SAMESITE", "SECURE")
+            if not getattr(settings, secure_name, False):
+                errors.append(Error(
+                    f"{name}=None requires {secure_name}=True.",
+                    id="rostoy.E002",
+                ))
+    return errors
+
+
+@register(deploy=True)
+def debug_disabled_in_production(app_configs, **kwargs):
+    # H-8 companion (audit M-14): Django's built-in security.W004 only
+    # warns when DEBUG=True. This is an Error so a prod deploy with DEBUG
+    # on hard-fails at boot (entrypoint runs check --deploy --fail-level
+    # ERROR) instead of serving debug pages with real data.
+    if settings.DEBUG:
+        return [Error(
+            "DEBUG=True must never be deployed to production.",
+            hint="Set DJANGO_DEBUG=False (unset) in the production environment.",
+            id="rostoy.E003",
+        )]
+    return []

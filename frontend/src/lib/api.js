@@ -186,7 +186,7 @@ const readCookie = (name) => {
   return entry ? decodeURIComponent(entry.slice(prefix.length)) : "";
 };
 
-const isCsrfMismatchError = (error) => {
+export const isCsrfMismatchError = (error) => {
   if (error?.response?.status !== 403) return false;
   const body = error?.response?.data;
   if (typeof body === "string") return body.toLowerCase().includes("csrf");
@@ -219,7 +219,7 @@ const readRuntimeLocale = () => {
 };
 
 // Shared request-header logic (locale header/param + CSRF token on unsafe methods).
-const applyRequestHeaders = (config) => {
+export const applyRequestHeaders = (config) => {
   const method = (config.method || "get").toLowerCase();
   const locale = readRuntimeLocale();
   if (locale) {
