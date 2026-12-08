@@ -1458,6 +1458,38 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
     @patch("accounts.views._complete_delivered_order")
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
+    def test_guard_net_read_failure_503(self, mock_objs, mock_dj, mock_complete):
+        """R12-M2: the net read itself throws inside the R7-15 guard (total
+        100, staff cash partial 30, wallet 50 — true outstanding 20, driver
+        enters 40) → 503 order_unreadable, not a pass; job stays PICKED_UP,
+        nothing recorded."""
+        from decimal import Decimal
+        customer = _make_customer()
+        job = _make_job(status_val="picked_up", driver=customer)
+        mock_dj.objects.select_for_update.return_value.get.return_value = job
+        self._wire_status(mock_dj)
+        order = MagicMock()
+        order.total = Decimal("100")
+        order.wallet_amount_paid = Decimal("50")
+        with patch("accounts.views._order_delivery_code", return_value=("legacy", None)), \
+             patch("tenancy.models.Tenant") as mock_tenant, \
+             patch("menu.models.Order") as mock_order_m, \
+             patch("menu.views._order_collected_net", side_effect=Exception("ledger down")), \
+             patch("django_tenants.utils.schema_context"):
+            mock_tenant.objects.filter.return_value.values_list.return_value.first.return_value = "schema1"
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}):
+                with patch("accounts.views._batch_business_types", return_value={}):
+                    with patch("django.utils.timezone.now", return_value=MagicMock()):
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 40},
+                                           customer=customer)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data.get("code"), "order_unreadable")
+        mock_complete.assert_not_called()
+        self.assertEqual(job.status, "picked_up")  # untouched
+    @patch("accounts.views._complete_delivered_order")
+    @patch("accounts.models.DeliveryJob")
+    @patch("accounts.models.Customer.objects")
     def test_delivered_cash_missing_order_returns_503(self, mock_objs, mock_dj, mock_complete):
         """R8-08: the tenant resolves but the order row is gone — the
         outstanding is equally uncomputable, so the guard 503s the same way

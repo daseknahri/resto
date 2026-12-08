@@ -402,6 +402,16 @@ def _delivery_job_ready_minutes(order, tenant):
 _SCHEDULE_MIN_LEAD_MINUTES = 30      # can't schedule for sooner than this (that's just ASAP)
 _SCHEDULE_MAX_AHEAD_DAYS = 14        # furthest out an advance order may be placed
 _SCHEDULE_RELEASE_LEAD_MINUTES = 45  # how early before scheduled_for the kitchen receives it
+# R12-D11: a SCHEDULED order this far past its slot is stale, not late —
+# hold it for the owner instead of releasing it as fresh. Bound N is
+# decision 6 (7 Dec 2026): N = 2 hours past scheduled_for. Disposition is
+# refund to wallet credit (D2) via the ONE shared hold path with R12-D10:
+# the order stays SCHEDULED, the owner is alerted (throttled, once/hour),
+# and the owner refunds it with the existing refund_cancel action — the
+# release command never auto-refunds and never auto-releases a stale order.
+# Tests may override the constant explicitly in-test; one test pins the
+# production default (== 2).
+_SCHEDULE_STALE_AFTER_HOURS = 2
 
 
 def _within_business_hours(profile, dt_local_source) -> bool:
@@ -6376,6 +6386,10 @@ class StaffVoidOrderItemView(APIView):
             # Merged single select_for_update across combo dish (by slug) AND
             # components (by pk) so lock acquisition order is identical to
             # placement/append and cannot interleave with concurrent placement.
+            # R12-M3: pre-bind so the ingredient loop below never raises
+            # UnboundLocalError when both restock maps are empty (slug-less,
+            # component-less item); the loop then iterates an empty list.
+            _all_locked = []
             if _void_slugs_to_restock or _void_component_pks:
                 from django.db.models import Q as _Q
                 _slug_list = [s for s, _ in _void_slugs_to_restock]
@@ -8412,6 +8426,16 @@ class OwnerDriverCashoutLookupView(APIView):
     def get(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R12-P06a: pre-charge read — a clocked-out session resolving a presented
+        # code learns wallet state (R11-09 class). Same gate as confirm. The gate
+        # fires BEFORE the OPS-5e lockout check, so a clocked-out probe cannot
+        # burn the lockout budget.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
         tenant = getattr(request, "tenant", None)
         code = (request.query_params.get("code") or "").strip()
         if not code:
@@ -8722,6 +8746,40 @@ class OwnerDeliveryJobActionView(APIView):
                 # so the redispatch guard above can reliably tell this job already disbursed.
                 job.resolution = _DJob.Resolution.NOSHOW_PAID
                 job.save(update_fields=["resolution"])
+                # R12-D02 (decision 1, 7 Dec 2026): close the order HERE, at confirm time,
+                # as COMPLETED with a no-show marker — NOT cancelled, NO refund. The driver
+                # payout above and this close are SEPARATE records: the payout lives on the
+                # job (resolution NOSHOW_PAID + wallet tx noshow:{job.id}); the close lives
+                # on the order. The no-show marker IS the job row (failure_reason
+                # CUSTOMER_NO_SHOW + resolution NOSHOW_PAID, joined by order_number; it is
+                # already surfaced in the order payload as failure_reason, views.py:9168 /
+                # :9398) — no new Order field, no migration. Prepaid stays collected
+                # (never call refund_and_cancel_delivery_order here — it would refund); a
+                # COD order stays UNPAID (R6-10 chaseable outstanding: payment_status is
+                # deliberately NOT flipped, no cash ledger row is written, no driver credit
+                # is issued here — the driver was already paid above). A no-show close is
+                # not a completed meal: stamp review_prompt_sent_at so
+                # send_review_prompts never nudges this customer for food they never got.
+                _close_target = _fresh_order if _fresh_order is not None else order
+                if _close_target.status == Order.Status.OUT_FOR_DELIVERY:
+                    _close_target.status = Order.Status.COMPLETED
+                    _close_target.status_updated_at = _tz.now()
+                    _close_target.review_prompt_sent_at = _tz.now()
+                    _close_target.save(update_fields=[
+                        "status", "status_updated_at",
+                        "review_prompt_sent_at", "updated_at",
+                    ])
+                    try:
+                        _broadcast_order_change(_close_target)
+                    except Exception:
+                        pass
+                else:
+                    import logging as _logging
+                    _logging.getLogger(__name__).warning(
+                        "confirm_noshow: order %s not OUT_FOR_DELIVERY (%s) — "
+                        "payout recorded, order left untouched",
+                        order.order_number, _close_target.status,
+                    )
 
             elif action == "unassign":
                 # D G5: the owner stands down an assigned-but-idle driver by hand (the
@@ -8744,6 +8802,7 @@ class OwnerDeliveryJobActionView(APIView):
                 # Same reset as redispatch (re-enters the ranked-offer cascade) and the
                 # same redispatch_count increment — a manual unassign is a dispatch cycle
                 # too, so it counts toward the cap that bounds re-offer loops.
+                _prev_driver_id = job.driver_id
                 job.driver = None
                 job.status = _DJob.Status.SEARCHING
                 job.assigned_at = None
@@ -8779,6 +8838,15 @@ class OwnerDeliveryJobActionView(APIView):
                 offer_to_next_driver(job.id)
             except Exception:
                 pass
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends. Redispatch does NOT
+            # send it: the driver is not stood down, the job is re-offered.
+            if action == "unassign" and _prev_driver_id:
+                try:
+                    from accounts.tasks import driver_job_cancelled, enqueue
+                    enqueue(driver_job_cancelled, _prev_driver_id, order.order_number)
+                except Exception:
+                    pass
             # Wave M M-14(b): while the job was FAILED the mirror no-op'd
             # (terminal), so an ETA edit made while the job awaited a decision
             # never reached the job. Now the job is SEARCHING again — re-mirror,
@@ -8814,7 +8882,9 @@ class OwnerDeliveryJobActionView(APIView):
 class OwnerDeliveryTrackView(APIView):
     """GET /api/owner/orders/<order_id>/delivery-track/ — live driver position +
     route + ETA so the restaurant can follow the delivery on a map (same payload the
-    customer tracker uses). Owner/manager of the tenant only.
+    customer tracker uses). Staff-reachable via _can_edit_tenant_order; the
+    branch-first + section gate (R12-P05a, same rule as the single-order detail)
+    applies — staff see only their own branch/section's orders, owners see all.
     """
     permission_classes = [IsAuthenticated]
 
@@ -8827,6 +8897,11 @@ class OwnerDeliveryTrackView(APIView):
         order = Order.objects.filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        # R12-P05a: staff-reachable delivery tracking — same branch-first +
+        # section gate as the single-order detail (R11-14).
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
         from accounts.models import DeliveryJob as _DJob
         job = (
             _DJob.objects.select_related("driver")
@@ -8841,7 +8916,8 @@ class OwnerDeliveryTrackView(APIView):
 
 class OwnerNotificationsView(APIView):
     """GET /api/owner/notifications/ — the outbound-notification audit log for this tenant
-    (web push + email + SMS + WhatsApp attempts and outcomes). Owner/manager only. Supports
+    (web push + email + SMS + WhatsApp attempts and outcomes). Owners see all rows;
+    staff see only their own section's rows (R12-P05b, decision 3). Supports
     ?channel= and ?status= filters; returns the most recent 100 rows + a status summary.
     """
     permission_classes = [IsAuthenticated]
@@ -8862,11 +8938,44 @@ class OwnerNotificationsView(APIView):
             qs = qs.filter(status=status_f)
 
         from django.db.models import Count as _Count
-        summary = {row["status"]: row["n"] for row in (
-            NotificationLog.objects.filter(tenant_id=tenant_id)
-            .values("status").annotate(n=_Count("id"))
-        )}
-        rows = list(qs.order_by("-created_at")[:100])
+        if _is_tenant_owner(request):
+            # Owners see all — byte-identical behaviour to before.
+            summary = {row["status"]: row["n"] for row in (
+                NotificationLog.objects.filter(tenant_id=tenant_id)
+                .values("status").annotate(n=_Count("id"))
+            )}
+            rows = list(qs.order_by("-created_at")[:100])
+        else:
+            # R12-P05b (decision 3, 7 Dec 2026): resolve reference -> order ->
+            # section; staff see only their section's notifications. Rows carry
+            # no order link, only reference=order_number on the order paths —
+            # resolve the window's references with ONE batched query, never N.
+            # Fail-closed: a row whose reference does not resolve to an order
+            # (platform-level / legacy / empty reference) is EXCLUDED for staff,
+            # never included. _can_access_order is the single rule (branch-first
+            # + section, same as the delivery-track gate R12-P05a); its slug /
+            # branch lookups are cached on the request, so the per-row call is
+            # cheap. The window is bounded at 500 (5x the page) so a sectioned
+            # caller still gets up to 100 of THEIR rows, not 100 tenant rows
+            # minus the dropped ones; the summary is computed over the same
+            # scoped window, not the tenant-wide total.
+            _window = list(qs.order_by("-created_at")[:500])
+            _refs = {n.reference for n in _window if n.reference}
+            _orders = {
+                o.order_number: o
+                for o in Order.objects.filter(order_number__in=_refs)
+            } if _refs else {}
+            _kept = [
+                n for n in _window
+                if n.reference in _orders
+                and _can_access_order(request, _orders[n.reference])
+            ]
+            rows = _kept[:100]
+            _kept_ids = [n.id for n in _kept]
+            summary = {row["status"]: row["n"] for row in (
+                NotificationLog.objects.filter(id__in=_kept_ids)
+                .values("status").annotate(n=_Count("id"))
+            )} if _kept_ids else {}
         return Response({
             "summary": summary,
             "results": [
@@ -10456,6 +10565,41 @@ class OwnerOrderStatusUpdateView(APIView):
         if _cross_branch is not None:
             return _cross_branch
 
+        # R12-D10/D11 (decisions 5+6, 7 Dec 2026): owner re-schedules a held
+        # SCHEDULED order to a new slot. No re-schedule endpoint existed — "move it
+        # to a new slot" had no path — so the status PATCH accepts a pure
+        # scheduled_for change for SCHEDULED orders only. A re-schedule never
+        # changes status and never composes with a status change in the same call.
+        # Validated with the same rules as placement (_validate_scheduled_for:
+        # min lead, max ahead, business hours, closure dates) — a past/closed slot
+        # 400s with that helper's error. A retry re-sets the same slot (idempotent
+        # by value); no idempotency-key handling is added for this path.
+        _resched_raw = request.data.get("scheduled_for")
+        if _resched_raw is not None:
+            if (request.data.get("status") or "").strip():
+                return Response({"detail": "Send either a new status or a new scheduled_for, not both.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+            from django.utils.dateparse import parse_datetime as _parse_dt
+            _new_slot = _parse_dt(str(_resched_raw))
+            if _new_slot is None:
+                return Response({"detail": "scheduled_for must be an ISO-8601 datetime.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+            if _new_slot.tzinfo is None:
+                return Response({"detail": "scheduled_for must include a timezone offset.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+            # Module-level transaction (same as the status path below): the
+            # SimpleTestCase harnesses patch menu.views.transaction.
+            with transaction.atomic():
+                _o = Order.objects.select_for_update(of=("self",)).filter(id=order_id).first()
+                if _o is None:
+                    return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+                if _o.status != Order.Status.SCHEDULED:
+                    return Response({"detail": "Only a scheduled order can be re-scheduled.", "code": "bad_transition"}, status=status.HTTP_409_CONFLICT)
+                _prof = getattr(getattr(request, "tenant", None), "profile", None)
+                _slot, _slot_err = _validate_scheduled_for(_prof, _o.fulfillment_type, _new_slot)
+                if _slot_err:
+                    return Response({"detail": _slot_err, "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+                _o.scheduled_for = _slot
+                _o.save(update_fields=["scheduled_for", "updated_at"])
+            return Response({"id": _o.id, "order_number": _o.order_number, "status": _o.status, "scheduled_for": _o.scheduled_for.isoformat(), "payment_status": _o.payment_status})
+
         new_status = (request.data.get("status") or "").strip().lower()
         owner_note = request.data.get("owner_note")
         estimated_ready_minutes = request.data.get("estimated_ready_minutes")
@@ -11592,6 +11736,9 @@ class OwnerOrderMarkPaidView(APIView):
 class OwnerOrderExportView(APIView):
     """GET /api/owner/orders/export/ — download all orders as CSV (max 5000 rows).
 
+    Staff callers see only their own branch + section's orders (R12-P01, same
+    scoping as the order list); owners see all.
+
     Supports optional query filters:
       - status: filter by order status value
       - from: ISO date (YYYY-MM-DD) — include orders created on or after this date
@@ -11626,6 +11773,22 @@ class OwnerOrderExportView(APIView):
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
 
         qs = Order.objects.prefetch_related("items", "payments").order_by("-created_at")
+        # R12-P01: scope the export exactly like OwnerOrderListView — branch
+        # first, then the staff section Q predicate; owners exempt. The scoping
+        # composes (AND) with the status/from/to filters below, and total_count
+        # / the truncation headers are computed over the SCOPED set.
+        if not _is_tenant_owner(request):
+            _staff_branches = _staff_branch_ids(request)
+            if _staff_branches is not None:
+                qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
+            from .waiter_views import _section_slugs_for
+            my_slugs, claimed_slugs = _section_slugs_for(request.user)
+            if claimed_slugs:
+                qs = qs.filter(
+                    ~Q(fulfillment_type=Order.FulfillmentType.TABLE)
+                    | Q(table_slug__in=my_slugs)
+                    | ~Q(table_slug__in=claimed_slugs)
+                )
         if status_filter:
             qs = qs.filter(status=status_filter)
         if from_date:
@@ -14249,10 +14412,13 @@ class OwnerWaitlistView(APIView):
             # R9-21: waitlist entries are tenant-local bookings — build the day
             # window in the TENANT tz (not the server tz, which is UTC), from
             # date components (mirroring service_day_window's date-param path).
-            # Adding timedelta(days=1) to an aware midnight is wrong across DST
-            # (spring-forward lands an hour late, fall-back an hour early) —
-            # this was the sole get_current_timezone() call in non-test backend
-            # code and the last instance of that anti-pattern.
+            # R12-P07: the waitlist day window is built from date components in the
+            # tenant tz (mirroring service_day_window's date-param path). Aware
+            # datetime ± timedelta is wall-clock arithmetic, so adding a day to an
+            # aware midnight already gives the right bounds — the date-component form
+            # states the intent and survives a move past astimezone(UTC), where a
+            # 24 h absolute step WOULD land an hour off (spring-forward an hour late,
+            # fall-back an hour early).
             _tenant = getattr(request, "tenant", None)
             local_tz = tenant_timezone(getattr(_tenant, "profile", None))
             day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=local_tz)
@@ -16822,6 +16988,16 @@ class OwnerWalletChargeRequestStatusView(APIView):
         # Waiter capability: polling the outcome of a charge they initiated.
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R12-P06b: clock-gate the poll — a clocked-out session polling a charge
+        # request learns wallet state (R11-09 class). Same gate as the charge
+        # confirm step. Customer-scoped (decision 4, 7 Dec 2026): same helper as
+        # confirm, checked below before any side effect runs.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         from accounts.models import WalletChargeRequest, Customer
         from django.utils import timezone as _tz
@@ -16830,6 +17006,19 @@ class OwnerWalletChargeRequestStatusView(APIView):
         cr = WalletChargeRequest.objects.filter(pk=request_id).first()
         if cr is None or (tenant is not None and cr.tenant_id != tenant.id):
             return Response({"detail": "Charge request not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # R12-P06b (decision 4, 7 Dec 2026): customer-scoped, same helper as the
+        # charge confirm step (R11-15). The 403 fires BEFORE the lazy-expiry /
+        # bill-sync side effects below, so a cross-branch poll can neither read
+        # nor mutate another branch's request. Owners and unscoped staff are
+        # unaffected (the helper returns True for them); a request with no
+        # customer (customer_id None) passes the helper and polls as before.
+        if not _is_tenant_owner(request):
+            if not _customer_has_order_at_staff_branch(request, cr.customer_id):
+                return Response(
+                    {"detail": "This customer has no orders at your branch.", "code": "cross_branch"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         # Lazy-expire a stale pending request via a GUARDED compare-and-set — NOT a
         # read-then-blind-save. A concurrent customer approve locks the row and debits the
@@ -17795,9 +17984,16 @@ def _drawer_transaction_dict(tx):
 def _driver_held_cash_checked(tenant_id, order_numbers):
     """R8-16: un-remitted COD cash held by drivers, with a trust flag.
 
-    Returns (amount, unverified). Sums DeliveryJob.cash_collected (public
-    schema) for the tenant's jobs whose order is in `order_numbers`. There is
-    no remit flow yet (D5, still open), so every recorded amount is
+    Returns (amount, unverified). R12-M1: sums the idempotent `drivercash:`
+    OrderPayment ledger rows (tenant schema) for the orders in
+    `order_numbers` — the ledger row is the record of driver-held cash,
+    and the DeliveryJob.cash_collected field is only informational. The
+    two used to be written in separate steps (ledger row inside the
+    tenant-schema try, job stamp outside it), so a partial failure split
+    them and the drawer counted driver cash as till cash; reading the
+    ledger here makes a split impossible. Tenant scoping comes from the
+    active tenant schema (the callers are tenant views). There is no
+    remit flow yet (D5, still open), so every recorded amount is
     un-remitted by definition. The aggregate is retried once; if it still
     cannot be read, the failure is logged on the `payments` channel and
     unverified=True — the caller must surface the flag instead of silently
@@ -17810,13 +18006,11 @@ def _driver_held_cash_checked(tenant_id, order_numbers):
     for _attempt in (0, 1):
         try:
             from django.db.models import Sum as _Sum
-            from accounts.models import DeliveryJob as _DJ
 
-            _agg = _DJ.objects.filter(
-                tenant_id=tenant_id,
-                order_number__in=list(order_numbers),
-                cash_collected__gt=0,
-            ).aggregate(_s=_Sum("cash_collected"))["_s"]
+            _agg = OrderPayment.objects.filter(
+                order__order_number__in=list(order_numbers),
+                idempotency_key__startswith="drivercash:",
+            ).aggregate(_s=_Sum("amount"))["_s"]
             return Decimal(str(_agg or 0)), False
         except Exception as _exc:  # noqa: BLE001 — retried once, then flagged
             _last_exc = _exc
@@ -17835,8 +18029,8 @@ def _driver_held_cash_checked(tenant_id, order_numbers):
 def _driver_held_cash(tenant_id, order_numbers):
     """Un-remitted COD cash held by drivers for the given orders (R7-05).
 
-    Sums DeliveryJob.cash_collected (public schema) for the tenant's jobs whose
-    order is in `order_numbers`. There is no remit flow yet (D5, still open), so
+    Sums the `drivercash:` ledger rows (R12-M1) for the orders in
+    `order_numbers`. There is no remit flow yet (D5, still open), so
     every recorded amount is un-remitted by definition. Best-effort: any read
     failure returns 0 rather than blocking a drawer close. R8-16: callers
     that reconcile (drawer close / history) must use

@@ -14,13 +14,16 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from accounts.models import Customer, WalletChargeRequest
+from types import SimpleNamespace
+
+from accounts.models import Customer, User, WalletChargeRequest
 from accounts.views import (
     CustomerWalletChargeApproveView,
     CustomerWalletChargeDeclineView,
     CustomerWalletChargeRequestsView,
     _validate_charge_request_order,
 )
+from menu.views import OwnerWalletChargeRequestStatusView
 
 
 def _pending_cr():
@@ -338,3 +341,185 @@ class DeclineChargeRequestTests(SimpleTestCase):
             mock_objs.filter.return_value.first.return_value = None
             resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+# ── R12-P06b: owner charge-request poll clock-gate (clock-gate ONLY) ─────────
+
+class OwnerChargeRequestPollClockInGateTests(SimpleTestCase):
+    """The owner poll of a wallet charge request is a pre-charge read (R11-09
+    class): a clocked-out staff session polling a sequential id learns wallet
+    state, so it carries the same clock-in gate as the charge confirm step.
+    Customer-scoped (decision 4, 7 Dec 2026): the same helper as the charge
+    confirm step gates the poll — the 403 fires before any side effect."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerWalletChargeRequestStatusView.as_view()
+
+    def _staff(self, actor_id=8, tenant_id=3):
+        u = MagicMock(spec=User)
+        u.is_authenticated = True
+        u.is_superuser = False
+        u.is_platform_admin = False
+        u.role = User.Roles.TENANT_STAFF
+        u.tenant_id = tenant_id
+        u.id = actor_id
+        u.effective_perm_manage_orders = MagicMock(return_value=True)
+        return u
+
+    def _owner(self, actor_id=10, tenant_id=3):
+        u = MagicMock(spec=User)
+        u.is_authenticated = True
+        u.is_superuser = False
+        u.is_platform_admin = False
+        u.role = User.Roles.TENANT_OWNER
+        u.tenant_id = tenant_id
+        u.id = actor_id
+        u.effective_perm_manage_orders = MagicMock(return_value=True)
+        return u
+
+    def _shift(self, clocked_in):
+        p = patch("menu.models.Shift")
+        m = p.start()
+        self.addCleanup(p.stop)
+        m.objects.filter.return_value.exists.return_value = clocked_in
+        return m
+
+    def _poll_cr(self, *, status=None, order_number=None, bill_synced=False,
+                 expires_in_hours=1, customer_id=5):
+        cr = MagicMock()
+        cr.id = 7
+        cr.status = status if status is not None else WalletChargeRequest.Status.PENDING
+        cr.amount = Decimal("100.00")
+        cr.order_number = order_number
+        cr.tenant_id = 3
+        cr.customer_id = customer_id
+        cr.bill_synced = bill_synced
+        cr.charge_refunded = False
+        cr.expires_at = timezone.now() + timedelta(hours=expires_in_hours)
+        return cr
+
+    def _get(self, request_id=7, user=None, tenant_id=3):
+        req = self.factory.get(f"/api/owner/wallet/charge-request/{request_id}/")
+        force_authenticate(req, user=user)
+        req.tenant = SimpleNamespace(id=tenant_id)
+        return self.view(req, request_id=request_id)
+
+    def test_clocked_out_staff_gets_409_and_request_never_loaded(self):
+        """Clocked-out staff GET on the poll (sequential id) → 409
+        not_clocked_in, and the WalletChargeRequest lookup never runs — the
+        gate fires before any wallet state is read."""
+        self._shift(clocked_in=False)
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs:
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["code"], "not_clocked_in")
+        mock_objs.filter.assert_not_called()
+
+    def test_clocked_in_staff_gets_200_with_same_payload(self):
+        """Clocked-in staff GET on a fresh PENDING request → 200 with the same
+        payload as before the gate (no lazy-expiry, no bill-sync, no balance)."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs:
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")
+        self.assertEqual(resp.data["amount"], "100.00")
+        self.assertEqual(resp.data["request_id"], 7)
+        self.assertNotIn("new_balance", resp.data)
+        mock_objs.filter.return_value.update.assert_not_called()
+
+    def test_owner_gets_200_without_shift_consult(self):
+        """Owners do not clock in — the poll proceeds past the gate without
+        consulting the Shift table at all."""
+        shift = self._shift(clocked_in=False)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs:
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._owner())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")
+        shift.objects.filter.assert_not_called()
+
+    def test_charged_request_still_syncs_bill_once_and_shows_balance(self):
+        """Regression: the gate did not touch the poll's GET side effects — a
+        CHARGED request still runs the bill-sync exactly once and still
+        discloses new_balance."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr(status=WalletChargeRequest.Status.CHARGED,
+                           order_number="ORD-1", bill_synced=False)
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+                patch("accounts.models.Customer") as mock_cust, \
+                patch("menu.views._sync_charged_request_bills") as mock_sync:
+            mock_objs.filter.return_value.first.return_value = cr
+            mock_cust.objects.filter.return_value.first.return_value = \
+                SimpleNamespace(wallet_balance=Decimal("20.00"))
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "charged")
+        self.assertEqual(resp.data["new_balance"], "20.00")
+        mock_sync.assert_called_once_with(3, ["ORD-1"])
+        self.assertTrue(cr.bill_synced)
+
+    def test_expired_pending_request_still_lazy_expires_guarded(self):
+        """Regression: a stale PENDING request is still lazy-expired via the
+        guarded compare-and-set (filter scoped to status=PENDING), not a blind
+        save — the gate sits before the lookup, the expiry logic is untouched."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr(expires_in_hours=-1)
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs:
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_objs.filter.return_value.update.assert_called_once()
+        _update_kwargs = mock_objs.filter.return_value.update.call_args.kwargs
+        self.assertEqual(_update_kwargs["status"], WalletChargeRequest.Status.EXPIRED)
+        _guarded = [c for c in mock_objs.filter.call_args_list
+                    if c.kwargs.get("status") == WalletChargeRequest.Status.PENDING]
+        self.assertEqual(len(_guarded), 1, "expiry filter must be status-guarded")
+
+    def test_poll_cross_branch_customer_403_before_side_effects(self):
+        """R12-P06b (decision 4): clocked-in staff polling a charge request for
+        a customer with no order at their branch → 403 cross_branch, and the
+        stale PENDING request is NOT lazy-expired (the 403 fires first)."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr(expires_in_hours=-1)
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=False), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=False):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "cross_branch")
+        self.assertEqual(cr.status, WalletChargeRequest.Status.PENDING)
+        mock_objs.filter.return_value.update.assert_not_called()
+
+    def test_poll_same_branch_200_unchanged(self):
+        """R12-P06b (decision 4): staff at the customer's branch poll → 200 with
+        the same payload as before the scoping rule."""
+        self._shift(clocked_in=True)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=False), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=True):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._staff())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")
+        self.assertEqual(resp.data["amount"], "100.00")
+        self.assertEqual(resp.data["request_id"], 7)
+        self.assertNotIn("new_balance", resp.data)
+        mock_objs.filter.return_value.update.assert_not_called()
+
+    def test_poll_owner_bypasses_scope(self):
+        """R12-P06b (decision 4): the owner polls a cross-branch customer's
+        request → 200 (the helper would refuse, but owners bypass the scope)."""
+        self._shift(clocked_in=False)
+        cr = self._poll_cr()
+        with patch("accounts.models.WalletChargeRequest.objects") as mock_objs, \
+             patch("menu.views._is_tenant_owner", return_value=True), \
+             patch("menu.views._customer_has_order_at_staff_branch", return_value=False):
+            mock_objs.filter.return_value.first.return_value = cr
+            resp = self._get(user=self._owner())
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "pending")

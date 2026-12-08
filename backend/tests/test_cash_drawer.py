@@ -788,31 +788,32 @@ class DrawerCloseR7Tests(SimpleTestCase):
 
 
 class DriverHeldCashHelperTests(SimpleTestCase):
-    """_driver_held_cash sums un-remitted DeliveryJob.cash_collected."""
+    """_driver_held_cash sums the idempotent drivercash: ledger rows (R12-M1)."""
 
     def test_sums_jobs_for_tenant_and_orders(self):
         from menu.views import _driver_held_cash
 
-        with patch("accounts.models.DeliveryJob") as mock_dj:
-            mock_dj.objects.filter.return_value.aggregate.return_value = {"_s": Decimal("150.00")}
+        with patch("menu.views.OrderPayment") as mock_op:
+            mock_op.objects.filter.return_value.aggregate.return_value = {"_s": Decimal("150.00")}
             self.assertEqual(_driver_held_cash(3, ["ORD1", "ORD2"]), Decimal("150.00"))
-            mock_dj.objects.filter.assert_called_once_with(
-                tenant_id=3, order_number__in=["ORD1", "ORD2"], cash_collected__gt=0
+            mock_op.objects.filter.assert_called_once_with(
+                order__order_number__in=["ORD1", "ORD2"],
+                idempotency_key__startswith="drivercash:",
             )
 
     def test_empty_inputs_return_zero_without_query(self):
         from menu.views import _driver_held_cash
 
-        with patch("accounts.models.DeliveryJob") as mock_dj:
+        with patch("menu.views.OrderPayment") as mock_op:
             self.assertEqual(_driver_held_cash(None, ["ORD1"]), Decimal("0"))
             self.assertEqual(_driver_held_cash(3, []), Decimal("0"))
-            mock_dj.objects.filter.assert_not_called()
+            mock_op.objects.filter.assert_not_called()
 
     def test_read_failure_returns_zero(self):
         from menu.views import _driver_held_cash
 
-        with patch("accounts.models.DeliveryJob") as mock_dj:
-            mock_dj.objects.filter.side_effect = Exception("db down")
+        with patch("menu.views.OrderPayment") as mock_op:
+            mock_op.objects.filter.side_effect = Exception("db down")
             self.assertEqual(_driver_held_cash(3, ["ORD1"]), Decimal("0"))
 
 
@@ -1060,25 +1061,25 @@ class DriverHeldCashCheckedHelperTests(SimpleTestCase):
     def test_retry_then_success_is_verified(self):
         from menu.views import _driver_held_cash_checked
 
-        with patch("accounts.models.DeliveryJob") as mock_dj:
+        with patch("menu.views.OrderPayment") as mock_op:
             ok_qs = MagicMock()
             ok_qs.aggregate.return_value = {"_s": Decimal("150.00")}
-            mock_dj.objects.filter.side_effect = [Exception("blip"), ok_qs]
+            mock_op.objects.filter.side_effect = [Exception("blip"), ok_qs]
             amount, unverified = _driver_held_cash_checked(3, ["ORD1"])
         self.assertEqual(amount, Decimal("150.00"))
         self.assertFalse(unverified)
-        self.assertEqual(mock_dj.objects.filter.call_count, 2)
+        self.assertEqual(mock_op.objects.filter.call_count, 2)
 
     def test_persistent_failure_flags_unverified_and_logs(self):
         from menu.views import _driver_held_cash_checked
 
-        with patch("accounts.models.DeliveryJob") as mock_dj:
-            mock_dj.objects.filter.side_effect = Exception("db down")
+        with patch("menu.views.OrderPayment") as mock_op:
+            mock_op.objects.filter.side_effect = Exception("db down")
             with self.assertLogs("payments", level="WARNING") as logs:
                 amount, unverified = _driver_held_cash_checked(3, ["ORD1"])
         self.assertEqual(amount, Decimal("0"))
         self.assertTrue(unverified)
-        self.assertEqual(mock_dj.objects.filter.call_count, 2)
+        self.assertEqual(mock_op.objects.filter.call_count, 2)
         self.assertTrue(
             any("driver-held cash unreadable" in line for line in logs.output),
             logs.output,

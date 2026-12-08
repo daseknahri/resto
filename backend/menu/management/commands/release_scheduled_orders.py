@@ -59,6 +59,61 @@ def _alert_owner(tenant, order_number, title, body):
         pass
 
 
+_HOLD_ALERT_THROTTLE_SECONDS = 3600
+
+
+def _slot_is_open(profile, scheduled_for) -> bool:
+    """R12-D10: is the SCHEDULED slot still open? Same two checks placement
+    uses (_validate_scheduled_for): the weekly schedule window
+    (_within_business_hours) and the owner-declared closure date on the
+    slot's tenant-LOCAL calendar day. The manual is_open toggle is NOT part
+    of this check — it governs live ordering, not future scheduling."""
+    from menu.views import _within_business_hours, is_closure_date, tenant_timezone
+
+    if not _within_business_hours(profile, scheduled_for):
+        return False
+    return not is_closure_date(
+        scheduled_for.astimezone(tenant_timezone(profile)).date()
+    )
+
+
+def _hold_alert_throttled(tenant, order, reason) -> bool:
+    """Alert the owner about a held SCHEDULED order, throttled to once per
+    hour per order (cache key, same shape as the sweep's
+    ``redispatch_push:{job.id}`` throttle). Returns True when the alert was
+    sent. A cache failure fails OPEN toward alerting — a duplicate alert is
+    cheaper than a silently held order. The key carries no reason: one alert
+    per order per hour, whatever the hold reason (R12-D10/D11 share it)."""
+    from django.core.cache import cache
+
+    _key = f"release_hold_alert:{tenant.id}:{order.pk}"
+    try:
+        if cache.get(_key):
+            return False
+        cache.set(_key, 1, _HOLD_ALERT_THROTTLE_SECONDS)
+    except Exception:
+        logger.exception(
+            "release: hold-alert throttle unreadable for %s — alerting anyway",
+            order.order_number,
+        )
+    if reason == "stale":
+        _title = "Scheduled order held — stale slot"
+        _body = (
+            f"Order #{order.order_number} is past its scheduled slot and was "
+            f"NOT released (stale, not late) — please refund it to the customer's "
+            f"wallet. A meal 2 hours past its slot is not reschedulable."
+        )
+    else:  # "closed"
+        _title = "Scheduled order held — shop closed"
+        _body = (
+            f"Order #{order.order_number}'s slot is now closed (closure date "
+            f"or changed hours) — it was NOT released and stays SCHEDULED. "
+            f"Please re-schedule it to a new slot or refund it to the customer's wallet."
+        )
+    _alert_owner(tenant, order.order_number, _title, _body)
+    return True
+
+
 class Command(BaseCommand):
     help = ("Release advance/scheduled orders into the live kitchen flow as their time "
             "approaches (PENDING, or CONFIRMED when the restaurant auto-accepts).")
@@ -79,6 +134,7 @@ class Command(BaseCommand):
         from menu.models import Order
         from menu.views import (
             _SCHEDULE_RELEASE_LEAD_MINUTES,
+            _SCHEDULE_STALE_AFTER_HOURS,
             _broadcast_order_change,
             _delivery_job_ready_minutes,
             _notify_restaurant_new_order,
@@ -105,13 +161,22 @@ class Command(BaseCommand):
             try:
                 profile = getattr(tenant, "profile", None)
                 with schema_context(tenant.schema_name):
+                    # R12-D11: when the staleness bound is set, a stale order never
+                    # enters `due` — it is never claimed and never stamped a fresh
+                    # ETA. The held set below alerts the owner instead. Bound None
+                    # = inactive: the query is exactly as before.
+                    _due_filters = {
+                        "status": Order.Status.SCHEDULED,
+                        "scheduled_for__isnull": False,
+                        "scheduled_for__lte": release_by,
+                    }
+                    if _SCHEDULE_STALE_AFTER_HOURS is not None:
+                        _due_filters["scheduled_for__gte"] = (
+                            now - timedelta(hours=_SCHEDULE_STALE_AFTER_HOURS)
+                        )
                     due = list(
                         Order.objects
-                        .filter(
-                            status=Order.Status.SCHEDULED,
-                            scheduled_for__isnull=False,
-                            scheduled_for__lte=release_by,
-                        )
+                        .filter(**_due_filters)
                         .order_by("scheduled_for")[:200]
                     )
 
@@ -121,6 +186,37 @@ class Command(BaseCommand):
                             f"(scheduled {order.scheduled_for:%Y-%m-%d %H:%M})"
                         )
                         if dry_run:
+                            continue
+
+                        # R12-D10 (hold only — disposition is decision 5):
+                        # placement-time validation does not survive a closure
+                        # declared after placement or a changed weekly schedule.
+                        # Shape (i): check BEFORE the claim, on the unclaimed
+                        # row — the order stays SCHEDULED and the next run
+                        # re-checks it. Schedule + closure only: the manual
+                        # is_open toggle is NOT checked (it governs live
+                        # ordering, not future scheduling).
+                        try:
+                            _slot_open = _slot_is_open(profile, order.scheduled_for)
+                        except Exception:
+                            logger.exception(
+                                "release: open/closed check failed for %s — "
+                                "releasing as before",
+                                order.order_number,
+                            )
+                            _slot_open = True
+                        if not _slot_open:
+                            logger.warning(
+                                "release: HOLDING %s — slot now closed "
+                                "(order stays SCHEDULED)",
+                                order.order_number,
+                            )
+                            self.stdout.write(
+                                f"  ! {tenant.slug} | {order.order_number}: "
+                                f"slot closed — HELD (stays SCHEDULED, owner "
+                                f"alerted at most once/hour)"
+                            )
+                            _hold_alert_throttled(tenant, order, reason="closed")
                             continue
 
                         # Atomic claim: only the run that actually flips SCHEDULED→PENDING/
@@ -381,6 +477,38 @@ class Command(BaseCommand):
                                 )
                             except Exception:
                                 logger.exception("release: WhatsApp failed for %s", order.order_number)
+
+                    # R12-D11 (mechanism only — N and disposition are decision 6):
+                    # stale SCHEDULED orders never entered `due` (lower bound
+                    # above), so they were never claimed or stamped. Hold them
+                    # here: log + throttled owner alert, no driver, no fresh
+                    # ETA. The order stays SCHEDULED. A both-closed-and-stale
+                    # order reaches only this loop (it is excluded from `due`),
+                    # so it gets ONE alert with the stale reason — stale wins.
+                    if _SCHEDULE_STALE_AFTER_HOURS is not None:
+                        _stale_cutoff = now - timedelta(
+                            hours=_SCHEDULE_STALE_AFTER_HOURS
+                        )
+                        held = list(
+                            Order.objects.filter(
+                                status=Order.Status.SCHEDULED,
+                                scheduled_for__isnull=False,
+                                scheduled_for__lt=_stale_cutoff,
+                            ).order_by("scheduled_for")[:200]
+                        )
+                        for order in held:
+                            self.stdout.write(
+                                f"  ! {tenant.slug} | {order.order_number}: "
+                                f"stale (scheduled {order.scheduled_for:%Y-%m-%d %H:%M}) — HELD"
+                            )
+                            if dry_run:
+                                continue
+                            logger.warning(
+                                "release: HOLDING %s — stale slot "
+                                "(order stays SCHEDULED)",
+                                order.order_number,
+                            )
+                            _hold_alert_throttled(tenant, order, reason="stale")
             except Exception:
                 logger.exception("release_scheduled_orders: error processing tenant %s", tenant.slug)
 

@@ -258,8 +258,11 @@ class OwnerWaitlistViewTests(SimpleTestCase):
         """R9-21: the ?date= window is exactly [00:00, 24:00) LOCAL time.
 
         Spring-forward 2026-03-29 spans 23 h, fall-back 2026-10-25 spans 25 h
-        — the old `+ timedelta(days=1)` arithmetic would have landed an hour
-        late / early on those days. Elapsed time is measured in UTC: two
+        — on CPython, aware datetime ± timedelta is wall-clock arithmetic, so
+        the old `+ timedelta(days=1)` form already gave the right bounds; the
+        date-component form survives a move past astimezone(UTC), where a 24 h
+        absolute step WOULD land an hour late / early on those days. Elapsed
+        time is measured in UTC: two
         aware datetimes sharing one ZoneInfo subtract as wall-clock time
         in CPython, so a plain `end - start` would read 24 h on both days."""
         from datetime import timedelta as _td, timezone as _utc

@@ -434,6 +434,53 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         mock_push.assert_called_once_with(None)
 
+
+    def test_create_stamps_food_ready(self):
+        """R12-D05: admin creates a job for a CONFIRMED order with an ETA →
+        the food-ready stamp fires with the order's ready minutes."""
+        from types import SimpleNamespace
+        job = _make_job()
+        tenant = SimpleNamespace(id=1, schema_name="resto1")
+        order = MagicMock()
+        order.order_number = "ORD-NEW"
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("menu.models.Order") as mock_order_m, \
+                patch("django_tenants.utils.schema_context"), \
+                patch("menu.views._delivery_job_ready_minutes", return_value=25), \
+                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.return_value = job
+            mock_tenant.objects.filter.return_value.select_related.return_value.first.return_value = tenant
+            mock_order_m.objects.filter.return_value.first.return_value = order
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}):
+                resp = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mirror.assert_called_once_with(1, "ORD-NEW", 25)
+
+    def test_create_stamp_failure_is_best_effort(self):
+        """R12-D05: the food-ready stamp failing must never fail the create."""
+        job = _make_job()
+        with patch("accounts.models.DeliveryJob") as mock_dj, \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("accounts.delivery_service.set_delivery_job_food_ready") as mirror:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.return_value = job
+            mock_tenant.objects.filter.side_effect = Exception("tenant down")
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}):
+                resp = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        mirror.assert_not_called()
     def test_order_number_uppercased(self):
         job = _make_job()
         with patch("accounts.models.DeliveryJob") as mock_dj:

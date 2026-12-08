@@ -77,4 +77,4 @@ class CheckDbRealPGTests(TransactionTestCase):
         result = config_api._check_db()
         self.assertTrue(result["ok"])
         self.assertIsInstance(result["latency_ms"], int)
-        self.assertEqual(set(result.keys()), {"ok", "latency_ms"})
+        self.assertEqual(set(result.keys()), {"ok", "latency_ms", "schema_ok", "missing_tables"})

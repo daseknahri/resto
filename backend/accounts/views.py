@@ -8602,15 +8602,22 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
             # (wallet + any staff-collected cash/card partials, via the shared
             # NET _order_collected_net measure, R9-02: a gross read double-counts
             # wallet money refunded by a void/comp and flips the order PAID
-            # short). 0 for a prepaid order. The ledger read is
-            # best-effort: if it fails, fall back to the wallet counter, which is
-            # exact for the standard COD / prepaid cases.
+            # short). 0 for a prepaid order.
+            # R12-M1: strict net read (R11-M7 contract) — a failed read fails
+            # CLOSED. There is no safe fallback figure: the wallet counter is
+            # wrong exactly when staff partials or void/comp refunds exist.
+            # Leave the order OUT_FOR_DELIVERY for the next sweep retry rather
+            # than flipping PAID on a guessed figure.
             from decimal import Decimal as _D
+            from menu.views import _order_collected_net as _collected
             try:
-                from menu.views import _order_collected_net as _collected
-                _already = _collected(order, job.tenant_id)
+                _already = _collected(order, job.tenant_id, strict=True)
             except Exception:
-                _already = _D(str(order.wallet_amount_paid or "0"))
+                logger.warning(
+                    "Refusing delivery completion for %s: net collected unreadable",
+                    getattr(job, "order_number", "?"),
+                )
+                return  # order stays OUT_FOR_DELIVERY; sweep retry re-attempts
             _total = _D(str(order.total or "0"))
             _outstanding = max(_D("0"), (_total - _already))
             # R6-10: the driver-entered amount wins; None (old clients) defaults to
@@ -8950,13 +8957,20 @@ class DriverJobStatusUpdateView(APIView):
                                 _ord15 = _O15.objects.filter(
                                     order_number=job.order_number).first()
                                 if _ord15 is not None:
+                                    # R12-M2: strict net read in the guard — the
+                                    # wallet-only fallback is removed. On failure
+                                    # the guard 503s order_unreadable (the
+                                    # _outstanding is None branch below), exactly
+                                    # like the outer branch already does for an
+                                    # unreadable order.
                                     try:
-                                        _already15 = _oc15(_ord15, job.tenant_id)
+                                        _already15 = _oc15(_ord15, job.tenant_id, strict=True)
                                     except Exception:
-                                        _already15 = _D15(str(_ord15.wallet_amount_paid or "0"))
-                                    _outstanding = max(
-                                        _D15("0"),
-                                        _D15(str(_ord15.total or "0")) - _already15)
+                                        _outstanding = None
+                                    else:
+                                        _outstanding = max(
+                                            _D15("0"),
+                                            _D15(str(_ord15.total or "0")) - _already15)
                     except Exception:
                         _outstanding = None
                     if _outstanding is None:
@@ -11089,6 +11103,37 @@ class AdminCreateDeliveryJobView(APIView):
             start_dispatch(job)
         except Exception:
             pass
+        # R12-D05: stamp the food-ready time on the admin-created job — same
+        # M-04 call as checkout/release/backfill, so the driver gets a
+        # ready-time signal and rule (c2) measures the pickup SLA from
+        # max(arrival, food_ready_at). The admin view holds only tenant_id /
+        # order_number, so the order + tenant are loaded here (best-effort:
+        # a failed stamp must never fail the create).
+        try:
+            from django_tenants.utils import schema_context as _sc05
+            from menu.models import Order as _Order05
+            from tenancy.models import Tenant as _Tenant05
+            _tenant05 = (
+                _Tenant05.objects.filter(id=tenant_id)
+                .select_related("profile")
+                .first()
+            )
+            _order05 = None
+            _schema05 = getattr(_tenant05, "schema_name", None)
+            if _schema05:
+                with _sc05(_schema05):
+                    _order05 = _Order05.objects.filter(
+                        order_number=order_number
+                    ).first()
+            if _tenant05 is not None and _order05 is not None:
+                from accounts.delivery_service import set_delivery_job_food_ready
+                from menu.views import _delivery_job_ready_minutes as _djrm05
+                set_delivery_job_food_ready(
+                    _tenant05.id, order_number,
+                    _djrm05(_order05, _tenant05),
+                )
+        except Exception:
+            pass
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_CREATED,
             request=request,
@@ -11301,6 +11346,7 @@ class AdminDeliveryJobActionView(APIView):
                 # DISTINCT stamp from FULFILLED_BY_OWNER (R8-25: that one
                 # is owner-completion only) — the resolution now records
                 # WHO cancelled, and the backfill keys on it.
+                _prev_driver_id = job.driver_id
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
                 job.resolution = _DJob.Resolution.ADMIN_CANCELLED
@@ -11311,12 +11357,56 @@ class AdminDeliveryJobActionView(APIView):
                     "status", "cancelled_at", "resolution", "offered_to",
                     "offer_expires_at", "is_open_pool",
                 ])
+                # R12-D09: tell the stood-down driver — same push
+                # cancel_delivery_job_for_order already sends.
+                if _prev_driver_id:
+                    try:
+                        from accounts.tasks import enqueue, driver_job_cancelled
+                        enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                    except Exception:
+                        pass
                 resolution = "cancelled"
 
         if action == "redispatch":
             try:
                 from accounts.dispatch import offer_to_next_driver
                 offer_to_next_driver(job.id)
+            except Exception:
+                pass
+            # R12-D06 (M-14(b) for the admin path): while the job was FAILED
+            # the mirror no-op'd, so an ETA edit made while the job awaited a
+            # decision never reached the job. Re-mirror with the same
+            # conditions as the owner redispatch. The admin view holds only
+            # job + tenant_id, so the order + tenant are loaded here; if
+            # either cannot be read, skip the mirror (best-effort) — never
+            # fail the redispatch on a mirror miss.
+            try:
+                from django_tenants.utils import schema_context as _sc06
+                from menu.models import Order as _Order06
+                from tenancy.models import Tenant as _Tenant06
+                _tenant06 = (
+                    _Tenant06.objects.filter(id=job.tenant_id)
+                    .select_related("profile")
+                    .first()
+                )
+                _order06 = None
+                _schema06 = getattr(_tenant06, "schema_name", None)
+                if _schema06:
+                    with _sc06(_schema06):
+                        _order06 = _Order06.objects.filter(
+                            order_number=job.order_number
+                        ).first()
+                if _tenant06 is not None and _order06 is not None:
+                    from accounts.delivery_service import (
+                        set_delivery_job_food_ready,
+                        should_restamp_food_ready_on_redispatch,
+                    )
+                    from menu.views import _delivery_job_ready_minutes as _djrm06
+                    if should_restamp_food_ready_on_redispatch(_order06, job):
+                        set_delivery_job_food_ready(
+                            _tenant06.id, job.order_number,
+                            _djrm06(_order06, _tenant06),
+                        )
             except Exception:
                 pass
         log_admin_action(

@@ -138,6 +138,19 @@ logger = logging.getLogger(__name__)
 _TZDATA_CACHE_TTL_SECONDS = 3600
 _tzdata_cache = {"at": None, "result": None}
 
+# R12-P09: schema-validity probe - cached 1h per schema, mirroring
+# _check_tzdata. Only evaluated results are cached; a failed probe
+# (schema_ok False) is re-checked on the next request, never cached.
+_SCHEMA_PROBE_CACHE_TTL_SECONDS = 3600
+_schema_probe_cache = {"at": None, "schema": None, "result": None}
+
+# R12-P09: the tables the app cannot serve without. TENANT-schema tables
+# ONLY (menu is the only real tenant app - accounts/tenancy/sales are
+# SHARED_APPS, so their tables exist only in the public schema and must
+# never be probed here, or every tenant host would report degraded).
+# Keep to <=5 tables, landed schema only, never enumerating tenant schemas.
+_SCHEMA_PROBE_TABLES = ("menu_order", "menu_orderitem", "menu_dish", "menu_category")
+
 
 def _zone_has_transition_within(tz_name, days=365):
     """True when the zone's UTC offset changes at least once in the next `days` days.
@@ -333,14 +346,62 @@ def _check_tzdata() -> dict:
     return result
 
 
+def _probe_schema(cursor):
+    """R12-P09: verify the core tenant tables exist in the landed schema.
+
+    Returns (schema_ok, missing_tables). Never raises: a probe error
+    reports schema_ok False with every table unproven (degraded, never
+    down - the SELECT 1 above already proved connectivity). On the
+    public host the probe is skipped (tenant tables do not exist there)
+    and the schema is reported ok. Only an evaluated ok result is
+    cached, keyed by schema name; a failed probe is re-checked on the
+    next request.
+    """
+    schema = getattr(connection, "schema_name", None)
+    if schema == "public":
+        return True, []
+    now_mono = time.monotonic()
+    cached = _schema_probe_cache
+    if (
+        cached["at"] is not None
+        and cached["schema"] == schema
+        and now_mono - cached["at"] < _SCHEMA_PROBE_CACHE_TTL_SECONDS
+    ):
+        return cached["result"]
+    try:
+        cursor.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = ANY(%s)",
+            [list(_SCHEMA_PROBE_TABLES)],
+        )
+        found = {row[0] for row in cursor.fetchall()}
+        missing = [t for t in _SCHEMA_PROBE_TABLES if t not in found]
+        result = (not missing, missing)
+    except Exception:
+        return False, list(_SCHEMA_PROBE_TABLES)
+    if result[0]:
+        cached["at"] = now_mono
+        cached["schema"] = schema
+        cached["result"] = result
+    return result
+
+
 def _check_db() -> dict:
     """Ping the database with a minimal query and measure round-trip time.
 
     R11-I3: the probe runs under a statement timeout (SET LOCAL inside an
     explicit transaction, so the setting dies with the transaction and never
     leaks onto the connection) - a wedged DB fails fast with ok=False
-    instead of hanging the health-check thread. Response shape unchanged:
-    {"ok": bool, "latency_ms": int | None}.
+    instead of hanging the health-check thread. Response shape is additive:
+    {"ok": bool, "latency_ms": int | None} plus (R12-P09) "schema_ok" and
+    "missing_tables" when the probe ran; the failure shape stays exactly
+    {"ok": False, "latency_ms": None} with no schema keys.
+
+    R12-P09: SELECT 1 proves connectivity, not schema validity. After it,
+    _probe_schema verifies a small fixed set of tenant tables in the
+    landed schema (public host: skipped, schema_ok True). A failed probe
+    is degraded-only (health_view), never down; a failed probe is never
+    cached, an evaluated one is cached 1h per schema.
     """
     start = time.monotonic()
     try:
@@ -350,8 +411,9 @@ def _check_db() -> dict:
                     f"SET LOCAL statement_timeout = '{_HEALTH_DB_STATEMENT_TIMEOUT_SECONDS}s'"
                 )
                 cursor.execute("SELECT 1")
+                schema_ok, missing_tables = _probe_schema(cursor)
         latency_ms = round((time.monotonic() - start) * 1000)
-        return {"ok": True, "latency_ms": latency_ms}
+        return {"ok": True, "latency_ms": latency_ms, "schema_ok": schema_ok, "missing_tables": missing_tables}
     except Exception:
         return {"ok": False, "latency_ms": None}
 
@@ -587,9 +649,11 @@ def health_view(request):
 
     # DB is the only hard-fail (the app cannot serve without it).
     # Cache, celery, channel_layer, and media are non-critical — degraded, not down.
+    # R12-P09: a failed schema probe is degraded too (one tenant broken is not
+    # a platform outage); it never flips overall to down on its own.
     if not db["ok"]:
         overall = "down"
-    elif not cache_check["ok"] or not celery_check["ok"] or not channel_check["ok"] or not media_check["ok"]:
+    elif not db.get("schema_ok", True) or not cache_check["ok"] or not celery_check["ok"] or not channel_check["ok"] or not media_check["ok"]:
         overall = "degraded"
     else:
         overall = "ok"
@@ -628,5 +692,11 @@ def health_view(request):
             if tenant
             else None
         )
+    else:
+        # R12-P09: table names are schema internals - anonymous callers keep
+        # the schema_ok boolean but never the missing_tables list.
+        payload["checks"]["db"] = {
+            k: v for k, v in db.items() if k != "missing_tables"
+        }
 
     return Response(payload, status=http_status)

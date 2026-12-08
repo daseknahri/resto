@@ -113,6 +113,31 @@ class ReleaseIdleAssignedJobsTests(SimpleTestCase):
         offer.assert_called_once_with(job.id)
         alert_owner.assert_called_once()
 
+    def test_rule_c2_release_tells_stood_down_driver(self):
+        """R12-D09: a rule (c2) release enqueues exactly one driver_job_cancelled
+        push to the previous driver."""
+        from accounts.tasks import driver_job_cancelled
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=40))
+        with patch("accounts.tasks.enqueue") as enqueue:
+            count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 1)
+        _cancel_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is driver_job_cancelled
+        ]
+        self.assertEqual(len(_cancel_calls), 1)
+        self.assertEqual(_cancel_calls[0].args[1:], (99, "ORD-1"))
+
+    def test_rule_c2_capped_job_sends_no_driver_push(self):
+        """R12-D09 control: a capped (c2) escalation KEEPS its driver, so no
+        stand-down push is sent."""
+        job = _job(status="assigned", assigned_at=_NOW - timedelta(minutes=40),
+                   redispatch_count=3, owner_alerted_at=None)
+        with patch("accounts.tasks.enqueue") as enqueue:
+            count, alert_owner, offer, locked = self._run(candidate=job, locked_job=job)
+        self.assertEqual(count, 0)
+        enqueue.assert_not_called()
+
     def test_assigned_driver_within_en_route_allowance_is_held(self):
         """R6-06 (pack sketch): ASSIGNED 16 min ago, food ready 20 min ago, driver
         position fresh → NOT released. Under the old single 15-min clock this job
@@ -595,7 +620,7 @@ class AlertUnclaimedSearchingTests(SimpleTestCase):
 
 class BackfillMissingJobsTests(SimpleTestCase):
     def _run(self, *, tenant, orders, job_numbers=None, created=True,
-             existing_job=None):
+             existing_job=None, split=None):
         """Drive Command._backfill_missing_jobs with the DB mocked.
 
         tenant: the tenant mock (profile attached). orders: tenant-schema orders the
@@ -630,7 +655,7 @@ class BackfillMissingJobsTests(SimpleTestCase):
                 setattr(OrderM.Status, name, val)
             (OrderM.objects.filter.return_value.exclude.return_value
                 .exclude.return_value) = list(orders)
-            split_fee.return_value = {
+            split_fee.return_value = split or {
                 "driver_payout": Decimal("10.00"),
                 "platform_commission": Decimal("0.00"),
                 "commission_pct": Decimal("0"),
@@ -921,6 +946,36 @@ class RuleCFreshDriverTests(SimpleTestCase):
         self.assertIn("pickup_arrival_notified", _fields)
         offer.assert_called_with(job.id)
 
+    def test_rule_c_release_tells_stood_down_driver(self):
+        """R12-D09: a rule (c) release enqueues exactly one driver_job_cancelled
+        push to the previous driver, alongside the owner alert.
+
+        Why 2 pushes here, not 1: this harness drives the FULL handle(), and
+        its shared scan mock re-yields the already-released job to rule (c2),
+        which re-releases it (the mock never reflects the SEARCHING status
+        change, and the mock's driver_id stays set after `j.driver = None`).
+        In production (c2)'s scan excludes SEARCHING jobs, so a (c) release
+        is never re-released by (c2) -- and a real re-release would find
+        driver_id already None and send nothing. The invariant pinned here
+        is one push per release, no more, no less."""
+        from accounts.tasks import driver_job_cancelled, web_push_tenant
+        job, offer, enqueue, fresh = self._run_handle(
+            fresh_online=False, fresh_pos_at=_NOW - timedelta(minutes=20))
+        self.assertEqual(job.status, "searching")
+        _cancel_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is driver_job_cancelled
+        ]
+        self.assertEqual(len(_cancel_calls), 2)
+        for _c in _cancel_calls:
+            self.assertEqual(_c.args[1:], (job.driver_id, job.order_number))
+        # One owner alert per release, no double alert.
+        _owner_calls = [
+            c for c in enqueue.call_args_list
+            if c.args and c.args[0] is web_push_tenant
+        ]
+        self.assertEqual(len(_owner_calls), 2)
+
 
 # ── R6-11: watch-only alerts for silent picked-up drivers ─────────────────────
 
@@ -1106,6 +1161,59 @@ class BackfillCancelledJobReuseTests(BackfillMissingJobsTests):
         self.assertEqual(cancelled.cancelled_at, _NOW - timedelta(minutes=10))
         self.assertTrue(cancelled.pickup_arrival_notified)
 
+
+    def test_backfill_reuse_restores_commission(self):
+        """R12-D04: a cancelled row whose platform_commission was zeroed by
+        cancel_delivery_job_for_order is resurrected with the fee re-split —
+        delivery_fee == driver_payout + platform_commission again, and the
+        admin serialization shows the restored commission."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        cancelled.driver_payout = Decimal("10.00")
+        cancelled.platform_commission = Decimal("0.00")
+        cancelled.delivery_commission_rate_applied = Decimal("0")
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+            split={"driver_payout": Decimal("12.00"),
+                   "platform_commission": Decimal("3.00"),
+                   "commission_pct": Decimal("20")},
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.platform_commission, Decimal("3.00"))
+        self.assertEqual(cancelled.delivery_commission_rate_applied, Decimal("20"))
+        self.assertEqual(cancelled.driver_payout, Decimal("12.00"))
+        # Model invariant (accounts/models.py:1048): fee == payout + commission.
+        self.assertEqual(Decimal("15.00"),
+                         cancelled.driver_payout + cancelled.platform_commission)
+        _fields = cancelled.save.call_args[1]["update_fields"]
+        for _f in ("driver_payout", "platform_commission",
+                  "delivery_commission_rate_applied"):
+            self.assertIn(_f, _fields)
+
+    def test_backfill_reuse_zero_rate_still_zero(self):
+        """R12-D04 regression: reuse with a zero rate still yields 0 — no
+        phantom commission."""
+        cancelled = MagicMock()
+        cancelled.status = "cancelled"
+        cancelled.driver = MagicMock()
+        # Harness fixture split pays 10.00 at a zero rate (fee 15, payout 10,
+        # commission 0); the D04 fix mirrors the create branch, so the
+        # resurrected payout is the split figure, not the stale row value.
+        cancelled.driver_payout = Decimal("10.00")
+        cancelled.platform_commission = Decimal("0.00")
+        cancelled.delivery_commission_rate_applied = Decimal("0")
+        cancelled.pickup_arrival_notified = True
+        count, dispatch, DJ = self._run(
+            tenant=self._tenant(enabled=True), orders=[self._order()],
+            job_numbers=[], existing_job=cancelled,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(cancelled.platform_commission, Decimal("0.00"))
+        self.assertEqual(cancelled.delivery_commission_rate_applied, Decimal("0"))
+        self.assertEqual(cancelled.driver_payout, Decimal("10.00"))
     def test_backfill_excludes_admin_cancelled_from_missing_set(self):
         """R10-D D1 + R11-11: the job_numbers query excludes CANCELLED rows
         EXCEPT decided ones — an admin stand-down counts as 'has a job',
@@ -1276,3 +1384,117 @@ class OrderIsOutForDeliveryTests(SimpleTestCase):
     def test_unreadable_tenant_returns_false(self):
         """Fail-closed: a lookup hiccup never triggers a blind retry."""
         self.assertFalse(self._run(tenant_ok=False))
+
+
+# ── R12-D07: rule (j) runs before (a)/(b) ───────────────────────────────────────
+
+class SweepRuleJFirstTests(SimpleTestCase):
+    """R12-D07: rule (j) stands down a live SEARCHING job on a terminal order
+    BEFORE (a) can broadcast it and (b) can nag the owner about it.
+
+    Drives the full sweep handle() with the DB collaborators mocked (same
+    shape as RuleCFreshDriverTests). The mocked scan stands in for every
+    rule's fresh DB query: it yields the job only while it is still live
+    AND only for the (j)/(a)/(b) passes — later rules must not see it,
+    because their scans would act on a live job with mocked collaborators.
+    """
+
+    def _run_handle(self, *, order_terminal):
+        job = _job(status="searching", driver_id=None,
+                   created_at=_NOW - timedelta(minutes=20))
+        job.is_open_pool = True
+        job.owner_alerted_at = None
+        scan = MagicMock()
+        _state = {"iters": 0}
+
+        def _iter():
+            _state["iters"] += 1
+            if _state["iters"] <= 3 and job.status == "searching":
+                return iter([job])
+            return iter([])
+
+        scan.__iter__.side_effect = _iter
+        scan.select_related.return_value = []
+        scan.update.return_value = 1
+
+        def _cancelled_job(tid, num):
+            job.status = "cancelled"
+            done = MagicMock()
+            done.status = "cancelled"
+            return done
+
+        with patch("accounts.models.DeliveryJob") as DJ, \
+                patch("accounts.dispatch.expire_and_cascade_stale_offers", return_value=0), \
+                patch("accounts.dispatch.offer_to_next_driver") as offer, \
+                patch("accounts.push.push_new_job_to_drivers") as push, \
+                patch("accounts.tasks.enqueue") as enqueue, \
+                patch("accounts.notifications.record_notification"), \
+                patch("tenancy.models.Tenant") as mock_tenant, \
+                patch("accounts.models.DriverCashoutRequest"), \
+                patch("django.core.cache.cache") as cache, \
+                patch("django.db.transaction.atomic", _noop_cm), \
+                patch("accounts.management.commands.sweep_delivery_jobs.timezone") as mock_tz, \
+                patch("accounts.management.commands.sweep_delivery_jobs._order_is_terminal",
+                      return_value=order_terminal), \
+                patch("accounts.dispatch._order_is_scheduled", return_value=False), \
+                patch("accounts.delivery_service.cancel_delivery_job_for_order",
+                      side_effect=_cancelled_job) as cancel:
+            mock_tz.now.return_value = _NOW
+            for name, val in [
+                ("SEARCHING", "searching"), ("ASSIGNED", "assigned"),
+                ("AT_RESTAURANT", "at_restaurant"), ("PICKED_UP", "picked_up"),
+                ("DELIVERED", "delivered"), ("FAILED", "failed"),
+                ("CANCELLED", "cancelled"),
+            ]:
+                setattr(DJ.Status, name, val)
+            DJ.Resolution.REFUNDED_CANCELLED = "refunded_cancelled"
+            DJ.objects.filter.return_value = scan
+            (DJ.objects.select_for_update.return_value
+                .filter.return_value.first.return_value) = None
+            mock_tenant.objects.filter.return_value.exclude.return_value.select_related.return_value = []
+            cache.get.return_value = None
+            Command().handle()
+        return job, push, enqueue, offer, cancel
+
+    def _titles(self, enqueue):
+        return [c.args[2] for c in enqueue.call_args_list]
+
+    def test_sweep_orphan_job_no_broadcast_no_nag(self):
+        """R12-D07: live SEARCHING job on a CANCELLED order, one sweep run →
+        no broadcast to drivers (no redispatch_push), no 'No driver yet'
+        owner alert, exactly one 'Delivery cancelled — order already
+        resolved' alert."""
+        job, push, enqueue, offer, cancel = self._run_handle(order_terminal=True)
+        cancel.assert_called_once_with(1, "ORD-1")
+        push.assert_not_called()
+        offer.assert_not_called()
+        self.assertEqual(self._titles(enqueue),
+                         ["Delivery cancelled — order already resolved"])
+        self.assertEqual(job.status, "cancelled")
+
+    def test_sweep_live_job_still_broadcasts_and_nags(self):
+        """R12-D07 regression: live job on a live order still broadcasts (a)
+        and nags (b) as before."""
+        job, push, enqueue, offer, cancel = self._run_handle(order_terminal=False)
+        cancel.assert_not_called()
+        push.assert_called_once()
+        self.assertIn("No driver yet", self._titles(enqueue))
+        self.assertNotIn("Delivery cancelled — order already resolved",
+                         self._titles(enqueue))
+        self.assertEqual(job.status, "searching")
+
+
+class EnRouteAllowanceTests(SimpleTestCase):
+    """R12-D01 / decision 7: the 30 min en-route allowance is CONFIRMED."""
+
+    def test_en_route_allowance_default_is_30_confirmed(self):
+        from datetime import timedelta
+        from accounts.management.commands.sweep_delivery_jobs import _en_route_allowance
+        self.assertEqual(_en_route_allowance(), timedelta(minutes=30))
+
+    def test_en_route_allowance_settings_override_still_works(self):
+        from datetime import timedelta
+        from django.test import override_settings
+        from accounts.management.commands.sweep_delivery_jobs import _en_route_allowance
+        with override_settings(DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES=45):
+            self.assertEqual(_en_route_allowance(), timedelta(minutes=45))

@@ -84,3 +84,115 @@ class OwnerNotificationsViewTests(SimpleTestCase):
         self.assertEqual(len(resp.data["results"]), 1)
         self.assertEqual(resp.data["results"][0]["reference"], "ORD-1")
         NL.objects.filter.assert_any_call(tenant_id=7)
+
+
+class OwnerNotificationsSectionScopeTests(SimpleTestCase):
+    """R12-P05b (decision 3): resolve reference -> order -> section; staff see
+    only their section's rows, owners see all. Fail-closed on unresolvable
+    references."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = OwnerNotificationsView.as_view()
+
+    def _row(self, row_id, reference, channel="push", status="sent"):
+        row = MagicMock(id=row_id, channel=channel, event="order.new", status=status,
+                        recipient="c", detail="d", reference=reference, error="")
+        row.created_at.isoformat.return_value = "2026-06-05T10:00:00+00:00"
+        return row
+
+    def _order(self, number):
+        o = MagicMock()
+        o.order_number = number
+        return o
+
+    def _wire(self, nl_mock, rows, summary_rows):
+        qs = nl_mock.objects.filter.return_value
+        qs.filter.return_value = qs
+        qs.order_by.return_value.__getitem__.return_value = rows
+        qs.values.return_value.annotate.return_value = summary_rows
+        return qs
+
+    def _get(self, query=""):
+        req = self.factory.get("/api/owner/notifications/" + query)
+        req.user = MagicMock(id=1)
+        req.tenant = MagicMock(id=7)
+        return self.view(req)
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._is_tenant_owner", return_value=False)
+    @patch("menu.views._can_access_order")
+    @patch("menu.views.Order")
+    @patch("accounts.models.NotificationLog")
+    def test_notifications_sectioned_staff_sees_only_own_section(
+            self, NL, OrderM, access_m, _owner, _gate):
+        own = self._order("ORD-OWN")
+        other = self._order("ORD-OTHER")
+        delivery = self._order("ORD-DEL")
+        foreign = self._order("ORD-FOREIGN")
+        rows = [
+            self._row(1, "ORD-OWN"),       # (a) own-section TABLE order
+            self._row(2, "ORD-OTHER"),     # (b) another section
+            self._row(3, "ORD-DEL"),       # (c) DELIVERY order (shared)
+            self._row(4, "no-such-order"),  # (d) unresolvable reference
+            self._row(5, ""),              # (e) platform row, empty reference
+            self._row(6, "ORD-FOREIGN"),   # (f) order at another branch
+        ]
+        OrderM.objects.filter.return_value = [own, other, delivery, foreign]
+        access_m.side_effect = lambda req, o: o.order_number in {"ORD-OWN", "ORD-DEL"}
+        self._wire(NL, rows, [{"status": "sent", "n": 2}])
+        resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([r["reference"] for r in resp.data["results"]],
+                         ["ORD-OWN", "ORD-DEL"])
+        self.assertEqual(resp.data["summary"], {"sent": 2})
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._is_tenant_owner", return_value=False)
+    @patch("menu.views._can_access_order", return_value=True)
+    @patch("menu.views.Order")
+    @patch("accounts.models.NotificationLog")
+    def test_notifications_staff_window_cap(
+            self, NL, OrderM, _access, _owner, _gate):
+        own = self._order("ORD-OWN")
+        rows = [self._row(i, "ORD-OWN") for i in range(1, 151)]
+        OrderM.objects.filter.return_value = [own]
+        self._wire(NL, rows, [{"status": "sent", "n": 150}])
+        resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data["results"]), 100)
+        self.assertEqual(resp.data["summary"], {"sent": 150})
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._is_tenant_owner", return_value=True)
+    @patch("menu.views.Order")
+    @patch("accounts.models.NotificationLog")
+    def test_notifications_owner_unchanged(
+            self, NL, OrderM, _owner, _gate):
+        rows = [self._row(1, "ORD-OWN"), self._row(2, "no-such-order"),
+                self._row(3, "")]
+        self._wire(NL, rows, [{"status": "sent", "n": 2},
+                              {"status": "failed", "n": 1}])
+        resp = self._get()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data["results"]), 3)
+        self.assertEqual(resp.data["summary"], {"sent": 2, "failed": 1})
+        OrderM.objects.filter.assert_not_called()
+
+    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._is_tenant_owner", return_value=False)
+    @patch("menu.views._can_access_order", return_value=True)
+    @patch("menu.views.Order")
+    @patch("accounts.models.NotificationLog")
+    def test_notifications_channel_status_filters_still_compose(
+            self, NL, OrderM, _access, _owner, _gate):
+        own = self._order("ORD-OWN")
+        rows = [self._row(1, "ORD-OWN", channel="sms", status="sent")]
+        OrderM.objects.filter.return_value = [own]
+        qs = self._wire(NL, rows, [{"status": "sent", "n": 1}])
+        resp = self._get("?channel=sms&status=sent")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["reference"], "ORD-OWN")
+        qs.filter.assert_any_call(channel="sms")
+        qs.filter.assert_any_call(status="sent")

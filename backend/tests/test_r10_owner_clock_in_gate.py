@@ -12,7 +12,11 @@ GATED_ENDPOINTS is the sweep registry: every staff-reachable Owner*
 MUTATION in menu/views.py + menu/waiter_views.py, PLUS the pre-charge
 wallet-resolve read (R11-09 — reads are gated too: resolving a presented
 token exposes a customer's wallet state, so pre-charge reads are NOT
-exempt from the clock-in rule). The three sweep tests drive each entry
+exempt from the clock-in rule). R12-P06a/P06b gate two more pre-charge GETs
+on the same reasoning: the cashout lookup resolves a presented code, and
+the charge-request poll resolves a customer's charge state — and the poll
+ALSO lazy-expires stale requests and runs the bill-sync, so it is not a
+pure read at all. The three sweep tests drive each entry
 as clocked-out staff (409), clocked-in staff (past the gate) and owner
 (past the gate, Shift never consulted). Add any new staff-reachable
 Owner* mutation — or pre-charge read — to this registry; if it lacks
@@ -22,13 +26,29 @@ the clocked-out sweep test fails loudly instead of hiding the gap.
 
 Deliberate exclusions (reads, not mutations — same posture as the
 StaffSeatSplitView GET, which is deliberately ungated):
-  - All Owner* GETs (list / detail / track / export / notifications).
+  - All Owner* GETs (list / detail / track / export / notifications) —
+    EXCEPT the pre-charge reads: OwnerWalletResolveTokenView.post (R11-09),
+    OwnerDriverCashoutLookupView.get (R12-P06a) and
+    OwnerWalletChargeRequestStatusView.get (R12-P06b), which are gated like
+    the wallet-resolve read. The poll is not a pure read (lazy expiry +
+    bill-sync), so the "reads are excluded" posture never applied to it.
   (OwnerWalletResolveTokenView.post was excluded here until R11-09, which
   clock-gated it: pre-charge reads are NOT exempt — see above.)
 Out of scope for this wave (different permission class, not an order
-mutation — needs its own decision, not this gate):
-  - OwnerMenuImportView.post (staff-reachable via _can_edit_menu, not
-    _can_edit_tenant_order).
+mutation — decision 2, 7 Dec 2026: EXEMPT). Menu work stays open to staff
+even when not clocked in, because the owner/manager does menu work
+off-shift (e.g. from home, before opening) — the control is the
+perm_edit_menu grant itself, not the shift. Exempted endpoints (all
+staff-reachable via _can_edit_menu / IsTenantEditorOrReadOnly, never
+via _can_edit_tenant_order):
+  - All seven menu ViewSets: SuperCategoryViewSet, CategoryViewSet,
+    DishViewSet, DishOptionViewSet, OptionGroupViewSet, HappyHourViewSet,
+    TableLinkViewSet (menu/views.py:792/:854/:949/:1126/:1151/:1188/:1213)
+  - The four bulk dish endpoints: DishBulkAvailabilityResetView,
+    DishBulkResetAvailabilityView, DishBulkMarkUnavailableView,
+    DishBulkPriceUpdateView (menu/views.py:12561/:12611/:12672/:12699)
+  - OwnerMenuImportView.post (menu/views.py:15358), ApplyTemplateView.post
+    (menu/views.py:15449), TableBulkGenerateView.post (menu/views.py:1510)
 
 Two endpoints below were NOT in the R10-01 hunt list but are the same
 class (staff-reachable via _can_edit_tenant_order, mutating) and were
@@ -55,6 +75,8 @@ from menu.views import (
     OwnerCustomerRatingView,
     OwnerDeliveryJobActionView,
     OwnerDriverCashoutConfirmView,
+    OwnerDriverCashoutLookupView,
+    OwnerWalletChargeRequestStatusView,
     OwnerOrderBulkStatusView,
     OwnerOrderMarkPaidView,
     OwnerOrderStatusUpdateView,
@@ -164,6 +186,13 @@ def _wire_rating_reply(tc):
     ratings.select_related.return_value.get.side_effect = Rating.DoesNotExist
 
 
+def _wire_charge_poll(tc):
+    # Past the gate the poll 404s (no such charge request) before any
+    # lazy-expiry / bill-sync side effect runs.
+    cr = _start(tc, "accounts.models.WalletChargeRequest")
+    cr.objects.filter.return_value.first.return_value = None
+
+
 # ── sweep registry ───────────────────────────────────────────────────────────
 # past_gate_status/code = the deterministic response once the clock-in gate
 # has passed (404/400 from the first downstream lookup — NOT the 409).
@@ -271,6 +300,22 @@ GATED_ENDPOINTS = [
         "url": "/api/owner/ratings/5/reply/",
         "body": {}, "kwargs": {"pk": 5},
         "wire": _wire_rating_reply,
+        "past_gate_status": status.HTTP_404_NOT_FOUND, "past_gate_code": None,
+    },
+    {
+        "name": "OwnerDriverCashoutLookupView.get",
+        "view": OwnerDriverCashoutLookupView, "method": "get",
+        "url": "/api/owner/driver-cashout/",
+        "body": {}, "kwargs": {},
+        "wire": None,  # no code -> 400 past the gate, no mocks needed
+        "past_gate_status": status.HTTP_400_BAD_REQUEST, "past_gate_code": "missing_code",
+    },
+    {
+        "name": "OwnerWalletChargeRequestStatusView.get",
+        "view": OwnerWalletChargeRequestStatusView, "method": "get",
+        "url": "/api/owner/wallet/charge-request/7/",
+        "body": {}, "kwargs": {"request_id": 7},
+        "wire": _wire_charge_poll,
         "past_gate_status": status.HTTP_404_NOT_FOUND, "past_gate_code": None,
     },
 ]

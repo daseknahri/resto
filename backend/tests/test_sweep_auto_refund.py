@@ -86,6 +86,23 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
 
+    def test_scheduled_order_is_cancelled_and_refunded(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R12-D10/D11: the owner refund path for a held SCHEDULED order — the
+        shared helper cancels it (no delivery job exists yet) and runs the full
+        reversal, including the keyed wallet credit."""
+        self._wire_lock(order_m, locked_status="scheduled")
+        order = self._order("scheduled")
+        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+
+        self.assertTrue(result)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+        loyalty_m.assert_called_once_with(order)
+        restock_m.assert_called_once_with(order)
+        broadcast_m.assert_called_once_with(order)
+
     def test_already_cancelled_order_replays_wallet_only(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
     ):
@@ -297,7 +314,8 @@ _NOW = datetime(2026, 8, 12, 12, 0, tzinfo=timezone.utc)
 
 
 def _job(*, job_id=1, tenant_id=1, order="ORD-1", age_min=40,
-         status="searching", driver_id=None, redispatch_count=0, assigned_at=None):
+         status="searching", driver_id=None, redispatch_count=0, assigned_at=None,
+         food_ready_at=None):
     j = MagicMock()
     j.id = job_id
     j.pk = job_id
@@ -310,6 +328,9 @@ def _job(*, job_id=1, tenant_id=1, order="ORD-1", age_min=40,
     # D G1: assigned_at is a REAL datetime (or None), never a MagicMock — the
     # still_stuck grace check compares it against a timedelta.
     j.assigned_at = assigned_at
+    # R12-D01: food_ready_at is a REAL datetime (or None), never a MagicMock —
+    # the waiting-on-food hold compares it against now.
+    j.food_ready_at = food_ready_at
     return j
 
 
@@ -409,6 +430,66 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
         self.assertEqual(count, 1)
         refund.assert_called_once_with(order_obj, 1)
+
+    # ── R12-D01: rule (d) is food-aware, like rule (c2) ────────────────────
+
+    def test_rule_d_cap_exhausted_waiting_on_food_no_refund(self):
+        """R12-D01: cap-exhausted AT_RESTAURANT job whose food is NOT ready yet
+        (food_ready_at 15 min in the future, driver assigned 40 min ago, past
+        the tenant deadline) is NOT stuck — the driver is waiting at the
+        restaurant for food still cooking, exactly the case rule (c2) holds.
+        No refund, no cancel, no alert."""
+        job = _job(age_min=40, status="at_restaurant", driver_id=99, redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=40),
+                   food_ready_at=_NOW + timedelta(minutes=15))
+        count, refund, alert_owner, _ = self._run(candidate=job, locked_job=job, deadline=30)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_rule_d_cap_exhausted_no_driver_still_refunds(self):
+        """R12-D01 regression: cap-exhausted SEARCHING job with no driver and
+        food ready in the past (or NULL) still refunds — the hold only covers
+        a driver AT_RESTAURANT waiting on unready food."""
+        job = _job(age_min=40, status="searching", driver_id=None, redispatch_count=3,
+                   food_ready_at=_NOW - timedelta(minutes=5))
+        count, refund, alert_owner, order_obj = self._run(candidate=job, locked_job=job, deadline=30)
+        self.assertEqual(count, 1)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_called_once()
+
+    def test_rule_d_assigned_inside_allowance_no_refund(self):
+        """R12-D01 regression (existing behaviour): cap-exhausted ASSIGNED job
+        whose driver was assigned 5 min ago — inside the en-route allowance —
+        is not refunded."""
+        job = _job(age_min=40, status="assigned", driver_id=99, redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=5))
+        count, refund, alert_owner, _ = self._run(candidate=job, locked_job=job, deadline=30)
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_rule_d_capped_with_driver_alert_never_claims_no_driver(self):
+        """R12-D01: a capped-with-driver refund (AT_RESTAURANT, food ready in
+        the past, driver assigned 40 min ago) refunds, but the owner alert
+        must NOT claim "had no driver" — it uses the re-dispatch-cap title
+        and wording instead."""
+        from decimal import Decimal
+        job = _job(age_min=40, status="at_restaurant", driver_id=99, redispatch_count=3,
+                   assigned_at=_NOW - timedelta(minutes=40),
+                   food_ready_at=_NOW - timedelta(minutes=5))
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30,
+            wallet_amount=Decimal("150.00"),
+        )
+        self.assertEqual(count, 1)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[2], "Order auto-refunded — re-dispatch cap reached")
+        self.assertNotIn("had no driver", _args[3])
+        self.assertIn("re-dispatch tries", _args[3])
+        self.assertIn("150.00", _args[3])
 
     def test_disabled_when_minutes_zero(self):
         job = _job(age_min=40)

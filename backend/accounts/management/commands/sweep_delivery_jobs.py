@@ -222,14 +222,15 @@ def _order_is_terminal(tenant_id, order_number) -> bool:
 
 
 # R6-06: en-route allowance — how long an ASSIGNED driver gets to REACH the
-# restaurant before the (c2) release treats them as idle. PROPOSED default, 30 min:
-# twice the pickup SLA — the owner has NOT confirmed this value (D G5 family).
+# restaurant before the (c2) release treats them as idle. CONFIRMED 30 min
+# (decision 7, 7 Dec 2026): twice the D3 pickup SLA (15 min), and the
+# industry's first serious lateness band (Toast / Uber Direct 20-30 min).
 # Override with the DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES Django setting.
 EN_ROUTE_ALLOWANCE_DEFAULT_MINUTES = 30
 
 
 def _en_route_allowance() -> timedelta:
-    """En-route allowance (R6-06) as a timedelta, from settings or the proposed default."""
+    """En-route allowance (R6-06) as a timedelta, from settings or the confirmed default (30 min, decision 7)."""
     from django.conf import settings
     try:
         minutes = int(getattr(settings, "DELIVERY_EN_ROUTE_ALLOWANCE_MINUTES", EN_ROUTE_ALLOWANCE_DEFAULT_MINUTES)
@@ -264,7 +265,7 @@ class Command(BaseCommand):
         from accounts.models import DeliveryJob
         from accounts.dispatch import expire_and_cascade_stale_offers, offer_to_next_driver
         from accounts.push import push_new_job_to_drivers
-        from accounts.tasks import enqueue, web_push_tenant
+        from accounts.tasks import driver_job_cancelled, enqueue, web_push_tenant
         from tenancy.models import Tenant
 
         now = timezone.now()
@@ -295,6 +296,14 @@ class Command(BaseCommand):
 
         repushed = alerted = released = 0
 
+        # (j) R11-D1 FIRST (R12-D07): stand down live jobs whose order is already
+        #     terminal (cancelled/completed elsewhere) before any rule below
+        #     re-offers, re-pushes or refunds them. (a)/(b) previously ran before
+        #     (j) and broadcast + nagged orphans in the same sweep that cancelled
+        #     them. Placed after (0) — the cascade is already terminal-safe — and
+        #     before (a).
+        terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
+
         # (a) Re-push unclaimed OPEN-POOL SEARCHING jobs (cache-throttled). Exclusive
         #     offers are advanced by the cascade above, not broadcast here.
         for job in DeliveryJob.objects.filter(
@@ -311,11 +320,6 @@ class Command(BaseCommand):
 
         # (b) Escalate to the restaurant once when still unclaimed after 10 min.
         alerted += self._alert_unclaimed_searching_jobs(now, alert_owner)
-
-        # (j) R11-D1: stand down live jobs whose order is already terminal
-        #     (cancelled/completed elsewhere) before any rule below re-offers,
-        #     re-pushes or refunds them.
-        terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
 
         # (c) Release abandoned pre-pickup jobs back to the pool.
         # Wave M M-11/M-15 scan: (assigned 2+ min ago AND driver offline) OR
@@ -376,6 +380,7 @@ class Command(BaseCommand):
                         j.save(update_fields=["owner_alerted_at"])
                         first_escalation = True
                 else:
+                    _prev_driver_id = j.driver_id
                     j.driver = None
                     j.status = DeliveryJob.Status.SEARCHING
                     j.assigned_at = None
@@ -405,6 +410,13 @@ class Command(BaseCommand):
             offer_to_next_driver(job.id)
             alert_owner(job.tenant_id, job.order_number, "Driver dropped — re-assigning",
                         f"Order #{job.order_number}'s driver went offline; finding another.")
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends.
+            if _prev_driver_id:
+                try:
+                    enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                except Exception:
+                    pass
             released += 1
 
         # (c2) Pickup SLA: release online-but-idle assigned drivers (D G5). Extracted
@@ -507,6 +519,7 @@ class Command(BaseCommand):
         """
         from accounts.dispatch import offer_to_next_driver
         from accounts.models import DeliveryJob
+        from accounts.tasks import driver_job_cancelled, enqueue
 
         from django.db.models import Q as _Q
         sla = _pickup_sla()
@@ -573,6 +586,7 @@ class Command(BaseCommand):
                                     f"SLA after {MAX_AUTO_REDISPATCH} tries — please reassign or refund "
                                     f"from Orders.")
                     continue
+                _prev_driver_id = j.driver_id
                 j.driver = None
                 j.status = DeliveryJob.Status.SEARCHING
                 j.assigned_at = None
@@ -596,6 +610,13 @@ class Command(BaseCommand):
             alert_owner(job.tenant_id, job.order_number, "Driver idle — re-assigning",
                         f"Order #{job.order_number}'s driver was idle past the pickup SLA; "
                         f"finding another.")
+            # R12-D09: tell the stood-down driver — same push
+            # cancel_delivery_job_for_order already sends.
+            if _prev_driver_id:
+                try:
+                    enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                except Exception:
+                    pass
             released += 1
         return released
 
@@ -1215,6 +1236,22 @@ class Command(BaseCommand):
                             # R7-29: a re-used row re-enters the pool — reset the
                             # arrival flag with everything else.
                             job.pickup_arrival_notified = False
+                            # R12-D04: the cancelled row's platform_commission was
+                            # zeroed by cancel_delivery_job_for_order — re-split
+                            # the fee so the resurrected row satisfies
+                            # delivery_fee == driver_payout + platform_commission.
+                            # Mirrors the create branch exactly (all three split
+                            # figures come from the CURRENT profile rate, so the
+                            # invariant holds even if the rate changed since the
+                            # original job; with an unchanged rate the payout is
+                            # identical to the original one).
+                            try:
+                                _dsplit = _split_fee(profile, order.delivery_fee)
+                                job.driver_payout = _dsplit["driver_payout"]
+                                job.platform_commission = _dsplit["platform_commission"]
+                                job.delivery_commission_rate_applied = _dsplit["commission_pct"]
+                            except Exception:
+                                pass  # best-effort: a failed re-split must not block the backfill
                             job.save(update_fields=[
                                 "driver", "status", "assigned_at",
                                 "picked_up_at", "failed_at", "failure_reason",
@@ -1223,6 +1260,8 @@ class Command(BaseCommand):
                                 "cancelled_at", "offered_to", "offer_expires_at",
                                 "declined_by", "offer_round", "is_open_pool",
                                 "resolution", "pickup_arrival_notified",
+                                "driver_payout", "platform_commission",
+                                "delivery_commission_rate_applied",
                             ])
                         try:
                             start_dispatch(job)
@@ -1262,7 +1301,8 @@ class Command(BaseCommand):
         partial-then-full pass never double-refunds. Returns the count refunded.
         R8-09: after a successful refund the owner is alerted once (title
         "Order auto-refunded — no driver found"), naming the refunded wallet
-        amount when there was one.
+        amount when there was one. A capped-with-driver refund uses the title
+        "Order auto-refunded — re-dispatch cap reached" instead (R12-D01).
     """
         from django.db.models import Q
         from django_tenants.utils import schema_context
@@ -1340,6 +1380,22 @@ class Command(BaseCommand):
                     # (or offline/stale per rule (c)) is the job genuinely stuck.
                     # (An assigned_at of None with a driver set predates the timestamp
                     # tracking — treat it as stale, i.e. refundable, as before.)
+                    # R12-D01: a cap-exhausted job whose food is not ready yet is not
+                    # stuck — the driver is waiting at the restaurant for food still
+                    # cooking, exactly the case rule (c2) already holds. Mirror (c2)'s
+                    # max(arrival, food_ready_at) anchor (:554-558): (c2) measures the
+                    # pickup SLA from the later of arrival and the food-ready time;
+                    # here the hold applies while food_ready_at is still in the future.
+                    # Status guard: the hold applies to a driver AT_RESTAURANT waiting
+                    # on unready food. An ASSIGNED driver still en route is already
+                    # covered by freshly_assigned while inside the allowance; do NOT
+                    # extend the hold to ASSIGNED jobs — the food is not the reason
+                    # they are not at the restaurant yet.
+                    _food_ready_at = getattr(j, "food_ready_at", None)
+                    _waiting_on_food = (
+                        _food_ready_at is not None and _food_ready_at > now
+                        and j.status == DeliveryJob.Status.AT_RESTAURANT
+                    )
                     freshly_assigned = (
                         j.driver_id is not None
                         and j.assigned_at is not None
@@ -1350,6 +1406,7 @@ class Command(BaseCommand):
                         or (
                             (j.redispatch_count or 0) >= MAX_AUTO_REDISPATCH
                             and not freshly_assigned
+                            and not _waiting_on_food
                         )
                     )
                     if not still_stuck:
@@ -1400,20 +1457,39 @@ class Command(BaseCommand):
                 # re-alerts. The handle-level alert_owner also writes the
                 # record_notification row, so the refund is auditable.
                 _amount = _refund_amount_text(_prepaid)
-                if _amount is not None:
-                    _body = (
-                        f"Order #{job.order_number} had no driver after {minutes} min "
-                        f"and was auto-cancelled; {_amount} MAD refunded to the "
-                        "customer's wallet."
-                    )
+                if j.driver_id is not None:
+                    # R12-D01: a capped-with-driver refund must not claim "had no
+                    # driver" — a driver was assigned; the re-dispatch cap was
+                    # exhausted instead.
+                    _title = "Order auto-refunded — re-dispatch cap reached"
+                    if _amount is not None:
+                        _body = (
+                            f"Order #{job.order_number} was auto-cancelled after "
+                            f"{MAX_AUTO_REDISPATCH} re-dispatch tries with a driver assigned; "
+                            f"{_amount} MAD refunded to the customer's wallet."
+                        )
+                    else:
+                        _body = (
+                            f"Order #{job.order_number} was auto-cancelled after "
+                            f"{MAX_AUTO_REDISPATCH} re-dispatch tries with a driver assigned; "
+                            "any wallet prepayment was refunded to the customer."
+                        )
                 else:
-                    _body = (
-                        f"Order #{job.order_number} had no driver after {minutes} min "
-                        "and was auto-cancelled; any wallet prepayment was refunded "
-                        "to the customer."
-                    )
+                    _title = "Order auto-refunded — no driver found"
+                    if _amount is not None:
+                        _body = (
+                            f"Order #{job.order_number} had no driver after {minutes} min "
+                            f"and was auto-cancelled; {_amount} MAD refunded to the "
+                            "customer's wallet."
+                        )
+                    else:
+                        _body = (
+                            f"Order #{job.order_number} had no driver after {minutes} min "
+                            "and was auto-cancelled; any wallet prepayment was refunded "
+                            "to the customer."
+                        )
                 alert_owner(
                     job.tenant_id, job.order_number,
-                    "Order auto-refunded — no driver found", _body,
+                    _title, _body,
                 )
         return refunded

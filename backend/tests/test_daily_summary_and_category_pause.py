@@ -368,8 +368,10 @@ class TenantYesterdayServiceDayTests(SimpleTestCase):
 
         Yesterday is the DST spring-forward day 2026-03-29: the digest window
         must be exactly [Mar 29 00:00 CET, Mar 30 00:00 CEST) — 23 h, no hour
-        missed. The old today_midnight - timedelta(days=1) arithmetic landed
-        an hour late here."""
+        missed. Aware datetime ± timedelta is wall-clock arithmetic, so the old
+        today_midnight - timedelta(days=1) form already gave the right bounds;
+        the date-component form survives a move past astimezone(UTC), where a
+        24 h absolute step WOULD land an hour late on spring-forward days."""
         from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _utc
         from zoneinfo import ZoneInfo
 

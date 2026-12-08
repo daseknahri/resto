@@ -81,7 +81,7 @@ class CheckDbTimeoutTests(SimpleTestCase):
             result = config_api._check_db()
         self.assertTrue(result["ok"])
         calls = [c.args[0] for c in cursor.execute.call_args_list]
-        self.assertEqual(calls, ["SET LOCAL statement_timeout = '2s'", "SELECT 1"])
+        self.assertEqual(calls, ["SET LOCAL statement_timeout = '2s'", "SELECT 1", "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ANY(%s)"])
 
     def test_timeout_value_is_two_seconds(self):
         self.assertEqual(config_api._HEALTH_DB_STATEMENT_TIMEOUT_SECONDS, 2)
@@ -100,7 +100,7 @@ class CheckDbTimeoutTests(SimpleTestCase):
         cursor = self._cursor()
         with _mocked_db(cursor):
             result = config_api._check_db()
-        self.assertEqual(set(result.keys()), {"ok", "latency_ms"})
+        self.assertEqual(set(result.keys()), {"ok", "latency_ms", "schema_ok", "missing_tables"})
         self.assertIsInstance(result["latency_ms"], int)
 
 
