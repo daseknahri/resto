@@ -3159,6 +3159,18 @@ class PlaceOrderView(APIView):
         # (staff/customer sessions are mutually exclusive). _linked_customer is reused
         # below for the wallet/loyalty link.
         _linked_customer = customer_or_none(request)
+        # H-6: a suspended customer must not order by falling back to guest.
+        # authenticate() already refused them a principal; reject explicitly
+        # instead of treating the request as anonymous.
+        _sess_cid = request.session.get("customer_id") if getattr(request, "session", None) is not None else None
+        if _sess_cid and _linked_customer is None:
+            from accounts.models import Customer as _Cust
+            _susp = _Cust.objects.filter(pk=_sess_cid, is_suspended=True).exists()
+            if _susp:
+                return Response(
+                    {"detail": "Account suspended.", "code": "account_suspended"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         user = getattr(request, "user", None)
         # can_preview is a STAFF-ONLY affordance. A customer principal is authenticated
         # too now (Customer.is_authenticated is True), so gate on "authenticated AND not
@@ -4614,6 +4626,18 @@ class CustomerOrderCancelView(APIView):
             if _newly_cancelled:
                 _reverse_loyalty_for_cancelled_order(order)  # claw back earned / restore spent points
                 _restock_cancelled_order(order)
+                # Money rail (7 Dec 2026): customer self-cancel of a
+                # CONFIRMED order — same full reversal as §5.1 (same
+                # "cancel" key; the paths can never double-reverse).
+                try:
+                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                    _reverse_comm(order, tenant_id=_cancel_tenant_id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                except Exception:
+                    import logging as _mr_logging
+                    _mr_logging.getLogger("payments").exception(
+                        "commission reversal failed order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"), _cancel_tenant_id,
+                    )
 
         # Stand down any assigned delivery driver (public-schema job; best-effort).
         tenant = getattr(request, "tenant", None)
@@ -6431,6 +6455,11 @@ class StaffVoidOrderItemView(APIView):
             # promo/loyalty, which _recompute_order_totals keeps whole), the same
             # basis checkout bills on. Previously it used the pre-discount line
             # sum and over-stated commission on discounted orders.
+            # Money rail (7 Dec 2026): R11-M5 already shrinks the RECORDED
+            # commission on void — shrink the CAPTURED one by the same
+            # delta, so captured never exceeds recorded. Old amount is read
+            # before _recompute_marketplace_commission runs.
+            _old_commission = Decimal(str(order.commission_amount or "0"))
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -6585,6 +6614,24 @@ class StaffVoidOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # Money rail (7 Dec 2026) + security H-3: shrink the CAPTURED commission
+            # by the same delta the recompute just applied to the RECORDED one.
+            # This MUST succeed for the void/comp to succeed: the call sits inside
+            # the enclosing transaction.atomic(), so a failure here rolls back the
+            # whole void/comp (recorded shrink, refund, restock, loyalty) instead of
+            # leaving captured > recorded with no detector. Never swallow.
+            from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
+            try:
+                _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
+                             item_id=item_id, kind="void")
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission void adjustment failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
+                raise
 
             # R10 M5: a void that empties the order restores a redeemed loyalty
             # discount (points back, discount zeroed) — otherwise the points
@@ -6801,6 +6848,11 @@ class StaffCompOrderItemView(APIView):
             # ── Commission recompute — identical basis to StaffVoidOrderItemView ──
             # D-02 (Run 8): post-discount basis via the shared helper (see
             # _recompute_marketplace_commission) — same as the void path.
+            # Money rail (7 Dec 2026): R11-M5 already shrinks the RECORDED
+            # commission on comp — shrink the CAPTURED one by the same
+            # delta, so captured never exceeds recorded. Old amount is read
+            # before _recompute_marketplace_commission runs.
+            _old_commission = Decimal(str(order.commission_amount or "0"))
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -6883,6 +6935,24 @@ class StaffCompOrderItemView(APIView):
                 update_fields=["total", "updated_at"]
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
+
+            # Money rail (7 Dec 2026) + security H-3: shrink the CAPTURED commission
+            # by the same delta the recompute just applied to the RECORDED one.
+            # This MUST succeed for the void/comp to succeed: the call sits inside
+            # the enclosing transaction.atomic(), so a failure here rolls back the
+            # whole void/comp (recorded shrink, refund, restock, loyalty) instead of
+            # leaving captured > recorded with no detector. Never swallow.
+            from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
+            try:
+                _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
+                             item_id=item_id, kind="comp")
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission comp adjustment failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
+                raise
 
             # R10 M5: a comp that empties the order restores a redeemed loyalty
             # discount too — the customer paid points for a discount on a meal
@@ -8062,6 +8132,16 @@ class StaffOrderPaymentView(APIView):
                         {"detail": "Wallet payment requires a customer on the order.", "code": "no_customer"},
                         status=status.HTTP_409_CONFLICT,
                     )
+
+                # H-6: a suspended customer's wallet must not be debited here
+                # (target-side). Cash payments are unaffected.
+                if method == "wallet":
+                    from accounts.models import Customer as _SuspCust
+                    if _SuspCust.objects.filter(pk=order.customer_id, is_suspended=True).exists():
+                        return Response(
+                            {"detail": "Account suspended.", "code": "account_suspended"},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
 
                 # ── Create payment row ────────────────────────────────────────
                 recorder_name = ""
@@ -10297,6 +10377,27 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
     except Exception:
         pass
 
+    # Money rail (7 Dec 2026): a cancelled order was never earned — reverse
+    # any capture in full. Runs for every caller of this helper (owner
+    # refund_cancel, D4 auto-refund sweep, escalate auto-cancel, R12-D10/D11
+    # held-order refund) so no cancel path can forget it. Only on the call
+    # that actually cancelled (newly_cancelled); a replay replays the
+    # reversal via its idempotency key. Best-effort with payments logging;
+    # the reconcile command surfaces a missed reversal. No reversal when
+    # nothing was captured (helper returns None — e.g. a PENDING order
+    # cancelled before confirm).
+    if newly_cancelled:
+        try:
+            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+            _captured = Decimal(str((locked.commission_captured if locked is not None else order.commission_captured) or "0"))
+            _reverse_comm(order, tenant_id=tenant_id, amount=_captured, reason="cancel", reference_suffix="cancel")
+        except Exception:
+            import logging as _mr_logging
+            _mr_logging.getLogger("payments").exception(
+                "commission reversal failed order=%s tenant_id=%s",
+                getattr(order, "order_number", "?"), tenant_id,
+            )
+
     _broadcast_order_change(order)
     return newly_cancelled
 
@@ -10601,6 +10702,20 @@ class OwnerOrderStatusUpdateView(APIView):
                 _refund_wallet_for_cancelled_order(order, tenant_id=_ct.id if _ct else None)
                 _reverse_loyalty_for_cancelled_order(order)
                 _restock_cancelled_order(order)
+                # Money rail (7 Dec 2026): owner-board cancel — same full
+                # reversal as refund_and_cancel_delivery_order (§5.1).
+                # This path refunds inline, not via the helper, so the
+                # reversal must live here too (same "cancel" key — the
+                # two paths can never double-reverse one order).
+                try:
+                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                    _reverse_comm(order, tenant_id=_ct.id if _ct else None, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                except Exception:
+                    import logging as _mr_logging
+                    _mr_logging.getLogger("payments").exception(
+                        "commission reversal failed order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"), _ct.id if _ct else "?",
+                    )
             else:
                 order.save(update_fields=update_fields)
 
@@ -10662,6 +10777,19 @@ class OwnerOrderStatusUpdateView(APIView):
         # already ran them.
         if new_status == Order.Status.CONFIRMED:
             _mark_table_occupied(order)
+            # Money rail (7 Dec 2026): commission is EARNED at confirm
+            # (menu/commission.py) — accrue it now. Best-effort: a capture
+            # failure must never break the owner's confirm; the reconcile
+            # command + statement captured column surface a miss.
+            try:
+                from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                _capture_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission capture failed order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
+                )
         if new_status == Order.Status.CANCELLED:
             _release_table_for_cancelled_order(order)
 
@@ -10895,6 +11023,17 @@ class OwnerOrderBulkStatusView(APIView):
                     )
                 except Exception:
                     pass
+            # Money rail: capture per confirmed order (bulk_update cannot
+            # move money — one capture call per order, best-effort each).
+            try:
+                from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                _capture_comm(order, tenant_id=getattr(tenant, "id", None))
+            except Exception:
+                import logging as _mr_logging
+                _mr_logging.getLogger("payments").exception(
+                    "commission capture failed (bulk) order=%s tenant_id=%s",
+                    getattr(order, "order_number", "?"), getattr(tenant, "id", "?"),
+                )
 
         skipped = len(order_ids) - updated_count
         return Response({"updated": updated_count, "skipped": skipped})
@@ -16206,6 +16345,13 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # H-6: never charge a suspended customer's wallet (target-side).
+        if customer_id is not None and Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
@@ -16720,9 +16866,13 @@ class OwnerWalletTopupView(APIView):
     POST /api/owner/wallet/topup/
     Body: { "customer_id": 42, "amount": "10.00", "note": "Goodwill credit" }
 
-    Top-up a customer's wallet from the restaurant's prepaid float.  Owner can only
-    credit customers who have placed at least one order at their restaurant, and only
-    up to the funded float — the transfer is blocked (402) if the float is too low.
+    Top-up the LINKED partner wallet from the restaurant's prepaid float.
+    Settlement (option C, 8 Dec 2026): the target is the tenant's linked
+    partner customer (TenantCustomerLink) — an owner can no longer credit an
+    arbitrary customer_id gated only on order history (that was the hole). A
+    supplied customer_id must match the link; without one the link is used.
+    Only up to the funded float — the transfer is blocked (402) if the float
+    is too low.
     """
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Access denied.").
@@ -16742,18 +16892,50 @@ class OwnerWalletTopupView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
-        customer_id = request.data.get("customer_id")
-        if not customer_id:
-            return Response({"detail": "customer_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
+        # partner customer - an owner can no longer credit an arbitrary
+        # customer_id gated only on order history (that was the hole). A
+        # supplied customer_id must match the link; without one the link is
+        # used. The partner need not have ordered at the restaurant.
+        supplied_id = request.data.get("customer_id")
+        if supplied_id:
+            try:
+                supplied_id = int(supplied_id)
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+            # H-6 FIRST: a suspended account is denied (403) even when it is
+            # not the linked partner - the suspension guard must not be
+            # masked by the link check below (gate fix, 8 Dec 2026:
+            # test_owner_topup_to_suspended_returns_403 regressed to 400).
+            if Customer.objects.filter(pk=supplied_id, is_suspended=True).exists():
+                return Response(
+                    {"detail": "Account suspended.", "code": "account_suspended"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
-        # Security: only allow topping up customers who have ordered at this restaurant.
-        # Already in this restaurant's schema, so Order.objects is scoped to it (Order
-        # has no tenant FK — schema isolation does the scoping).
-        has_orders = Order.objects.filter(customer_id=customer_id).exists()
-        if not has_orders:
+        from accounts.wallet_service import resolve_partner_customer as _resolve_partner
+
+        _partner = _resolve_partner(tenant.id)
+        if _partner is None:
             return Response(
-                {"detail": "Customer has no orders at this restaurant."},
+                {"detail": "No linked partner customer account for this restaurant. Ask a platform admin to link the owner's customer account first."},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+        if supplied_id:
+            if supplied_id != _partner.id:
+                return Response(
+                    {"detail": "customer_id does not match the linked partner account for this restaurant."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            customer_id = supplied_id
+        else:
+            customer_id = _partner.id
+
+        # H-6 (link-resolved path): never top up a suspended customer's wallet.
+        if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         raw_amount = request.data.get("amount")
@@ -16772,10 +16954,23 @@ class OwnerWalletTopupView(APIView):
         # chosen value can't collide with another tenant's transfer (silent no-op +
         # cross-tenant balance leak on the idempotent-replay path).
         _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
-        idempotency_key = (
-            f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
-            if _raw_idem else None
-        )
+        if _raw_idem:
+            idempotency_key = f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
+        else:
+            # H-1: no client key — mint a deterministic server fingerprint so a
+            # double-submit replays instead of crediting twice. Mirrors
+            # OwnerWalletChargeView and AdminWalletBonusView.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idempotency_key = _fp(
+                f"ownertopup:{getattr(tenant, 'schema_name', '')}",
+                getattr(request.user, "id", None), customer_id, amount,
+            )
+
+        # H-1 (S3): best-effort duplicate label — the money guarantee is the
+        # service-level unique key, never this flag. transfer_to_customer
+        # writes the float leg first, keyed on the raw key.
+        from accounts.models import TenantFloatTransaction as _FloatTx
+        duplicate = _FloatTx.objects.filter(idempotency_key=idempotency_key).exists()
 
         try:
             float_tx, wallet_tx = transfer_to_customer(
@@ -16820,6 +17015,7 @@ class OwnerWalletTopupView(APIView):
             "amount": str(amount),
             "note": note,
             "float_balance": str(float_tx.balance_after),
+            "duplicate": duplicate,
         })
 
 

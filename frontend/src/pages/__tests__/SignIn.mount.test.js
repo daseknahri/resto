@@ -194,3 +194,81 @@ describe("SignIn — C-20 forced password change length check", () => {
     });
   });
 });
+
+// ── H-7: post-login redirect to /admin/ leaves the SPA ───────────────────────
+// doPostLoginRedirect with next=/admin/... must call window.location.assign
+// (a full navigation) — router.push would render the SPA 404 since /admin/
+// is not an SPA route. sanitizeNext must pass the /admin/ path through.
+import { sanitizeNext } from "../SignIn.vue";
+
+describe("SignIn — H-7 admin post-login redirect", () => {
+  let wrapper;
+  let assignSpy;
+  let origLocationDescriptor;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    routeState.query = {};
+    vi.clearAllMocks();
+    // H-7 (gate fixup): jsdom 30 freezes Location.assign (own, non-writable,
+    // non-configurable), so stubbing window.location.assign itself throws.
+    // Shadow the whole window.location with a fake instead; the fake mirrors
+    // the real location's fields so any incidental read still sees realistic
+    // values. window.location is an OWN property in jsdom, so save its exact
+    // descriptor and restore it afterEach - a bare `delete` would remove it
+    // entirely and leave window.location undefined for the next test.
+    const real = window.location;
+    origLocationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
+    assignSpy = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        assign: assignSpy,
+        reload: vi.fn(),
+        replace: vi.fn(),
+        href: real.href,
+        origin: real.origin,
+        protocol: real.protocol,
+        host: real.host,
+        hostname: real.hostname,
+        port: real.port,
+        pathname: real.pathname,
+        search: real.search,
+        hash: real.hash,
+      },
+    });
+  });
+
+  afterEach(() => {
+    if (origLocationDescriptor) {
+      Object.defineProperty(window, "location", origLocationDescriptor);
+    } else {
+      delete window.location;
+    }
+    origLocationDescriptor = undefined;
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  it("sanitizeNext passes /admin/ paths through unchanged", () => {
+    expect(sanitizeNext("/admin/accounts/user/")).toBe("/admin/accounts/user/");
+    expect(sanitizeNext("/admin")).toBe("/admin");
+  });
+
+  it("redirects to /admin/ via window.location.assign, not router.push", async () => {
+    routeState.query = { next: "/admin/accounts/user/" };
+    wrapper = mountPage();
+    await flushPromises();
+    wrapper.vm.doPostLoginRedirect({});
+    expect(assignSpy).toHaveBeenCalledWith("/admin/accounts/user/");
+  });
+
+  it("uses router.push (no full navigation) for a non-admin next", async () => {
+    routeState.query = { next: "/owner" };
+    wrapper = mountPage();
+    await flushPromises();
+    wrapper.vm.doPostLoginRedirect({});
+    expect(assignSpy).not.toHaveBeenCalled();
+  });
+});

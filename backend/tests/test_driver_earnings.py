@@ -92,8 +92,11 @@ class AdminDriverEarningsPIIAuditThrottleTests(SimpleTestCase):
         payout.amount = Decimal("10")
         with patch("accounts.views.Customer") as mock_cust, \
              patch("accounts.driver_service.record_driver_payout", return_value=payout), \
-             patch("accounts.driver_service.driver_earnings_summary", return_value=self._summary()):
+             patch("accounts.driver_service.driver_earnings_summary", return_value=self._summary()), \
+             patch("accounts.models.DriverPayout") as mock_dp:
             mock_cust.objects.filter.return_value.exists.return_value = True
+            # H-1: the view pre-checks the payout leg for the S3 duplicate label.
+            mock_dp.objects.filter.return_value.exists.return_value = False
             return self.view(req, driver_id=7)
 
     def test_get_includes_ledger_owed_and_cashout_total(self):

@@ -1,0 +1,634 @@
+"""Assert the platform-balance money invariant and alert on drift.
+
+Money rail (7 Dec 2026). The platform balance is a RECEIVABLE / settlement
+record: commission captures add to it, reversals subtract, payouts (settlement
+out) subtract. It keeps a denormalized ``PlatformBalance.balance`` alongside
+the append-only ``PlatformBalanceTransaction`` journal, whose every row
+snapshots the resulting balance in ``balance_after`` — the same invariant
+``reconcile_wallet_balances`` asserts for customer wallets and tenant floats.
+
+Checks (each prints one line per problem, counts in the summary; ``payments``
+logger on any problem):
+  1. BALANCE — ``PlatformBalance.balance`` == latest journal row's
+     ``balance_after``. OK / DRIFT (fixable: balance := head) / ORPHAN
+     (non-zero balance, no journal rows — never auto-fix) / CHAIN
+     (``--deep`` only: a row whose signed ``balance_after`` step != its
+     amount — never auto-fix).
+  2. PER-ORDER — for every marketplace order with ``commission_captured != 0``
+     or a capture journal row: ``Order.commission_captured`` == (CAPTURE −
+     REVERSAL journal sum for the order, MAD rows only). Mismatch → DRIFT
+     (fixable only by setting the counter to the journal sum — the journal
+     is truth).
+  3. MISSING-CAPTURE — marketplace orders in a commissionable status
+     (``COMMISSIONABLE_STATUSES``) older than 1 hour with
+     ``commission_amount > 0`` and ``commission_captured == 0`` and no
+     capture journal row. The command does NOT capture — it reports; the
+     fix is ``--capture-missing`` (explicit opt-in). The 1-hour grace
+     covers the best-effort lag between confirm and capture.
+  4. NON-MAD — journal rows whose currency != MAD, listed separately (never
+     mixed into the MAD balance by construction).
+  5. MISSING-REVERSAL (extension beyond the spec — a best-effort reversal
+     miss is otherwise invisible: PER-ORDER still agrees because both the
+     counter and the journal still carry the capture): CANCELLED marketplace
+     orders with ``commission_captured != 0``. Report-only by default; the
+     fix is ``--fix-missing-reversal`` (explicit opt-in).
+  6. OVER-CAPTURED (security H-3 — the fail-the-void detector): for every
+     marketplace order, journal sum (CAPTURE − REVERSAL, MAD rows) vs
+     recorded ``commission_amount``. A failed void/comp adjustment leaves
+     captured > recorded with counter == journal sum, so checks 1–5 all
+     pass; this check catches it. Report-only — no auto-fix flag: an
+     over-capture means the adjust path misbehaved, and a blind
+     auto-reversal would mask the bug. Human triage via ``--order``.
+  7. ``--order <order_number>`` inspect mode — prints the order (status,
+     recorded, captured), every journal row for it, and the verdict. The
+     human audit path for a single disputed order.
+
+    python manage.py reconcile_platform_balance [--limit 0] [--fix] [--deep] [--order <order_number>] [--dry-run] [--capture-missing] [--fix-missing-reversal]
+
+Default mode is **read-only detect + alert** (safe on Beat); ``--fix`` repairs
+only the unambiguous DRIFT case under a row lock; never auto-fixes ORPHAN or
+CHAIN. ``--capture-missing`` is explicit opt-in, NOT default: it calls the
+idempotent capture per missing order (safe to re-run) and logs each capture
+to ``payments``. It never runs on Beat by default.
+"""
+import logging
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+
+from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+from django_tenants.utils import schema_context
+
+from menu.commission import COMMISSIONABLE_STATUSES
+
+payments_logger = logging.getLogger("payments")
+
+_CENT = Decimal("0.01")
+_MISSING_GRACE = timedelta(hours=1)
+
+
+def _money(value) -> Decimal:
+    """Coerce to a 2dp Decimal; treat anything unparseable/None as 0 (never raises)."""
+    try:
+        return Decimal(str(value if value is not None else 0)).quantize(_CENT)
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal("0.00")
+
+
+class Command(BaseCommand):
+    help = "Assert the platform balance matches its journal; alert on drift (money rail)."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--limit", type=int, default=0,
+            help="Max orders to scan per per-order check (0 = all). "
+                 "If >0 and there are more orders, the run warns rather than silently truncating.",
+        )
+        parser.add_argument(
+            "--fix", action="store_true",
+            help="Repair the unambiguous DRIFT case (balance := ledger head; "
+                 "per-order counter := journal sum) under a row lock. "
+                 "Never touches ORPHAN or CHAIN. Off by default.",
+        )
+        parser.add_argument(
+            "--deep", action="store_true",
+            help="Also run the ledger chain-consistency check (signed balance_after "
+                 "step == amount). More expensive; catches an internally inconsistent ledger.",
+        )
+        parser.add_argument(
+            "--order", type=str, default="",
+            help="Inspect mode: print one order (status, recorded, captured), every "
+                 "journal row for it, and the verdict. Skips the other checks.",
+        )
+        parser.add_argument(
+            "--dry-run", action="store_true",
+            help="With --fix, report what would be repaired without writing.",
+        )
+        parser.add_argument(
+            "--capture-missing", action="store_true",
+            help="Repair MISSING-CAPTURE orders by calling the idempotent capture per "
+                 "order. Explicit opt-in; never runs by default.",
+        )
+        parser.add_argument(
+            "--fix-missing-reversal", action="store_true",
+            help="Repair MISSING-REVERSAL orders by calling the idempotent reversal "
+                 "per order (same 'cancel' key the cancel-time reversal uses, so a "
+                 "retry is safe). Explicit opt-in; never runs by default.",
+        )
+
+    # ── entry point ─────────────────────────────────────────────────────────────
+    def handle(self, *args, **options):
+        self.limit = options["limit"]
+        self.do_fix = options["fix"]
+        self.deep = options["deep"]
+        self.dry_run = options["dry_run"]
+        self.capture_missing = options["capture_missing"]
+        self.fix_missing_reversal = options["fix_missing_reversal"]
+
+        order_number = (options["order"] or "").strip()
+        if order_number:
+            self._inspect_order(order_number)
+            return
+
+        balance = self._check_balance()
+        per_order = self._check_per_order()
+        missing = self._check_missing_capture()
+        missing_reversal = self._check_missing_reversal()
+        over_captured = self._check_over_captured()
+        non_mad = self._check_non_mad()
+
+        summary = (
+            f"reconcile_platform_balance: "
+            f"balance[ok={balance['ok']} drift={balance['drift']} orphan={balance['orphan']} "
+            f"chain={balance['chain']} fixed={balance['fixed']}] "
+            f"per_order[scanned={per_order['scanned']} ok={per_order['ok']} drift={per_order['drift']} "
+            f"fixed={per_order['fixed']}] "
+            f"missing_capture={missing['count']} captured_missing={missing['captured']} "
+            f"missing_reversal={missing_reversal['count']} fixed_missing_reversal={missing_reversal['fixed']} "
+            f"over_captured={over_captured['count']} non_mad={non_mad['count']}"
+        )
+        total_bad = (
+            balance["drift"] + balance["orphan"] + balance["chain"]
+            + per_order["drift"] + missing["count"] + missing_reversal["count"]
+            + over_captured["count"] + non_mad["count"]
+        )
+        if total_bad:
+            payments_logger.warning(
+                "platform balance reconciliation found problems "
+                "(balance: drift=%s orphan=%s chain=%s; per_order drift=%s; "
+                "missing_capture=%s missing_reversal=%s over_captured=%s non_mad=%s)",
+                balance["drift"], balance["orphan"], balance["chain"],
+                per_order["drift"], missing["count"], missing_reversal["count"],
+                over_captured["count"], non_mad["count"],
+            )
+        self.stdout.write(self.style.SUCCESS(summary) if total_bad == 0 else summary)
+
+    # ── helpers ─────────────────────────────────────────────────────────────────
+    def _journal_sums_by_order(self):
+        """{(tenant_id, order_number): (captured, reversed)} over MAD rows only."""
+        from accounts.models import PlatformBalanceTransaction as _PBT
+
+        rows = (
+            _PBT.objects.filter(currency="MAD")
+            .values("tenant_id", "order_number")
+            .annotate(
+                captured=Sum("amount", filter=Q(type=_PBT.Type.CAPTURE)),
+                reversed_=Sum("amount", filter=Q(type=_PBT.Type.REVERSAL)),
+            )
+        )
+        return {
+            (r["tenant_id"], r["order_number"] or ""): (
+                _money(r["captured"]), _money(r["reversed_"]),
+            )
+            for r in rows
+        }
+
+    def _capture_keys(self):
+        """{(tenant_id, order_number)} with any CAPTURE journal row (any currency)."""
+        from accounts.models import PlatformBalanceTransaction as _PBT
+
+        return {
+            (r["tenant_id"], r["order_number"] or "")
+            for r in _PBT.objects.filter(type=_PBT.Type.CAPTURE).values("tenant_id", "order_number")
+        }
+
+    def _tenants(self):
+        from tenancy.models import Tenant
+
+        return list(Tenant.objects.all().values("id", "schema_name"))
+
+    # ── check 1: BALANCE ────────────────────────────────────────────────────────
+    def _check_balance(self):
+        from accounts.models import PlatformBalance, PlatformBalanceTransaction as _PBT
+
+        counts = {"ok": 0, "drift": 0, "orphan": 0, "chain": 0, "fixed": 0}
+        head_row = (
+            _PBT.objects.filter(balance_after__isnull=False)
+            .order_by("-created_at", "-id")
+            .values("balance_after")
+            .first()
+        )
+        bal_row = PlatformBalance.objects.filter(pk=1).first()
+        balance = _money(bal_row.balance) if bal_row is not None else Decimal("0.00")
+
+        if head_row is None:
+            if balance == 0:
+                counts["ok"] += 1
+            else:
+                counts["orphan"] += 1
+                self.stdout.write(f"ORPHAN platform balance={balance} (no journal rows — never auto-fixed)")
+            return counts
+
+        head = _money(head_row["balance_after"])
+        if balance == head:
+            counts["ok"] += 1
+        else:
+            counts["drift"] += 1
+            self.stdout.write(f"DRIFT platform balance={balance} head={head}")
+            if self.do_fix:
+                if self.dry_run:
+                    self.stdout.write(f"DRY-RUN would fix platform balance {balance} -> {head}")
+                else:
+                    fixed = self._fix_balance(head)
+                    if fixed is not None:
+                        counts["fixed"] += 1
+                        self.stdout.write(f"FIXED platform balance {fixed[0]} -> {fixed[1]}")
+        if self.deep:
+            breaks = self._chain_breaks()
+            if breaks:
+                counts["chain"] += len(breaks)
+                for tx_id in breaks:
+                    self.stdout.write(f"CHAIN platform journal tx id={tx_id} (balance_after step != amount — never auto-fixed)")
+
+        return counts
+
+    def _fix_balance(self, head):
+        """Repair a drifted platform balance to the ledger head, under a row lock."""
+        from accounts.models import PlatformBalanceTransaction as _PBT
+        from accounts.wallet_service import _platform_balance_locked
+
+        with transaction.atomic():
+            bal = _platform_balance_locked()
+            head_now = (
+                _PBT.objects.filter(balance_after__isnull=False)
+                .order_by("-created_at", "-id")
+                .values_list("balance_after", flat=True)
+                .first()
+            )
+            if head_now is None:
+                return None  # became an orphan under the lock — do not touch
+            if _money(bal.balance) == _money(head_now):
+                return None  # a concurrent legit mutation already reconciled it
+            old = _money(bal.balance)
+            bal.balance = _money(head_now)
+            bal.save(update_fields=["balance", "updated_at"])
+            return old, _money(head_now)
+
+    def _chain_breaks(self):
+        """Tx ids where the signed balance_after step != the row's amount (MAD rows only).
+
+        CAPTURE steps +amount; REVERSAL/PAYOUT step −amount; ADJUSTMENT can go
+        either way, so only its magnitude is asserted. A null balance_after
+        (legacy gap) resets the anchor, mirroring reconcile_wallet_balances.
+        """
+        from accounts.models import PlatformBalanceTransaction as _PBT
+
+        rows = list(
+            _PBT.objects.filter(currency="MAD")
+            .order_by("created_at", "id")
+            .values_list("id", "type", "amount", "balance_after")
+        )
+        breaks = []
+        prev = Decimal("0.00")
+        prev_known = True
+        for tx_id, tx_type, amount, ba in rows:
+            if ba is None:
+                prev_known = False
+                continue
+            ba = _money(ba)
+            amount = _money(amount)
+            if tx_type == _PBT.Type.ADJUSTMENT:
+                step_ok = abs(ba - prev) == amount
+            elif tx_type == _PBT.Type.CAPTURE:
+                step_ok = (ba - prev) == amount
+            else:  # REVERSAL / PAYOUT step down
+                step_ok = (prev - ba) == amount
+            if prev_known and not step_ok:
+                breaks.append(tx_id)
+            prev = ba
+            prev_known = True
+        return breaks
+
+    # ── check 2: PER-ORDER ──────────────────────────────────────────────────────
+    def _check_per_order(self):
+        from menu.models import Order
+
+        counts = {"scanned": 0, "ok": 0, "drift": 0, "fixed": 0}
+        sums = self._journal_sums_by_order()
+        scanned_total = 0
+        for tenant in self._tenants():
+            with schema_context(tenant["schema_name"]):
+                qs = Order.objects.filter(
+                    source=Order.Source.MARKETPLACE,
+                ).exclude(commission_captured=0).values(
+                    "id", "order_number", "status", "commission_amount", "commission_captured",
+                )
+                counter_orders = list(qs)
+                scanned_total += len(counter_orders)
+                for row in counter_orders:
+                    counts["scanned"] += 1
+                    self._check_one_order_counter(tenant, row, sums, counts)
+                # Journal rows whose order carries a zero counter (or is gone):
+                # the journal sum must still be 0, else the counter is wrong.
+                # A journal sum for a deleted order is an orphan, not a drift.
+                for (tid, num), (captured, reversed_) in sums.items():
+                    if tid != tenant["id"]:
+                        continue
+                    if any(r["order_number"] == num for r in counter_orders):
+                        continue
+                    journal_sum = (captured - reversed_).quantize(_CENT)
+                    if journal_sum == 0:
+                        continue
+                    counts["scanned"] += 1
+                    if not Order.objects.filter(order_number=num).exists():
+                        self.stdout.write(
+                            f"ORPHAN-JOURNAL order={num} tenant_id={tid} journal_sum={journal_sum} (order row gone — report-only)"
+                        )
+                        continue
+                    counts["drift"] += 1
+                    self.stdout.write(
+                        f"DRIFT order={num} tenant_id={tid} counter=0 journal_sum={journal_sum}"
+                    )
+                    if self.do_fix:
+                        self._fix_order_counter(tenant, num, journal_sum, counts)
+        if self.limit and scanned_total > self.limit:
+            self.stdout.write(self.style.WARNING(
+                f"[per_order] scanned {scanned_total} counter orders; --limit {self.limit} is a "
+                f"soft cap for this run — raise it for a full assertion."
+            ))
+        return counts
+
+    def _check_one_order_counter(self, tenant, row, sums, counts):
+        key = (tenant["id"], row["order_number"] or "")
+        captured, reversed_ = sums.get(key, (Decimal("0"), Decimal("0")))
+        journal_sum = (captured - reversed_).quantize(_CENT)
+        counter = _money(row["commission_captured"])
+        if counter == journal_sum:
+            counts["ok"] += 1
+            return
+        counts["drift"] += 1
+        self.stdout.write(
+            f"DRIFT order={row['order_number']} tenant_id={tenant['id']} "
+            f"status={row['status']} counter={counter} journal_sum={journal_sum}"
+        )
+        if self.do_fix:
+            self._fix_order_counter(tenant, row["order_number"], journal_sum, counts)
+
+    def _fix_order_counter(self, tenant, order_number, journal_sum, counts):
+        from menu.models import Order
+
+        if self.dry_run:
+            self.stdout.write(
+                f"DRY-RUN would fix order={order_number} tenant_id={tenant['id']} counter -> {journal_sum}"
+            )
+            return
+        with schema_context(tenant["schema_name"]):
+            with transaction.atomic():
+                locked = Order.objects.select_for_update().filter(order_number=order_number).first()
+                if locked is None:
+                    return
+                sums = self._journal_sums_by_order()
+                captured, reversed_ = sums.get(
+                    (tenant["id"], order_number or ""), (Decimal("0"), Decimal("0"))
+                )
+                fresh_sum = (captured - reversed_).quantize(_CENT)
+                if _money(locked.commission_captured) == fresh_sum:
+                    return  # already reconciled under the lock
+                old = _money(locked.commission_captured)
+                Order.objects.filter(pk=locked.pk).update(commission_captured=fresh_sum)
+                counts["fixed"] += 1
+                self.stdout.write(
+                    f"FIXED order={order_number} tenant_id={tenant['id']} counter {old} -> {fresh_sum}"
+                )
+
+    # ── check 3: MISSING-CAPTURE ────────────────────────────────────────────────
+    def _check_missing_capture(self):
+        from menu.models import Order
+
+        counts = {"count": 0, "captured": 0}
+        capture_keys = self._capture_keys()
+        cutoff = timezone.now() - _MISSING_GRACE
+        for tenant in self._tenants():
+            with schema_context(tenant["schema_name"]):
+                qs = Order.objects.filter(
+                    source=Order.Source.MARKETPLACE,
+                    status__in=COMMISSIONABLE_STATUSES,
+                    created_at__lt=cutoff,
+                    commission_amount__gt=0,
+                    commission_captured=0,
+                ).order_by("created_at")
+                if self.limit:
+                    qs = qs[: self.limit]
+                for order in qs:
+                    if (tenant["id"], order.order_number or "") in capture_keys:
+                        continue  # captured journal-only (e.g. non-MAD) — not missing
+                    counts["count"] += 1
+                    self.stdout.write(
+                        f"MISSING-CAPTURE order={order.order_number} tenant_id={tenant['id']} "
+                        f"status={order.status} commission_amount={order.commission_amount}"
+                    )
+                    if self.capture_missing:
+                        self._capture_one(tenant, order, counts)
+        return counts
+
+    def _capture_one(self, tenant, order, counts):
+        from accounts.wallet_service import capture_marketplace_commission
+
+        with schema_context(tenant["schema_name"]):
+            try:
+                tx = capture_marketplace_commission(order, tenant_id=tenant["id"])
+            except Exception as exc:
+                payments_logger.warning(
+                    "reconcile capture-missing failed order=%s tenant_id=%s: %s",
+                    order.order_number, tenant["id"], exc.__class__.__name__,
+                )
+                return
+            if tx is not None:
+                counts["captured"] += 1
+                payments_logger.warning(
+                    "reconcile capture-missing captured order=%s tenant_id=%s",
+                    order.order_number, tenant["id"],
+                )
+                self.stdout.write(
+                    f"CAPTURED-MISSING order={order.order_number} tenant_id={tenant['id']} amount={tx.amount}"
+                )
+
+    # ── check 4 (extension): MISSING-REVERSAL ───────────────────────────────────
+    def _check_missing_reversal(self):
+        from menu.models import Order
+
+        counts = {"count": 0, "fixed": 0}
+        for tenant in self._tenants():
+            with schema_context(tenant["schema_name"]):
+                qs = Order.objects.filter(
+                    source=Order.Source.MARKETPLACE,
+                    status=Order.Status.CANCELLED,
+                ).exclude(commission_captured=0).values("order_number", "commission_captured")
+                if self.limit:
+                    qs = qs[: self.limit]
+                for row in qs:
+                    counts["count"] += 1
+                    self.stdout.write(
+                        f"MISSING-REVERSAL order={row['order_number']} tenant_id={tenant['id']} "
+                        f"commission_captured={row['commission_captured']} (cancelled but capture never reversed — report-only)"
+                    )
+                    if self.fix_missing_reversal:
+                        if self.dry_run:
+                            self.stdout.write(
+                                f"DRY-RUN would reverse order={row['order_number']} tenant_id={tenant['id']} "
+                                f"amount={row['commission_captured']}"
+                            )
+                        else:
+                            self._fix_one_reversal(tenant, row, counts)
+        return counts
+
+    def _fix_one_reversal(self, tenant, row, counts):
+        # H-4: retry the exact reversal the cancel-time path failed to make —
+        # same 'cancel' idempotency key, so a retry is safe and a second run
+        # finds nothing to fix. The amount is the recorded counter (clamped
+        # by the service to captured − already_reversed).
+        from accounts.wallet_service import reverse_marketplace_commission
+        from menu.models import Order
+
+        with schema_context(tenant["schema_name"]):
+            order = Order.objects.filter(order_number=row["order_number"]).first()
+            if order is None:
+                return
+            try:
+                tx = reverse_marketplace_commission(
+                    order, tenant_id=tenant["id"], amount=row["commission_captured"],
+                    reason="reconcile missing-reversal", reference_suffix="cancel",
+                )
+            except Exception as exc:
+                payments_logger.warning(
+                    "reconcile fix-missing-reversal failed order=%s tenant_id=%s: %s",
+                    row["order_number"], tenant["id"], exc.__class__.__name__,
+                )
+                return
+            if tx is not None:
+                counts["fixed"] += 1
+                payments_logger.warning(
+                    "reconcile fix-missing-reversal reversed order=%s tenant_id=%s amount=%s",
+                    row["order_number"], tenant["id"], tx.amount,
+                )
+                self.stdout.write(
+                    f"FIXED-MISSING-REVERSAL order={row['order_number']} tenant_id={tenant['id']} amount={tx.amount}"
+                )
+
+    # ── check 6 (security H-3): OVER-CAPTURED ────────────────────────────────────
+    def _check_over_captured(self):
+        """Journal sum (CAPTURE − REVERSAL, MAD) must never exceed the recorded
+        commission_amount. A failed void/comp adjustment leaves captured >
+        recorded with counter == journal sum, so checks 1–5 all pass — this
+        is the detector. Report-only: no auto-fix flag (a blind auto-reversal
+        would mask the adjust bug)."""
+        from menu.models import Order
+
+        counts = {"count": 0}
+        sums = self._journal_sums_by_order()
+        for tenant in self._tenants():
+            with schema_context(tenant["schema_name"]):
+                qs = Order.objects.filter(
+                    source=Order.Source.MARKETPLACE,
+                ).exclude(commission_captured=0).values(
+                    "id", "order_number", "status", "commission_amount", "commission_captured",
+                )
+                counter_orders = list(qs)
+                for row in counter_orders:
+                    self._check_one_order_over_captured(tenant, row, sums, counts)
+                # Journal rows whose order carries a zero counter (or is gone):
+                # the journal sum must still not exceed the recorded amount.
+                for (tid, num), (captured, reversed_) in sums.items():
+                    if tid != tenant["id"]:
+                        continue
+                    if any(r["order_number"] == num for r in counter_orders):
+                        continue
+                    journal_sum = (captured - reversed_).quantize(_CENT)
+                    if journal_sum <= 0:
+                        continue
+                    found = Order.objects.filter(order_number=num).values(
+                        "status", "commission_amount"
+                    ).first()
+                    if found is None:
+                        continue  # orphan journal — check 2's ORPHAN-JOURNAL owns it
+                    self._check_one_order_over_captured(
+                        tenant,
+                        {"order_number": num, "status": found["status"],
+                         "commission_amount": found["commission_amount"]},
+                        sums, counts,
+                    )
+        return counts
+
+    def _check_one_order_over_captured(self, tenant, row, sums, counts):
+        key = (tenant["id"], row["order_number"] or "")
+        captured, reversed_ = sums.get(key, (Decimal("0"), Decimal("0")))
+        journal_sum = (captured - reversed_).quantize(_CENT)
+        recorded = _money(row["commission_amount"])
+        if journal_sum <= recorded:
+            return
+        counts["count"] += 1
+        self.stdout.write(
+            f"OVER-CAPTURED order={row['order_number']} tenant_id={tenant['id']} "
+            f"status={row['status']} journal_sum={journal_sum} recorded={recorded}"
+        )
+        payments_logger.warning(
+            "platform balance over-captured order=%s tenant_id=%s journal_sum=%s recorded=%s",
+            row["order_number"], tenant["id"], journal_sum, recorded,
+        )
+
+    # ── check 5: NON-MAD ──────────────────────────────────────────────────────────
+    def _check_non_mad(self):
+        from accounts.models import PlatformBalanceTransaction as _PBT
+
+        counts = {"count": 0}
+        rows = (
+            _PBT.objects.exclude(currency="MAD")
+            .order_by("-created_at", "-id")
+            .values("id", "type", "amount", "currency", "tenant_id", "order_number", "created_at")
+        )
+        if self.limit:
+            rows = rows[: self.limit]
+        for row in rows:
+            counts["count"] += 1
+            self.stdout.write(
+                f"NON-MAD journal id={row['id']} type={row['type']} amount={row['amount']} "
+                f"currency={row['currency']} tenant_id={row['tenant_id']} order={row['order_number']}"
+            )
+        return counts
+
+    # ── --order inspect mode ──────────────────────────────────────────────────────
+    def _inspect_order(self, order_number):
+        from accounts.models import PlatformBalanceTransaction as _PBT
+        from menu.models import Order
+
+        found = False
+        for tenant in self._tenants():
+            with schema_context(tenant["schema_name"]):
+                order = Order.objects.filter(order_number=order_number).first()
+                if order is None:
+                    continue
+                found = True
+                self.stdout.write(
+                    f"order={order.order_number} tenant_id={tenant['id']} status={order.status} "
+                    f"source={order.source} recorded={order.commission_amount} "
+                    f"captured={order.commission_captured} currency={order.currency}"
+                )
+                rows = list(
+                    _PBT.objects.filter(tenant_id=tenant["id"], order_number=order_number)
+                    .order_by("created_at", "id")
+                    .values("id", "type", "amount", "balance_after", "currency", "idempotency_key", "created_at")
+                )
+                if not rows:
+                    self.stdout.write("journal: (no rows)")
+                for row in rows:
+                    self.stdout.write(
+                        f"journal id={row['id']} type={row['type']} amount={row['amount']} "
+                        f"balance_after={row['balance_after']} currency={row['currency']} "
+                        f"key={row['idempotency_key']} created_at={row['created_at']}"
+                    )
+                sums = self._journal_sums_by_order()
+                captured, reversed_ = sums.get(
+                    (tenant["id"], order_number), (Decimal("0"), Decimal("0"))
+                )
+                journal_sum = (captured - reversed_).quantize(_CENT)
+                counter = _money(order.commission_captured)
+                if counter == journal_sum:
+                    self.stdout.write(f"verdict: OK counter={counter} journal_sum={journal_sum}")
+                else:
+                    self.stdout.write(
+                        f"verdict: DRIFT counter={counter} journal_sum={journal_sum}"
+                    )
+        if not found:
+            self.stdout.write(f"order={order_number} not found in any tenant")

@@ -353,6 +353,13 @@ class WalletChargeBranchTests(SimpleTestCase):
         cache.clear()
         self.factory = APIRequestFactory()
         self.view = OwnerWalletChargeView.as_view()
+        # H-6 (gate fixup): the charge view now checks the target is not
+        # suspended (a real Customer query); the no-DB harness must stub it
+        # (not suspended, so the existing branch/amount assertions still run).
+        _susp = patch("accounts.models.Customer")
+        _susp_mock = _susp.start()
+        self.addCleanup(_susp.stop)
+        _susp_mock.objects.filter.return_value.exists.return_value = False
 
     def _token(self, cid=5):
         return signing.dumps({"cid": cid}, salt=_WALLET_PAY_SALT)

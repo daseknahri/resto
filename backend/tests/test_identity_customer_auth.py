@@ -20,7 +20,14 @@ from accounts.permissions import IsCustomer, IsOrderOwner, customer_or_none
 
 
 def _req(session=None, user=None):
-    return SimpleNamespace(session=session if session is not None else {}, user=user)
+    # H-8 (gate fixup): authenticate() now enforces CSRF, so the fake request
+    # must carry the attributes Django's CSRF check reads (META/COOKIES) and
+    # a safe method; otherwise the check raises AttributeError instead of
+    # returning the principal. Real DRF requests always carry these.
+    return SimpleNamespace(
+        session=session if session is not None else {},
+        user=user, method="GET", META={}, COOKIES={},
+    )
 
 
 class CustomerPrincipalTests(SimpleTestCase):

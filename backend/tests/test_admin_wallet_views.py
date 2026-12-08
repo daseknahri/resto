@@ -365,3 +365,352 @@ class AdminWalletVoucherViewTests(SimpleTestCase):
             self.assertEqual(mock_voucher_objs.bulk_create.call_count, 2)
         finally:
             cache.clear()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# H-1 + H-2 — server idempotency fingerprint + fund-tenant cap (DB-backed;
+# appended by the security-fixes apply wave, 7 Dec 2026)
+# ═════════════════════════════════════════════════════════════════════════════
+import itertools as _itertools_h1
+
+import pytest as _pytest_h1
+
+import _dbprobe as _dbprobe_h1
+
+from decimal import Decimal as _DecimalH1
+from django.core.cache import cache as _cache_h1
+from django.test import SimpleTestCase as _SimpleTestCaseH1
+from django.test import TransactionTestCase as _TransactionTestCaseH1
+from rest_framework.test import APIClient as _APIClientH1
+
+from accounts.models import (
+    Customer as _CustomerH1,
+    DeliveryJob as _DeliveryJobH1,
+    DriverPayout as _DriverPayoutH1,
+    TenantFloatTransaction as _FloatTxH1,
+    User as _UserH1,
+    WalletTransaction as _WalletTxH1,
+)
+from sales.models import AdminAuditLog as _AdminAuditLogH1
+from tenancy.models import Plan as _PlanH1
+from tenancy.models import Tenant as _TenantH1
+
+_DB_AVAILABLE_H1 = _dbprobe_h1.db_available()
+
+_phone_seq_h1 = _itertools_h1.count(600800010)
+
+
+def _uphone_h1():
+    return "+212" + str(next(_phone_seq_h1))
+
+
+class ServerIdempotencyFingerprintTests(_SimpleTestCaseH1):
+    """H-1 unit pins for server_idempotency_fingerprint (S1)."""
+
+    def test_fingerprint_is_stable_across_retries(self):
+        from accounts.wallet_service import server_idempotency_fingerprint
+
+        k1 = server_idempotency_fingerprint("adminfund:3", 7, 3, "50.00")
+        k2 = server_idempotency_fingerprint("adminfund:3", 7, 3, "50.00")
+        self.assertEqual(k1, k2)
+        self.assertTrue(k1.startswith("adminfund:3:fp:"))
+        self.assertEqual(len(k1.split(":fp:")[1]), 32)
+
+    def test_fingerprint_differs_on_amount(self):
+        from accounts.wallet_service import server_idempotency_fingerprint
+
+        k1 = server_idempotency_fingerprint("adminfund:3", 7, 3, "50.00")
+        k2 = server_idempotency_fingerprint("adminfund:3", 7, 3, "51.00")
+        self.assertNotEqual(k1, k2)
+
+    def test_fingerprint_differs_on_target(self):
+        from accounts.wallet_service import server_idempotency_fingerprint
+
+        k1 = server_idempotency_fingerprint("adminfund:3", 7, 3, "50.00")
+        k2 = server_idempotency_fingerprint("adminfund:4", 7, 4, "50.00")
+        self.assertNotEqual(k1, k2)
+
+
+@_pytest_h1.mark.skipif(not _DB_AVAILABLE_H1, reason="Postgres not available locally")
+class _H1H2AdminBase(_TransactionTestCaseH1):
+    """Platform-admin APIClient + tenant rows + verified customers.
+
+    The tenant rows NEED real schemas: credit_tenant_float saves the Tenant
+    row, and a Tenant.save() on a schema-less row triggers create_schema
+    inside the request's atomic block (AddIndexConcurrently cannot run in a
+    transaction). Schemas are built once per subclass in setUpClass (same
+    pattern as _MoneyRailDBBase); _fixture_teardown is overridden because
+    the stock TRUNCATE cannot run while a tenant schema exists.
+    """
+
+    SCHEMA = "h1"
+    SCHEMA_B = "h1_b"
+    PLAN_CODE = "h1-plan"
+
+    def _fixture_teardown(self):
+        pass
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from django.db import connection as _conn_h1
+
+        with _conn_h1.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+            cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
+        _TenantH1.objects.filter(schema_name__in=[cls.SCHEMA, cls.SCHEMA_B]).delete()
+        _PlanH1.objects.filter(code=cls.PLAN_CODE).delete()
+        cls._plan = _PlanH1.objects.create(name="H1 plan", code=cls.PLAN_CODE)
+        tenant = _TenantH1(
+            schema_name=cls.SCHEMA, name="H1", slug="h1", plan=cls._plan
+        )
+        tenant.auto_create_schema = False
+        tenant.save()
+        tenant.create_schema(check_if_exists=True, verbosity=0)
+        cls.tenant_row = tenant
+        tenant_b = _TenantH1(
+            schema_name=cls.SCHEMA_B, name="H1 B", slug="h1-b", plan=cls._plan
+        )
+        tenant_b.auto_create_schema = False
+        tenant_b.save()
+        tenant_b.create_schema(check_if_exists=True, verbosity=0)
+        cls.tenant_b_row = tenant_b
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            from django.db import connection as _conn_h1
+
+            with _conn_h1.cursor() as cur:
+                cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+                cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
+            cls.tenant_row.delete()
+            cls.tenant_b_row.delete()
+            _PlanH1.objects.filter(code=cls.PLAN_CODE).delete()
+        finally:
+            super().tearDownClass()
+
+    def setUp(self):
+        _cache_h1.clear()
+        # TransactionTestCase: no per-test rollback — clean the previous
+        # test's public-schema rows (children first for FKs) and reset the
+        # tenant floats so each test starts from zero. Raw SQL, NOT
+        # QuerySet.delete(): the ORM collector follows FKs into tenant-app
+        # tables (menu_waitercall.acknowledged_by) that do not exist in the
+        # public schema and raises UndefinedTable.
+        from django.db import connection as _conn_h1
+
+        with _conn_h1.cursor() as cur:
+            cur.execute("DELETE FROM accounts_deliveryjob")
+            cur.execute("DELETE FROM accounts_driverpayout")
+            cur.execute("DELETE FROM accounts_wallettransaction")
+            cur.execute("DELETE FROM accounts_tenantfloattransaction")
+            cur.execute("DELETE FROM sales_adminauditlog")
+            cur.execute("DELETE FROM accounts_customer")
+            cur.execute("DELETE FROM accounts_user WHERE username = 'admin_h1'")
+        _TenantH1.objects.filter(
+            pk__in=[type(self).tenant_row.pk, type(self).tenant_b_row.pk]
+        ).update(float_balance=0)
+        self.admin = _UserH1.objects.create_user(
+            username="admin_h1",
+            password="testpass123",
+            is_superuser=True,
+            is_staff=True,
+            role=_UserH1.Roles.PLATFORM_SUPERADMIN,
+        )
+        self.tenant = type(self).tenant_row
+        self.tenant_b = type(self).tenant_b_row
+        self.client = _APIClientH1(SERVER_NAME="localhost")
+        self.client.force_authenticate(user=self.admin)
+
+    def _customer(self, balance="0.00", verified=True):
+        return _CustomerH1.objects.create(
+            phone=_uphone_h1(), phone_verified=verified,
+            wallet_balance=_DecimalH1(balance),
+        )
+
+    def _fund(self, tenant_id, amount, reference="RCPT-1", key=None):
+        body = {"tenant_id": tenant_id, "amount": str(amount), "reference": reference}
+        if key is not None:
+            body["idempotency_key"] = key
+        return self.client.post("/api/admin/wallet/fund-tenant/", body, format="json")
+
+
+@_pytest_h1.mark.skipif(not _DB_AVAILABLE_H1, reason="Postgres not available locally")
+class TestAdminFundTenantNoKeyIdempotency(_H1H2AdminBase):
+    """H-1.2: double-submit without a client key funds the float once."""
+
+    def test_double_submit_no_key_moves_money_once(self):
+        r1 = self._fund(self.tenant.id, "50.00")
+        self.assertEqual(r1.status_code, 200, r1.content[:400])
+        self.assertFalse(r1.data.get("duplicate"))
+        r2 = self._fund(self.tenant.id, "50.00")
+        self.assertEqual(r2.status_code, 200, r2.content[:400])
+        self.assertTrue(r2.data.get("duplicate"))
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.float_balance, _DecimalH1("50.00"))
+        self.assertEqual(
+            _FloatTxH1.objects.filter(tenant_id=self.tenant.id).count(), 1
+        )
+
+    def test_distinct_client_key_moves_money_twice(self):
+        self.assertEqual(self._fund(self.tenant.id, "50.00", key="k-a").status_code, 200)
+        self.assertEqual(self._fund(self.tenant.id, "50.00", key="k-b").status_code, 200)
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.float_balance, _DecimalH1("100.00"))
+        self.assertEqual(
+            _FloatTxH1.objects.filter(tenant_id=self.tenant.id).count(), 2
+        )
+
+    def test_same_amount_different_target_is_not_a_replay(self):
+        self.assertEqual(self._fund(self.tenant.id, "50.00").status_code, 200)
+        self.assertEqual(self._fund(self.tenant_b.id, "50.00").status_code, 200)
+        self.tenant.refresh_from_db()
+        self.tenant_b.refresh_from_db()
+        self.assertEqual(self.tenant.float_balance, _DecimalH1("50.00"))
+        self.assertEqual(self.tenant_b.float_balance, _DecimalH1("50.00"))
+
+
+@_pytest_h1.mark.skipif(not _DB_AVAILABLE_H1, reason="Postgres not available locally")
+class TestAdminFundTenantCap(_H1H2AdminBase):
+    """H-2: 100,000 cap + mandatory reference on fund-tenant."""
+
+    def test_amount_over_cap_rejected(self):
+        r = self._fund(self.tenant.id, "100000.01")
+        self.assertEqual(r.status_code, 400)
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.float_balance, _DecimalH1("0.00"))
+        self.assertEqual(
+            _FloatTxH1.objects.filter(tenant_id=self.tenant.id).count(), 0
+        )
+
+    def test_amount_at_cap_accepted(self):
+        r = self._fund(self.tenant.id, "100000", key="cap-ok")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.float_balance, _DecimalH1("100000"))
+
+    def test_missing_reference_rejected(self):
+        body = {"tenant_id": self.tenant.id, "amount": "50.00"}
+        r = self.client.post("/api/admin/wallet/fund-tenant/", body, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(
+            _FloatTxH1.objects.filter(tenant_id=self.tenant.id).count(), 0
+        )
+
+    def test_empty_reference_rejected(self):
+        r = self._fund(self.tenant.id, "50.00", reference="   ")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(
+            _FloatTxH1.objects.filter(tenant_id=self.tenant.id).count(), 0
+        )
+
+    def test_fund_still_audit_logged(self):
+        r = self._fund(self.tenant.id, "50.00", key="audit-1")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        self.assertTrue(
+            _AdminAuditLogH1.objects.filter(
+                action=_AdminAuditLogH1.Actions.TENANT_FLOAT_FUNDED
+            ).exists()
+        )
+
+
+@_pytest_h1.mark.skipif(not _DB_AVAILABLE_H1, reason="Postgres not available locally")
+class TestAdminCreditNoKeyIdempotency(_H1H2AdminBase):
+    """H-1.3: double-submit without a client key credits once."""
+
+    def _credit(self, customer_id, amount, key=None):
+        body = {"amount": str(amount), "note": "H1 test"}
+        if key is not None:
+            body["idempotency_key"] = key
+        return self.client.post(
+            f"/api/admin/customers/{customer_id}/credit/", body, format="json"
+        )
+
+    def test_double_submit_no_key_moves_money_once(self):
+        cust = self._customer()
+        r1 = self._credit(cust.id, "25.00")
+        self.assertEqual(r1.status_code, 200, r1.content[:400])
+        self.assertFalse(r1.data.get("duplicate"))
+        r2 = self._credit(cust.id, "25.00")
+        self.assertEqual(r2.status_code, 200, r2.content[:400])
+        self.assertTrue(r2.data.get("duplicate"))
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalH1("25.00"))
+        self.assertEqual(
+            _WalletTxH1.objects.filter(
+                customer_id=cust.id, type=_WalletTxH1.Type.ADJUSTMENT
+            ).count(),
+            1,
+        )
+
+    def test_distinct_client_key_moves_money_twice(self):
+        cust = self._customer()
+        self.assertEqual(self._credit(cust.id, "25.00", key="c-a").status_code, 200)
+        self.assertEqual(self._credit(cust.id, "25.00", key="c-b").status_code, 200)
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalH1("50.00"))
+
+    def test_same_amount_different_target_is_not_a_replay(self):
+        c1 = self._customer()
+        c2 = self._customer()
+        self.assertEqual(self._credit(c1.id, "25.00").status_code, 200)
+        self.assertEqual(self._credit(c2.id, "25.00").status_code, 200)
+        c1.refresh_from_db()
+        c2.refresh_from_db()
+        self.assertEqual(c1.wallet_balance, _DecimalH1("25.00"))
+        self.assertEqual(c2.wallet_balance, _DecimalH1("25.00"))
+
+
+@_pytest_h1.mark.skipif(not _DB_AVAILABLE_H1, reason="Postgres not available locally")
+class TestDriverPayoutNoKeyIdempotency(_H1H2AdminBase):
+    """H-1.4: double-submit without a client key records one payout."""
+
+    def _driver(self):
+        driver = _CustomerH1.objects.create(
+            phone=_uphone_h1(), phone_verified=True,
+            wallet_balance=_DecimalH1("500.00"),
+            is_driver=True, driver_approved=True,
+        )
+        # The same test may mint two drivers — the (tenant, order_number)
+        # pair is unique, so key the job to the driver row.
+        _DeliveryJobH1.objects.create(
+            tenant_id=self.tenant.id, order_number=f"ORD-DRV-H1-{driver.id}",
+            driver=driver, status=_DeliveryJobH1.Status.DELIVERED,
+            driver_payout=_DecimalH1("200.00"),
+        )
+        return driver
+
+    def _payout(self, driver_id, amount, key=None, reference="SETTLE-1"):
+        body = {"amount": str(amount), "method": "cash", "reference": reference}
+        if key is not None:
+            body["idempotency_key"] = key
+        return self.client.post(
+            f"/api/admin/drivers/{driver_id}/payout/", body, format="json"
+        )
+
+    def test_double_submit_no_key_moves_money_once(self):
+        driver = self._driver()
+        r1 = self._payout(driver.id, "100.00")
+        self.assertEqual(r1.status_code, 200, r1.content[:400])
+        self.assertFalse(r1.data.get("duplicate"))
+        r2 = self._payout(driver.id, "100.00")
+        self.assertEqual(r2.status_code, 200, r2.content[:400])
+        self.assertTrue(r2.data.get("duplicate"))
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, _DecimalH1("400.00"))
+        self.assertEqual(_DriverPayoutH1.objects.filter(driver_id=driver.id).count(), 1)
+
+    def test_distinct_client_key_moves_money_twice(self):
+        driver = self._driver()
+        self.assertEqual(self._payout(driver.id, "50.00", key="p-a").status_code, 200)
+        self.assertEqual(self._payout(driver.id, "50.00", key="p-b").status_code, 200)
+        self.assertEqual(_DriverPayoutH1.objects.filter(driver_id=driver.id).count(), 2)
+
+    def test_same_amount_different_target_is_not_a_replay(self):
+        d1 = self._driver()
+        d2 = self._driver()
+        self.assertEqual(self._payout(d1.id, "50.00").status_code, 200)
+        self.assertEqual(self._payout(d2.id, "50.00").status_code, 200)
+        self.assertEqual(_DriverPayoutH1.objects.filter(driver_id=d1.id).count(), 1)
+        self.assertEqual(_DriverPayoutH1.objects.filter(driver_id=d2.id).count(), 1)

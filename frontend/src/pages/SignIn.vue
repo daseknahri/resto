@@ -361,6 +361,12 @@ const doPostLoginRedirect = (user) => {
   }
   const rawNext = typeof route.query.next === "string" ? route.query.next : "";
   if (rawNext) {
+    // H-7: a `next` pointing at the Django admin is not an SPA route — leave
+    // the SPA entirely so the browser loads /admin/ with the MFA-verified session.
+    if (rawNext.startsWith("/admin/") || rawNext === "/admin") {
+      window.location.assign(sanitizeNext(rawNext));
+      return;
+    }
     // Defense-in-depth: sanitize before router.push so a hostile `next` can
     // never drive an off-origin navigation here either.
     router.push(sanitizeNext(rawNext));

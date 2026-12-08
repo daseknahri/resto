@@ -529,11 +529,12 @@ class SettleRideTests(SimpleTestCase):
         # The approval re-check was scoped to this driver.
         mock_customer.objects.filter.assert_called_with(pk=5, driver_approved=True)
 
+    @patch("accounts.ride_service._record_retained_fare")
     @patch("accounts.ride_service.Customer")
     @patch("accounts.ride_service.credit_wallet")
     @patch("accounts.ride_service.debit_wallet")
     @patch("accounts.ride_service.PlatformConfig")
-    def test_revoked_driver_not_credited(self, mock_cfg, mock_debit, mock_credit, mock_customer):
+    def test_revoked_driver_not_credited(self, mock_cfg, mock_debit, mock_credit, mock_customer, mock_retained):
         """OPS-5f (rides): a driver whose approval was revoked between accepting and completion
         is NOT credited on ride settlement — mirrors the delivery owner-completion re-check.
         The rider is still debited (the trip happened); only the driver credit is skipped."""
@@ -560,6 +561,11 @@ class SettleRideTests(SimpleTestCase):
         # But the revoked driver is NOT paid.
         mock_credit.assert_not_called()
         mock_customer.objects.filter.assert_called_with(pk=5, driver_approved=True)
+        # H-5 (gate fixup): the retained fare is journalled (mocked here so
+        # the no-DB harness never touches the journal table).
+        mock_retained.assert_called_once_with(
+            kind="ride", tenant_id=0, order_number="ride:44",
+            amount=Decimal("20.00"), driver_id=5, rider_id=10)
 
     @patch("accounts.ride_service.debit_wallet")
     @patch("accounts.ride_service.PlatformConfig")
@@ -1222,6 +1228,7 @@ class AdminRideForceResolveViewTests(SimpleTestCase):
         self.assertIn("completed_at", ufs)
         self.assertIn("paid_with_wallet", ufs)
 
+    @patch("accounts.ride_service._record_retained_fare")
     @patch("accounts.ride_views.AdminPIIThrottle.allow_request", return_value=True)
     @patch("sales.permissions.IsPlatformAdmin.has_permission", return_value=True)
     @patch("sales.audit.log_admin_action")
@@ -1233,7 +1240,7 @@ class AdminRideForceResolveViewTests(SimpleTestCase):
     @patch("accounts.ride_views.RideRequest.objects")
     def test_force_complete_does_not_pay_revoked_driver(
         self, mock_ride_objs, mock_tx, mock_svc_customer, mock_cfg, mock_debit,
-        mock_credit, mock_audit, _perm, _throttle,
+        mock_credit, mock_audit, _perm, _throttle, mock_retained,
     ):
         """Force-complete runs the REAL settlement, which skips crediting a revoked driver
         (_do_settle re-checks driver_approved): the rider is debited, the driver is not."""
@@ -1258,6 +1265,11 @@ class AdminRideForceResolveViewTests(SimpleTestCase):
         # Rider debited (the trip is being settled) but the revoked driver is NOT credited.
         mock_debit.assert_called_once()
         mock_credit.assert_not_called()
+        # H-5 (gate fixup): the retained fare is journalled (mocked here so
+        # the no-DB harness never touches the journal table).
+        mock_retained.assert_called_once_with(
+            kind="ride", tenant_id=0, order_number="ride:1",
+            amount=Decimal("15.00"), driver_id=2, rider_id=10)
 
     @patch("accounts.ride_views.AdminPIIThrottle.allow_request", return_value=True)
     @patch("sales.permissions.IsPlatformAdmin.has_permission", return_value=True)
@@ -4032,6 +4044,7 @@ class RevokedDriverInProgressStatusTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(resp.data.get("detail"), "Ride not found.")
 
+    @patch("accounts.ride_service._record_retained_fare")
     @patch("accounts.ride_views._serialize_ride", return_value={"id": 91, "status": "completed"})
     @patch("accounts.ride_views.DriverStatusUpdateThrottle.allow_request", return_value=True)
     @patch("accounts.ride_views._tz")
@@ -4044,7 +4057,7 @@ class RevokedDriverInProgressStatusTests(SimpleTestCase):
     @patch("accounts.ride_service.Customer")
     def test_revoked_assigned_driver_completion_does_not_credit(
         self, mock_svc_cust, mock_credit, mock_debit, mock_cfg,
-        mock_cust, mock_ride_objs, mock_tx, mock_tz, _throttle, _serial
+        mock_cust, mock_ride_objs, mock_tx, mock_tz, _throttle, _serial, mock_retained
     ):
         """End-to-end: when a revoked assigned driver completes their in_progress trip,
         settlement debits the rider but the _do_settle revoked-skip prevents crediting
@@ -4074,6 +4087,11 @@ class RevokedDriverInProgressStatusTests(SimpleTestCase):
         # Rider was debited (the trip happened) but the revoked driver got no credit.
         mock_debit.assert_called_once()
         mock_credit.assert_not_called()
+        # H-5 (gate fixup): the retained fare is journalled (mocked here so
+        # the no-DB harness never touches the journal table).
+        mock_retained.assert_called_once_with(
+            kind="ride", tenant_id=0, order_number="ride:91",
+            amount=Decimal("20.00"), driver_id=2, rider_id=10)
 
 
 # ── Wave 4: Courier sender-side pickup handover ('collected' milestone) ───────────

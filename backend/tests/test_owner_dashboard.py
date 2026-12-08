@@ -83,6 +83,7 @@ def _order_qs_mock():
         "total_revenue": None, "order_count": 0, "wallet_revenue": None,
         # Marketplace
         "mkt_count": 0, "mkt_revenue": None, "mkt_commission": None,
+        "mkt_commission_captured": None,
         # Loyalty & promotion
         "promo_discount_total": None, "loyalty_discount_total": None,
         "points_earned_total": None, "points_redeemed_total": None,
@@ -383,6 +384,9 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
             self.assertIn(key, rs["loyalty_promo"], f"Missing loyalty_promo key: {key}")
         self.assertEqual(rs["total_revenue"], 0.0)
         self.assertEqual(rs["order_count"], 0)
+        # Money rail: the marketplace block surfaces what the platform
+        # actually captured (None aggregate -> 0.0, like mkt_commission).
+        self.assertEqual(rs["marketplace"]["commission_captured"], 0.0)
         self.assertIsInstance(rs["daily"], list)
         self.assertIsInstance(rs["popular_dishes"], list)
         self.assertIn("by_hour", rs["peak_hours"])

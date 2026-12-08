@@ -4338,6 +4338,7 @@ ownerHome: {
   marketplaceOrders: "Marketplace orders",
   marketplaceRevenue: "Revenue",
   marketplaceCommission: "Commission",
+  marketplaceCaptured: "Captured by platform",
   marketplaceNet: "Net after commission",
   marketplacePeriod: "Last 7 days",
   marketplaceEmpty: "No marketplace orders in the last 7 days.",

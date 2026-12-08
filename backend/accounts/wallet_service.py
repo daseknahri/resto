@@ -17,10 +17,37 @@ import logging
 from decimal import Decimal, InvalidOperation
 
 from django.db import connection, transaction
+from django.db.models import F, Sum, Value
+from django.db.models.functions import Greatest
 
 from .models import Customer, TenantFloatTransaction, WalletTransaction
 
 _CENT = Decimal("0.01")
+
+# H-2 (S2): one money cap constant — Decimal("100000") was hard-coded in 3
+# views. All four capped views use this; keep the diff small (no settings
+# move in this wave).
+MAX_SINGLE_MONEY_CREDIT = Decimal("100000")
+
+# Settlement (8 Dec 2026, spec 3.1 rule 2): above this amount a cash top-up
+# needs a second admin's approval. v1 rejects with requires_second_approval
+# and logs it; no approval workflow exists yet, so the amount is a hard
+# reject, never a silent allow.
+SETTLEMENT_SECOND_APPROVAL_THRESHOLD = Decimal("50000")
+
+
+def server_idempotency_fingerprint(prefix: str, *parts) -> str:
+    """Deterministic server-side idempotency fallback (H-1).
+
+    Used when the client sends no idempotency_key on a money-creating endpoint.
+    Same actor+target+amount always maps to the same key, so a double-submit
+    replays instead of minting twice. To perform a genuinely identical second
+    operation the caller MUST supply a distinct idempotency_key.
+    """
+    import hashlib
+    src = "|".join(str(p) for p in parts)
+    return f"{prefix}:fp:{hashlib.sha256(src.encode('utf-8')).hexdigest()[:32]}"
+
 
 # R15: dedicated money-failure channel. Every failure on a money mutation (insufficient
 # funds, idempotency-key collision, unexpected DB error) is emitted here so it can be
@@ -525,3 +552,763 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         currency=currency,
     )
     return out_tx, in_tx
+
+
+# ── Platform commission capture (money rail, 7 Dec 2026) ───────────────────
+# Capture is ACCRUAL: the order's commission_amount becomes a platform
+# receivable in PlatformBalance. No customer wallet moves. Called exactly
+# once per order, at the CONFIRMED transition — the moment commission is
+# EARNED (menu/commission.py). Idempotent on f"commission:{schema}:{order.id}"
+# (schema-scoped like cancelrefund:{schema}:{order.id}); a retry/replay
+# replays the original journal row. Best-effort callers (§4) log and
+# continue; the reconcile command (§7) is the backstop for a missed capture.
+#
+# Schema note: PlatformBalance / PlatformBalanceTransaction live in the
+# PUBLIC schema while Order lives in the tenant schema. Callers run inside
+# the tenant schema_context (owner PATCH, bulk confirm, marketplace
+# checkout) and the public tables resolve through the search_path fallback
+# — exactly how credit_wallet/debit_wallet are already called from tenant
+# code (marketplace checkout wallet debit). The Order counter update
+# resolves to the tenant schema the same way. Do NOT wrap the journal
+# writes in a separate public schema_context: the idempotency key is
+# tenant-schema-scoped and the whole capture must stay one transaction.
+
+
+def _find_idempotent_platform(idempotency_key):
+    if not idempotency_key:
+        return None
+    from .models import PlatformBalanceTransaction as _PBT
+    return _PBT.objects.filter(idempotency_key=idempotency_key).first()
+
+
+def _platform_balance_locked():
+    """The single PlatformBalance row, locked. Created lazily (pk=1)."""
+    from .models import PlatformBalance
+    row, _ = PlatformBalance.objects.select_for_update().get_or_create(
+        pk=1, defaults={"balance": Decimal("0"), "currency": "MAD"})
+    return row
+
+
+def _platform_journal_sums(tenant_id, order_number):
+    """(captured, reversed) MAD sums for one order, from the journal.
+
+    The journal is the truth for the reversal clamp — never the
+    denormalized Order.commission_captured counter (the counter is the
+    thing being verified). Non-MAD rows are journal-only and excluded:
+    they never entered the MAD balance, so they must never be reversible
+    out of it either.
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+    rows = (
+        _PBT.objects.filter(
+            tenant_id=tenant_id, order_number=order_number, currency="MAD"
+        )
+        .values("type")
+        .annotate(total=Sum("amount"))
+    )
+    totals = {r["type"]: _money(r["total"]) for r in rows}
+    return (
+        totals.get(_PBT.Type.CAPTURE, Decimal("0")),
+        totals.get(_PBT.Type.REVERSAL, Decimal("0")),
+    )
+
+
+def capture_marketplace_commission(order, *, tenant_id):
+    """Accrue order.commission_amount into the platform balance. Returns the
+    PlatformBalanceTransaction (existing one on retry), or None when there is
+    nothing to capture. Never raises for a non-commissionable order — the
+    guard IS the contract, mirroring _recompute_marketplace_commission.
+
+    The cheap source guard runs BEFORE any DB touch (the atomic body lives
+    in _capture_marketplace_commission below): a non-marketplace order —
+    including a mock order in a SimpleTestCase checkout harness — returns
+    None without opening a transaction. As written before, @transaction.atomic
+    on this function entered the transaction first, so even a no-op capture
+    raised DatabaseOperationForbidden in SimpleTestCase and 500'd the four
+    pre-existing a5 mock-checkout tests; the body also read
+    order.commission_amount before the guard, which raises on a MagicMock
+    amount. Behaviour is otherwise identical: same guards, same atomic body.
+    """
+    if getattr(order, "source", None) != "marketplace":  # Order.Source.MARKETPLACE
+        return None
+    return _capture_marketplace_commission(order, tenant_id=tenant_id)
+
+
+@transaction.atomic
+def _capture_marketplace_commission(order, *, tenant_id):
+    """Atomic capture body — see capture_marketplace_commission."""
+    from .models import PlatformBalanceTransaction as _PBT
+    if tenant_id is None:
+        raise WalletError("tenant_id is required to capture commission")
+    amount = _money(order.commission_amount or 0)
+    if amount <= 0:
+        return None
+    key = f"commission:{_schema()}:{order.id}"
+    existing = _find_idempotent_platform(key)
+    if existing is not None:
+        return existing
+    bal = _platform_balance_locked()
+    existing = _find_idempotent_platform(key)  # re-check under the lock (see credit_wallet)
+    if existing is not None:
+        return existing
+    order_number = getattr(order, "order_number", "")
+    currency = (getattr(order, "currency", "MAD") or "MAD").upper()
+    if currency != "MAD":
+        # Mixed-currency guard (W-9): the platform balance is a single MAD
+        # row. A non-MAD capture converts nothing — the journal row records
+        # the order's currency with balance_after = the UNCHANGED MAD
+        # balance, and the Order counter stays 0 (journal-only). MAD is the
+        # only currency any tenant uses today; this is defence-in-depth.
+        payments_logger.warning(
+            "commission capture non-MAD journal-only schema=%s order=%s currency=%s",
+            _schema(), order_number, currency,
+        )
+        return _PBT.objects.create(
+            type=_PBT.Type.CAPTURE, amount=amount,
+            balance_after=_money(bal.balance),
+            tenant_id=tenant_id, order_number=order_number,
+            idempotency_key=key, reference=f"order:{order_number}",
+            note=f"Non-MAD commission capture ({currency}) — journal-only, not added to the MAD platform balance",
+            currency=currency,
+        )
+    new_balance = (_money(bal.balance) + amount).quantize(_CENT)
+    bal.balance = new_balance
+    bal.save(update_fields=["balance", "updated_at"])
+    tx = _PBT.objects.create(
+        type=_PBT.Type.CAPTURE, amount=amount, balance_after=new_balance,
+        tenant_id=tenant_id, order_number=order_number,
+        idempotency_key=key, reference=f"order:{order_number}",
+        note="Marketplace commission capture at confirm", currency="MAD",
+    )
+    # Denormalized per-order captured counter (cf. wallet_amount_paid): the
+    # statement + strip read the column; the journal stays the truth and
+    # reconcile_platform_balance (§7) asserts counter == journal sum.
+    from menu.models import Order as _Order
+    _Order.objects.filter(pk=order.pk).update(
+        commission_captured=amount)  # single capture per order: set, not increment
+    return tx
+
+
+@transaction.atomic
+def reverse_marketplace_commission(order, *, tenant_id, amount, reason, reference_suffix):
+    """Reverse a captured commission (cancel = full, void/comp = delta — the
+    caller passes the amount). Idempotent on
+    f"commission-rev:{schema}:{order.id}:{reference_suffix}" — the suffix
+    makes each distinct reversal event (cancel, void:<item_id>,
+    comp:<item_id>) independently replayable, mirroring voiditem:/compitem:.
+    Returns the journal row, or None when nothing was captured / amount <= 0.
+    A reversal never takes the platform balance below zero on this order's
+    account: the amount is clamped to (captured − already_reversed) read
+    from the journal under the platform row lock, and a payments warning is
+    logged if the clamp fires (it means the journal and the counter
+    disagree — reconcile must see it, §7)."""
+    from .models import PlatformBalanceTransaction as _PBT
+    if tenant_id is None:
+        raise WalletError("tenant_id is required to reverse commission")
+    amount = _money(amount)
+    if amount <= 0:
+        return None
+    key = f"commission-rev:{_schema()}:{order.id}:{reference_suffix}"
+    existing = _find_idempotent_platform(key)
+    if existing is not None:
+        return existing
+    bal = _platform_balance_locked()
+    existing = _find_idempotent_platform(key)  # re-check under the lock (see credit_wallet)
+    if existing is not None:
+        return existing
+    order_number = getattr(order, "order_number", "")
+    captured, reversed_so_far = _platform_journal_sums(tenant_id, order_number)
+    max_reversible = (captured - reversed_so_far).quantize(_CENT)
+    if max_reversible <= 0:
+        payments_logger.warning(
+            "commission reversal nothing captured schema=%s order=%s tenant_id=%s",
+            _schema(), order_number, tenant_id,
+        )
+        return None
+    if amount > max_reversible:
+        payments_logger.warning(
+            "commission reversal clamped schema=%s order=%s tenant_id=%s",
+            _schema(), order_number, tenant_id,
+        )
+        amount = max_reversible
+    new_balance = (_money(bal.balance) - amount).quantize(_CENT)
+    bal.balance = new_balance
+    bal.save(update_fields=["balance", "updated_at"])
+    tx = _PBT.objects.create(
+        type=_PBT.Type.REVERSAL, amount=amount, balance_after=new_balance,
+        tenant_id=tenant_id, order_number=order_number,
+        idempotency_key=key, reference=f"order:{order_number}",
+        note=(reason or "")[:200], currency="MAD",
+    )
+    from menu.models import Order as _Order
+    _Order.objects.filter(pk=order.pk).update(
+        commission_captured=Greatest(F("commission_captured") - amount, Value(Decimal("0")))
+    )
+    return tx
+
+
+@transaction.atomic
+def adjust_marketplace_commission_after_void_comp(order, *, tenant_id, old_commission_amount, item_id, kind):
+    """Delta helper for void/comp (§5.2): shrink the CAPTURED commission by
+    the same delta R11-M5 already applied to the RECORDED commission, so
+    captured never exceeds recorded. This is the ONLY place void/comp code
+    touches the platform balance — the void/comp views call this helper,
+    never the journal directly."""
+    new = _money(order.commission_amount)
+    captured = _money(getattr(order, "commission_captured", 0) or 0)
+    if captured <= 0:
+        return None  # never captured (direct order / never confirmed) — nothing to adjust
+    delta = (captured - new).quantize(_CENT)
+    if delta <= 0:
+        # A void/comp can only shrink commission; a non-positive delta with
+        # a positive captured amount means the recompute RAISED it, which
+        # cannot happen on these paths — log it, reverse nothing.
+        payments_logger.warning(
+            "commission void/comp recompute raised amount schema=%s order=%s kind=%s",
+            _schema(), getattr(order, "order_number", "?"), kind,
+        )
+        return None
+    return reverse_marketplace_commission(
+        order, tenant_id=tenant_id, amount=delta,
+        reason=f"{kind} {item_id}", reference_suffix=f"{kind}:{item_id}",
+    )
+
+
+@transaction.atomic
+def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempotency_key, reference, note=""):
+    """Double-entry off-ramp, mirroring transfer_to_customer (float -> wallet):
+    PlatformBalance PAYOUT debit + WalletTransaction PAYOUT credit, one atomic
+    transaction, idempotent on the caller-supplied key (wallet leg key =
+    f"{key}:w", mirroring transfer_to_customer's ":w" suffix). Raises
+    InsufficientFunds if the platform balance can't cover it (nothing moves).
+    NO caller exists in this wave — the settlement decision (FLAG U1) gates
+    the first caller. The function is the seam the settlement path will use.
+
+    Lock order: platform row first, then customer row (stable order, cf.
+    transfer_to_customer's "tenant, then customer"). ``require_verified``
+    applies: a partner must be a verified customer to receive platform
+    money — same rule as every other wallet credit. Driver payouts via
+    this path also require verified (driver EARNING credits bypass via
+    require_verified=False — do not conflate the two).
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+    amount = _money(amount)
+    if amount <= 0:
+        raise WalletError("payout amount must be positive")
+    if not idempotency_key:
+        raise WalletError("payout requires an idempotency_key")
+
+    existing = _find_idempotent_platform(idempotency_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(
+            idempotency_key=f"{idempotency_key}:w"
+        ).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            payments_logger.error(
+                "platform payout idempotency-key collision schema=%s customer_id=%s key=%s",
+                _schema(), customer_id, idempotency_key,
+            )
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx
+
+    # Lock order: platform row first, then customer row.
+    bal = _platform_balance_locked()
+    # Re-check idempotency under the platform lock (see credit_wallet).
+    existing = _find_idempotent_platform(idempotency_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(
+            idempotency_key=f"{idempotency_key}:w"
+        ).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx
+
+    cust = Customer.objects.select_for_update().get(pk=customer_id)
+    _require_verified(cust)
+
+    platform_balance = _money(bal.balance)
+    if amount > platform_balance:
+        payments_logger.warning(
+            "platform payout insufficient balance schema=%s customer_id=%s",
+            _schema(), customer_id,
+        )
+        raise InsufficientFunds("platform balance is insufficient")
+    new_platform = (platform_balance - amount).quantize(_CENT)
+    new_wallet = (_money(cust.wallet_balance) + amount).quantize(_CENT)
+
+    bal.balance = new_platform
+    bal.save(update_fields=["balance", "updated_at"])
+    cust.wallet_balance = new_wallet
+    cust.save(update_fields=["wallet_balance", "updated_at"])
+
+    platform_tx = _PBT.objects.create(
+        # tenant_id 0: a payout is platform-level, not attributable to one
+        # restaurant; the per-order (tenant_id, order_number) attribution
+        # applies to CAPTURE/REVERSAL rows only.
+        tenant_id=0,
+        type=_PBT.Type.PAYOUT,
+        amount=amount,
+        balance_after=new_platform,
+        actor_user_id=platform_actor_user_id,
+        idempotency_key=idempotency_key,
+        reference=reference or "",
+        note=note or "",
+        currency="MAD",
+    )
+    wallet_tx = WalletTransaction.objects.create(
+        customer=cust,
+        type=WalletTransaction.Type.PAYOUT,
+        amount=amount,
+        balance_after=new_wallet,
+        idempotency_key=f"{idempotency_key}:w",
+        reference=reference or "",
+        tenant_id=None,
+        note=note or "",
+        currency="MAD",
+    )
+    return platform_tx, wallet_tx
+
+
+# ── Partner settlement (8 Dec 2026, option C) ─────────────────────────────────
+# Cash hand-in -> admin wallet top-up (Leg A) -> commission collection (Leg B).
+# Identity: the partner Customer is resolved through the stored admin link
+# (TenantCustomerLink) — no reliable owner User -> Customer mapping exists in
+# code, so the link IS the identity (see settlement-apply-2026-12-07.md).
+# Spec: settlement-flow-spec-2026-12-07.md as corrected 8 Dec 2026 (the spec
+# 2 phone premise was false; the unsettled formula below also counts
+# settlement-reversal rows back in — the spec's SUM(CAPTURE)-SUM(REVERSAL)-
+# SUM(SETTLEMENT) would understate the receivable after a reversal).
+
+
+class DuplicateReceiptReference(WalletError):
+    """A receipt_reference already exists for this tenant (409)."""
+
+
+class RequiresSecondApproval(WalletError):
+    """Amount exceeds the second-approval threshold (spec 3.1 rule 2)."""
+
+
+def resolve_partner_customer(tenant_id):
+    """The linked partner Customer for a tenant, or None (option C).
+
+    Reads the single active TenantCustomerLink row (unlinked_at NULL).
+    """
+    from .models import TenantCustomerLink
+
+    link = (
+        TenantCustomerLink.objects.filter(tenant_id=tenant_id, unlinked_at__isnull=True)
+        .select_related("customer")
+        .order_by("-linked_at")
+        .first()
+    )
+    return link.customer if link is not None else None
+
+
+def is_partner_customer(customer_id):
+    """True iff the customer is the linked partner of at least one tenant."""
+    from .models import TenantCustomerLink
+
+    return TenantCustomerLink.objects.filter(
+        customer_id=customer_id, unlinked_at__isnull=True
+    ).exists()
+
+
+def _settlement_sums(tenant_id):
+    """(settled, settlement_reversed) MAD sums for one tenant, from the journal."""
+    from .models import PlatformBalanceTransaction as _PBT
+
+    qs = _PBT.objects.filter(tenant_id=tenant_id, currency="MAD")
+    settled = qs.filter(type=_PBT.Type.SETTLEMENT).aggregate(total=Sum("amount"))["total"] or 0
+    reversed_so_far = (
+        qs.filter(type=_PBT.Type.REVERSAL, reference__startswith="settlement-rev:")
+        .aggregate(total=Sum("amount"))["total"]
+        or 0
+    )
+    return _money(settled), _money(reversed_so_far)
+
+
+def unsettled_commission(tenant_id):
+    """Journal-derived unsettled accrued commission for a tenant (MAD).
+
+    CAPTURE - order REVERSAL - SETTLEMENT + settlement REVERSAL. A settlement
+    reversal restores the receivable, so its REVERSAL rows count back in —
+    they are told apart from order-cancel REVERSAL rows by the
+    "settlement-rev:" reference prefix. Non-MAD rows are journal-only and
+    excluded, mirroring _platform_journal_sums. Floored at zero: a
+    cancel-after-settle can over-reverse the journal (pre-existing clamp
+    edge, see the apply record), and the settle path must never collect on
+    a negative receivable.
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+
+    qs = _PBT.objects.filter(tenant_id=tenant_id, currency="MAD")
+    captured = qs.filter(type=_PBT.Type.CAPTURE).aggregate(total=Sum("amount"))["total"] or 0
+    rev_order = (
+        qs.filter(type=_PBT.Type.REVERSAL)
+        .exclude(reference__startswith="settlement-rev:")
+        .aggregate(total=Sum("amount"))["total"]
+        or 0
+    )
+    settled, rev_settle = _settlement_sums(tenant_id)
+    unsettled = (
+        _money(captured) - _money(rev_order) - _money(settled) + rev_settle
+    ).quantize(_CENT)
+    return max(unsettled, Decimal("0"))
+
+
+def _log_settlement_action(admin_user_id, action_name, target_repr, metadata):
+    """AdminAuditLog write for settlement actions (never breaks money flow)."""
+    try:
+        from accounts.models import User as _User
+        from sales.audit import log_admin_action
+        from sales.models import AdminAuditLog as _AuditLog
+
+        actor = _User.objects.filter(pk=admin_user_id).first() if admin_user_id else None
+        log_admin_action(
+            action=getattr(_AuditLog.Actions, action_name),
+            actor=actor,
+            target_repr=target_repr,
+            metadata=metadata,
+        )
+    except Exception:
+        # log_admin_action already swallows its own failures; this is a
+        # second net for the actor lookup.
+        payments_logger.exception("settlement audit log failed action=%s", action_name)
+
+
+@transaction.atomic
+def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency="MAD",
+                      receipt_reference, received_at, note="", idempotency_key=None,
+                      settle_up_to=None):
+    """Leg A: record a cash hand-in and top up the partner wallet, atomically.
+
+    Creates the PartnerCashReceipt, then credits the wallet (TOPUP, reference
+    "cash:<receipt_reference>") via credit_wallet. Cash in never touches the
+    platform balance. ``settle_up_to`` (optional Decimal) runs Leg B in the
+    same atomic transaction for min(settle_up_to, unsettled accrued, wallet);
+    None or 0 means top-up only.
+
+    Returns a dict: receipt, wallet_tx, settled_amount, remaining_receivable,
+    duplicate. Raises WalletError subclasses; the caller maps
+    DuplicateReceiptReference -> 409 and RequiresSecondApproval -> 400 with
+    code requires_second_approval.
+    """
+    from .models import PartnerCashReceipt
+
+    amount = _money(amount)
+    if amount <= 0:
+        raise WalletError("top-up amount must be positive")
+    if amount > MAX_SINGLE_MONEY_CREDIT:
+        raise WalletError("top-up amount exceeds the maximum allowed per top-up (100000)")
+    if (currency or "MAD").upper() != "MAD":
+        raise WalletError("only MAD is supported for settlement")
+    reference = (receipt_reference or "").strip()
+    if not reference:
+        raise WalletError("receipt_reference is required")
+    if not idempotency_key:
+        raise WalletError("record_cash_topup requires an idempotency_key")
+    if amount > SETTLEMENT_SECOND_APPROVAL_THRESHOLD:
+        payments_logger.warning(
+            "cash top-up above second-approval threshold schema=%s tenant_id=%s customer_id=%s",
+            _schema(), tenant_id, customer_id,
+        )
+        raise RequiresSecondApproval("amount requires a second admin approval")
+
+    existing = PartnerCashReceipt.objects.filter(idempotency_key=idempotency_key).first()
+    if existing is not None:
+        if existing.customer_id != int(customer_id) or existing.tenant_id != int(tenant_id):
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError("idempotency key collision: belongs to another tenant/customer")
+        if _money(existing.amount) != amount:
+            payments_logger.warning(
+                "cash top-up replay with a different amount schema=%s tenant_id=%s receipt_id=%s",
+                _schema(), tenant_id, existing.id,
+            )
+        wallet_tx = None
+        if existing.wallet_transaction_id:
+            wallet_tx = WalletTransaction.objects.filter(
+                pk=existing.wallet_transaction_id
+            ).first()
+        return {
+            "receipt": existing,
+            "wallet_tx": wallet_tx,
+            "settled_amount": _money(existing.settled_amount),
+            "remaining_receivable": unsettled_commission(tenant_id),
+            "duplicate": True,
+        }
+
+    from tenancy.models import Tenant
+
+    tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
+    _require_active_tenant(tenant)
+    if PartnerCashReceipt.objects.filter(
+        tenant_id=tenant_id, receipt_reference=reference
+    ).exists():
+        raise DuplicateReceiptReference("receipt_reference already exists for this tenant")
+
+    settle_amount = None
+    if settle_up_to is not None:
+        settle_amount = _money(settle_up_to)
+        if settle_amount < 0:
+            raise WalletError("settle_up_to must not be negative")
+    # Lock order: platform row first when the combined settle runs, so the
+    # combined call and the standalone settle leg lock in the same order.
+    if settle_amount and settle_amount > 0:
+        _platform_balance_locked()
+
+    receipt = PartnerCashReceipt.objects.create(
+        tenant_id=tenant_id,
+        customer_id=customer_id,
+        amount=amount,
+        settled_amount=Decimal("0.00"),
+        currency="MAD",
+        receipt_reference=reference,
+        received_by_user_id=admin_user_id,
+        received_at=received_at,
+        wallet_transaction_id=None,
+        idempotency_key=idempotency_key,
+        note=(note or "")[:200],
+    )
+    wallet_tx = credit_wallet(
+        customer_id, amount,
+        tx_type=WalletTransaction.Type.TOPUP,
+        idempotency_key=idempotency_key,
+        reference=f"cash:{reference}"[:100],
+        tenant_id=tenant_id,
+        note=(note or "")[:200],
+        currency="MAD",
+    )
+    receipt.wallet_transaction_id = wallet_tx.id
+    settled = Decimal("0.00")
+    if settle_amount and settle_amount > 0:
+        _platform_tx, _wallet_tx, _dup = settle_partner_commission(
+            admin_user_id, tenant_id,
+            customer_id=customer_id,
+            amount=settle_amount,
+            idempotency_key=f"{idempotency_key}:settle",
+            reference=reference,
+            note=(note or "")[:200],
+        )
+        if _platform_tx is not None:
+            settled = _money(_platform_tx.amount)
+    receipt.settled_amount = settled
+    receipt.save(update_fields=["wallet_transaction_id", "settled_amount"])
+    _log_settlement_action(
+        admin_user_id, "PARTNER_CASH_TOPUP",
+        f"tenant:{tenant_id}/customer:{customer_id}",
+        {"amount": str(amount), "receipt_reference": reference,
+         "receipt_id": receipt.id, "settled_amount": str(settled)},
+    )
+    return {
+        "receipt": receipt,
+        "wallet_tx": wallet_tx,
+        "settled_amount": settled,
+        "remaining_receivable": unsettled_commission(tenant_id),
+        "duplicate": False,
+    }
+
+
+@transaction.atomic
+def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id, amount=None,
+                              idempotency_key, reference, note=""):
+    """Leg B: collect accrued commission out of the partner wallet.
+
+    ``amount=None`` settles everything outstanding: min(wallet balance,
+    unsettled accrued). An explicit amount settles at most that much; an
+    explicit amount above the wallet balance raises InsufficientFunds, an
+    explicit amount above the unsettled accrued clamps to it (with a payments
+    warning). Never takes the platform balance below zero: the settle amount
+    also clamps to the platform balance. Atomic effect: wallet
+    COMMISSION_DEBIT + PlatformBalance SETTLEMENT journal row + audit.
+    Returns (platform_tx, wallet_tx, duplicate); (None, None, False) when
+    there is nothing to settle.
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+
+    if not idempotency_key:
+        raise WalletError("settle requires an idempotency_key")
+    reference = (reference or "").strip()
+    if not reference:
+        raise WalletError("settle requires a reference")
+    requested = None
+    if amount is not None:
+        requested = _money(amount)
+        if requested <= 0:
+            raise WalletError("settle amount must be positive")
+    platform_key = f"settle:{tenant_id}:{idempotency_key}"[:120]
+    wallet_key = f"{platform_key}:w"[:120]
+
+    existing = _find_idempotent_platform(platform_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            payments_logger.error(
+                "commission settle idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, platform_key,
+            )
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx, True
+
+    bal = _platform_balance_locked()
+    existing = _find_idempotent_platform(platform_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx, True
+
+    cust = Customer.objects.select_for_update().get(pk=customer_id)
+    _require_verified(cust)
+
+    unsettled = unsettled_commission(tenant_id)
+    wallet_balance = _money(cust.wallet_balance)
+    platform_balance = _money(bal.balance)
+    if requested is not None:
+        if requested > wallet_balance:
+            payments_logger.warning(
+                "commission settle insufficient wallet schema=%s tenant_id=%s customer_id=%s",
+                _schema(), tenant_id, customer_id,
+            )
+            raise InsufficientFunds("wallet balance is insufficient")
+        target = min(requested, unsettled, platform_balance)
+        if requested > unsettled:
+            payments_logger.warning(
+                "commission settle clamped to unsettled schema=%s tenant_id=%s",
+                _schema(), tenant_id,
+            )
+        if requested > platform_balance:
+            payments_logger.warning(
+                "commission settle clamped to platform balance schema=%s tenant_id=%s",
+                _schema(), tenant_id,
+            )
+    else:
+        target = min(unsettled, wallet_balance, platform_balance)
+        if unsettled > platform_balance:
+            payments_logger.warning(
+                "commission settle clamped to platform balance schema=%s tenant_id=%s",
+                _schema(), tenant_id,
+            )
+    if target <= 0:
+        return None, None, False
+
+    wallet_tx = debit_wallet(
+        customer_id, target,
+        tx_type=WalletTransaction.Type.COMMISSION_DEBIT,
+        idempotency_key=wallet_key,
+        reference=f"settlement:{reference}"[:100],
+        tenant_id=tenant_id,
+        note=(note or "")[:200],
+        currency="MAD",
+    )
+    new_platform = (platform_balance - target).quantize(_CENT)
+    bal.balance = new_platform
+    bal.save(update_fields=["balance", "updated_at"])
+    platform_tx = _PBT.objects.create(
+        tenant_id=tenant_id,
+        type=_PBT.Type.SETTLEMENT,
+        amount=target,
+        balance_after=new_platform,
+        actor_user_id=platform_actor_user_id,
+        idempotency_key=platform_key,
+        reference=f"settlement:{reference}"[:120],
+        note=(note or "")[:200],
+        currency="MAD",
+    )
+    _log_settlement_action(
+        platform_actor_user_id, "COMMISSION_SETTLED",
+        f"tenant:{tenant_id}/customer:{customer_id}",
+        {"amount": str(target), "reference": reference,
+         "remaining_receivable": str((unsettled - target).quantize(_CENT))},
+    )
+    return platform_tx, wallet_tx, False
+
+
+@transaction.atomic
+def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id, amount,
+                               idempotency_key, reference, note=""):
+    """Undo a wrong settlement: wallet COMMISSION_REVERSAL + platform REVERSAL.
+
+    Clamped to (settled - already reversed) read from the journal under the
+    platform row lock. Returns (platform_tx, wallet_tx, duplicate);
+    (None, None, False) when nothing was settled to reverse.
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+
+    amount = _money(amount)
+    if amount <= 0:
+        raise WalletError("reversal amount must be positive")
+    if not idempotency_key:
+        raise WalletError("settle reversal requires an idempotency_key")
+    reference = (reference or "").strip()
+    if not reference:
+        raise WalletError("settle reversal requires a reference")
+    rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"[:120]
+    wallet_key = f"{rev_key}:w"[:120]
+
+    existing = _find_idempotent_platform(rev_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            payments_logger.error(
+                "commission settle-reversal idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, rev_key,
+            )
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx, True
+
+    bal = _platform_balance_locked()
+    existing = _find_idempotent_platform(rev_key)
+    if existing is not None:
+        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
+        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
+            raise WalletError("idempotency key collision: belongs to another customer")
+        return existing, wallet_tx, True
+
+    cust = Customer.objects.select_for_update().get(pk=customer_id)
+    _require_verified(cust)
+    settled, reversed_so_far = _settlement_sums(tenant_id)
+    max_reversible = (settled - reversed_so_far).quantize(_CENT)
+    if max_reversible <= 0:
+        payments_logger.warning(
+            "commission settlement reversal nothing settled schema=%s tenant_id=%s",
+            _schema(), tenant_id,
+        )
+        return None, None, False
+    if amount > max_reversible:
+        payments_logger.warning(
+            "commission settlement reversal clamped schema=%s tenant_id=%s",
+            _schema(), tenant_id,
+        )
+        amount = max_reversible
+    wallet_tx = credit_wallet(
+        customer_id, amount,
+        tx_type=WalletTransaction.Type.COMMISSION_REVERSAL,
+        idempotency_key=wallet_key,
+        reference=f"settlement-rev:{reference}"[:100],
+        tenant_id=tenant_id,
+        note=(note or "")[:200],
+        currency="MAD",
+    )
+    new_platform = (_money(bal.balance) + amount).quantize(_CENT)
+    bal.balance = new_platform
+    bal.save(update_fields=["balance", "updated_at"])
+    platform_tx = _PBT.objects.create(
+        tenant_id=tenant_id,
+        type=_PBT.Type.REVERSAL,
+        amount=amount,
+        balance_after=new_platform,
+        actor_user_id=platform_actor_user_id,
+        idempotency_key=rev_key,
+        reference=f"settlement-rev:{reference}"[:120],
+        note=(note or "")[:200],
+        currency="MAD",
+    )
+    _log_settlement_action(
+        platform_actor_user_id, "COMMISSION_SETTLEMENT_REVERSED",
+        f"tenant:{tenant_id}/customer:{customer_id}",
+        {"amount": str(amount), "reference": reference},
+    )
+    return platform_tx, wallet_tx, False

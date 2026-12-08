@@ -66,6 +66,14 @@ class OwnerWalletChargeViewTests(SimpleTestCase):
         cache.clear()
         self.factory = APIRequestFactory()
         self.view = OwnerWalletChargeView.as_view()
+        # H-6: the view checks Customer for suspension — mock it so these
+        # SimpleTestCase tests never touch the DB (not suspended). The view
+        # imports Customer LOCALLY inside post(), so the patch target is
+        # accounts.models.Customer (menu.views.Customer does not exist).
+        self._cust_patcher = patch("accounts.models.Customer")
+        mock_cust = self._cust_patcher.start()
+        mock_cust.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._cust_patcher.stop)
 
     def _post(self, data, user=None, tenant=None):
         req = self.factory.post("/api/owner/wallet/charge/", data, format="json")

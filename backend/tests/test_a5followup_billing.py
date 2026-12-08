@@ -66,7 +66,7 @@ class _CommissionStatementHarness(SimpleTestCase):
 
     def _order_row(self, *, number="ORD-1", total="20.00", commission="3.00",
                    rate="0.15", currency="MAD", status_val="completed",
-                   delivery_fee="0.00", payment_status=None):
+                   delivery_fee="0.00", payment_status=None, captured="0.00"):
         return SimpleNamespace(
             order_number=number,
             created_at=datetime(2026, 6, 15, 12, 0, tzinfo=_tz.utc),
@@ -75,6 +75,7 @@ class _CommissionStatementHarness(SimpleTestCase):
             delivery_fee=Decimal(delivery_fee),
             commission_amount=Decimal(commission),
             commission_rate_applied=Decimal(rate),
+            commission_captured=Decimal(captured),
             currency=currency,
             status=status_val,
             payment_status=payment_status,
@@ -338,6 +339,62 @@ class PerCurrencyStatementTests(_CommissionStatementHarness):
 
 # ── FIX 2: commission recompute on item void ──────────────────────────────────
 
+# ── Money rail (7 Dec 2026): statement rows surface the capture ─────────────
+
+class CommissionCaptureStatusTests(_CommissionStatementHarness):
+    def test_rows_surface_capture_status_and_totals(self):
+        """captured / partial / pending derive from recorded vs captured
+        figures; summary + per-currency bucket carry total_commission_captured."""
+        resp = self._run_json([
+            self._order_row(number="ORD-FULL", total="100.00", commission="10.00",
+                            rate="0.10", captured="10.00"),
+            self._order_row(number="ORD-PART", total="100.00", commission="10.00",
+                            rate="0.10", captured="6.00"),
+            self._order_row(number="ORD-PEND", total="100.00", commission="10.00",
+                            rate="0.10", captured="0.00"),
+        ])
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.data
+        by_num = {r["order_number"]: r for r in data["orders"]}
+        self.assertEqual(by_num["ORD-FULL"]["commission_captured"], 10.0)
+        self.assertEqual(by_num["ORD-FULL"]["capture_status"], "captured")
+        self.assertEqual(by_num["ORD-PART"]["commission_captured"], 6.0)
+        self.assertEqual(by_num["ORD-PART"]["capture_status"], "partial")
+        self.assertEqual(by_num["ORD-PEND"]["commission_captured"], 0.0)
+        self.assertEqual(by_num["ORD-PEND"]["capture_status"], "pending")
+        self.assertEqual(data["summary"]["total_commission_captured"], 16.0)
+        self.assertEqual(data["per_currency"][0]["total_commission_captured"], 16.0)
+
+    def test_mixed_currency_captured_totals_stay_per_currency(self):
+        """Mixed months never collapse captured totals cross-currency either:
+        the top-level summary suppresses them to 0.0 like total_commission."""
+        resp = self._run_json([
+            self._order_row(number="ORD-MAD", total="100.00", commission="10.00",
+                            rate="0.10", currency="MAD", captured="10.00"),
+            self._order_row(number="ORD-USD", total="50.00", commission="7.50",
+                            rate="0.15", currency="USD", captured="7.50"),
+        ])
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.data
+        by_cur = {b["currency"]: b for b in data["per_currency"]}
+        self.assertEqual(by_cur["MAD"]["total_commission_captured"], 10.0)
+        self.assertEqual(by_cur["USD"]["total_commission_captured"], 7.5)
+        self.assertEqual(data["summary"]["total_commission_captured"], 0.0)
+
+    def test_pdf_column_renders_captured_figure(self):
+        """The PDF gains a Captured column + a 'Captured by platform' summary
+        line; the summary total (16.00) is printed, not just the per-row figures."""
+        text = self._pdf_text([
+            self._order_row(number="ORD-FULL", total="100.00", commission="10.00",
+                            rate="0.10", captured="10.00"),
+            self._order_row(number="ORD-PART", total="100.00", commission="10.00",
+                            rate="0.10", captured="6.00"),
+        ])
+        self.assertIn("Captured", text)
+        self.assertIn("Captured by platform", text)
+        self.assertIn("16.00", text)
+
+
 def _user(role=User.Roles.TENANT_OWNER, tenant_id=1):
     u = MagicMock(spec=User)
     u.is_authenticated = True
@@ -445,6 +502,16 @@ class VoidCommissionRecomputeTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(
@@ -597,6 +664,16 @@ class CompCommissionRecomputeTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(

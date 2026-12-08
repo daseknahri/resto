@@ -69,6 +69,29 @@ def _order_model():
     return _views.Order
 
 
+def _capture_status(captured, amount):
+    """Capture state of one statement row, from the recorded vs captured
+    figures only — no per-row journal query (the statement spans a full
+    month). "captured" = fully accrued; "partial" = partly accrued (a
+    void/comp shrank the capture); "pending" = recorded but never accrued
+    (capture missed or not yet run); "reversed" = nothing recorded and
+    nothing captured. The last is an approximation: a never-captured
+    zero-commission order reads the same, and the distinction lives in the
+    journal, where the reconcile command inspects it. compute_statement
+    only ever sees COMMISSIONABLE_STATUSES rows, so the status condition
+    the spec names is always true here.
+    """
+    captured = Decimal(str(captured or 0))
+    amount = Decimal(str(amount or 0))
+    if captured == amount and amount > 0:
+        return "captured"
+    if Decimal("0") < captured < amount:
+        return "partial"
+    if captured == 0 and amount == 0:
+        return "reversed"
+    return "pending"
+
+
 def compute_statement(profile, year, month, *, branch_id=None):
     """Compute the statement for (year, month) from live Order rows.
 
@@ -124,6 +147,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
         .only(
             "order_number", "created_at", "customer_name", "total",
             "delivery_fee", "commission_amount", "commission_rate_applied",
+            "commission_captured",
             "tip_amount",
             "currency", "status", "payment_status",
         )
@@ -153,6 +177,11 @@ def compute_statement(profile, year, month, *, branch_id=None):
             # restaurant sees only what it actually earns.
             "delivery_fee": float(o.delivery_fee),
             "commission_amount": float(o.commission_amount),
+            # Money rail (7 Dec 2026): actually accrued into the platform
+            # balance. getattr: the mock-based suites feed SimpleNamespace
+            # rows that carry no commission_captured (they read 0 / pending).
+            "commission_captured": float(getattr(o, "commission_captured", 0) or 0),
+            "capture_status": _capture_status(getattr(o, "commission_captured", 0), o.commission_amount),
             # A5: surface the snapshotted rate so each row's commission is auditable.
             "commission_rate_applied": float(o.commission_rate_applied),
             # R7-25: the customer tip belongs to staff, not the restaurant —
@@ -202,12 +231,14 @@ def compute_statement(profile, year, month, *, branch_id=None):
                 "_revenue": Decimal("0"),
                 "_delivery_fees": Decimal("0"),
                 "_commission": Decimal("0"),
+                "_captured": Decimal("0"),
                 "_tips": Decimal("0"),
             }
         bucket["order_count"] += 1
         bucket["_revenue"] += Decimal(str(o["total"]))
         bucket["_delivery_fees"] += Decimal(str(o["delivery_fee"]))
         bucket["_commission"] += Decimal(str(o["commission_amount"]))
+        bucket["_captured"] += Decimal(str(o.get("commission_captured", 0) or 0))
         bucket["_tips"] += Decimal(str(o["tip_amount"]))
 
     per_currency = []
@@ -215,6 +246,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
         rev = bucket["_revenue"]
         del_fees = bucket["_delivery_fees"]
         com = bucket["_commission"]
+        cap = bucket["_captured"]
         tips = bucket["_tips"]
         per_currency.append({
             "currency": bucket["currency"],
@@ -222,6 +254,8 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "total_revenue": float(rev),
             "total_delivery_fees": float(del_fees),
             "total_commission": float(com),
+            # Money rail: actually accrued into the platform balance.
+            "total_commission_captured": float(cap),
             # R7-25: tips as their own line — staff money, not restaurant revenue.
             "total_tips": float(tips),
             # net_payout is what the restaurant actually earns: gross revenue minus
@@ -243,6 +277,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "order_count": order_count,
             "total_revenue": _single["total_revenue"],
             "total_commission": _single["total_commission"],
+            "total_commission_captured": _single["total_commission_captured"],
             "total_tips": _single["total_tips"],
             "net_payout": _single["net_payout"],
             "currency": _single["currency"],
@@ -252,6 +287,7 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "order_count": order_count,
             "total_revenue": 0.0,
             "total_commission": 0.0,
+            "total_commission_captured": 0.0,
             "total_tips": 0.0,
             "net_payout": 0.0,
             "currency": "",
@@ -367,10 +403,11 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
 
     # Summary box — one sub-block per currency (each labelled with its own code).
     # Height scales with the number of currencies: a header line (order count)
-    # plus 4 money lines per currency (gross, delivery pass-through, commission, net),
+    # plus 5 money lines per currency (gross, delivery pass-through, commission,
+    # captured, net),
     # with a blank separator between currencies.
     _n_cur = max(1, len(per_currency))
-    _box_h = (3 + _n_cur * 5) * 5 * mm  # rough: count line + 4 money lines × N + spacing
+    _box_h = (3 + _n_cur * 6) * 5 * mm  # rough: count line + 5 money lines × N + spacing
     doc.setFillColorRGB(0.94, 0.95, 0.98)
     doc.rect(margin, y - _box_h, page_w - 2 * margin, _box_h, fill=1, stroke=0)
     doc.setFillColorRGB(0, 0, 0)
@@ -388,6 +425,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
             ("Gross order revenue:", f"{_cur} {_pc['total_revenue']:,.2f}"),
             ("  Delivery pass-through:", f"- {_cur} {_pc['total_delivery_fees']:,.2f}"),
             (commission_label, f"- {_cur} {_pc['total_commission']:,.2f}"),
+            ("Captured by platform:", f"{_cur} {_pc.get('total_commission_captured', 0):,.2f}"),
             ("Net payout to restaurant:", f"{_cur} {_pc['net_payout']:,.2f}"),
         ]
         for label, value in summary_items:
@@ -403,8 +441,10 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     # Table header
     # D-01: a "Payment" column — "COD" marks the still-uncollected cash rows
     # (unpaid cash-on-handover), "Paid" the wallet-settled ones.
-    col_widths = [38 * mm, 26 * mm, 30 * mm, 26 * mm, 26 * mm, 24 * mm]
-    col_labels = ["Order #", "Date", "Revenue", "Commission", "Net Payout", "Payment"]
+    # Money rail (7 Dec 2026): "Captured" column — amount only, no status
+    # text (status is in the JSON/API). Widths rebalanced to the same 170 mm.
+    col_widths = [34 * mm, 22 * mm, 28 * mm, 24 * mm, 22 * mm, 24 * mm, 16 * mm]
+    col_labels = ["Order #", "Date", "Revenue", "Commission", "Captured", "Net Payout", "Payment"]
     col_x = [margin]
     for w in col_widths[:-1]:
         col_x.append(col_x[-1] + w)
@@ -444,6 +484,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         row_vals = [o["order_number"], date_str,
                     f"{o['currency']} {o['total']:,.2f}",
                     f"{o['currency']} {o['commission_amount']:,.2f}",
+                    f"{o['currency']} {float(o.get('commission_captured', 0) or 0):,.2f}",
                     f"{o['currency']} {o['net_payout']:,.2f}",
                     "COD" if o.get("is_cod") else "Paid"]
         for i, val in enumerate(row_vals):
@@ -470,7 +511,8 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         doc.drawString(margin + 2 * mm, y, _label)
         doc.drawRightString(col_x[2] + col_widths[2] - 2 * mm, y, f"{_cur} {_pc['total_revenue']:,.2f}")
         doc.drawRightString(col_x[3] + col_widths[3] - 2 * mm, y, f"{_cur} {_pc['total_commission']:,.2f}")
-        doc.drawRightString(col_x[4] + col_widths[4] - 2 * mm, y, f"{_cur} {_pc['net_payout']:,.2f}")
+        doc.drawRightString(col_x[4] + col_widths[4] - 2 * mm, y, f"{_cur} {_pc.get('total_commission_captured', 0):,.2f}")
+        doc.drawRightString(col_x[5] + col_widths[5] - 2 * mm, y, f"{_cur} {_pc['net_payout']:,.2f}")
         y -= 5 * mm
 
     # Footer on the final page (earlier pages got theirs at each page break).
@@ -517,6 +559,8 @@ def frozen_orders_data(stmt):
             "total": float(line.total),
             "delivery_fee": float(line.delivery_fee),
             "commission_amount": float(line.commission_amount),
+            "commission_captured": float(getattr(line, "commission_captured", 0) or 0),
+            "capture_status": getattr(line, "capture_status", "") or "",
             "commission_rate_applied": float(line.commission_rate_applied),
             "net_payout": float(line.net_payout),
             "currency": line.currency,
@@ -601,6 +645,8 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
                     total=Decimal(str(row["total"])),
                     delivery_fee=Decimal(str(row["delivery_fee"])),
                     commission_amount=Decimal(str(row["commission_amount"])),
+                    commission_captured=Decimal(str(row.get("commission_captured", 0) or 0)),
+                    capture_status=row.get("capture_status", "") or "",
                     commission_rate_applied=Decimal(
                         str(row["commission_rate_applied"])
                     ),

@@ -101,6 +101,12 @@ def _make_order(
     order.promotion_discount = promotion_discount
     order.loyalty_discount = loyalty_discount
     order.wallet_amount_paid = wallet_amount_paid
+    # Money rail (7 Dec 2026): the void/comp views read commission_amount
+    # (and the adjust helper reads commission_captured) — real Orders always
+    # carry real Decimals here (both default 0); stub them like the other
+    # Decimal fields above so Decimal(str(...)) never sees a Mock.
+    order.commission_amount = Decimal("0")
+    order.commission_captured = Decimal("0")
     order.customer_id = customer_id
     order.table_label = "T1"
     order.customer_name = "Alice"
@@ -508,6 +514,16 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901, body=None, user=None):
         body = body or {}
@@ -1039,6 +1055,16 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901, body=None, user=None):
         body = body if body is not None else {"reason": "Manager goodwill"}

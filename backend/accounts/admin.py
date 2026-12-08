@@ -7,10 +7,14 @@ from sales.models import AdminAuditLog
 from .models import (
     Customer,
     OutboxMessage,
+    PartnerCashReceipt,
     PasswordResetToken,
+    PlatformBalance,
+    PlatformBalanceTransaction,
     PlatformConfig,
     PlatformFlashSale,
     RideRequest,
+    TenantCustomerLink,
     User,
     WalletTransaction,
     WalletVoucher,
@@ -26,6 +30,27 @@ class UserAdmin(DjangoUserAdmin):
     list_filter = ("role", "is_active")
     # A-43: no search_fields meant finding a user required paging.
     search_fields = ("username", "email")
+
+    # H-9: privilege fields are read-only for non-superusers. Any is_staff user
+    # holding auth.change_user could otherwise edit their own (or any) user and
+    # set is_superuser=True / role=platform_superadmin — Django does not block
+    # this for staff with change permission. Combined with H-7 (password-only
+    # /admin/ login) that was full platform takeover from one phished password.
+    # Fix together with H-7 as one P0 unit. `tenant` is included: reassigning
+    # your own tenant is cross-tenant access (IsTenantOwner keys on user.tenant_id).
+    _PRIVILEGE_FIELDS = ("role", "is_superuser", "is_staff", "groups", "user_permissions", "tenant")
+
+    def get_readonly_fields(self, request, obj=None):
+        base = super().get_readonly_fields(request, obj) or ()
+        if request.user.is_superuser:
+            return base
+        return tuple(base) + self._PRIVILEGE_FIELDS
+
+    def has_delete_permission(self, request, obj=None):
+        # H-9 companion: a staff user with auth.delete_user could otherwise
+        # delete accounts (including superusers). Legitimate platform admins
+        # are superusers, so this blocks no legitimate flow.
+        return bool(request.user.is_superuser)
 
     def save_model(self, request, obj, form, change):
         previous_role = None
@@ -113,6 +138,108 @@ class WalletTransactionAdmin(admin.ModelAdmin):
 # A-42: Django-admin registrations for the key platform models, so the admin
 # is a fallback ops surface when the Vue console is down. Money rows are
 # read-first: created by the app flows, never fabricated or deleted here.
+@admin.register(PlatformBalance)
+class PlatformBalanceAdmin(admin.ModelAdmin):
+    # Money rail (7 Dec 2026): the platform's own settlement balance is
+    # read-only in the panel — it moves only via the wallet service
+    # (capture / reversal / payout), never by hand-edit.
+    list_display = ("balance", "currency", "updated_at")
+    readonly_fields = ("balance", "currency", "updated_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PlatformBalanceTransaction)
+class PlatformBalanceTransactionAdmin(admin.ModelAdmin):
+    # Money rail (7 Dec 2026): append-only journal. Rows are created by the
+    # wallet service, never by the admin form, and never deleted.
+    list_display = ("created_at", "type", "amount", "balance_after", "tenant_id", "order_number")
+    list_filter = ("type", "tenant_id", "created_at")
+    search_fields = ("order_number", "reference", "idempotency_key")
+    readonly_fields = (
+        "type",
+        "amount",
+        "balance_after",
+        "tenant_id",
+        "order_number",
+        "actor_user_id",
+        "idempotency_key",
+        "reference",
+        "note",
+        "currency",
+        "created_at",
+    )
+    ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PartnerCashReceipt)
+class PartnerCashReceiptAdmin(admin.ModelAdmin):
+    # Settlement (8 Dec 2026): append-only cash receipts. Rows are created by
+    # the cash-top-up endpoint, never by the admin form, and never deleted.
+    list_display = ("created_at", "tenant_id", "customer_id", "amount", "currency", "receipt_reference", "wallet_transaction_id")
+    list_filter = ("tenant_id", "created_at")
+    search_fields = ("receipt_reference", "idempotency_key")
+    readonly_fields = (
+        "tenant_id",
+        "customer_id",
+        "amount",
+        "settled_amount",
+        "currency",
+        "receipt_reference",
+        "received_by_user_id",
+        "received_at",
+        "wallet_transaction_id",
+        "idempotency_key",
+        "note",
+        "created_at",
+    )
+    ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(TenantCustomerLink)
+class TenantCustomerLinkAdmin(admin.ModelAdmin):
+    # Settlement (8 Dec 2026, option C): the stored partner link. Rows are
+    # created/unlinked by the admin link endpoints, never by the admin form.
+    list_display = ("linked_at", "tenant_id", "customer", "unlinked_at")
+    list_filter = ("tenant_id", "unlinked_at")
+    search_fields = ("customer__phone", "note")
+    readonly_fields = (
+        "tenant_id",
+        "customer",
+        "linked_by_user_id",
+        "linked_at",
+        "unlinked_at",
+        "unlinked_by_user_id",
+        "note",
+    )
+    ordering = ("-linked_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(PlatformConfig)
 class PlatformConfigAdmin(admin.ModelAdmin):
     # Guarded edit (not readonly): fares/threshold are the values a platform

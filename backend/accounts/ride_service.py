@@ -126,6 +126,50 @@ def settle_ride(ride) -> None:
     _do_settle(ride)
 
 
+def _record_retained_fare(*, kind, tenant_id, order_number, amount, driver_id, rider_id):
+    """Write a journal-only PlatformBalanceTransaction ADJUSTMENT for a fare/
+    payout the platform retained because the driver was de-approved at settle
+    time (H-5). Never touches PlatformBalance.balance and never credits any
+    wallet. Idempotent on f"retained:{kind}:{order_number}" — a settle retry
+    replays the debit (ride:{id}) and re-hits this branch without duplicating
+    the retention row.
+    """
+    from django.db import transaction as _tx
+
+    from accounts.models import PlatformBalanceTransaction as _PBT
+    from accounts.wallet_service import _money, _platform_balance_locked
+
+    amount = _money(amount)
+    if amount <= 0:
+        return None
+    key = f"retained:{kind}:{order_number}"
+    if _PBT.objects.filter(idempotency_key=key).first() is not None:
+        return None
+    if rider_id is None:
+        note = (
+            f"Retained {kind} fare — driver {driver_id} de-approved at settle; "
+            "driver not credited"
+        )
+    else:
+        note = (
+            f"Retained {kind} fare — driver {driver_id} de-approved at settle; "
+            f"rider {rider_id} debited, driver not credited"
+        )
+    with _tx.atomic():
+        bal = _platform_balance_locked()
+        if _PBT.objects.filter(idempotency_key=key).first() is not None:
+            return None  # racer won under the lock
+        return _PBT.objects.create(
+            type=_PBT.Type.ADJUSTMENT, amount=amount,
+            balance_after=_money(bal.balance),
+            tenant_id=tenant_id, order_number=order_number,
+            idempotency_key=key,
+            reference=f"retained:{kind}:{order_number}",
+            note=note[:200],
+            currency="MAD",
+        )
+
+
 def _do_settle(ride) -> None:
     if ride.payment_method != "wallet":
         return  # cash — driver collects, nothing to do
@@ -195,6 +239,15 @@ def _do_settle(ride) -> None:
     # return (the rider debit already stands; the platform holds the fare rather than paying a
     # revoked driver), exactly as the delivery path returns without crediting.
     if not Customer.objects.filter(pk=ride.driver_id, driver_approved=True).exists():
+        # H-5: the rider debit above stands and the platform retains the fare.
+        # Record the retention so it is reconcilable — previously this return
+        # left no row anywhere. Journal-only ADJUSTMENT (balance untouched):
+        # a retained fare is not commission, so it must never enter the
+        # commission receivable. The driver still banks nothing.
+        _record_retained_fare(
+            kind="ride", tenant_id=0, order_number=f"ride:{ride.id}",
+            amount=fare, driver_id=ride.driver_id, rider_id=ride.rider_id,
+        )
         return
 
     cfg = PlatformConfig.get_solo()

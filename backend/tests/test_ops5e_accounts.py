@@ -211,25 +211,33 @@ class AdminFundTenantIdempotencyTests(SimpleTestCase):
         tx.amount = "500.00"
         tx.balance_after = "500.00"
         with patch("accounts.wallet_service.credit_tenant_float", return_value=tx) as mock_credit, \
-             patch("accounts.views.log_admin_action"):
+             patch("accounts.views.log_admin_action"), \
+             patch("accounts.models.TenantFloatTransaction") as mock_ftx:
+            # H-1: the view pre-checks the float leg for the S3 duplicate label.
+            mock_ftx.objects.filter.return_value.exists.return_value = False
             resp = self.view(req)
         return resp, mock_credit
 
     def test_caller_key_is_server_namespaced(self):
         """A body-supplied idempotency_key is prefixed with adminfund:<tenant_id>:."""
         resp, mock_credit = self._call(
-            {"tenant_id": 3, "amount": "500.00", "idempotency_key": "abc"}
+            {"tenant_id": 3, "amount": "500.00", "idempotency_key": "abc", "reference": "OPS5E-1"}
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         mock_credit.assert_called_once()
         _, kwargs = mock_credit.call_args
         self.assertEqual(kwargs["idempotency_key"], "adminfund:3:abc")
 
-    def test_no_key_stays_none(self):
-        """No idempotency_key supplied → None passed through (no spurious prefix)."""
-        _, mock_credit = self._call({"tenant_id": 3, "amount": "500.00"})
+    def test_no_key_mints_server_fingerprint(self):
+        """H-1: no idempotency_key supplied → a deterministic server fingerprint
+        (adminfund:<tenant_id>:fp:<32 hex>) is passed through instead of None."""
+        _, mock_credit = self._call(
+            {"tenant_id": 3, "amount": "500.00", "reference": "OPS5E-2"}
+        )
         _, kwargs = mock_credit.call_args
-        self.assertIsNone(kwargs["idempotency_key"])
+        key = kwargs["idempotency_key"]
+        self.assertTrue(key.startswith("adminfund:3:fp:"))
+        self.assertEqual(len(key.split(":fp:")[1]), 32)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -86,12 +86,11 @@ class Customer(models.Model):
     is_driver_online = models.BooleanField(default=False)
     # Run 8 G3b A2-31: admin suspension flag. No active/suspended flag existed
     # on Customer before this — the admin panel had no way to suspend a customer.
-    # MIGRATION: generate on the laptop at staging with makemigrations (do NOT
-    # hand-write the migration file). NOTE: this is a flag only — customer login
-    # and order placement do NOT yet enforce it; enforcement is a follow-up.
+    # H-6 (7 Dec 2026): enforced at login, ordering, driver status and wallet
+    # entry points — see accounts/authentication.py (C6-1) and the C6 guards.
     is_suspended = models.BooleanField(
         default=False, db_index=True,
-        help_text="Suspended by a platform admin (fraud/abuse). Flagged in the admin panel; not yet enforced at login / ordering.",
+        help_text="Suspended by a platform admin (fraud/abuse). Enforced at login, ordering, driver status and wallet entry points (H-6).",
     )
     driver_lat = models.FloatField(null=True, blank=True)
     driver_lng = models.FloatField(null=True, blank=True)
@@ -213,6 +212,9 @@ class WalletTransaction(models.Model):
         ADJUSTMENT = "adjustment", "Adjustment"             # admin/policy correction
         EARNING = "earning", "Delivery earning"             # driver payout for a delivered job
         CASHOUT = "cashout", "Cash-out"                     # driver redeemed wallet for cash at a restaurant
+        COMMISSION_DEBIT = "commission_debit", "Commission debit"  # settlement leg ONLY (see wallet_service §3.4) — never written by capture
+        PAYOUT = "payout", "Platform payout"               # platform balance -> customer wallet (driver/partner off-ramp leg)
+        COMMISSION_REVERSAL = "commission_reversal", "Commission reversal"  # settlement-leg reversal of a commission debit
 
     customer = models.ForeignKey(
         Customer,
@@ -600,6 +602,157 @@ class TenantFloatTransaction(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_type_display()} {self.amount} — tenant {self.tenant_id}"
+
+
+class PlatformBalance(models.Model):
+    """The platform's own settlement balance — ONE row (pk=1), public schema.
+
+    Accrual-only in this wave: commission captures add to it, reversals
+    subtract, payouts (settlement out) subtract. It is a RECEIVABLE /
+    settlement record, not a bank balance — no cash moves until the
+    settlement leg (FLAG U1) is decided and built. NEVER mixed with any
+    tenant float: the float is per-tenant distribution money; this is the
+    platform's own pool. Mirrors the PlatformConfig pk=1 single-row
+    pattern (accounts/models.py:506). Lives in the public schema
+    (``accounts`` is a SHARED app, so migrate_schemas --tenant never
+    creates it per-tenant).
+    """
+
+    balance = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default="MAD")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1  # single row, like PlatformConfig
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"Platform balance {self.balance} {self.currency}"
+
+
+class PlatformBalanceTransaction(models.Model):
+    """Append-only journal for the platform balance (cf. TenantFloatTransaction).
+
+    ``amount`` is always a positive magnitude; ``type`` records direction.
+    Every row snapshots ``balance_after`` so the balance is reconcilable
+    (same invariant as reconcile_wallet_balances: denormalized balance ==
+    journal head). ``tenant_id`` + ``order_number`` make every capture
+    attributable to the restaurant and order it came from; the per-order
+    sums are what the statement's captured column reads (§6).
+    ``tenant_id`` 0 marks a platform-level row with no restaurant
+    (e.g. a payout to a customer wallet).
+    """
+
+    class Type(models.TextChoices):
+        CAPTURE = "capture", "Commission capture"      # order confirmed: receivable +
+        REVERSAL = "reversal", "Commission reversal"  # cancel / void-comp delta: receivable -
+        PAYOUT = "payout", "Payout"                    # settlement out to bank/wallet: balance -
+        SETTLEMENT = "settlement", "Commission settlement"  # wallet collection: receivable -
+        ADJUSTMENT = "adjustment", "Adjustment"        # admin/policy correction, either way
+
+    type = models.CharField(max_length=20, choices=Type.choices)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    balance_after = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    tenant_id = models.IntegerField(db_index=True)
+    order_number = models.CharField(max_length=20, blank=True, db_index=True)
+    # Who initiated it (platform admin for PAYOUT/ADJUSTMENT; None for system CAPTURE/REVERSAL).
+    actor_user_id = models.IntegerField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    reference = models.CharField(max_length=120, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    currency = models.CharField(max_length=8, default="MAD")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("tenant_id", "type", "created_at"),
+                         name="platbal_tid_type_cat_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_type_display()} {self.amount} — tenant {self.tenant_id} order {self.order_number}"
+
+
+class TenantCustomerLink(models.Model):
+    """Stored admin link between a tenant and its owner's Customer wallet.
+
+    Settlement (option C, 8 Dec 2026): no reliable owner User -> Customer
+    mapping exists in code (see settlement-apply-2026-12-07.md), so a platform
+    admin links a chosen Customer account to a tenant once, in the admin
+    interface. Settlement resolves Tenant -> linked Customer through this row.
+    One active link per tenant (conditional unique constraint); un-linking
+    stamps unlinked_at instead of deleting, so the link history stays
+    auditable. A Customer may be linked to several tenants (an owner with
+    several restaurants); a tenant has at most one active link.
+    """
+
+    tenant_id = models.IntegerField(db_index=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        related_name="tenant_links",
+    )
+    linked_by_user_id = models.IntegerField()
+    linked_at = models.DateTimeField(auto_now_add=True)
+    unlinked_at = models.DateTimeField(null=True, blank=True)
+    unlinked_by_user_id = models.IntegerField(null=True, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ("-linked_at",)
+        indexes = [
+            models.Index(fields=("tenant_id", "unlinked_at"),
+                         name="tclink_tid_unlinked_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("tenant_id",),
+                condition=models.Q(unlinked_at__isnull=True),
+                name="tenant_customer_link_active_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        state = "active" if self.unlinked_at is None else "unlinked"
+        return f"Tenant {self.tenant_id} -> customer {self.customer_id} ({state})"
+
+
+class PartnerCashReceipt(models.Model):
+    """Cash a partner handed to a platform admin, backing a wallet top-up.
+
+    Append-only: a receipt is never edited or deleted; a wrong receipt is
+    corrected by a reversing receipt (negative adjustment via the settle
+    service), never by editing the row. The wallet TOPUP that this receipt
+    backs references it by id; the receipt references the wallet transaction
+    back. Either leg without the other is a reconciler finding.
+    ``settled_amount`` records how much of this top-up was collected by the
+    combined cash-top-up-with-settle call, so an idempotent replay returns
+    truthful figures without re-running the settle leg.
+    """
+
+    tenant_id = models.IntegerField(db_index=True)
+    customer_id = models.IntegerField(db_index=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    settled_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default="MAD")
+    receipt_reference = models.CharField(max_length=120, db_index=True)
+    received_by_user_id = models.IntegerField()  # the admin who took the cash
+    received_at = models.DateTimeField()
+    wallet_transaction_id = models.IntegerField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=120, unique=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("tenant_id", "receipt_reference"),
+                                    name="cashreceipt_tenant_ref_unique"),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"Cash receipt {self.receipt_reference} {self.amount} {self.currency} — tenant {self.tenant_id}"
 
 
 class WalletVoucher(models.Model):
@@ -1009,6 +1162,12 @@ class DeliveryJob(models.Model):
         # FULFILLED_BY_OWNER (owner-completion only, R8-25) — the resolution
         # now records WHO cancelled.
         ADMIN_CANCELLED = "admin_cancelled", "Cancelled by admin"
+        # H-5: the driver was de-approved between accepting/picking up and
+        # settle time, so the platform retained the payout (journal-only
+        # ADJUSTMENT, driver banks nothing). The job is deliberately left
+        # un-transitioned (not DELIVERED) so reconcile_driver_earnings
+        # cannot re-pay the revoked driver.
+        DRIVER_REVOKED_UNPAID = "driver_revoked_unpaid", "Driver payout withheld (revoked)"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")
@@ -1110,7 +1269,7 @@ class DeliveryJob(models.Model):
     # How many times this job has been re-offered (bounds re-dispatch loops; audit).
     redispatch_count = models.PositiveSmallIntegerField(default=0)
     # How the owner/system resolved a failed job.
-    resolution = models.CharField(max_length=20, choices=Resolution.choices, blank=True)
+    resolution = models.CharField(max_length=21, choices=Resolution.choices, blank=True)
     # Proof-of-delivery code brute-force guard.
     code_attempts = models.PositiveSmallIntegerField(default=0)
     code_locked_until = models.DateTimeField(null=True, blank=True)

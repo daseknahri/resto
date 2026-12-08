@@ -245,6 +245,17 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         # OPS-5f approval re-check at the money-emitting transition. Re-read the flag under
         # the lock; a revoked driver is neither credited nor marked DELIVERED (see docstring).
         if not Customer.objects.filter(pk=job.driver_id, driver_approved=True).exists():
+            # H-5: same retention record as the ride path, plus a job-level stamp.
+            # The job is DELIBERATELY left un-transitioned (not DELIVERED) so
+            # reconcile_driver_earnings (DELIVERED-only scan) cannot re-pay the
+            # revoked driver — do not change that. The stamp is the job's own record.
+            from accounts.ride_service import _record_retained_fare
+            _record_retained_fare(
+                kind="delivery", tenant_id=job.tenant_id, order_number=job.order_number,
+                amount=job.driver_payout, driver_id=job.driver_id, rider_id=None,
+            )
+            job.resolution = DeliveryJob.Resolution.DRIVER_REVOKED_UNPAID
+            job.save(update_fields=["resolution"])
             return job
         job.status = DeliveryJob.Status.DELIVERED
         job.delivered_at = timezone.now()

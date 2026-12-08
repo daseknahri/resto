@@ -556,6 +556,12 @@ def _r7_order(items):
     order.status = Order.Status.PENDING
     order.payment_status = Order.PaymentStatus.UNPAID
     order.wallet_amount_paid = Decimal("30.00")
+    # Money rail (7 Dec 2026): the void/comp views read commission_amount
+    # (and the adjust helper reads commission_captured) — real Orders always
+    # carry real Decimals here (both default 0); stub them like the other
+    # Decimal fields above so Decimal(str(...)) never sees a Mock.
+    order.commission_amount = Decimal("0")
+    order.commission_captured = Decimal("0")
     order.customer_id = 7
     order.total = Decimal("50.00")
     order.points_earned = 0
@@ -579,6 +585,16 @@ class VoidPriorRefundNettingTests(SimpleTestCase):
         self._shift_mock = _shift_patcher.start()
         self.addCleanup(_shift_patcher.stop)
         self._shift_mock.objects.filter.return_value.exists.return_value = True
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order, item_id):
         req = self.factory.post(
@@ -659,6 +675,16 @@ class CompPriorRefundNettingTests(SimpleTestCase):
         self._shift_mock = _shift_patcher.start()
         self.addCleanup(_shift_patcher.stop)
         self._shift_mock.objects.filter.return_value.exists.return_value = True
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def test_comp_nets_off_prior_refund(self):
         item = MagicMock()
@@ -735,6 +761,16 @@ class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
         self._shift_mock = _shift_patcher.start()
         self.addCleanup(_shift_patcher.stop)
         self._shift_mock.objects.filter.return_value.exists.return_value = True
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order, item_id):
         req = self.factory.post(
@@ -756,6 +792,13 @@ class VoidIgnoresCorrectionReversalTests(SimpleTestCase):
         order.payment_status = Order.PaymentStatus.UNPAID
         # After the correction: wallet counter back to 0, BOTH ledger rows cash.
         order.wallet_amount_paid = Decimal("0")
+        # After the correction: wallet counter back to 0, BOTH ledger rows cash.
+        order.wallet_amount_paid = Decimal("0")
+        # Money rail (7 Dec 2026): the void view reads commission_amount
+        # (and the adjust helper reads commission_captured) — stub both
+        # as real Decimals, like the other fields above.
+        order.commission_amount = Decimal("0")
+        order.commission_captured = Decimal("0")
         order.customer_id = 7
         order.total = Decimal("80.00")  # post-void total (100 - 20), recompute mocked
         order.points_earned = 0

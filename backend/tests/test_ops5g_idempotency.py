@@ -249,6 +249,13 @@ class StaffOrderPaymentKeyTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-6: the view checks Customer for suspension (wallet method only)
+        # via a local import — mock accounts.models.Customer so these
+        # SimpleTestCase tests never touch the DB (not suspended).
+        self._cust_patcher = patch("accounts.models.Customer")
+        mock_cust = self._cust_patcher.start()
+        mock_cust.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._cust_patcher.stop)
 
     def _post(self, order_id=10, body=None):
         body = body or {"method": "wallet", "amount": "20.00"}
@@ -329,6 +336,16 @@ class VoidItemRefundKeyTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _make_item(self, item_id=901, subtotal=Decimal("20.00"), is_voided=False):
         item = MagicMock()
@@ -361,6 +378,12 @@ class VoidItemRefundKeyTests(SimpleTestCase):
         o.promotion_discount = Decimal("0")
         o.loyalty_discount = Decimal("0")
         o.wallet_amount_paid = wallet_paid
+        # Money rail (7 Dec 2026): the void/comp views read commission_amount
+        # (and the adjust helper reads commission_captured) — real Orders always
+        # carry real Decimals here (both default 0); stub them like the other
+        # Decimal fields above so Decimal(str(...)) never sees a Mock.
+        o.commission_amount = Decimal("0")
+        o.commission_captured = Decimal("0")
         o.customer_id = customer_id
         o.points_earned = 0  # loyalty-clawback branch reads this; 0 → skipped cleanly
         o.table_label = "T1"

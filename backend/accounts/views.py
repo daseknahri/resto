@@ -39,6 +39,7 @@ from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
     AdminPIIThrottle,
+    AdminSettlementThrottle,
     CustomerEmailOtpRequestThrottle,
     CustomerEmailOtpVerifyThrottle,
     CustomerBusinessesThrottle,
@@ -1128,6 +1129,13 @@ class CustomerPhoneVerifyView(APIView):
         if existing_id:
             try:
                 existing = Customer.objects.get(pk=existing_id)
+                # H-6: a suspended account must not gain a verified phone
+                # (or a fresh session) via OTP verify.
+                if existing.is_suspended:
+                    return Response(
+                        {"detail": "Account suspended.", "code": "account_suspended"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 # Block if this phone is already owned by a *different* account
                 conflict = Customer.objects.filter(phone=phone).exclude(pk=existing_id).first()
                 if conflict:
@@ -1159,6 +1167,14 @@ class CustomerPhoneVerifyView(APIView):
             update_fields.append("name")
         if not created:
             customer.save(update_fields=update_fields)
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -1224,6 +1240,14 @@ class CustomerGoogleAuthView(APIView):
                     email=email,
                     name=name,
                 )
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -1771,6 +1795,14 @@ class CustomerEmailVerifyView(APIView):
                 customer.name = name
                 update_fields.append("name")
             customer.save(update_fields=update_fields)
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -2629,6 +2661,9 @@ class CustomerWalletTransferView(APIView):
     In-app gifting only (funds never leave the platform). GATED behind
     settings.WALLET_P2P_ENABLED — returns 403 while disabled. This is regulated money
     transmission; do not enable without a license and KYC/AML controls in place.
+    Partner exception (settlement, 8 Dec 2026): a linked partner customer may
+    transfer when WALLET_PARTNER_P2P_ENABLED is on, even while consumer
+    gifting stays off.
     Rate-limited per customer (WalletTransferThrottle) so a burst can't drain a wallet.
     """
 
@@ -2644,10 +2679,21 @@ class CustomerWalletTransferView(APIView):
     def post(self, request, *args, **kwargs):
         from django.conf import settings
         if not getattr(settings, "WALLET_P2P_ENABLED", False):
-            return Response(
-                {"detail": "Peer transfers are not enabled."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+            # Partner P2P (settlement, 8 Dec 2026): a linked partner may top up
+            # another wallet when WALLET_PARTNER_P2P_ENABLED is on, even while
+            # consumer gifting stays off. The flag check short-circuits first
+            # so the flag-off path touches no DB (pinned by the gate tests).
+            _partner_allowed = False
+            if getattr(settings, "WALLET_PARTNER_P2P_ENABLED", False):
+                from accounts.wallet_service import is_partner_customer
+
+                _sender = customer_or_none(request)
+                _partner_allowed = _sender is not None and is_partner_customer(_sender.id)
+            if not _partner_allowed:
+                return Response(
+                    {"detail": "Peer transfers are not enabled."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         _customer = customer_or_none(request)
         if _customer is None:
@@ -2676,7 +2722,7 @@ class CustomerWalletTransferView(APIView):
 
         try:
             # Only verified phones can receive — never credit an unverified/typo'd number.
-            recipient = Customer.objects.get(phone=normalized, phone_verified=True)
+            recipient = Customer.objects.get(phone=normalized, phone_verified=True, is_suspended=False)
         except Customer.DoesNotExist:
             return Response({"detail": "No verified wallet found for that number."}, status=status.HTTP_404_NOT_FOUND)
         except Customer.MultipleObjectsReturned:
@@ -2688,7 +2734,21 @@ class CustomerWalletTransferView(APIView):
         # patterns (voucher:, earning:, admincredit:, etc.).
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
-        idem = f"p2p:{customer_id}:{raw_idem}"[:120] if raw_idem else None
+        if raw_idem:
+            idem = f"p2p:{customer_id}:{raw_idem}"[:120]
+        else:
+            # H-1: no client key — deterministic server fingerprint. P2P is
+            # flag-off (WALLET_P2P_ENABLED) — fix it anyway so enabling the
+            # flag later does not re-open the hole.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"p2p:{customer_id}",
+                customer_id, recipient.id, request.data.get("amount"),
+            )
+        # H-1 (S3): best-effort duplicate label; transfer_between_customers
+        # writes the sender out-tx first, keyed on the raw key.
+        from accounts.models import WalletTransaction as _WalletTx
+        duplicate = _WalletTx.objects.filter(idempotency_key=idem).exists()
 
         try:
             out_tx, _in_tx = transfer_between_customers(
@@ -2708,6 +2768,7 @@ class CustomerWalletTransferView(APIView):
             "new_balance": str(out_tx.balance_after),
             "recipient_phone": normalized,
             "note": note,
+            "duplicate": duplicate,
         })
 
 
@@ -2727,6 +2788,7 @@ class AdminWalletBonusView(APIView):
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
         from django.db.models import F
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletTransaction
 
         raw_amount = request.data.get("amount")
@@ -2736,7 +2798,7 @@ class AdminWalletBonusView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount > _Dec("100000"):
+        if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per bonus (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Bonus credits").strip()[:200]
@@ -2759,9 +2821,9 @@ class AdminWalletBonusView(APIView):
                 customer_ids = [int(c) for c in customer_ids]
             except (TypeError, ValueError):
                 return Response({"detail": "customer_ids must be a list of numbers."}, status=status.HTTP_400_BAD_REQUEST)
-            qs = Customer.objects.filter(pk__in=customer_ids, phone_verified=True)
+            qs = Customer.objects.filter(pk__in=customer_ids, phone_verified=True, is_suspended=False)
         elif all_customers:
-            qs = Customer.objects.filter(phone_verified=True)
+            qs = Customer.objects.filter(phone_verified=True, is_suspended=False)
         else:
             return Response(
                 {"detail": "Provide customer_ids or set all_customers=true."},
@@ -2882,16 +2944,49 @@ class AdminFundTenantView(APIView):
 
         note = str(request.data.get("note") or "Platform funding").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
+        # H-2: reference is mandatory — aligns with the settlement spec, which
+        # makes receipt_reference mandatory on the cash top-up path.
+        if not reference:
+            return Response(
+                {"detail": "reference is required (cash receipt reference)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # H-2: cap at the same 100,000 as the three sibling money views (S2).
+        # Quantize first so the fingerprint below is on the quantized value.
+        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
+        try:
+            _fund_amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+        except (_InvOp, TypeError, ValueError):
+            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if _fund_amount <= _Dec("0") or _fund_amount > MAX_SINGLE_MONEY_CREDIT:
+            return Response(
+                {"detail": "Amount must be between 0 and 100000."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
         # Server-namespace the caller-supplied key so a chosen value can't collide
         # with another tenant's funding (idempotency is global on the key). Prefix
         # with a server-controlled string scoped to this tenant.
-        idempotency_key = f"adminfund:{tenant_id}:{raw_idem}" if raw_idem else None
+        if raw_idem:
+            idempotency_key = f"adminfund:{tenant_id}:{raw_idem}"
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idempotency_key = _fp(
+                f"adminfund:{tenant_id}",
+                getattr(user, "id", None), tenant_id, _fund_amount,
+            )
+
+        # H-1 (S3): best-effort duplicate label; the float leg is written
+        # first by credit_tenant_float, keyed on the raw key.
+        from accounts.models import TenantFloatTransaction as _FloatTx
+        duplicate = _FloatTx.objects.filter(idempotency_key=idempotency_key).exists()
 
         try:
             tx = credit_tenant_float(
                 tenant_id,
-                request.data.get("amount"),
+                _fund_amount,
                 actor_user_id=getattr(user, "id", None),
                 note=note,
                 reference=reference,
@@ -2913,6 +3008,424 @@ class AdminFundTenantView(APIView):
             "amount": str(tx.amount),
             "float_balance": str(tx.balance_after),
             "note": note,
+            "duplicate": duplicate,
+        })
+
+
+def _resolve_settlement_customer(tenant_id, customer_id):
+    """Resolve the settlement target through the stored admin link (option C).
+
+    Returns (customer_id, None) on success, or (None, Response) with the
+    400/404 error. A supplied customer_id must match the linked partner;
+    without one the linked customer is used. No link -> 400.
+    """
+    from tenancy.models import Tenant
+
+    try:
+        tenant_id = int(tenant_id)
+    except (TypeError, ValueError):
+        return None, Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+    if not Tenant.objects.filter(pk=tenant_id).exists():
+        return None, Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+    from accounts.wallet_service import resolve_partner_customer
+
+    partner = resolve_partner_customer(tenant_id)
+    if partner is None:
+        return None, Response(
+            {"detail": "No linked partner customer account for this restaurant. Ask a platform admin to link the owner's customer account first."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if customer_id is not None:
+        try:
+            customer_id = int(customer_id)
+        except (TypeError, ValueError):
+            return None, Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+        if customer_id != partner.id:
+            return None, Response(
+                {"detail": "customer_id does not match the linked partner account for this restaurant."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+    return partner.id, None
+
+
+class AdminCashTopupView(APIView):
+    """POST /api/admin/wallet/cash-topup/ — record a cash hand-in + top up the partner wallet.
+
+    Body: { "tenant_id": 12, "customer_id": 441 (optional — must match the linked
+    partner when given), "amount": "1500.00", "currency": "MAD",
+    "receipt_reference": "CASH-2026-12-07-014", "received_at": "2026-12-07T14:30:00Z",
+    "note": "...", "idempotency_key": "optional-client-key",
+    "settle_up_to": "1500.00" (optional — run Leg B in the same atomic unit) }
+
+    Settlement Leg A (spec 3.1, option C identity): the partner is the tenant's
+    LINKED customer (TenantCustomerLink), never an arbitrary customer_id.
+    Cash in never touches the platform balance. Requires platform admin.
+    """
+
+    permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminSettlementThrottle]
+
+    def post(self, request, *args, **kwargs):
+        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+
+        from django.db import IntegrityError as _IntegrityError
+        from django.utils import timezone as _tz
+        from django.utils.dateparse import parse_datetime as _parse_dt
+
+        from accounts.models import Customer as _Customer, PartnerCashReceipt as _Receipt
+        from accounts.wallet_service import (
+            MAX_SINGLE_MONEY_CREDIT,
+            DuplicateReceiptReference,
+            InactiveTenant,
+            RequiresSecondApproval,
+            UnverifiedWallet,
+            WalletError,
+            record_cash_topup,
+            server_idempotency_fingerprint as _fp,
+        )
+
+        user = getattr(request, "user", None)
+        customer_id, err = _resolve_settlement_customer(
+            request.data.get("tenant_id"), request.data.get("customer_id")
+        )
+        if err is not None:
+            return err
+        tenant_id = int(request.data.get("tenant_id"))
+
+        # H-6: never credit a suspended customer's wallet (target-side).
+        if _Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+        except (_InvOp, TypeError, ValueError):
+            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
+            return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
+        currency = str(request.data.get("currency") or "MAD").strip().upper()
+        if currency != "MAD":
+            return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
+        receipt_reference = str(request.data.get("receipt_reference") or "").strip()[:120]
+        if not receipt_reference:
+            return Response({"detail": "receipt_reference is required."}, status=status.HTTP_400_BAD_REQUEST)
+        received_at_raw = str(request.data.get("received_at") or "").strip()
+        received_at = _parse_dt(received_at_raw) if received_at_raw else None
+        if received_at is None:
+            return Response({"detail": "received_at is required (ISO datetime)."}, status=status.HTTP_400_BAD_REQUEST)
+        if _tz.is_naive(received_at):
+            received_at = _tz.make_aware(received_at, _tz.utc)
+        note = str(request.data.get("note") or "").strip()[:200]
+        settle_up_to = None
+        if request.data.get("settle_up_to") is not None:
+            try:
+                settle_up_to = _Dec(str(request.data.get("settle_up_to"))).quantize(_Dec("0.01"))
+            except (_InvOp, TypeError, ValueError):
+                return Response({"detail": "Invalid settle_up_to."}, status=status.HTTP_400_BAD_REQUEST)
+            if settle_up_to < _Dec("0"):
+                return Response({"detail": "settle_up_to must not be negative."}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        if raw_idem:
+            idempotency_key = f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}"[:120]
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            idempotency_key = _fp(
+                f"cashtopup:{tenant_id}:{customer_id}",
+                getattr(user, "id", None), tenant_id, customer_id, amount, receipt_reference,
+            )
+        duplicate = _Receipt.objects.filter(idempotency_key=idempotency_key).exists()
+        try:
+            result = record_cash_topup(
+                admin_user_id=getattr(user, "id", None),
+                tenant_id=tenant_id,
+                customer_id=customer_id,
+                amount=amount,
+                currency=currency,
+                receipt_reference=receipt_reference,
+                received_at=received_at,
+                note=note,
+                idempotency_key=idempotency_key,
+                settle_up_to=settle_up_to,
+            )
+        except DuplicateReceiptReference:
+            return Response(
+                {"detail": "receipt_reference already exists for this restaurant."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except RequiresSecondApproval:
+            return Response(
+                {"detail": "Amount requires a second admin approval.", "code": "requires_second_approval"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except UnverifiedWallet:
+            return Response(
+                {"detail": "Customer must verify their phone before holding wallet funds.", "code": "unverified"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except InactiveTenant:
+            return Response({"detail": "Restaurant is not active."}, status=status.HTTP_400_BAD_REQUEST)
+        except _Customer.DoesNotExist:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        except WalletError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except _IntegrityError:
+            # Concurrent same-reference race: the unique constraint is the backstop.
+            return Response(
+                {"detail": "receipt_reference already exists for this restaurant."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        receipt = result["receipt"]
+        wallet_tx = result["wallet_tx"]
+        # Always the CURRENT balance: wallet_tx is the TOPUP row, whose
+        # balance_after predates the settle leg when settle_up_to ran.
+        new_balance = str(_Customer.objects.get(pk=customer_id).wallet_balance)
+        is_duplicate = bool(duplicate or result["duplicate"])
+        return Response({
+            "receipt_id": receipt.id,
+            "wallet_transaction_id": wallet_tx.id if wallet_tx is not None else None,
+            "new_balance": new_balance,
+            "settled_amount": str(result["settled_amount"]),
+            "remaining_receivable": str(result["remaining_receivable"]),
+            "topped_up": str(receipt.amount),
+            "left_in_wallet": new_balance,
+            "duplicate": is_duplicate,
+        }, status=status.HTTP_200_OK if is_duplicate else status.HTTP_201_CREATED)
+
+
+class AdminSettleCommissionView(APIView):
+    """POST /api/admin/wallet/settle-commission/ — collect accrued commission from the partner wallet.
+
+    Body: { "tenant_id": 12, "customer_id": 441 (optional — must match the linked
+    partner), "amount": "1500.00" (optional — null = settle all outstanding),
+    "idempotency_key": "optional-client-key", "reference": "STL-2026-12-08-001",
+    "note": "..." }
+
+    Settlement Leg B (spec 4): wallet commission debit + platform SETTLEMENT,
+    capped at min(wallet balance, journal-derived unsettled accrued).
+    Requires platform admin.
+    """
+
+    permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminSettlementThrottle]
+
+    def post(self, request, *args, **kwargs):
+        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+
+        from accounts.models import Customer as _Customer
+        from accounts.wallet_service import (
+            InsufficientFunds,
+            UnverifiedWallet,
+            WalletError,
+            settle_partner_commission,
+            server_idempotency_fingerprint as _fp,
+            unsettled_commission,
+        )
+
+        user = getattr(request, "user", None)
+        customer_id, err = _resolve_settlement_customer(
+            request.data.get("tenant_id"), request.data.get("customer_id")
+        )
+        if err is not None:
+            return err
+        tenant_id = int(request.data.get("tenant_id"))
+
+        if _Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        amount = None
+        if request.data.get("amount") is not None:
+            try:
+                amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+            except (_InvOp, TypeError, ValueError):
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+            if amount <= _Dec("0"):
+                return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+        reference = str(request.data.get("reference") or "").strip()[:100]
+        if not reference:
+            return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
+        note = str(request.data.get("note") or "").strip()[:200]
+
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        if raw_idem:
+            idempotency_key = raw_idem
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            idempotency_key = _fp(
+                f"settle:{tenant_id}",
+                getattr(user, "id", None), tenant_id, customer_id,
+                str(amount) if amount is not None else "all", reference,
+            )
+        try:
+            platform_tx, wallet_tx, duplicate = settle_partner_commission(
+                getattr(user, "id", None), tenant_id,
+                customer_id=customer_id,
+                amount=amount,
+                idempotency_key=idempotency_key,
+                reference=reference,
+                note=note,
+            )
+        except InsufficientFunds:
+            return Response(
+                {"detail": "Wallet balance is insufficient for the requested settlement amount."},
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
+        except UnverifiedWallet:
+            return Response(
+                {"detail": "Customer must verify their phone before holding wallet funds.", "code": "unverified"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except _Customer.DoesNotExist:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        except WalletError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if platform_tx is None:
+            return Response({
+                "settled_amount": "0.00",
+                "remaining_receivable": str(unsettled_commission(tenant_id)),
+                "wallet_balance_after": str(_Customer.objects.get(pk=customer_id).wallet_balance),
+                "platform_tx_id": None,
+                "wallet_tx_id": None,
+                "duplicate": False,
+            })
+        return Response({
+            "settled_amount": str(platform_tx.amount),
+            "remaining_receivable": str(unsettled_commission(tenant_id)),
+            "wallet_balance_after": str(wallet_tx.balance_after),
+            "platform_tx_id": platform_tx.id,
+            "wallet_tx_id": wallet_tx.id if wallet_tx is not None else None,
+            "duplicate": bool(duplicate),
+        })
+
+
+class AdminTenantCustomerLinkView(APIView):
+    """GET/POST /api/admin/tenants/<int:tenant_id>/link-customer/ — the stored partner link (option C).
+
+    GET returns the current link; POST links a chosen Customer to the tenant
+    (one active link per tenant — unlink first to change it). Requires
+    platform admin. Both writes are audited.
+    """
+
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request, tenant_id, *args, **kwargs):
+        from tenancy.models import Tenant
+        from accounts.wallet_service import resolve_partner_customer
+
+        try:
+            tenant = Tenant.objects.get(pk=tenant_id)
+        except Tenant.DoesNotExist:
+            return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+        partner = resolve_partner_customer(tenant.id)
+        if partner is None:
+            return Response({"tenant_id": tenant.id, "linked": False, "customer_id": None})
+        return Response({"tenant_id": tenant.id, "linked": True, "customer_id": partner.id})
+
+    def post(self, request, tenant_id, *args, **kwargs):
+        from django.db import IntegrityError as _IntegrityError
+
+        from tenancy.models import Tenant
+        from accounts.models import Customer as _Customer, TenantCustomerLink as _Link
+
+        try:
+            tenant = Tenant.objects.get(pk=tenant_id)
+        except Tenant.DoesNotExist:
+            return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+        customer_id = request.data.get("customer_id")
+        if not customer_id:
+            return Response({"detail": "customer_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            customer_id = int(customer_id)
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            customer = _Customer.objects.get(pk=customer_id)
+        except _Customer.DoesNotExist:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if _Link.objects.filter(tenant_id=tenant.id, unlinked_at__isnull=True).exists():
+            return Response(
+                {"detail": "This restaurant already has a linked partner customer. Unlink it first to change the link."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        note = str(request.data.get("note") or "").strip()[:200]
+        try:
+            link = _Link.objects.create(
+                tenant_id=tenant.id,
+                customer=customer,
+                linked_by_user_id=getattr(request.user, "id", None),
+                note=note,
+            )
+        except _IntegrityError:
+            return Response(
+                {"detail": "This restaurant already has a linked partner customer. Unlink it first to change the link."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        log_admin_action(
+            action=AdminAuditLog.Actions.TENANT_CUSTOMER_LINKED,
+            request=request,
+            target_repr=f"tenant:{tenant.id}/customer:{customer.id}",
+            metadata={"link_id": link.id, "note": note},
+        )
+        return Response({
+            "link_id": link.id,
+            "tenant_id": tenant.id,
+            "customer_id": customer.id,
+            "linked_at": link.linked_at.isoformat(),
+        }, status=status.HTTP_201_CREATED)
+
+
+class AdminTenantCustomerUnlinkView(APIView):
+    """POST /api/admin/tenants/<int:tenant_id>/unlink-customer/ — un-link the tenant's partner customer.
+
+    The link row is kept, stamped unlinked_at, so the history stays auditable.
+    Requires platform admin.
+    """
+
+    permission_classes = [IsPlatformAdmin]
+
+    def post(self, request, tenant_id, *args, **kwargs):
+        from django.utils import timezone as _tz
+
+        from tenancy.models import Tenant
+        from accounts.models import TenantCustomerLink as _Link
+
+        try:
+            tenant = Tenant.objects.get(pk=tenant_id)
+        except Tenant.DoesNotExist:
+            return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+        link = _Link.objects.filter(
+            tenant_id=tenant.id, unlinked_at__isnull=True
+        ).order_by("-linked_at").first()
+        if link is None:
+            return Response(
+                {"detail": "No linked partner customer for this restaurant."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        link.unlinked_at = _tz.now()
+        link.unlinked_by_user_id = getattr(request.user, "id", None)
+        link.save(update_fields=["unlinked_at", "unlinked_by_user_id"])
+        log_admin_action(
+            action=AdminAuditLog.Actions.TENANT_CUSTOMER_UNLINKED,
+            request=request,
+            target_repr=f"tenant:{tenant.id}/customer:{link.customer_id}",
+            metadata={"link_id": link.id},
+        )
+        return Response({
+            "tenant_id": tenant.id,
+            "customer_id": link.customer_id,
+            "unlinked_at": link.unlinked_at.isoformat(),
         })
 
 
@@ -3167,8 +3680,8 @@ class AdminCustomerDetailView(APIView):
         reopened_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
         # already toggles is_driver — no new URL. Suspending an online driver also
-        # takes them offline (mirrors the remove-driver path). NOTE: suspension is
-        # an admin flag only; login / ordering do NOT yet enforce is_suspended.
+        # takes them offline (mirrors the remove-driver path). NOTE (H-6): suspension
+        # is enforced at login, ordering, driver status and wallet entry points.
         if "is_suspended" in request.data:
             new_value = bool(request.data["is_suspended"])
             c.is_suspended = new_value
@@ -3259,14 +3772,16 @@ class AdminCustomerCreditView(APIView):
     def post(self, request, customer_id, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
 
-        from accounts.wallet_service import credit_wallet, WalletError, UnverifiedWallet
+        from accounts.wallet_service import (
+            credit_wallet, WalletError, UnverifiedWallet, MAX_SINGLE_MONEY_CREDIT,
+        )
         from accounts.models import WalletTransaction
 
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount <= _Dec("0") or amount > _Dec("100000"):
+        if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Admin adjustment").strip()[:200]
@@ -3276,7 +3791,24 @@ class AdminCustomerCreditView(APIView):
         # idempotency_key column.  Mirrors adminfund/ownertopup namespacing.
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
-        idem = f"admincredit:{customer_id}:{raw_idem}"[:120] if raw_idem else None
+        if raw_idem:
+            idem = f"admincredit:{customer_id}:{raw_idem}"[:120]
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"admincredit:{customer_id}",
+                getattr(request.user, "id", None), customer_id, amount,
+            )
+        # H-1 (S3): best-effort duplicate label; credit_wallet dedups on the
+        # WalletTransaction key.
+        duplicate = WalletTransaction.objects.filter(idempotency_key=idem).exists()
+        # H-6: never credit a suspended customer's wallet (target-side).
+        if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             tx = credit_wallet(
                 customer_id, amount,
@@ -3298,7 +3830,7 @@ class AdminCustomerCreditView(APIView):
             target_repr=f"customer:{customer_id}",
             metadata={"amount": str(tx.amount), "balance_after": str(tx.balance_after), "note": note},
         )
-        return Response({"new_balance": str(tx.balance_after), "amount": str(tx.amount)})
+        return Response({"new_balance": str(tx.balance_after), "amount": str(tx.amount), "duplicate": duplicate})
 
 
 class AdminCustomerOrdersView(APIView):
@@ -3385,6 +3917,7 @@ class AdminWalletVoucherView(APIView):
         from decimal import Decimal as _Dec, InvalidOperation
         from django.utils import timezone as _tz
         import datetime
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletVoucher
 
         raw_amount = request.data.get("amount")
@@ -3394,7 +3927,7 @@ class AdminWalletVoucherView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount > _Dec("100000"):
+        if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per voucher (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "").strip()[:200]
@@ -5669,6 +6202,15 @@ class MarketplacePlaceOrderView(APIView):
                             [_OI(order_id=order.pk, **item_data) for item_data in order_items_data]
                         )
 
+                        # Money rail (7 Dec 2026): auto-accepted marketplace
+                        # orders are born CONFIRMED — commission is earned at
+                        # placement, not at a later status PATCH. Capture here,
+                        # inside the checkout transaction, so a failed checkout
+                        # rolls the capture back with the order.
+                        if _mkt_status == _Order.Status.CONFIRMED:
+                            from accounts.wallet_service import capture_marketplace_commission as _capture_comm
+                            _capture_comm(order, tenant_id=tenant.id)
+
                         # Debit redeemed loyalty points atomically (guarded UPDATE; rolls
                         # back if the balance changed under us).
                         if _loyalty_points_spent > 0 and _linked_customer:
@@ -6261,6 +6803,18 @@ class MarketplaceOrderCancelView(APIView):
                     if newly_cancelled:
                         _revloy(order)
                         _restock(order)
+                    # Money rail (7 Dec 2026): marketplace self-cancel of a
+                    # CONFIRMED order — same full reversal as §5.1 (same
+                    # "cancel" key; the paths can never double-reverse).
+                    if newly_cancelled:
+                        try:
+                            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                            _reverse_comm(order, tenant_id=tenant.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
+                        except Exception:
+                            payments_logger.exception(
+                                "commission reversal failed order=%s tenant_id=%s",
+                                getattr(order, "order_number", "?"), tenant.id,
+                            )
                 # Stand down any assigned delivery driver (public-schema job; best-effort,
                 # outside the lock so a hiccup doesn't roll back the cancel). Without this a
                 # cancelled+refunded marketplace delivery order leaves its live DeliveryJob
@@ -7305,6 +7859,12 @@ class DriverStatusView(APIView):
         customer = request.user
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        # H-6: explicit guard (defense-in-depth — C6-1 already 401s here).
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         online = bool(request.data.get("online", False))
         # Only vetted drivers may go online (and therefore receive/accept jobs).
@@ -9307,6 +9867,20 @@ class AdminDriverEarningsView(APIView):
         note = str(request.data.get("note") or "").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
         idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        if not idem:
+            # H-1: no client key — deterministic server fingerprint. `reference`
+            # is part of the fingerprint: two payouts with the same amount but
+            # different cash references are different settlements.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"driverpayout:{driver_id}",
+                getattr(request.user, "id", None), driver_id,
+                request.data.get("amount"), method, reference,
+            )
+        # H-1 (S3): best-effort duplicate label; record_driver_payout dedups
+        # on the DriverPayout key.
+        from accounts.models import DriverPayout as _DriverPayout
+        duplicate = _DriverPayout.objects.filter(idempotency_key=idem).exists()
         try:
             payout = record_driver_payout(
                 driver_id, request.data.get("amount"),
@@ -9332,6 +9906,7 @@ class AdminDriverEarningsView(APIView):
             "wallet_balance": str(summary["wallet_balance"]),
             "ledger_owed": str(summary["ledger_owed"]),
             "cashout_total": str(summary["cashout_total"]),
+            "duplicate": duplicate,
         })
 
 

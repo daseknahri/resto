@@ -916,3 +916,157 @@ class TestEnsurePlatformAdminSecrets(SimpleTestCase):
             getattr(action, "required", True),
             "--password must be optional (required=False) in add_arguments",
         )
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# H-9 — UserAdmin privilege escalation guard (DB-backed; appended by the
+# security-fixes apply wave, 7 Dec 2026)
+# ═════════════════════════════════════════════════════════════════════════════
+import pytest as _pytest_h9
+
+import _dbprobe as _dbprobe_h9
+
+from django.contrib.auth.models import Permission as _PermissionH9
+from django.test import Client as _ClientH9
+from django.test import TestCase as _TestCaseH9
+
+from accounts.models import User as _UserH9
+from sales.models import AdminAuditLog as _AdminAuditLogH9
+from tenancy.models import Plan as _PlanH9
+from tenancy.models import Tenant as _TenantH9
+
+_DB_AVAILABLE_H9 = _dbprobe_h9.db_available()
+
+
+@_pytest_h9.mark.skipif(not _DB_AVAILABLE_H9, reason="Postgres not available locally")
+class TestUserAdminPrivilegeEscalation(_TestCaseH9):
+    """A staff user with auth.change_user must not self-promote, promote
+    others, reassign tenants, or delete users via the Django admin."""
+
+    def setUp(self):
+        self.plan = _PlanH9.objects.create(name="H9 plan", code="h9-plan")
+        # Tenant() takes no auto_create_schema kwarg — construct, set the
+        # attribute, then save (same pattern as test_platform_balance.py).
+        self.tenant_a = _TenantH9(
+            name="H9 A", slug="h9-a", schema_name="h9_a", plan=self.plan
+        )
+        self.tenant_a.auto_create_schema = False
+        self.tenant_a.save()
+        self.tenant_b = _TenantH9(
+            name="H9 B", slug="h9-b", schema_name="h9_b", plan=self.plan
+        )
+        self.tenant_b.auto_create_schema = False
+        self.tenant_b.save()
+        self.staff = _UserH9.objects.create_user(
+            username="staff_h9",
+            password="testpass123",
+            is_staff=True,
+            role=_UserH9.Roles.TENANT_STAFF,
+            tenant=self.tenant_a,
+        )
+        self.staff.user_permissions.add(
+            _PermissionH9.objects.get(codename="change_user"),
+            _PermissionH9.objects.get(codename="delete_user"),
+            _PermissionH9.objects.get(codename="view_user"),
+        )
+        self.other = _UserH9.objects.create_user(
+            username="other_h9",
+            password="testpass123",
+            is_staff=True,
+            role=_UserH9.Roles.TENANT_STAFF,
+            tenant=self.tenant_a,
+        )
+        self.client = _ClientH9(SERVER_NAME="localhost")
+
+    def _change_post(self, user, target, **overrides):
+        self.client.force_login(user)
+        # MFA gate (H-7): staff sessions need the flag to reach /admin/.
+        session = self.client.session
+        session["mfa_verified_at"] = 1700000000
+        session.save()
+        data = {
+            "username": target.username,
+            "email": target.email or "",
+            "first_name": target.first_name or "",
+            "last_name": target.last_name or "",
+            "role": target.role,
+            "tenant": str(target.tenant_id) if target.tenant_id else "",
+            "is_active": "on",
+            "is_staff": "on" if target.is_staff else "",
+            "groups": [],
+            "user_permissions": [],
+            "perm_manage_orders": "on",
+            "date_joined_0": "2026-12-07",
+            "date_joined_1": "00:00:00",
+        }
+        data.update(overrides)
+        return self.client.post(
+            f"/admin/accounts/user/{target.pk}/change/", data
+        )
+
+    def test_staff_with_change_user_cannot_self_promote(self):
+        resp = self._change_post(
+            self.staff, self.staff,
+            role="platform_superadmin", is_superuser="on",
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.staff.refresh_from_db()
+        self.assertFalse(self.staff.is_superuser)
+        self.assertEqual(self.staff.role, _UserH9.Roles.TENANT_STAFF)
+        self.assertFalse(self.staff.is_platform_admin)
+
+    def test_staff_cannot_promote_another_user(self):
+        resp = self._change_post(
+            self.staff, self.other,
+            role="platform_superadmin", is_superuser="on",
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.other.refresh_from_db()
+        self.assertFalse(self.other.is_superuser)
+        self.assertEqual(self.other.role, _UserH9.Roles.TENANT_STAFF)
+
+    def test_staff_cannot_reassign_own_tenant(self):
+        resp = self._change_post(
+            self.staff, self.staff, tenant=str(self.tenant_b.pk)
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.staff.refresh_from_db()
+        self.assertEqual(self.staff.tenant_id, self.tenant_a.pk)
+
+    def test_staff_cannot_delete_user(self):
+        self.client.force_login(self.staff)
+        session = self.client.session
+        session["mfa_verified_at"] = 1700000000
+        session.save()
+        resp = self.client.post(
+            f"/admin/accounts/user/{self.other.pk}/delete/", {"post": "yes"}
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(_UserH9.objects.filter(pk=self.other.pk).exists())
+
+    def test_superuser_can_change_role(self):
+        su = _UserH9.objects.create_superuser(
+            username="su_h9", password="testpass123", email="su_h9@example.com"
+        )
+        resp = self._change_post(
+            su, self.other, role="platform_superadmin", is_superuser="on"
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.other.refresh_from_db()
+        self.assertTrue(self.other.is_superuser)
+        self.assertEqual(self.other.role, _UserH9.Roles.PLATFORM_SUPERADMIN)
+        self.assertTrue(
+            _AdminAuditLogH9.objects.filter(
+                action=_AdminAuditLogH9.Actions.USER_ROLE_CHANGED
+            ).exists()
+        )
+
+    def test_staff_can_still_edit_name_email(self):
+        resp = self._change_post(
+            self.staff, self.staff,
+            first_name="H9", email="staff_h9@example.com",
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.staff.refresh_from_db()
+        self.assertEqual(self.staff.first_name, "H9")
+        self.assertEqual(self.staff.email, "staff_h9@example.com")

@@ -171,6 +171,25 @@ class MarketplaceBrowseThrottle(_IPThrottle):
     scope = "marketplace_browse"
 
 
+class AdminSettlementThrottle(SimpleRateThrottle):
+    """Settlement admin money endpoints (cash top-up / settle commission).
+
+    Per-admin-user throttle (30/hour, spec 3.1 rule 7 — the M-15 fix);
+    money endpoints previously had none. Keyed on the authenticated
+    user's pk so each admin gets an independent bucket (mirrors the
+    AdminPIIThrottle pattern).
+    """
+    scope = "admin_settlement"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {"scope": self.scope, "ident": f"admin:{pk}"}
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
 class WalletTransferThrottle(SimpleRateThrottle):
     """Rate-limit peer-to-peer wallet transfers, per customer (fallback: IP).
 

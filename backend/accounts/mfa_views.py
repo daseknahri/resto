@@ -257,6 +257,12 @@ class MFAConfirmView(APIView):
 
         logger.info("MFA confirmed for user %s", user.pk)
 
+        # H-7: enrollment completion verified a live TOTP code in this
+        # session, so the user need not log out/in to reach /admin/ after
+        # enrolling. Same flag as MFAVerifyView.
+        request.session["mfa_verified_at"] = int(timezone.now().timestamp())
+        request.session.modified = True
+
         return Response(
             {
                 "detail": "MFA confirmed. Save these backup codes — they will not be shown again.",
@@ -400,6 +406,13 @@ class MFAVerifyView(APIView):
 
         login(request, user)
 
+        # H-7: mark THIS session MFA-verified — the flag MFAAdminMiddleware
+        # requires for /admin/. Set only here (login-step proof) and in
+        # MFAConfirmView (enrollment proof). Never set by LoginView's 200 path:
+        # a 200 means no second factor was presented.
+        request.session["mfa_verified_at"] = int(timezone.now().timestamp())
+        request.session.modified = True
+
         return Response(
             {"detail": "Signed in", "user": serialize_user_session(user)},
             status=status.HTTP_200_OK,
@@ -470,6 +483,11 @@ class MFADisableView(APIView):
             )
 
         device.delete()
+
+        # H-7 open flag: disabling MFA must not leave a live MFA-verified
+        # session behind — clear the flag so /admin/ bounces until MFA is
+        # re-enrolled and re-verified.
+        request.session.pop("mfa_verified_at", None)
 
         # Audit log (best-effort; must not raise). Use metadata= (log_admin_action's real
         # kwarg — detail= is not accepted and previously raised TypeError, silently swallowed

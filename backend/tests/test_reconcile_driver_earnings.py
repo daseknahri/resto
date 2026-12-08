@@ -224,3 +224,115 @@ class ReconcileDriverEarningsNoshowTests(SimpleTestCase):
         noshow_credit.assert_called_once_with(job)
         credit.assert_not_called()
         self.assertIn("credited=1", out.getvalue())
+
+# ── H-5: revoked-driver delivery retention (DB-backed) ─────────────────────────
+
+import itertools
+
+import pytest
+from django.test import TransactionTestCase
+
+import _dbprobe
+from accounts.delivery_service import complete_delivery_job_for_order
+from accounts.models import (
+    Customer,
+    DeliveryJob,
+    PlatformBalance,
+    PlatformBalanceTransaction,
+    WalletTransaction,
+)
+
+_H5_DB_AVAILABLE = _dbprobe.db_available()
+_h5_phone_seq = itertools.count(600700200)
+
+
+def _h5_uphone():
+    return "+212" + str(next(_h5_phone_seq))
+
+
+@pytest.mark.skipif(not _H5_DB_AVAILABLE, reason="Postgres not available locally")
+class RevokedDriverDeliveryRetentionTests(TransactionTestCase):
+    """H-5 delivery side: owner-complete with a revoked driver journals the
+    retained payout (journal-only ADJUSTMENT) and stamps the job — the job
+    stays PICKED_UP so reconcile_driver_earnings can never re-pay it."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def _platform_balance(self):
+        # Plain read (no select_for_update): _platform_balance_locked()
+        # requires an enclosing transaction, which the test body does not
+        # have under TransactionTestCase autocommit.
+        row = PlatformBalance.objects.filter(pk=1).values_list("balance", flat=True).first()
+        return Decimal("0.00") if row is None else row
+
+    def _driver(self, approved=False):
+        return Customer.objects.create(
+            phone=_h5_uphone(),
+            phone_verified=True,
+            wallet_balance=Decimal("0.00"),
+            is_driver=True,
+            driver_approved=approved,
+        )
+
+    def _job(self, driver, order="H5A1", payout="15.00"):
+        return DeliveryJob.objects.create(
+            tenant_id=7,
+            order_number=order,
+            driver=driver,
+            status=DeliveryJob.Status.PICKED_UP,
+            driver_payout=Decimal(payout),
+        )
+
+    def test_revoked_driver_delivery_job_stamped_not_delivered(self):
+        driver = self._driver(approved=False)
+        job = self._job(driver, order="H5A1", payout="15.00")
+        before = self._platform_balance()
+
+        complete_delivery_job_for_order(7, "H5A1")
+
+        job.refresh_from_db()
+        driver.refresh_from_db()
+        self.assertEqual(job.status, DeliveryJob.Status.PICKED_UP)
+        self.assertEqual(job.resolution, DeliveryJob.Resolution.DRIVER_REVOKED_UNPAID)
+        row = PlatformBalanceTransaction.objects.get(
+            idempotency_key="retained:delivery:H5A1"
+        )
+        self.assertEqual(row.type, PlatformBalanceTransaction.Type.ADJUSTMENT)
+        self.assertEqual(row.amount, Decimal("15.00"))
+        self.assertEqual(row.tenant_id, 7)
+        self.assertEqual(row.order_number, "H5A1")
+        self.assertEqual(row.balance_after, before)
+        self.assertEqual(row.currency, "MAD")
+        self.assertEqual(driver.wallet_balance, Decimal("0.00"))
+        # The DELIVERED-only sweep must NOT credit the revoked driver afterwards.
+        out = StringIO()
+        call_command("reconcile_driver_earnings", stdout=out)
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, Decimal("0.00"))
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                idempotency_key=f"earning:{job.id}"
+            ).count(),
+            0,
+        )
+
+    def test_revoked_driver_delivery_zero_payout_writes_no_row(self):
+        """driver_payout == 0 retains nothing: no journal row (the <= 0 guard),
+        but the job is still stamped so the outcome is recorded."""
+        driver = self._driver(approved=False)
+        job = self._job(driver, order="H5B1", payout="0.00")
+
+        complete_delivery_job_for_order(7, "H5B1")
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, DeliveryJob.Status.PICKED_UP)
+        self.assertEqual(job.resolution, DeliveryJob.Resolution.DRIVER_REVOKED_UNPAID)
+        self.assertEqual(
+            PlatformBalanceTransaction.objects.filter(
+                idempotency_key="retained:delivery:H5B1"
+            ).count(),
+            0,
+        )
+
