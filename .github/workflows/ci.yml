@@ -382,8 +382,10 @@ jobs:
   #      /api/health/; boots the nginx runner image and polls /health.
   # So "the image serves on the new base" is proven here, not in prod.
   #
-  # DJANGO_DEBUG=True mirrors the backend/e2e jobs (the documented CI norm): no
-  # SSL-redirect/HSTS so plain-HTTP polling works. The backend container uses
+  # The backend container below runs DJANGO_DEBUG=False (prod-like boot path:
+  # `check --deploy` hard-fails on DEBUG=True, rostoy.E003, and DEBUG=False
+  # needs CELERY_BROKER_URL, kepoli.E002). Plain-HTTP polling still works
+  # because DJANGO_ALLOWED_HOSTS is set. The backend container uses
   # --network host so it reaches the GitHub service containers on localhost.
   docker:
     runs-on: ubuntu-latest
@@ -415,9 +417,10 @@ jobs:
         run: |
           docker run -d --name backend --network host \
             -e DJANGO_SECRET_KEY="$DJANGO_SECRET_KEY" \
-            -e DJANGO_DEBUG=True \
+            -e DJANGO_DEBUG=False \
             -e DATABASE_URL="postgres://resto:resto@localhost:5432/resto" \
             -e REDIS_URL="redis://localhost:6379/0" \
+            -e CELERY_BROKER_URL="redis://localhost:6379/0" \
             -e DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1" \
             kepoli-backend:ci
           ok=""
