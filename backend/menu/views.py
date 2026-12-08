@@ -6615,11 +6615,14 @@ class StaffVoidOrderItemView(APIView):
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
 
-            # Money rail (7 Dec 2026): shrink the CAPTURED commission by the
-            # same delta the recompute just applied to the RECORDED one.
-            # Best-effort; the reconcile command surfaces a miss.
+            # Money rail (7 Dec 2026) + security H-3: shrink the CAPTURED commission
+            # by the same delta the recompute just applied to the RECORDED one.
+            # This MUST succeed for the void/comp to succeed: the call sits inside
+            # the enclosing transaction.atomic(), so a failure here rolls back the
+            # whole void/comp (recorded shrink, refund, restock, loyalty) instead of
+            # leaving captured > recorded with no detector. Never swallow.
+            from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
             try:
-                from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
                 _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
                              item_id=item_id, kind="void")
             except Exception:
@@ -6628,6 +6631,7 @@ class StaffVoidOrderItemView(APIView):
                     "commission void adjustment failed order=%s tenant_id=%s",
                     getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
                 )
+                raise
 
             # R10 M5: a void that empties the order restores a redeemed loyalty
             # discount (points back, discount zeroed) — otherwise the points
@@ -6932,11 +6936,14 @@ class StaffCompOrderItemView(APIView):
                 + _wallet_fields + _extra_save_fields + _commission_fields
             )
 
-            # Money rail (7 Dec 2026): shrink the CAPTURED commission by the
-            # same delta the recompute just applied to the RECORDED one.
-            # Best-effort; the reconcile command surfaces a miss.
+            # Money rail (7 Dec 2026) + security H-3: shrink the CAPTURED commission
+            # by the same delta the recompute just applied to the RECORDED one.
+            # This MUST succeed for the void/comp to succeed: the call sits inside
+            # the enclosing transaction.atomic(), so a failure here rolls back the
+            # whole void/comp (recorded shrink, refund, restock, loyalty) instead of
+            # leaving captured > recorded with no detector. Never swallow.
+            from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
             try:
-                from accounts.wallet_service import adjust_marketplace_commission_after_void_comp as _adjust_comm
                 _adjust_comm(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None), old_commission_amount=_old_commission,
                              item_id=item_id, kind="comp")
             except Exception:
@@ -6945,6 +6952,7 @@ class StaffCompOrderItemView(APIView):
                     "commission comp adjustment failed order=%s tenant_id=%s",
                     getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
                 )
+                raise
 
             # R10 M5: a comp that empties the order restores a redeemed loyalty
             # discount too — the customer paid points for a discount on a meal

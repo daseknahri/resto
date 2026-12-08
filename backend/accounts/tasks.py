@@ -473,6 +473,16 @@ def reconcile_wallet_balances():
     _run_command("reconcile_wallet_balances")
 
 
+@shared_task(name="cron.reconcile_platform_balance", acks_late=True, **_CRON_RETRY)
+def reconcile_platform_balance():
+    # H-4: 6-hourly — repair missed captures + missed cancel reversals.
+    # Both repairs are idempotent completions bounded by already-recorded
+    # amounts (capture <= recorded commission; reversal <= captured). The
+    # --fix drift repair (balance := ledger head) stays MANUAL-ONLY and is
+    # never passed here.
+    _run_command("reconcile_platform_balance", capture_missing=True, fix_missing_reversal=True)
+
+
 @shared_task(name="cron.check_commission_statement_drift", acks_late=True, **_CRON_RETRY)
 def check_commission_statement_drift():
     # R8-17: weekly drift check (flags only -- reissue stays manual). The

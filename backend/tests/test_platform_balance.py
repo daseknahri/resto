@@ -840,3 +840,122 @@ class ReconcilePlatformBalanceTests(_MoneyRailDBBase):
         self.assertIn("capture", out)
         self.assertIn("verdict", out.lower())
         self.assertIn("OK", out)
+
+    # ── H-3: check 6 OVER-CAPTURED ────────────────────────────────────────
+
+    def _mk_cancelled_captured(self, number):
+        order = self._mk_order(number, commission="10.00")
+        self._capture(order)
+        with schema_context(self.SCHEMA):
+            from menu.models import Order
+
+            Order.objects.filter(pk=order.pk).update(status="cancelled")
+        return order
+
+    def test_over_captured_order_is_reported(self):
+        """H-3: recorded 10.00, journal CAPTURE 15.00, counter 15.00 — counter
+        == journal sum, so checks 1-5 all pass; only check 6 fires."""
+        order = self._mk_order("ORD-MR-H3-1", commission="15.00")
+        self._capture(order)
+        with schema_context(self.SCHEMA):
+            from menu.models import Order
+
+            Order.objects.filter(pk=order.pk).update(commission_amount=Decimal("10.00"))
+        out = _run_reconcile()
+        self.assertIn("OVER-CAPTURED", out)
+        self.assertIn("over_captured=1", out)
+        # Report-only: the run completes (call_command raises on error) and
+        # --fix leaves the journal/counter alone — the over-capture is not a
+        # check-2 DRIFT (counter == journal sum).
+        before = self._journal()
+        out = _run_reconcile("--fix")
+        self.assertIn("OVER-CAPTURED", out)
+        self.assertEqual(self._journal(), before)
+        self.assertEqual(self._order("ORD-MR-H3-1").commission_captured, Decimal("15.00"))
+
+    def test_cancelled_order_with_full_reversal_is_not_over_captured(self):
+        order = self._mk_order("ORD-MR-H3-2", commission="10.00")
+        self._capture(order)
+        from accounts.wallet_service import reverse_marketplace_commission
+
+        with schema_context(self.SCHEMA):
+            from menu.models import Order
+
+            reverse_marketplace_commission(
+                order, tenant_id=self.tenant_row.id, amount=Decimal("10.00"),
+                reason="test cancel", reference_suffix="cancel",
+            )
+            Order.objects.filter(pk=order.pk).update(status="cancelled")
+        out = _run_reconcile()
+        self.assertIn("over_captured=0", out)
+        self.assertNotIn("OVER-CAPTURED", out)
+
+    def test_live_order_captured_equals_recorded_is_clean(self):
+        order = self._mk_order("ORD-MR-H3-3", commission="10.00")
+        self._capture(order)
+        out = _run_reconcile()
+        self.assertIn("over_captured=0", out)
+        self.assertNotIn("OVER-CAPTURED", out)
+
+    # ── H-4: --fix-missing-reversal + cron task ───────────────────────────
+
+    def _run_reconcile_kw(self, **kwargs):
+        out = StringIO()
+        call_command("reconcile_platform_balance", stdout=out, stderr=out, **kwargs)
+        return out.getvalue()
+
+    def test_fix_missing_reversal_reverses_cancelled_order(self):
+        self._mk_cancelled_captured("ORD-MR-H4-1")
+        out = self._run_reconcile_kw(fix_missing_reversal=True)
+        self.assertIn("FIXED-MISSING-REVERSAL", out)
+        self.assertIn("fixed_missing_reversal=1", out)
+        self.assertEqual(self._order("ORD-MR-H4-1").commission_captured, Decimal("0.00"))
+        self.assertEqual(self._balance(), Decimal("0.00"))
+        from accounts.models import PlatformBalanceTransaction
+
+        rev = PlatformBalanceTransaction.objects.filter(type="reversal").first()
+        self.assertIsNotNone(rev)
+        self.assertTrue(rev.idempotency_key.endswith(":cancel"))
+
+    def test_fix_missing_reversal_is_idempotent(self):
+        self._mk_cancelled_captured("ORD-MR-H4-2")
+        out = self._run_reconcile_kw(fix_missing_reversal=True)
+        self.assertIn("FIXED-MISSING-REVERSAL", out)
+        out = self._run_reconcile_kw(fix_missing_reversal=True)
+        self.assertIn("missing_reversal=0", out)
+        from accounts.models import PlatformBalanceTransaction
+
+        self.assertEqual(
+            PlatformBalanceTransaction.objects.filter(type="reversal").count(), 1
+        )
+
+    def test_missing_reversal_without_flag_is_report_only(self):
+        self._mk_cancelled_captured("ORD-MR-H4-3")
+        out = _run_reconcile()
+        self.assertIn("MISSING-REVERSAL", out)
+        self.assertNotIn("FIXED-MISSING-REVERSAL", out)
+        from accounts.models import PlatformBalanceTransaction
+
+        self.assertEqual(
+            PlatformBalanceTransaction.objects.filter(type="reversal").count(), 0
+        )
+        self.assertEqual(self._order("ORD-MR-H4-3").commission_captured, Decimal("10.00"))
+
+    def test_fix_missing_reversal_dry_run_writes_nothing(self):
+        self._mk_cancelled_captured("ORD-MR-H4-4")
+        out = self._run_reconcile_kw(fix_missing_reversal=True, dry_run=True)
+        self.assertIn("DRY-RUN", out)
+        from accounts.models import PlatformBalanceTransaction
+
+        self.assertEqual(
+            PlatformBalanceTransaction.objects.filter(type="reversal").count(), 0
+        )
+        self.assertEqual(self._order("ORD-MR-H4-4").commission_captured, Decimal("10.00"))
+
+    def test_capture_missing_via_cron_task(self):
+        self._mk_order("ORD-MR-H4-5", status_val="confirmed", created_days_ago=2)
+        from accounts.tasks import reconcile_platform_balance as cron_task
+
+        cron_task()
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        self.assertEqual(self._order("ORD-MR-H4-5").commission_captured, Decimal("10.00"))

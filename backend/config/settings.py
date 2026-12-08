@@ -377,6 +377,13 @@ CELERY_BEAT_SCHEDULE = {
         # a flagged drift is repaired by a human running the command with --fix after triage.
         "schedule": 6 * 60 * 60.0,
     },
+    "reconcile-platform-balance": {
+        "task": "cron.reconcile_platform_balance",
+        # H-4: every 6h — same cadence as reconcile-wallet-balances. Repairs
+        # missed captures + missed cancel reversals (both idempotent, bounded
+        # by recorded amounts). Detect-only for balance drift: --fix stays manual.
+        "schedule": 6 * 60 * 60.0,
+    },
     "check-commission-statement-drift": {
         "task": "cron.check_commission_statement_drift",
         # R8-17: weekly -- the drift check existed but nothing ever ran it, so a
