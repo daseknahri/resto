@@ -51,6 +51,11 @@ class CustomerSessionAuthentication(BaseAuthentication):
             # Stale PK (customer erased) → treat as unauthenticated. Kept side-effect-free
             # (no session mutation in auth); existing readers clean the dangling key.
             return None
+        if customer.is_suspended:
+            # H-6: a suspended customer holds no authenticated session. Returning
+            # None makes every IsCustomer view 401 and every optional-auth view
+            # treat them as anonymous (customer_or_none -> None).
+            return None
         return (customer, None)
 
     def authenticate_header(self, request):

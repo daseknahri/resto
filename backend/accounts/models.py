@@ -86,12 +86,11 @@ class Customer(models.Model):
     is_driver_online = models.BooleanField(default=False)
     # Run 8 G3b A2-31: admin suspension flag. No active/suspended flag existed
     # on Customer before this — the admin panel had no way to suspend a customer.
-    # MIGRATION: generate on the laptop at staging with makemigrations (do NOT
-    # hand-write the migration file). NOTE: this is a flag only — customer login
-    # and order placement do NOT yet enforce it; enforcement is a follow-up.
+    # H-6 (7 Dec 2026): enforced at login, ordering, driver status and wallet
+    # entry points — see accounts/authentication.py (C6-1) and the C6 guards.
     is_suspended = models.BooleanField(
         default=False, db_index=True,
-        help_text="Suspended by a platform admin (fraud/abuse). Flagged in the admin panel; not yet enforced at login / ordering.",
+        help_text="Suspended by a platform admin (fraud/abuse). Enforced at login, ordering, driver status and wallet entry points (H-6).",
     )
     driver_lat = models.FloatField(null=True, blank=True)
     driver_lng = models.FloatField(null=True, blank=True)

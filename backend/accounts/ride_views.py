@@ -198,6 +198,7 @@ def _get_driver(request):
     try:
         drv = Customer.objects.get(
             pk=customer_id, is_driver=True, driver_approved=True, is_driver_online=True,
+            is_suspended=False,
         )
         return drv, None
     except Customer.DoesNotExist:

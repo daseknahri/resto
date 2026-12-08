@@ -3159,6 +3159,18 @@ class PlaceOrderView(APIView):
         # (staff/customer sessions are mutually exclusive). _linked_customer is reused
         # below for the wallet/loyalty link.
         _linked_customer = customer_or_none(request)
+        # H-6: a suspended customer must not order by falling back to guest.
+        # authenticate() already refused them a principal; reject explicitly
+        # instead of treating the request as anonymous.
+        _sess_cid = request.session.get("customer_id") if getattr(request, "session", None) is not None else None
+        if _sess_cid and _linked_customer is None:
+            from accounts.models import Customer as _Cust
+            _susp = _Cust.objects.filter(pk=_sess_cid, is_suspended=True).exists()
+            if _susp:
+                return Response(
+                    {"detail": "Account suspended.", "code": "account_suspended"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         user = getattr(request, "user", None)
         # can_preview is a STAFF-ONLY affordance. A customer principal is authenticated
         # too now (Customer.is_authenticated is True), so gate on "authenticated AND not
@@ -8112,6 +8124,16 @@ class StaffOrderPaymentView(APIView):
                         {"detail": "Wallet payment requires a customer on the order.", "code": "no_customer"},
                         status=status.HTTP_409_CONFLICT,
                     )
+
+                # H-6: a suspended customer's wallet must not be debited here
+                # (target-side). Cash payments are unaffected.
+                if method == "wallet":
+                    from accounts.models import Customer as _SuspCust
+                    if _SuspCust.objects.filter(pk=order.customer_id, is_suspended=True).exists():
+                        return Response(
+                            {"detail": "Account suspended.", "code": "account_suspended"},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
 
                 # ── Create payment row ────────────────────────────────────────
                 recorder_name = ""
@@ -16315,6 +16337,13 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # H-6: never charge a suspended customer's wallet (target-side).
+        if customer_id is not None and Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
@@ -16863,6 +16892,13 @@ class OwnerWalletTopupView(APIView):
             return Response(
                 {"detail": "Customer has no orders at this restaurant."},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # H-6: never top up a suspended customer's wallet (target-side).
+        if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         raw_amount = request.data.get("amount")

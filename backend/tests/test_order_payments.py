@@ -129,6 +129,13 @@ class StaffOrderPaymentViewTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-6: the view checks Customer for suspension (wallet method only)
+        # via a local import — mock accounts.models.Customer so these
+        # SimpleTestCase tests never touch the DB (not suspended).
+        self._cust_patcher = patch("accounts.models.Customer")
+        mock_cust = self._cust_patcher.start()
+        mock_cust.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._cust_patcher.stop)
 
     def _post(self, order_id=10, body=None, user=None):
         body = body or {"method": "cash", "amount": "10.00"}
@@ -817,6 +824,13 @@ class StaffOrderPaymentOverpayReconcileTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-6: the view checks Customer for suspension (wallet method only)
+        # via a local import — mock accounts.models.Customer so these
+        # SimpleTestCase tests never touch the DB (not suspended).
+        self._cust_patcher = patch("accounts.models.Customer")
+        mock_cust = self._cust_patcher.start()
+        mock_cust.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._cust_patcher.stop)
 
     def _post(self, order_id=10, body=None, user=None):
         body = body or {"method": "cash", "amount": "5.00"}
@@ -879,6 +893,13 @@ class StaffOrderPaymentIdempotencyScopeTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-6: the view checks Customer for suspension (wallet method only)
+        # via a local import — mock accounts.models.Customer so these
+        # SimpleTestCase tests never touch the DB (not suspended).
+        self._cust_patcher = patch("accounts.models.Customer")
+        mock_cust = self._cust_patcher.start()
+        mock_cust.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._cust_patcher.stop)
 
     def _post(self, order_id=10, body=None, user=None):
         body = body or {"method": "cash", "amount": "10.00"}

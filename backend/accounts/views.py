@@ -1128,6 +1128,13 @@ class CustomerPhoneVerifyView(APIView):
         if existing_id:
             try:
                 existing = Customer.objects.get(pk=existing_id)
+                # H-6: a suspended account must not gain a verified phone
+                # (or a fresh session) via OTP verify.
+                if existing.is_suspended:
+                    return Response(
+                        {"detail": "Account suspended.", "code": "account_suspended"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 # Block if this phone is already owned by a *different* account
                 conflict = Customer.objects.filter(phone=phone).exclude(pk=existing_id).first()
                 if conflict:
@@ -1159,6 +1166,14 @@ class CustomerPhoneVerifyView(APIView):
             update_fields.append("name")
         if not created:
             customer.save(update_fields=update_fields)
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -1224,6 +1239,14 @@ class CustomerGoogleAuthView(APIView):
                     email=email,
                     name=name,
                 )
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -1771,6 +1794,14 @@ class CustomerEmailVerifyView(APIView):
                 customer.name = name
                 update_fields.append("name")
             customer.save(update_fields=update_fields)
+
+        # H-6: never mint a session for a suspended customer. The 403 must
+        # fire BEFORE any session mutation.
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # OPS-5h: rotate the session id before the privilege jump (session fixation).
         _rotate_customer_session(request)
@@ -2676,7 +2707,7 @@ class CustomerWalletTransferView(APIView):
 
         try:
             # Only verified phones can receive — never credit an unverified/typo'd number.
-            recipient = Customer.objects.get(phone=normalized, phone_verified=True)
+            recipient = Customer.objects.get(phone=normalized, phone_verified=True, is_suspended=False)
         except Customer.DoesNotExist:
             return Response({"detail": "No verified wallet found for that number."}, status=status.HTTP_404_NOT_FOUND)
         except Customer.MultipleObjectsReturned:
@@ -2775,9 +2806,9 @@ class AdminWalletBonusView(APIView):
                 customer_ids = [int(c) for c in customer_ids]
             except (TypeError, ValueError):
                 return Response({"detail": "customer_ids must be a list of numbers."}, status=status.HTTP_400_BAD_REQUEST)
-            qs = Customer.objects.filter(pk__in=customer_ids, phone_verified=True)
+            qs = Customer.objects.filter(pk__in=customer_ids, phone_verified=True, is_suspended=False)
         elif all_customers:
-            qs = Customer.objects.filter(phone_verified=True)
+            qs = Customer.objects.filter(phone_verified=True, is_suspended=False)
         else:
             return Response(
                 {"detail": "Provide customer_ids or set all_customers=true."},
@@ -3217,8 +3248,8 @@ class AdminCustomerDetailView(APIView):
         reopened_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
         # already toggles is_driver — no new URL. Suspending an online driver also
-        # takes them offline (mirrors the remove-driver path). NOTE: suspension is
-        # an admin flag only; login / ordering do NOT yet enforce is_suspended.
+        # takes them offline (mirrors the remove-driver path). NOTE (H-6): suspension
+        # is enforced at login, ordering, driver status and wallet entry points.
         if "is_suspended" in request.data:
             new_value = bool(request.data["is_suspended"])
             c.is_suspended = new_value
@@ -3340,6 +3371,12 @@ class AdminCustomerCreditView(APIView):
         # H-1 (S3): best-effort duplicate label; credit_wallet dedups on the
         # WalletTransaction key.
         duplicate = WalletTransaction.objects.filter(idempotency_key=idem).exists()
+        # H-6: never credit a suspended customer's wallet (target-side).
+        if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             tx = credit_wallet(
                 customer_id, amount,
@@ -7390,6 +7427,12 @@ class DriverStatusView(APIView):
         customer = request.user
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        # H-6: explicit guard (defense-in-depth — C6-1 already 401s here).
+        if customer.is_suspended:
+            return Response(
+                {"detail": "Account suspended.", "code": "account_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         online = bool(request.data.get("online", False))
         # Only vetted drivers may go online (and therefore receive/accept jobs).
