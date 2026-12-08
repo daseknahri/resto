@@ -343,8 +343,12 @@ class OwnerWalletChargeKeyNamespaceTests(SimpleTestCase):
         )
         req.user = self._owner()
         req.tenant = SimpleNamespace(id=1, schema_name="acme", name="Acme")
-        with patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit:
-            resp = self.view(req)
+        # H-6 (gate fixup): the charge view now checks the target is not
+        # suspended (a real Customer query); the no-DB harness must stub it.
+        with patch("accounts.models.Customer") as mock_customer:
+            mock_customer.objects.filter.return_value.exists.return_value = False
+            with patch("accounts.wallet_service.debit_wallet", return_value=tx) as mock_debit:
+                resp = self.view(req)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         passed_key = mock_debit.call_args.kwargs["idempotency_key"]
         self.assertEqual(passed_key, "ownercharge:acme:client-supplied-123")

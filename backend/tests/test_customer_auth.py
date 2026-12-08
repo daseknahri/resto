@@ -46,6 +46,7 @@ def _make_customer(**kwargs):
         locale="en",
         is_driver=False,
         is_driver_online=False,
+        is_suspended=False,
         notify_order_updates=True,
         notify_review_prompts=True,
         notify_promotions=True,

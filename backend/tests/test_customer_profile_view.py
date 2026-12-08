@@ -50,6 +50,7 @@ def _make_customer(customer_id=1, name="Alice", email="alice@example.com",
     c.google_sub = google_sub
     c.phone = phone
     c.phone_verified = phone_verified
+    c.is_suspended = False
     return c
 
 

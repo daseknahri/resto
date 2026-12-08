@@ -15,6 +15,7 @@ B. ``accounts.mfa_views.MFADisableView`` — the MFA-disable audit call used the
    only mock it at the DB boundary, so a future signature drift is caught (a bad kwarg makes
    the real function raise before ``create()`` is ever reached → the assertion fails).
 """
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -39,11 +40,12 @@ class OwnerCompletionApprovalGateTests(SimpleTestCase):
     """complete_delivery_job_for_order must re-check driver approval before crediting,
     mirroring the driver's own DELIVERED tap (OPS-5f)."""
 
+    @patch("accounts.ride_service._record_retained_fare")
     @patch("accounts.views._credit_driver_earnings")
     @patch("django.db.transaction.atomic", return_value=_noop_atomic())
     @patch("accounts.models.Customer")
     @patch("accounts.models.DeliveryJob")
-    def test_revoked_driver_not_credited_and_not_delivered(self, mock_dj, mock_customer, _atomic, mock_credit):
+    def test_revoked_driver_not_credited_and_not_delivered(self, mock_dj, mock_customer, _atomic, mock_credit, mock_retained):
         """Revoked driver → no credit AND job left un-transitioned (so reconcile skips it)."""
         from accounts.delivery_service import complete_delivery_job_for_order
         mock_dj.Status.DELIVERED = "delivered"
@@ -52,15 +54,26 @@ class OwnerCompletionApprovalGateTests(SimpleTestCase):
         # value or every job routes to the cancel path (mocked-enum trap).
         mock_customer.objects.filter.return_value.exists.return_value = False  # approval revoked
         job = SimpleNamespace(is_terminal=False, driver_id=5, status="picked_up",
-                              delivered_at=None, save=MagicMock())
+                              delivered_at=None, save=MagicMock(),
+                              tenant_id=1, order_number="ORD-1",
+                              driver_payout=Decimal("12.00"))
         mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
 
         out = complete_delivery_job_for_order(1, "ORD-1")
 
         self.assertEqual(job.status, "picked_up")   # NOT flipped to DELIVERED
         self.assertIsNone(job.delivered_at)
-        job.save.assert_not_called()                 # nothing persisted → reconcile can't re-credit
+        # H-5 (gate fixup): the revoked job IS now saved once, stamping the
+        # resolution (so reconcile can never re-pay it); the old
+        # "save never called" assertion pinned the pre-H-5 behaviour.
+        job.save.assert_called_once_with(update_fields=["resolution"])
+        self.assertEqual(job.resolution, mock_dj.Resolution.DRIVER_REVOKED_UNPAID)
         mock_credit.assert_not_called()              # revoked driver not paid
+        # H-5: the retained payout is journalled (mocked here so the no-DB
+        # harness never touches the journal table).
+        mock_retained.assert_called_once_with(
+            kind="delivery", tenant_id=1, order_number="ORD-1",
+            amount=Decimal("12.00"), driver_id=5, rider_id=None)
         mock_customer.objects.filter.assert_called_once_with(pk=5, driver_approved=True)
         self.assertIs(out, job)
 
@@ -130,6 +143,10 @@ class MFADisableAuditLogTests(SimpleTestCase):
         """A real DRF Request (so request.data + request.META work) with a mock user."""
         raw = APIRequestFactory().post("/api/mfa/disable/", data, format="json")
         request = Request(raw, parsers=[JSONParser()])
+        # H-7 (gate fixup): MFADisableView now clears the session's
+        # mfa_verified_at flag, so the request needs a session (a real
+        # request always has one via SessionMiddleware).
+        request.session = {}
         return request
 
     @staticmethod

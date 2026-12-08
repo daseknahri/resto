@@ -502,6 +502,16 @@ class VoidCommissionRecomputeTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(
@@ -654,6 +664,16 @@ class CompCommissionRecomputeTests(SimpleTestCase):
             "menu.views._prior_wallet_refunds", return_value=Decimal("0"))
         _refunds_patcher.start()
         self.addCleanup(_refunds_patcher.stop)
+        # H-3 (gate fixup): the void/comp commission adjustment now FAILS the
+        # void/comp instead of being swallowed, so the no-DB harness must stub
+        # it - the real helper enters a DB transaction (forbidden in
+        # SimpleTestCase). Mocked orders carry commission_captured=0, so a
+        # None return models the real no-op path exactly.
+        _adjust_patcher = patch(
+            "accounts.wallet_service.adjust_marketplace_commission_after_void_comp",
+            return_value=None)
+        _adjust_patcher.start()
+        self.addCleanup(_adjust_patcher.stop)
 
     def _post(self, order_id=10, item_id=901):
         req = self.factory.post(
