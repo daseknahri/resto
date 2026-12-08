@@ -24,6 +24,25 @@ from .models import Customer, TenantFloatTransaction, WalletTransaction
 
 _CENT = Decimal("0.01")
 
+# H-2 (S2): one money cap constant — Decimal("100000") was hard-coded in 3
+# views. All four capped views use this; keep the diff small (no settings
+# move in this wave).
+MAX_SINGLE_MONEY_CREDIT = Decimal("100000")
+
+
+def server_idempotency_fingerprint(prefix: str, *parts) -> str:
+    """Deterministic server-side idempotency fallback (H-1).
+
+    Used when the client sends no idempotency_key on a money-creating endpoint.
+    Same actor+target+amount always maps to the same key, so a double-submit
+    replays instead of minting twice. To perform a genuinely identical second
+    operation the caller MUST supply a distinct idempotency_key.
+    """
+    import hashlib
+    src = "|".join(str(p) for p in parts)
+    return f"{prefix}:fp:{hashlib.sha256(src.encode('utf-8')).hexdigest()[:32]}"
+
+
 # R15: dedicated money-failure channel. Every failure on a money mutation (insufficient
 # funds, idempotency-key collision, unexpected DB error) is emitted here so it can be
 # alerted on as its own rate. Messages carry the tenant schema + the relevant id only —

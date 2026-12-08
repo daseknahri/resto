@@ -16881,10 +16881,23 @@ class OwnerWalletTopupView(APIView):
         # chosen value can't collide with another tenant's transfer (silent no-op +
         # cross-tenant balance leak on the idempotent-replay path).
         _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
-        idempotency_key = (
-            f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
-            if _raw_idem else None
-        )
+        if _raw_idem:
+            idempotency_key = f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
+        else:
+            # H-1: no client key — mint a deterministic server fingerprint so a
+            # double-submit replays instead of crediting twice. Mirrors
+            # OwnerWalletChargeView and AdminWalletBonusView.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idempotency_key = _fp(
+                f"ownertopup:{getattr(tenant, 'schema_name', '')}",
+                getattr(request.user, "id", None), customer_id, amount,
+            )
+
+        # H-1 (S3): best-effort duplicate label — the money guarantee is the
+        # service-level unique key, never this flag. transfer_to_customer
+        # writes the float leg first, keyed on the raw key.
+        from accounts.models import TenantFloatTransaction as _FloatTx
+        duplicate = _FloatTx.objects.filter(idempotency_key=idempotency_key).exists()
 
         try:
             float_tx, wallet_tx = transfer_to_customer(
@@ -16929,6 +16942,7 @@ class OwnerWalletTopupView(APIView):
             "amount": str(amount),
             "note": note,
             "float_balance": str(float_tx.balance_after),
+            "duplicate": duplicate,
         })
 
 

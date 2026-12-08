@@ -75,6 +75,13 @@ class OwnerWalletTopupViewTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = OwnerWalletTopupView.as_view()
+        # H-1: the view pre-checks TenantFloatTransaction for the S3 duplicate
+        # label — mock the model so these SimpleTestCase tests never touch
+        # the DB (the transfer itself is mocked per test).
+        self._float_tx_patcher = patch("accounts.models.TenantFloatTransaction")
+        mock_ftx = self._float_tx_patcher.start()
+        mock_ftx.objects.filter.return_value.exists.return_value = False
+        self.addCleanup(self._float_tx_patcher.stop)
 
     def _post(self, data, user=None, tenant=None):
         req = self.factory.post("/api/owner/wallet/topup/", data, format="json")
@@ -164,8 +171,10 @@ class OwnerWalletTopupViewTests(SimpleTestCase):
 
     @patch("accounts.wallet_service.transfer_to_customer")
     @patch("menu.views.Order.objects")
-    def test_no_idempotency_key_stays_none(self, mock_order_objs, mock_transfer):
-        """No idempotency_key supplied → None passed through (no spurious prefix)."""
+    def test_no_idempotency_key_mints_server_fingerprint(self, mock_order_objs, mock_transfer):
+        """H-1: no idempotency_key supplied → a deterministic server fingerprint
+        (ownertopup:<schema>:fp:<32 hex>) is passed through instead of None, so
+        a double-submit replays instead of crediting twice."""
         mock_order_objs.filter.return_value.exists.return_value = True
         float_tx = MagicMock(); float_tx.balance_after = Decimal("490.00")
         wallet_tx = MagicMock(); wallet_tx.balance_after = Decimal("30.00")
@@ -176,7 +185,10 @@ class OwnerWalletTopupViewTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         _, kwargs = mock_transfer.call_args
-        self.assertIsNone(kwargs["idempotency_key"])
+        key = kwargs["idempotency_key"]
+        self.assertTrue(key.startswith("ownertopup:bistro:fp:"))
+        self.assertEqual(len(key.split(":fp:")[1]), 32)
+        self.assertFalse(resp.data.get("duplicate"))
 
     @patch("accounts.wallet_service.transfer_to_customer")
     @patch("menu.views.Order.objects")
@@ -412,3 +424,186 @@ class OwnerWalletHistoryViewTests(SimpleTestCase):
         _, list_kwargs = calls[1]
         self.assertEqual(list_kwargs.get("tenant_id"), 1)
         self.assertIn("customer", list_kwargs)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# H-1.1 — owner top-up double-submit (DB-backed; appended by the
+# security-fixes apply wave, 7 Dec 2026)
+# ═════════════════════════════════════════════════════════════════════════════
+import itertools as _itertools_h1o
+
+import pytest as _pytest_h1o
+
+import _dbprobe as _dbprobe_h1o
+
+from decimal import Decimal as _DecimalH1o
+from django.core.cache import cache as _cache_h1o
+from django.db import connection as _connection_h1o
+from django.test import TransactionTestCase as _TransactionTestCaseH1o
+from django_tenants.utils import schema_context as _schema_context_h1o
+from rest_framework.test import APIRequestFactory as _APIRequestFactoryH1o
+from rest_framework.test import force_authenticate as _force_authenticate_h1o
+
+from accounts.models import (
+    Customer as _CustomerH1o,
+    TenantFloatTransaction as _FloatTxH1o,
+    User as _UserH1o,
+)
+from menu.views import OwnerWalletTopupView as _OwnerWalletTopupViewH1o
+from tenancy.models import Plan as _PlanH1o
+from tenancy.models import Tenant as _TenantH1o
+
+_DB_AVAILABLE_H1O = _dbprobe_h1o.db_available()
+
+_phone_seq_h1o = _itertools_h1o.count(600900010)
+
+
+def _uphone_h1o():
+    return "+212" + str(next(_phone_seq_h1o))
+
+
+@_pytest_h1o.mark.skipif(not _DB_AVAILABLE_H1O, reason="Postgres not available locally")
+class TestOwnerTopupNoKeyIdempotency(_TransactionTestCaseH1o):
+    """H-1.1: owner top-up double-submit without a client key credits once.
+
+    Follows the _MoneyRailDBBase pattern (real tenant schema, dropped in
+    tearDownClass; _fixture_teardown overridden because stock TRUNCATE
+    cannot run while the tenant schema exists).
+    """
+
+    SCHEMA = "h1_owner_topup"
+    PLAN_CODE = "h1-owner-topup"
+
+    def _fixture_teardown(self):
+        pass
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        with _connection_h1o.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+        _TenantH1o.objects.filter(schema_name=cls.SCHEMA).delete()
+        _PlanH1o.objects.filter(code=cls.PLAN_CODE).delete()
+        cls._plan = _PlanH1o.objects.create(name="H1 owner plan", code=cls.PLAN_CODE)
+        tenant = _TenantH1o(
+            schema_name=cls.SCHEMA,
+            name="H1 Owner Tenant",
+            slug="h1-owner-topup",
+            plan=cls._plan,
+        )
+        tenant.auto_create_schema = False
+        tenant.save()
+        tenant.create_schema(check_if_exists=True, verbosity=0)
+        cls.tenant_row = tenant
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            with _connection_h1o.cursor() as cur:
+                cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+            cls.tenant_row.delete()
+            _PlanH1o.objects.filter(code=cls.PLAN_CODE).delete()
+        finally:
+            super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        _cache_h1o.clear()
+        self.addCleanup(_cache_h1o.clear)
+        from accounts.wallet_service import credit_tenant_float
+
+        # _fixture_teardown is overridden (no stock TRUNCATE), so public-schema
+        # rows from earlier tests in this class persist — reset the float and
+        # the owner row per test so each test starts from 1000.00 / 0 rows.
+        _FloatTxH1o.objects.filter(tenant_id=self.tenant_row.id).delete()
+        _TenantH1o.objects.filter(pk=self.tenant_row.id).update(float_balance=0)
+        # Raw SQL, NOT QuerySet.delete(): the ORM collector follows FKs into
+        # tenant-app tables (menu_waitercall.acknowledged_by) that do not
+        # exist in the public schema and raises UndefinedTable.
+        with _connection_h1o.cursor() as cur:
+            cur.execute("DELETE FROM accounts_user WHERE username = 'owner_h1'")
+        with _schema_context_h1o(self.SCHEMA):
+            from menu.models import Order
+
+            Order.objects.all().delete()
+        credit_tenant_float(
+            self.tenant_row.id, "1000.00", reference="H1-SEED",
+            idempotency_key="h1-owner-seed",
+        )
+        self.owner = _UserH1o.objects.create_user(
+            username="owner_h1",
+            password="testpass123",
+            role=_UserH1o.Roles.TENANT_OWNER,
+            tenant=self.tenant_row,
+        )
+        self.factory = _APIRequestFactoryH1o()
+        self.view = _OwnerWalletTopupViewH1o.as_view()
+
+    def _customer_with_order(self, balance="0.00"):
+        cust = _CustomerH1o.objects.create(
+            phone=_uphone_h1o(), phone_verified=True,
+            wallet_balance=_DecimalH1o(balance),
+        )
+        from menu.models import Order
+
+        with _schema_context_h1o(self.SCHEMA):
+            Order.objects.create(
+                order_number=f"ORD-H1-{cust.id}",
+                customer=cust,
+                source="marketplace",
+                status="confirmed",
+                fulfillment_type="pickup",
+                payment_status=Order.PaymentStatus.UNPAID,
+                customer_name="H1 Diner",
+                total=_DecimalH1o("100.00"),
+                delivery_fee=_DecimalH1o("0.00"),
+                commission_amount=_DecimalH1o("10.00"),
+                commission_rate_applied=_DecimalH1o("0.10"),
+                currency="MAD",
+            )
+        return cust
+
+    def _topup(self, customer_id, amount, key=None):
+        body = {"customer_id": customer_id, "amount": str(amount)}
+        if key is not None:
+            body["idempotency_key"] = key
+        req = self.factory.post("/api/owner/wallet/topup/", body, format="json")
+        req.tenant = self.tenant_row
+        _force_authenticate_h1o(req, user=self.owner)
+        with _schema_context_h1o(self.SCHEMA):
+            return self.view(req)
+
+    def test_double_submit_no_key_moves_money_once(self):
+        cust = self._customer_with_order()
+        r1 = self._topup(cust.id, "10.00")
+        self.assertEqual(r1.status_code, 200, r1.data)
+        self.assertFalse(r1.data.get("duplicate"))
+        r2 = self._topup(cust.id, "10.00")
+        self.assertEqual(r2.status_code, 200, r2.data)
+        self.assertTrue(r2.data.get("duplicate"))
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalH1o("10.00"))
+        self.assertEqual(
+            _FloatTxH1o.objects.filter(
+                tenant_id=self.tenant_row.id,
+                type=_FloatTxH1o.Type.DISTRIBUTION,
+            ).count(),
+            1,
+        )
+
+    def test_distinct_client_key_moves_money_twice(self):
+        cust = self._customer_with_order()
+        self.assertEqual(self._topup(cust.id, "10.00", key="t-a").status_code, 200)
+        self.assertEqual(self._topup(cust.id, "10.00", key="t-b").status_code, 200)
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalH1o("20.00"))
+
+    def test_same_amount_different_target_is_not_a_replay(self):
+        c1 = self._customer_with_order()
+        c2 = self._customer_with_order()
+        self.assertEqual(self._topup(c1.id, "10.00").status_code, 200)
+        self.assertEqual(self._topup(c2.id, "10.00").status_code, 200)
+        c1.refresh_from_db()
+        c2.refresh_from_db()
+        self.assertEqual(c1.wallet_balance, _DecimalH1o("10.00"))
+        self.assertEqual(c2.wallet_balance, _DecimalH1o("10.00"))

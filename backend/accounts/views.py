@@ -2688,7 +2688,21 @@ class CustomerWalletTransferView(APIView):
         # patterns (voucher:, earning:, admincredit:, etc.).
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
-        idem = f"p2p:{customer_id}:{raw_idem}"[:120] if raw_idem else None
+        if raw_idem:
+            idem = f"p2p:{customer_id}:{raw_idem}"[:120]
+        else:
+            # H-1: no client key — deterministic server fingerprint. P2P is
+            # flag-off (WALLET_P2P_ENABLED) — fix it anyway so enabling the
+            # flag later does not re-open the hole.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"p2p:{customer_id}",
+                customer_id, recipient.id, request.data.get("amount"),
+            )
+        # H-1 (S3): best-effort duplicate label; transfer_between_customers
+        # writes the sender out-tx first, keyed on the raw key.
+        from accounts.models import WalletTransaction as _WalletTx
+        duplicate = _WalletTx.objects.filter(idempotency_key=idem).exists()
 
         try:
             out_tx, _in_tx = transfer_between_customers(
@@ -2708,6 +2722,7 @@ class CustomerWalletTransferView(APIView):
             "new_balance": str(out_tx.balance_after),
             "recipient_phone": normalized,
             "note": note,
+            "duplicate": duplicate,
         })
 
 
@@ -2727,6 +2742,7 @@ class AdminWalletBonusView(APIView):
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
         from django.db.models import F
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletTransaction
 
         raw_amount = request.data.get("amount")
@@ -2736,7 +2752,7 @@ class AdminWalletBonusView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount > _Dec("100000"):
+        if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per bonus (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Bonus credits").strip()[:200]
@@ -2882,16 +2898,49 @@ class AdminFundTenantView(APIView):
 
         note = str(request.data.get("note") or "Platform funding").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
+        # H-2: reference is mandatory — aligns with the settlement spec, which
+        # makes receipt_reference mandatory on the cash top-up path.
+        if not reference:
+            return Response(
+                {"detail": "reference is required (cash receipt reference)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # H-2: cap at the same 100,000 as the three sibling money views (S2).
+        # Quantize first so the fingerprint below is on the quantized value.
+        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
+        try:
+            _fund_amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+        except (_InvOp, TypeError, ValueError):
+            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if _fund_amount <= _Dec("0") or _fund_amount > MAX_SINGLE_MONEY_CREDIT:
+            return Response(
+                {"detail": "Amount must be between 0 and 100000."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
         # Server-namespace the caller-supplied key so a chosen value can't collide
         # with another tenant's funding (idempotency is global on the key). Prefix
         # with a server-controlled string scoped to this tenant.
-        idempotency_key = f"adminfund:{tenant_id}:{raw_idem}" if raw_idem else None
+        if raw_idem:
+            idempotency_key = f"adminfund:{tenant_id}:{raw_idem}"
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idempotency_key = _fp(
+                f"adminfund:{tenant_id}",
+                getattr(user, "id", None), tenant_id, _fund_amount,
+            )
+
+        # H-1 (S3): best-effort duplicate label; the float leg is written
+        # first by credit_tenant_float, keyed on the raw key.
+        from accounts.models import TenantFloatTransaction as _FloatTx
+        duplicate = _FloatTx.objects.filter(idempotency_key=idempotency_key).exists()
 
         try:
             tx = credit_tenant_float(
                 tenant_id,
-                request.data.get("amount"),
+                _fund_amount,
                 actor_user_id=getattr(user, "id", None),
                 note=note,
                 reference=reference,
@@ -2913,6 +2962,7 @@ class AdminFundTenantView(APIView):
             "amount": str(tx.amount),
             "float_balance": str(tx.balance_after),
             "note": note,
+            "duplicate": duplicate,
         })
 
 
@@ -3259,14 +3309,16 @@ class AdminCustomerCreditView(APIView):
     def post(self, request, customer_id, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
 
-        from accounts.wallet_service import credit_wallet, WalletError, UnverifiedWallet
+        from accounts.wallet_service import (
+            credit_wallet, WalletError, UnverifiedWallet, MAX_SINGLE_MONEY_CREDIT,
+        )
         from accounts.models import WalletTransaction
 
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount <= _Dec("0") or amount > _Dec("100000"):
+        if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Admin adjustment").strip()[:200]
@@ -3276,7 +3328,18 @@ class AdminCustomerCreditView(APIView):
         # idempotency_key column.  Mirrors adminfund/ownertopup namespacing.
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
-        idem = f"admincredit:{customer_id}:{raw_idem}"[:120] if raw_idem else None
+        if raw_idem:
+            idem = f"admincredit:{customer_id}:{raw_idem}"[:120]
+        else:
+            # H-1: no client key — deterministic server fingerprint.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"admincredit:{customer_id}",
+                getattr(request.user, "id", None), customer_id, amount,
+            )
+        # H-1 (S3): best-effort duplicate label; credit_wallet dedups on the
+        # WalletTransaction key.
+        duplicate = WalletTransaction.objects.filter(idempotency_key=idem).exists()
         try:
             tx = credit_wallet(
                 customer_id, amount,
@@ -3298,7 +3361,7 @@ class AdminCustomerCreditView(APIView):
             target_repr=f"customer:{customer_id}",
             metadata={"amount": str(tx.amount), "balance_after": str(tx.balance_after), "note": note},
         )
-        return Response({"new_balance": str(tx.balance_after), "amount": str(tx.amount)})
+        return Response({"new_balance": str(tx.balance_after), "amount": str(tx.amount), "duplicate": duplicate})
 
 
 class AdminCustomerOrdersView(APIView):
@@ -3385,6 +3448,7 @@ class AdminWalletVoucherView(APIView):
         from decimal import Decimal as _Dec, InvalidOperation
         from django.utils import timezone as _tz
         import datetime
+        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletVoucher
 
         raw_amount = request.data.get("amount")
@@ -3394,7 +3458,7 @@ class AdminWalletVoucherView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        if amount > _Dec("100000"):
+        if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per voucher (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "").strip()[:200]
@@ -9328,6 +9392,20 @@ class AdminDriverEarningsView(APIView):
         note = str(request.data.get("note") or "").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
         idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        if not idem:
+            # H-1: no client key — deterministic server fingerprint. `reference`
+            # is part of the fingerprint: two payouts with the same amount but
+            # different cash references are different settlements.
+            from accounts.wallet_service import server_idempotency_fingerprint as _fp
+            idem = _fp(
+                f"driverpayout:{driver_id}",
+                getattr(request.user, "id", None), driver_id,
+                request.data.get("amount"), method, reference,
+            )
+        # H-1 (S3): best-effort duplicate label; record_driver_payout dedups
+        # on the DriverPayout key.
+        from accounts.models import DriverPayout as _DriverPayout
+        duplicate = _DriverPayout.objects.filter(idempotency_key=idem).exists()
         try:
             payout = record_driver_payout(
                 driver_id, request.data.get("amount"),
@@ -9353,6 +9431,7 @@ class AdminDriverEarningsView(APIView):
             "wallet_balance": str(summary["wallet_balance"]),
             "ledger_owed": str(summary["ledger_owed"]),
             "cashout_total": str(summary["cashout_total"]),
+            "duplicate": duplicate,
         })
 
 
