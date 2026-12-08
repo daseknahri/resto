@@ -16893,10 +16893,26 @@ class OwnerWalletTopupView(APIView):
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
-        # partner customer — an owner can no longer credit an arbitrary
+        # partner customer - an owner can no longer credit an arbitrary
         # customer_id gated only on order history (that was the hole). A
         # supplied customer_id must match the link; without one the link is
         # used. The partner need not have ordered at the restaurant.
+        supplied_id = request.data.get("customer_id")
+        if supplied_id:
+            try:
+                supplied_id = int(supplied_id)
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+            # H-6 FIRST: a suspended account is denied (403) even when it is
+            # not the linked partner - the suspension guard must not be
+            # masked by the link check below (gate fix, 8 Dec 2026:
+            # test_owner_topup_to_suspended_returns_403 regressed to 400).
+            if Customer.objects.filter(pk=supplied_id, is_suspended=True).exists():
+                return Response(
+                    {"detail": "Account suspended.", "code": "account_suspended"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         from accounts.wallet_service import resolve_partner_customer as _resolve_partner
 
         _partner = _resolve_partner(tenant.id)
@@ -16905,21 +16921,17 @@ class OwnerWalletTopupView(APIView):
                 {"detail": "No linked partner customer account for this restaurant. Ask a platform admin to link the owner's customer account first."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        customer_id = request.data.get("customer_id")
-        if customer_id:
-            try:
-                customer_id = int(customer_id)
-            except (TypeError, ValueError):
-                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
-            if customer_id != _partner.id:
+        if supplied_id:
+            if supplied_id != _partner.id:
                 return Response(
                     {"detail": "customer_id does not match the linked partner account for this restaurant."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            customer_id = supplied_id
         else:
             customer_id = _partner.id
 
-        # H-6: never top up a suspended customer's wallet (target-side).
+        # H-6 (link-resolved path): never top up a suspended customer's wallet.
         if Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
             return Response(
                 {"detail": "Account suspended.", "code": "account_suspended"},
