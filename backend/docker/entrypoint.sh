@@ -45,8 +45,8 @@ python manage.py seed_plans
 # paid updates) are lost and the shared cache (idempotency mutexes/throttles) is
 # not shared. --fail-level ERROR halts startup (set -e), so Coolify keeps the old
 # healthy container instead of serving a broken one. A missing CELERY_BROKER_URL is
-# only a Warning (inline-thread mode), so it does NOT block. Bypass in an emergency
-# single-process deploy with SKIP_DEPLOY_CHECK=1.
+# an Error in production (kepoli.E002, since RISK ASYNC-1), so it DOES block.
+# Bypass in an emergency single-process deploy with SKIP_DEPLOY_CHECK=1.
 if [ "${SKIP_DEPLOY_CHECK:-0}" = "1" ]; then
   echo "[entrypoint] SKIP_DEPLOY_CHECK=1 -> skipping deploy config check"
 else
