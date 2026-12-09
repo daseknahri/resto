@@ -168,7 +168,7 @@ class EmailVerifyRotatesSessionTests(SimpleTestCase):
     @patch("accounts.views.cache")
     def test_rotates_session_before_setting_customer_id(self, cache_mock, objects_mock):
         _otp_cache_mock(cache_mock, code="123456")
-        objects_mock.filter.return_value.first.return_value = None
+        objects_mock.filter.return_value.__getitem__.return_value = []
         objects_mock.create.return_value = _make_customer(email="a@b.co")
         sess = _RecordingSession()
         req = self.factory.post(

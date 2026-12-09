@@ -487,7 +487,7 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     def test_creates_new_customer_on_first_verify(self, cache_mock, objects_mock):
         _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(pk=5, phone=None, phone_verified=False, email_verified=True)
-        objects_mock.filter.return_value.first.return_value = None
+        objects_mock.filter.return_value.__getitem__.return_value = []
         objects_mock.create.return_value = customer
         sess = _session()
         resp = self._post({"email": "new@example.com", "code": "123456"}, session=sess)
@@ -500,7 +500,7 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     def test_marks_existing_customer_email_verified(self, cache_mock, objects_mock):
         _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(customer.email_verified)
@@ -511,7 +511,7 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     def test_sets_name_on_existing_nameless_customer(self, cache_mock, objects_mock):
         _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="", email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456", "name": "Carol"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(customer.name, "Carol")
@@ -521,10 +521,23 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     def test_does_not_overwrite_existing_name(self, cache_mock, objects_mock):
         _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="Existing", email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456", "name": "Other"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(customer.name, "Existing")
+
+    @patch("accounts.views.Customer.objects")
+    @patch("accounts.views.cache")
+    def test_refuses_ambiguous_email_with_multiple_rows(self, cache_mock, objects_mock):
+        # M-17: two rows share the email — fail closed instead of .first().
+        _otp_cache_mock(cache_mock, code="123456")
+        row1 = _make_customer(pk=1, email="alice@example.com")
+        row2 = _make_customer(pk=2, email="alice@example.com")
+        objects_mock.filter.return_value.__getitem__.return_value = [row1, row2]
+        resp = self._post({"email": "alice@example.com", "code": "123456"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "email_ambiguous")
+        objects_mock.create.assert_not_called()
 
 
 # ── CustomerGoogleAuthView ────────────────────────────────────────────────────
@@ -612,7 +625,7 @@ class CustomerGoogleAuthViewTests(SimpleTestCase):
             if "google_sub" in kwargs:
                 # First call: look up by google_sub → not found
                 m.first.return_value = None
-            elif "email" in kwargs:
+            elif "email" in kwargs or "email__iexact" in kwargs:
                 # Second call: look up by email → found (after .exclude())
                 m.exclude.return_value.first.return_value = email_customer
             return m
@@ -624,6 +637,43 @@ class CustomerGoogleAuthViewTests(SimpleTestCase):
         # google_sub should have been linked
         self.assertEqual(email_customer.google_sub, "google-sub-link")
         email_customer.save.assert_called_once()
+        objects_mock.create.assert_not_called()
+
+    @patch("accounts.views.Customer.objects")
+    @patch("accounts.views._verify_google_token")
+    def test_rejects_email_linked_to_other_google_account(self, verify_mock, objects_mock):
+        """M-17: the email belongs to a row already linked to a DIFFERENT
+        google_sub — refuse instead of creating a duplicate row."""
+        verify_mock.return_value = {
+            "sub": "google-sub-new",
+            "email": "taken@example.com",
+            "name": "Taken",
+        }
+        other = _make_customer(pk=9, google_sub="google-sub-other", email="taken@example.com")
+
+        # Step 2 and the M-17 conflict check both call
+        # filter(email__iexact=...) — distinguish them by call order.
+        call_count = [0]
+
+        def filter_side_effect(**kwargs):
+            m = MagicMock()
+            call_count[0] += 1
+            if "google_sub" in kwargs:
+                # Step 1: no row with this google_sub
+                m.first.return_value = None
+            elif call_count[0] == 2:
+                # Step 2: no linkable (google_sub NULL) row with this email
+                m.exclude.return_value.first.return_value = None
+            elif "email__iexact" in kwargs:
+                # M-17 conflict check: a row with this email, other google_sub
+                m.__getitem__.return_value = [other]
+            return m
+
+        objects_mock.filter.side_effect = filter_side_effect
+
+        resp = self._post({"credential": "valid-token"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "email_linked_to_other_google_account")
         objects_mock.create.assert_not_called()
 
 

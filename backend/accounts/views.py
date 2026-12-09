@@ -1372,9 +1372,11 @@ class CustomerGoogleAuthView(APIView):
         customer = Customer.objects.filter(google_sub=google_sub).first()
 
         if customer is None:
-            # 2. Find by email (link to phone-authed account)
+            # 2. Find by email (link to phone-authed account). Case-insensitive:
+            # stored emails are lowercase, but a legacy mixed-case row must
+            # still match instead of spawning a duplicate.
             if email:
-                customer = Customer.objects.filter(email=email).exclude(google_sub__isnull=False).first()
+                customer = Customer.objects.filter(email__iexact=email).exclude(google_sub__isnull=False).first()
 
             if customer is not None:
                 customer.google_sub = google_sub
@@ -1384,6 +1386,24 @@ class CustomerGoogleAuthView(APIView):
                     update_fields.append("name")
                 customer.save(update_fields=update_fields)
             else:
+                # M-17: a row with this email may already be linked to a
+                # DIFFERENT Google account — step 2 excludes those rows, so
+                # it found nothing. Creating another row would duplicate the
+                # identity. Refuse instead of creating a second account.
+                # (list()[:2] keeps this mock-safe: a mocked queryset yields
+                # [] rather than a truthy .exists().)
+                if email:
+                    _email_rows = list(
+                        Customer.objects.filter(email__iexact=email)[:2]
+                    )
+                    if any(
+                        r.google_sub and r.google_sub != google_sub
+                        for r in _email_rows
+                    ):
+                        return Response(
+                            {"detail": "This email is already linked to a different Google account.", "code": "email_linked_to_other_google_account"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                 # 3. Create new customer
                 customer = Customer.objects.create(
                     google_sub=google_sub,
@@ -1934,7 +1954,16 @@ class CustomerEmailVerifyView(APIView):
             return err
 
         # Find by email, or create. Do NOT match google_sub rows (those are already linked).
-        customer = Customer.objects.filter(email=email).first()
+        # M-17: if several rows share the email, refuse instead of picking
+        # .first() — verifying the wrong identity. (list()[:2] keeps this
+        # mock-safe: a mocked queryset yields [] rather than a truthy count.)
+        _email_rows = list(Customer.objects.filter(email=email)[:2])
+        if len(_email_rows) > 1:
+            return Response(
+                {"detail": "This email is linked to multiple accounts. Contact support.", "code": "email_ambiguous"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        customer = _email_rows[0] if _email_rows else None
         if customer is None:
             customer = Customer.objects.create(email=email, name=name, email_verified=True)
         else:
@@ -3873,11 +3902,24 @@ class AdminCustomerDetailView(APIView):
                     return Response({"detail": "Phone must be 30 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
                 if _phone and Customer.objects.filter(phone=_phone).exclude(pk=c.pk).exists():
                     return Response({"detail": "Phone is already used by another customer."}, status=status.HTTP_400_BAD_REQUEST)
+                if _phone != (c.phone or ""):
+                    # M-17: the verified identity changed — the old
+                    # verification no longer applies.
+                    _profile["phone_verified"] = False
                 _profile["phone"] = _phone
             if "email" in request.data:
-                _email = str(request.data["email"] or "").strip()
+                _email = str(request.data["email"] or "").strip().lower()
                 if len(_email) > 254 or (_email and "@" not in _email):
                     return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+                if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
+                    return Response(
+                        {"detail": "This email is already linked to another account.", "code": "email_taken"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if _email != (c.email or "").lower():
+                    # M-17: the verified identity changed (or was cleared) —
+                    # the old verification no longer applies.
+                    _profile["email_verified"] = False
                 _profile["email"] = _email
             for _k, _v in _profile.items():
                 setattr(c, _k, _v)
