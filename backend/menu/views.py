@@ -133,7 +133,12 @@ def _bust_menu_cache(tenant_slug: str) -> None:
         from accounts.views import _bust_marketplace_menu_cache
         _bust_marketplace_menu_cache(tenant_slug)
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve a stale menu silently.
+        # Log it — the 60s TTL is the backstop, not an excuse for invisibility.
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "menu cache bust failed tenant_slug=%s", tenant_slug, exc_info=True
+        )
 
 
 # ── Business hours helpers ────────────────────────────────────────────────────
@@ -3139,7 +3144,12 @@ def _maybe_award_referral_on_paid(order, profile=None) -> None:
             return
         _award_referral_reward(profile, _linked, order=order)
     except Exception:
-        pass
+        # R13-G4 (M-20): the referral grant used to fail silently — a first
+        # PAID order earned nothing with no trace. Log on payments.
+        import logging as _logging
+        _logging.getLogger("payments").warning(
+            "referral award failed order=%s", getattr(order, "order_number", "?"), exc_info=True
+        )
 
 
 class PlaceOrderView(APIView):
@@ -10188,7 +10198,14 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
                     _referrer.loyalty_points = _ref_new
                     _referrer.save(update_fields=["loyalty_points", "updated_at"])
                 except Exception:
-                    pass
+                    # R13-G4 (M-20): the referrer's clawback leg used to fail
+                    # silently — loyalty points that should have been clawed
+                    # back stayed spendable. Log on the payments channel.
+                    import logging as _logging
+                    _logging.getLogger("payments").exception(
+                        "loyalty referrer clawback failed order=%s referrer_id=%s",
+                        getattr(order, "order_number", "?"), _ref_id,
+                    )
 
 
 def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
@@ -13565,7 +13582,12 @@ def _bust_meta_cache_for_request(request) -> None:
         from tenancy.api import _bust_tenant_meta_cache
         _bust_tenant_meta_cache(getattr(getattr(request, "tenant", None), "slug", ""))
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve stale meta silently.
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "meta cache bust failed tenant_slug=%s",
+            getattr(getattr(request, "tenant", None), "slug", ""), exc_info=True,
+        )
 
 
 class OwnerClosureDateListCreateView(APIView):
@@ -16218,7 +16240,12 @@ def _settle_order_if_wallet_covers(order_number, tenant_id=None):
             # the referral reward (best-effort; never fails the settle).
             _maybe_award_referral_on_paid(o)
     except Exception:
-        pass
+        # R13-G4 (M-20): fail-CLOSED by design (R11-M7) — a failed read simply
+        # does not flip the bill. Log it so a stuck bill is diagnosable.
+        import logging as _logging
+        _logging.getLogger("payments").warning(
+            "settle-if-wallet-covers failed order_number=%s", order_number, exc_info=True
+        )
 
 
 class CustomerOrderPayWalletView(APIView):

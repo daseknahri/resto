@@ -210,7 +210,8 @@ def _bust_tenant_meta_cache(tenant_slug: str) -> None:
         from accounts.views import _bust_marketplace_menu_cache
         _bust_marketplace_menu_cache(tenant_slug)
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve stale meta silently.
+        logger.warning("tenant meta cache bust failed slug=%s", tenant_slug, exc_info=True)
 
 
 # ── Live (time-sensitive) is_open_now recompute for the cached meta payload ──────

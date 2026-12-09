@@ -57,7 +57,10 @@ def _tenant_timezone(tenant_id) -> str:
             ZoneInfo(name)  # raises on an unknown IANA name -> UTC fallback
             return name
     except Exception:
-        pass
+        # R13-G4 (M-20): tz fallback to UTC is by design, but no longer silent.
+        payments_logger.debug(
+            "driver tenant timezone unreadable tenant_id=%s", tenant_id, exc_info=True
+        )
     try:
         from django.conf import settings as _settings
 
@@ -529,5 +532,9 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
     try:
         cache.delete(fail_key)
     except Exception:
-        pass
+        # R13-G4 (M-20): best-effort counter clear; log at debug so a stale
+        # counter (stuck lockout) is diagnosable instead of invisible.
+        payments_logger.debug(
+            "cashout failure-counter clear failed driver_id=%s", req.driver_id, exc_info=True
+        )
     return req

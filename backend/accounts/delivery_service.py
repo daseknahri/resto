@@ -184,7 +184,12 @@ def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
             from accounts.tasks import enqueue, driver_job_cancelled
             enqueue(driver_job_cancelled, prev_driver_id, order_number)
         except Exception:
-            pass
+            # R13-G4 (M-20): the stand-down nudge used to fail silently — the
+            # driver kept waiting on a cancelled job with no trace. Log it.
+            logger.warning(
+                "cancel stand-down enqueue failed tenant_id=%s order_number=%s driver_id=%s",
+                tenant_id, order_number, prev_driver_id, exc_info=True,
+            )
     return job
 
 

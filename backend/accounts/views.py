@@ -5114,7 +5114,8 @@ def _bust_marketplace_menu_cache(slug: str) -> None:
     try:
         cache.delete(_mkt_menu_cache_key(slug))
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve a stale menu silently.
+        logger.warning("marketplace menu cache bust failed slug=%s", slug, exc_info=True)
 
 
 class MarketplaceMenuView(APIView):
@@ -7771,7 +7772,12 @@ def _notify_admins_new_driver(customer):
             reference=f"driver_apply:{customer.id}",
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the admin notify used to fail silently after a rider
+        # application — nobody knew an application was waiting. Log it.
+        logger.warning(
+            "admin new-driver notify failed customer_id=%s",
+            getattr(customer, "id", None), exc_info=True,
+        )
 
 
 class DriverRegisterView(APIView):
@@ -8447,7 +8453,12 @@ def _mark_order_out_for_delivery(job) -> None:
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
     except Exception:
-        pass
+        # R13-G4 (M-20): the order-status mirror used to fail silently — the
+        # job moved but the order row never flipped to OUT_FOR_DELIVERY.
+        logger.warning(
+            "mark order out-for-delivery failed job_id=%s order_number=%s",
+            getattr(job, "id", None), getattr(job, "order_number", None), exc_info=True,
+        )
 
 
 # Wave M M-13: the delivery-code feature landed with menu migration 0041
@@ -8729,7 +8740,12 @@ def _notify_customer_milestone(job, event) -> None:
         from accounts.tasks import enqueue, customer_order_milestone
         enqueue(customer_order_milestone, job.order_number, job.tenant_id, event)
     except Exception:
-        pass
+        # R13-G4 (M-20): the milestone nudge used to fail silently — the
+        # customer never learned the delivery moved. Log it.
+        logger.warning(
+            "customer milestone enqueue failed order_number=%s event=%s",
+            getattr(job, "order_number", None), event, exc_info=True,
+        )
 
 
 def _on_job_failed(job) -> None:
@@ -8752,7 +8768,13 @@ def _on_job_failed(job) -> None:
                 "/owner/orders",
             )
     except Exception:
-        pass
+        # R13-G4 (M-20): the owner alert for a FAILED job used to fail
+        # silently — the restaurant never learned the delivery needed a
+        # decision. Log it.
+        logger.warning(
+            "job-failed owner alert failed order_number=%s",
+            getattr(job, "order_number", None), exc_info=True,
+        )
     _notify_customer_milestone(job, "failed")
     try:
         from .notifications import record_notification
@@ -8762,7 +8784,11 @@ def _on_job_failed(job) -> None:
             detail=(job.failure_reason or ""),
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the delivery-failed audit row used to vanish silently.
+        logger.warning(
+            "delivery-failed notification record failed order_number=%s",
+            getattr(job, "order_number", None), exc_info=True,
+        )
 
 
 class DriverJobStatusUpdateView(APIView):

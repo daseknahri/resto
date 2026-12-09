@@ -30,6 +30,10 @@ Dispatch rules by kind:
 
 Fare model for packages is shared with rides (MVP decision: same base/km/min rates).
 """
+import logging
+
+logger = logging.getLogger(__name__)
+
 from django.db import transaction as _tx
 from django.utils import timezone as _tz
 from rest_framework import status
@@ -1407,7 +1411,11 @@ def _notify_admins_car_docs(driver):
             reference=f"car_docs:{driver.id}",
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the admin notify used to fail silently after a doc
+        # upload — nobody knew a driver was waiting for review. Log it.
+        logger.warning(
+            "admin car-docs notify failed driver_id=%s", getattr(driver, "id", None), exc_info=True
+        )
 
 
 # ── Driver rates rider ────────────────────────────────────────────────────────────
