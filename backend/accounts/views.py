@@ -11754,7 +11754,17 @@ class CustomerTopUpWebhookView(APIView):
 
     def post(self, request):
         if not settings.PSP_TOPUP_ENABLED:
-            return Response({"ok": False, "detail": "PSP disabled."})
+            # R13 M-24: 503, not 200. Stripe treats 2xx as delivered and never
+            # retries, so a 200 here would silently drop every queued top-up
+            # event; 503 is retryable, so Stripe redelivers once PSP is
+            # re-enabled. (The other failure paths already return 400/422/503.)
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=503: PSP_TOPUP_ENABLED is off"
+            )
+            return Response(
+                {"ok": False, "detail": "PSP disabled."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         payload = request._request.body
         sig = request.META.get("HTTP_STRIPE_SIGNATURE", "")
