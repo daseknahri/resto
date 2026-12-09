@@ -15,12 +15,18 @@ escalates to the payments logger only after a job has failed reconciliation ``--
 runs, so a genuinely stuck credit surfaces for manual triage without spamming on a single
 transient run.
 
+R13-G3 (M-7): the backfill window was 14 days — a driver under-credited more than 14 days
+ago was permanently missed while ``driver_earnings_summary()`` still counted the payout
+in ``earned``. The window is now 90 days by default, and ``--days 0`` removes the cutoff
+entirely for a manual catch-up run (the per-run ``--limit`` still bounds the scan, newest
+first, so an unbounded run stays cheap).
+
 D G7: the same sweep also backfills NO-SHOW payouts — FAILED jobs whose owner already
 confirmed the no-show (resolution NOSHOW_PAID) but whose ``noshow:{job.id}`` credit failed
 transiently. Same pattern, same flags, separate per-kind failure streaks. A FAILED job
 with any other resolution has no payout to backfill.
 
-    python manage.py reconcile_driver_earnings [--days 14] [--limit 500] [--alert-after 3] [--dry-run]
+    python manage.py reconcile_driver_earnings [--days 90] [--limit 500] [--alert-after 3] [--dry-run]
 
 Idempotent and safe to re-run. Deliberately a SEPARATE command from sweep_delivery_jobs
 (which runs ~every 60s): a full delivered-jobs scan every minute is wasteful, so schedule
@@ -34,8 +40,17 @@ from django.utils import timezone
 
 payments_logger = logging.getLogger("payments")
 
-# Keep a job's consecutive-failure streak long enough to escalate across several runs.
-FAIL_COUNTER_TTL = 14 * 24 * 3600
+# R13-G3 (M-7): keep a job's consecutive-failure streak as long as the backfill
+# window, so a job that keeps failing across the whole window still escalates
+# instead of its streak expiring mid-window (the old 14-day TTL matched the
+# old 14-day window).
+FAIL_COUNTER_TTL = 90 * 24 * 3600
+
+# R13-G3 (M-7): the default backfill window. 90 days, not 14: a credit that
+# failed more than two weeks ago is still a driver owed money, and
+# driver_earnings_summary() counts the payout in `earned` from the day the
+# job was delivered — the backfill must reach at least as far back.
+DEFAULT_BACKFILL_DAYS = 90
 
 
 class Command(BaseCommand):
@@ -43,8 +58,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument(
-            "--days", type=int, default=14,
-            help="Only reconcile jobs delivered within the last N days (default 14).",
+            "--days", type=int, default=DEFAULT_BACKFILL_DAYS,
+            help="Only reconcile jobs delivered within the last N days "
+                 f"(default {DEFAULT_BACKFILL_DAYS}). 0 = no cutoff: reconcile all history.",
         )
         parser.add_argument(
             "--limit", type=int, default=500,
@@ -69,7 +85,9 @@ class Command(BaseCommand):
         alert_after = options["alert_after"]
         dry_run = options["dry_run"]
 
-        cutoff = timezone.now() - timedelta(days=days)
+        # --days 0 removes the cutoff entirely (manual catch-up run); the
+        # per-run --limit still bounds the scan, newest first.
+        cutoff = timezone.now() - timedelta(days=days) if days > 0 else None
 
         # Candidate jobs that SHOULD carry a driver credit: a real driver and a positive
         # payout, within the lookback window. Two kinds, one scan (D G7):
@@ -79,14 +97,17 @@ class Command(BaseCommand):
         #     (A FAILED job with any other resolution has no payout to backfill.)
         # Newest first so a backlog is worked from the most recently-affected drivers down.
         from django.db.models import Q
+        delivered_q = Q(status=DeliveryJob.Status.DELIVERED, driver__isnull=False,
+                        driver_payout__gt=0)
+        noshow_q = Q(status=DeliveryJob.Status.FAILED,
+                     resolution=DeliveryJob.Resolution.NOSHOW_PAID,
+                     driver__isnull=False, driver_payout__gt=0)
+        if cutoff is not None:
+            delivered_q &= Q(delivered_at__gte=cutoff)
+            noshow_q &= Q(failed_at__gte=cutoff)
         candidates = list(
-            DeliveryJob.objects.filter(
-                Q(status=DeliveryJob.Status.DELIVERED, driver__isnull=False,
-                  driver_payout__gt=0, delivered_at__gte=cutoff)
-                | Q(status=DeliveryJob.Status.FAILED,
-                    resolution=DeliveryJob.Resolution.NOSHOW_PAID,
-                    driver__isnull=False, driver_payout__gt=0, failed_at__gte=cutoff)
-            ).order_by("-delivered_at", "-failed_at")[:limit]
+            DeliveryJob.objects.filter(delivered_q | noshow_q)
+            .order_by("-delivered_at", "-failed_at")[:limit]
         )
         if not candidates:
             self.stdout.write("reconcile_driver_earnings: no delivered jobs in window")

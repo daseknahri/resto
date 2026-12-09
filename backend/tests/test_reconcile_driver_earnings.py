@@ -336,3 +336,74 @@ class RevokedDriverDeliveryRetentionTests(TransactionTestCase):
             0,
         )
 
+
+
+# ── R13-G3 (M-7): backfill window is 90 days, --days 0 removes it ──────────
+from datetime import timedelta
+
+from django.utils import timezone
+
+
+@pytest.mark.skipif(not _H5_DB_AVAILABLE, reason="Postgres not available locally")
+class ReconcileDriverEarningsBackfillWindowTests(TransactionTestCase):
+    """A DELIVERED job whose earning credit failed was permanently missed once
+    it aged past the old 14-day window, while driver_earnings_summary() still
+    counted the payout in `earned`. The default window is now 90 days, and
+    --days 0 removes the cutoff entirely for a manual catch-up run."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def _driver(self):
+        return Customer.objects.create(
+            phone=_h5_uphone(), phone_verified=True,
+            wallet_balance=Decimal("0.00"), is_driver=True,
+            driver_approved=True,
+        )
+
+    def _delivered_job(self, driver, order, payout="15.00", days_ago=30):
+        return DeliveryJob.objects.create(
+            tenant_id=7, order_number=order, driver=driver,
+            status=DeliveryJob.Status.DELIVERED,
+            driver_payout=Decimal(payout),
+            delivered_at=timezone.now() - timedelta(days=days_ago),
+        )
+
+    def _credited(self, job):
+        return WalletTransaction.objects.filter(
+            idempotency_key=f"earning:{job.id}"
+        ).exists()
+
+    def test_default_window_backfills_30_day_old_job(self):
+        driver = self._driver()
+        job = self._delivered_job(driver, "M7A1", days_ago=30)
+        out = StringIO()
+        call_command("reconcile_driver_earnings", stdout=out)
+        self.assertIn("credited=1", out.getvalue())
+        self.assertTrue(self._credited(job))
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, Decimal("15.00"))
+
+    def test_default_window_skips_100_day_old_job(self):
+        driver = self._driver()
+        job = self._delivered_job(driver, "M7A2", days_ago=100)
+        out = StringIO()
+        call_command("reconcile_driver_earnings", stdout=out)
+        # A job older than the 90-day window is not even scanned — the run
+        # reports no jobs in window (there is no "credited=0" summary line
+        # on the empty path) — and the earning is not credited.
+        self.assertIn("no delivered jobs in window", out.getvalue())
+        self.assertFalse(self._credited(job))
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, Decimal("0.00"))
+
+    def test_days_zero_backfills_100_day_old_job(self):
+        driver = self._driver()
+        job = self._delivered_job(driver, "M7A3", days_ago=100)
+        out = StringIO()
+        call_command("reconcile_driver_earnings", days=0, stdout=out)
+        self.assertIn("credited=1", out.getvalue())
+        self.assertTrue(self._credited(job))
+        driver.refresh_from_db()
+        self.assertEqual(driver.wallet_balance, Decimal("15.00"))
