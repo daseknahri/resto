@@ -1,4 +1,4 @@
-"""Tests for OwnerWalletChargeView (wallet charge by pay-code). No DB."""
+﻿"""Tests for OwnerWalletChargeView (wallet charge by pay-code). No DB."""
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -58,12 +58,35 @@ def _outsider():
 class OwnerWalletChargeViewTests(SimpleTestCase):
     def setUp(self):
         from django.core.cache import cache
-        # The instant-charge velocity cap is per (customer, pay-token) in the shared
-        # cache, and every test mints signing.dumps({"cid": 5}) — same-second tokens
-        # are identical, so all instant charges share ONE bucket (max 5). Clear it
-        # per test or later tests 429 once the bucket fills (Wave B: the new instant
-        # fingerprint test pushed the shared bucket over 5).
+
         cache.clear()
+        # R13 M-3: the instant-charge velocity cap is DB-backed now
+        # (InstantChargeVelocity, one row per (customer, pay-token)); mock it
+        # so these SimpleTestCase tests never touch the DB. The fake row is
+        # an empty, unexpired bucket: count 0, total 0, expires in 5 min.
+        from datetime import timedelta
+        from django.utils import timezone
+
+        _vel_row = MagicMock()
+        _vel_row.count = 0
+        _vel_row.total = Decimal("0")
+        _vel_row.expires_at = timezone.now() + timedelta(seconds=300)
+        _vel_row.save = MagicMock()
+        # R13 M-3: the reservation runs inside transaction.atomic(); stub it
+        # (the file's own _RecordingAtomic pattern) so SimpleTestCase never
+        # touches the DB - the mock velocity row above stands in for the cap.
+        self._atomic_patcher = patch("django.db.transaction.atomic", _RecordingAtomic())
+        self._atomic_patcher.start()
+        self.addCleanup(self._atomic_patcher.stop)
+        self._vel_patcher = patch("accounts.models.InstantChargeVelocity")
+        _mock_vel = self._vel_patcher.start()
+        _mock_vel.objects.filter.return_value.delete.return_value = (0, {})
+        _mock_vel.objects.select_for_update.return_value.get_or_create.return_value = (
+            _vel_row,
+            True,
+        )
+        _mock_vel.objects.select_for_update.return_value.filter.return_value.first.return_value = _vel_row
+        self.addCleanup(self._vel_patcher.stop)
         self.factory = APIRequestFactory()
         self.view = OwnerWalletChargeView.as_view()
         # H-6: the view checks Customer for suspension — mock it so these
@@ -695,3 +718,202 @@ class ValidateWalletChargeOrderStrictTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "overpay")
         self.assertEqual(resp.data["outstanding"], "10.00")
+
+# ═════════════════════════════════════════════════════════════════════════════
+# R13 M-3 — instant-charge velocity cap is DB-backed (not cache-only).
+# DB-backed; appended by the round-13 fix wave, 9 Dec 2026.
+# ═════════════════════════════════════════════════════════════════════════════
+import itertools as _itertools_m3
+
+import pytest as _pytest_m3
+
+import _dbprobe as _dbprobe_m3
+
+from decimal import Decimal as _DecimalM3
+from django.core import signing as _signing_m3
+from django.core.cache import cache as _cache_m3
+from django.db import connection as _connection_m3
+from django.db import OperationalError as _OperationalErrorM3
+from django.test import TransactionTestCase as _TransactionTestCaseM3
+from django_tenants.utils import schema_context as _schema_context_m3
+from rest_framework.test import APIRequestFactory as _APIRequestFactoryM3
+from rest_framework.test import force_authenticate as _force_authenticate_m3
+from unittest.mock import patch as _patch_m3
+
+from accounts.models import (
+    Customer as _CustomerM3,
+    InstantChargeVelocity as _ICVM3,
+    User as _UserM3,
+)
+from accounts.views import _WALLET_PAY_SALT as _SALT_M3
+from menu.views import OwnerWalletChargeView as _OwnerWalletChargeViewM3
+from tenancy.models import Plan as _PlanM3
+from tenancy.models import Tenant as _TenantM3
+
+_DB_AVAILABLE_M3 = _dbprobe_m3.db_available()
+
+_phone_seq_m3 = _itertools_m3.count(600910010)
+
+
+def _uphone_m3():
+    return "+212" + str(next(_phone_seq_m3))
+
+
+@_pytest_m3.mark.skipif(not _DB_AVAILABLE_M3, reason="Postgres not available locally")
+class TestInstantChargeVelocityDbBacked(_TransactionTestCaseM3):
+    """R13 M-3: the instant-charge cap (5 charges / 100 MAD per pay-token)
+    is a DB row now, not a cache entry — it survives a cache flush, and a
+    failed charge never burns a slot. Follows the _MoneyRailDBBase pattern
+    (real tenant schema, dropped in tearDownClass)."""
+
+    SCHEMA = "h1_owner_charge"
+    PLAN_CODE = "h1-owner-charge"
+
+    def _fixture_teardown(self):
+        pass
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        with _connection_m3.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+        _TenantM3.objects.filter(schema_name=cls.SCHEMA).delete()
+        _PlanM3.objects.filter(code=cls.PLAN_CODE).delete()
+        cls._plan = _PlanM3.objects.create(name="H1 owner charge plan", code=cls.PLAN_CODE)
+        tenant = _TenantM3(
+            schema_name=cls.SCHEMA,
+            name="H1 Owner Charge Tenant",
+            slug="h1-owner-charge",
+            plan=cls._plan,
+        )
+        tenant.auto_create_schema = False
+        tenant.save()
+        tenant.create_schema(check_if_exists=True, verbosity=0)
+        cls.tenant_row = tenant
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            with _connection_m3.cursor() as cur:
+                cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
+            cls.tenant_row.delete()
+            _PlanM3.objects.filter(code=cls.PLAN_CODE).delete()
+        finally:
+            super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        _cache_m3.clear()
+        self.addCleanup(_cache_m3.clear)
+        # _fixture_teardown is overridden (no stock TRUNCATE), so public-schema
+        # rows from earlier tests persist — reset per test.
+        with _connection_m3.cursor() as cur:
+            cur.execute("DELETE FROM accounts_instantchargevelocity")
+            cur.execute("DELETE FROM accounts_wallettransaction")
+            cur.execute("DELETE FROM accounts_tenantcustomerlink")
+            cur.execute(
+                "DELETE FROM sales_adminauditlog WHERE actor_id IN "
+                "(SELECT id FROM accounts_user WHERE username = 'owner_h1c')"
+            )
+            cur.execute("DELETE FROM accounts_user WHERE username = 'owner_h1c'")
+            cur.execute("DELETE FROM accounts_customer")
+        self.owner = _UserM3.objects.create_user(
+            username="owner_h1c",
+            # No password: force_authenticate() signs the requests in.
+            role=_UserM3.Roles.TENANT_OWNER,
+            tenant=self.tenant_row,
+        )
+        self.factory = _APIRequestFactoryM3()
+        self.view = _OwnerWalletChargeViewM3.as_view()
+
+    def _customer(self, balance="500.00"):
+        return _CustomerM3.objects.create(
+            phone=_uphone_m3(),
+            phone_verified=True,
+            wallet_balance=_DecimalM3(balance),
+        )
+
+    def _token(self, customer):
+        # Same-second tokens are identical — one token = one cap bucket,
+        # which is exactly what the cap keys on.
+        return _signing_m3.dumps({"cid": customer.id}, salt=_SALT_M3)
+
+    def _charge(self, customer, amount, key=None, token=None):
+        body = {"token": token or self._token(customer), "amount": str(amount)}
+        if key is not None:
+            body["idempotency_key"] = key
+        req = self.factory.post("/api/owner/wallet/charge/", body, format="json")
+        req.tenant = self.tenant_row
+        _force_authenticate_m3(req, user=self.owner)
+        with _schema_context_m3(self.SCHEMA):
+            return self.view(req)
+
+    def test_five_charges_then_sixth_is_429_after_cache_flush(self):
+        """M-3 (DB): 5 instant charges of 10.00 succeed; cache.clear() in
+        between (the old cache-only cap would reset here); the 6th is still
+        429 instant_cap and no money moves on it."""
+        cust = self._customer()
+        token = self._token(cust)
+        for i in range(5):
+            r = self._charge(cust, "10.00", key=f"m3-count-{i}", token=token)
+            self.assertEqual(r.status_code, 200, r.data)
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalM3("450.00"))
+        _cache_m3.clear()  # the old cache cap would reset here — the DB row must not
+        r = self._charge(cust, "10.00", key="m3-count-5", token=token)
+        self.assertEqual(r.status_code, 429, r.data)
+        self.assertEqual(r.data.get("code"), "instant_cap")
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalM3("450.00"))
+        vel = _ICVM3.objects.get(customer_id=cust.id)
+        self.assertEqual(vel.count, 5)
+        self.assertEqual(vel.total, _DecimalM3("50.00"))
+
+    def test_total_cap_blocks_third_40_charge(self):
+        """M-3 (DB): cumulative total 100 MAD trips the cap even though the
+        count (2) is under 5."""
+        cust = self._customer()
+        token = self._token(cust)
+        self.assertEqual(
+            self._charge(cust, "40.00", key="m3-total-0", token=token).status_code,
+            200,
+        )
+        self.assertEqual(
+            self._charge(cust, "40.00", key="m3-total-1", token=token).status_code,
+            200,
+        )
+        r = self._charge(cust, "40.00", key="m3-total-2", token=token)
+        self.assertEqual(r.status_code, 429, r.data)
+        self.assertEqual(r.data.get("code"), "instant_cap")
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalM3("420.00"))
+
+    def test_failed_charge_does_not_burn_a_slot(self):
+        """M-3 (DB): a 402 (insufficient funds) releases its reserved slot,
+        so funding the customer afterwards still allows 5 full charges."""
+        cust = self._customer(balance="30.00")
+        token = self._token(cust)
+        r = self._charge(cust, "40.00", key="m3-fail-0", token=token)
+        self.assertEqual(r.status_code, 402, r.data)
+        self.assertEqual(_ICVM3.objects.filter(customer_id=cust.id).count(), 1)
+        vel = _ICVM3.objects.get(customer_id=cust.id)
+        self.assertEqual((vel.count, vel.total), (0, _DecimalM3("0.00")))
+        cust.wallet_balance = _DecimalM3("500.00")
+        cust.save(update_fields=["wallet_balance"])
+        for i in range(5):
+            r = self._charge(cust, "10.00", key=f"m3-fail-{i}", token=token)
+            self.assertEqual(r.status_code, 200, r.data)
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalM3("450.00"))
+
+    def test_cap_store_unavailable_fails_closed_503(self):
+        """M-3 (DB): if the velocity counter itself is unreadable the charge
+        is REFUSED (503) instead of proceeding uncapped."""
+        cust = self._customer()
+        with _patch_m3("accounts.models.InstantChargeVelocity") as mock_vel:
+            mock_vel.objects.filter.side_effect = _OperationalErrorM3("boom")
+            r = self._charge(cust, "10.00", key="m3-503", token=self._token(cust))
+        self.assertEqual(r.status_code, 503, r.data)
+        self.assertEqual(r.data.get("code"), "instant_cap_unavailable")
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalM3("500.00"))

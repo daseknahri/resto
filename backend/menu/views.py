@@ -16446,6 +16446,41 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     return None
 
 
+def _release_instant_charge_slot(customer_id, token_digest, amount):
+    """Release a reserved instant-charge cap slot (R13 M-3).
+
+    Called when the debit that reserved the slot then fails (402 / 404 /
+    400), so a failed charge never burns a slot. Best-effort and safe:
+    if the release itself fails the slot simply stays burned (fail-closed
+    direction) and the failure is logged on the payments channel.
+    """
+    try:
+        from accounts.models import InstantChargeVelocity as _ICV
+        from decimal import Decimal as _Dec
+
+        with transaction.atomic():
+            _vel = (
+                _ICV.objects.select_for_update()
+                .filter(
+                    customer_id=customer_id,
+                    token_digest=token_digest,
+                )
+                .first()
+            )
+            if _vel is None:
+                return
+            _vel.count = max(0, _vel.count - 1)
+            _vel.total = max(_Dec("0"), (_vel.total - amount)).quantize(_Dec("0.01"))
+            _vel.save(update_fields=["count", "total"])
+    except Exception:
+        import logging as _logging
+
+        _logging.getLogger("payments").exception(
+            "instant-charge cap slot release failed customer_id=%s",
+            customer_id,
+        )
+
+
 class OwnerWalletChargeView(APIView):
     """POST /api/owner/wallet/charge/ — charge a customer's wallet for an in-person order.
 
@@ -16634,26 +16669,93 @@ class OwnerWalletChargeView(APIView):
         # under the same scan shares one bucket; TTL = the pay-token window so the cap
         # resets naturally when the customer refreshes their QR.
         import hashlib as _hashlib
-        from django.core.cache import cache as _cache
+        from datetime import timedelta as _td
+        from django.db import IntegrityError as _IE
+        from django.utils import timezone as _tz
+        from accounts.models import InstantChargeVelocity as _ICV
         _tok_digest = _hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
-        _cap_key = f"ownercharge_instant:{int(customer_id)}:{_tok_digest}"
-        _seen = _cache.get(_cap_key) or {"count": 0, "total": "0"}
+        _cid = int(customer_id)
+        # R13 M-3: DB-backed velocity cap. The old cap was a cache get/set
+        # read-modify-write: concurrent charges under one 5-minute QR token
+        # could each read the same count and all pass, a cache flush reset
+        # the cap, and cap-accounting errors were swallowed (fail-open). The
+        # counter is now a DB row keyed on (customer, token digest), locked
+        # with select_for_update and checked + incremented (reserved) in one
+        # atomic unit BEFORE the debit, so concurrent charges serialise and
+        # the cap survives any cache event. A reservation is released again
+        # if the debit then fails (see the except handlers below), so a 402 /
+        # 404 / 400 never burns a slot - as before. If the counter itself is
+        # unreadable or unwritable the charge is REFUSED (503, fail-closed)
+        # instead of proceeding uncapped.
+        _cap_ttl = int(
+            getattr(_settings, "WALLET_PAY_TTL", _WALLET_PAY_TTL) or _WALLET_PAY_TTL
+        )
+        _cap_now = _tz.now()
         try:
-            _prior_total = _Dec(str(_seen.get("total") or "0"))
-            _prior_count = int(_seen.get("count") or 0)
-        except (InvalidOperation, TypeError, ValueError):
-            _prior_total, _prior_count = _Dec("0"), 0
-        if (_prior_count + 1 > self.INSTANT_CHARGE_MAX_COUNT
-                or _prior_total + amount > self.INSTANT_CHARGE_MAX_TOTAL):
+            with transaction.atomic():
+                # Bound table growth: one row per QR scan otherwise. Expired
+                # buckets for this customer are pruned on every charge.
+                _ICV.objects.filter(customer_id=_cid, expires_at__lte=_cap_now).delete()
+                try:
+                    with transaction.atomic():
+                        _vel, _ = _ICV.objects.select_for_update().get_or_create(
+                            customer_id=_cid,
+                            token_digest=_tok_digest,
+                            defaults={
+                                "count": 0,
+                                "total": _Dec("0"),
+                                "expires_at": _cap_now + _td(seconds=_cap_ttl),
+                            },
+                        )
+                except _IE:
+                    # Lost a create race with a concurrent first charge under
+                    # this token: the winner's row now exists - lock it. (The
+                    # nested atomic is a savepoint: without it the
+                    # IntegrityError would poison the outer transaction.)
+                    _vel = _ICV.objects.select_for_update().get(
+                        customer_id=_cid,
+                        token_digest=_tok_digest,
+                    )
+                if _vel.expires_at <= _cap_now:
+                    _vel.count = 0
+                    _vel.total = _Dec("0")
+                    _vel.expires_at = _cap_now + _td(seconds=_cap_ttl)
+                if (
+                    _vel.count + 1 > self.INSTANT_CHARGE_MAX_COUNT
+                    or _vel.total + amount > self.INSTANT_CHARGE_MAX_TOTAL
+                ):
+                    return Response(
+                        {
+                            "detail": "Instant-charge limit reached for this pay code. Ask the customer "
+                            "to approve this charge.",
+                            "code": "instant_cap",
+                        },
+                        status=status.HTTP_429_TOO_MANY_REQUESTS,
+                    )
+                _vel.count += 1
+                _vel.total = (_vel.total + amount).quantize(_Dec("0.01"))
+                _vel.save(update_fields=["count", "total", "expires_at"])
+        except Exception:
+            # Fail CLOSED: the cap store is unavailable, so the charge must
+            # not proceed uncapped. (The 429 above returns from inside the
+            # atomic block, not through here - a return is not an exception.)
+            import logging as _logging
+
+            _logging.getLogger("payments").error(
+                "instant-charge velocity cap unavailable customer_id=%s",
+                _cid,
+                exc_info=True,
+            )
             return Response(
-                {"detail": "Instant-charge limit reached for this pay code. Ask the customer "
-                           "to approve this charge.", "code": "instant_cap"},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                {"detail": "Instant-charge limit cannot be checked right now. Try again.",
+                 "code": "instant_cap_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
         # W P2-9: the instant path had no durable dedup when the client sent no key
-        # (idem=None) — only the cache-backed velocity cap (5 charges / 100 MAD per
-        # pay-token) bounded a double-tap, and a replay debited twice. Mint the same
+        # (idem=None) — only the velocity cap (5 charges / 100 MAD per pay-token,
+        # now DB-backed, R13 M-3) bounded a double-tap, and a replay debited twice.
+        # Mint the same
         # deterministic server fingerprint the above-threshold path uses (actor +
         # customer + amount + order), PLUS the pay-token digest: the token IS the
         # consent here, so a fresh scan (new token) with the same amount is a NEW
@@ -16672,6 +16774,9 @@ class OwnerWalletChargeView(APIView):
                 reference=order_number, tenant_id=tenant.id, note=note, idempotency_key=idem,
             )
         except InsufficientFunds:
+            # R13 M-3: the debit failed, so release the reserved cap slot -
+            # a 402 must never burn a slot (as before).
+            _release_instant_charge_slot(_cid, _tok_digest, amount)
             cust = Customer.objects.filter(pk=customer_id).first()
             return Response(
                 {"detail": "Insufficient wallet balance.", "code": "insufficient",
@@ -16679,25 +16784,18 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_402_PAYMENT_REQUIRED,
             )
         except Customer.DoesNotExist:
+            # R13 M-3: release the reserved cap slot (see above).
+            _release_instant_charge_slot(_cid, _tok_digest, amount)
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
+            # R13 M-3: release the reserved cap slot (see above).
+            _release_instant_charge_slot(_cid, _tok_digest, amount)
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Record the completed instant charge against the per-(customer, pay-token) cap.
-        # Only successful debits count, so an InsufficientFunds 402 never burns a slot
-        # (and an idempotent retry of the SAME idem key re-counts harmlessly — the cap
-        # is a velocity ceiling, not an exact-charge ledger). TTL = pay-token window.
-        try:
-            _seen = _cache.get(_cap_key) or {"count": 0, "total": "0"}
-            _new_total = (_Dec(str(_seen.get("total") or "0")) + amount).quantize(_Dec("0.01"))
-            _new_count = int(_seen.get("count") or 0) + 1
-            _cache.set(
-                _cap_key,
-                {"count": _new_count, "total": str(_new_total)},
-                int(getattr(_settings, "WALLET_PAY_TTL", _WALLET_PAY_TTL) or _WALLET_PAY_TTL),
-            )
-        except Exception:
-            pass  # cap accounting is best-effort; never fail a completed charge over it
+        # R13 M-3: the cap slot was already reserved (counted) before the debit,
+        # so there is no post-debit cache accounting any more. An idempotent
+        # retry of the SAME idem key re-reserves harmlessly - the cap is a
+        # velocity ceiling, not an exact-charge ledger.
 
         # If this charge settles a specific order, reflect it on the order's bill.
         if order_number:

@@ -1,4 +1,4 @@
-import secrets
+﻿import secrets
 from datetime import timedelta
 from decimal import Decimal
 
@@ -503,6 +503,49 @@ class WalletChargeRequest(models.Model):
 
     def __str__(self) -> str:
         return f"ChargeRequest {self.amount} {self.status} — {self.customer} @ {self.restaurant_name}"
+
+
+class InstantChargeVelocity(models.Model):
+    """DB-backed velocity counter for the instant wallet-charge path (R13 M-3).
+
+    One row per (customer, pay-token digest): the instant (sub-threshold,
+    token-only-consent) charge path caps both the COUNT of charges and their
+    CUMULATIVE total per QR scan. The old cap lived in the cache as a
+    get/set read-modify-write - concurrent charges under one token could
+    each read the same count and all pass, a cache flush reset the cap,
+    and cap-accounting errors were swallowed (fail-open). This row is
+    locked with select_for_update and checked + incremented (reserved)
+    in the same atomic unit as the debit decision, so concurrent charges
+    serialise and the cap survives any cache event. Expired rows are
+    pruned on each charge, so the table stays tiny (one row per scan).
+    Lives in the public schema (links a platform Customer to a token
+    digest - no tenant data).
+    """
+
+    customer = models.ForeignKey(
+        Customer, on_delete=models.CASCADE, related_name="instant_charge_velocity"
+    )
+    token_digest = models.CharField(max_length=32, db_index=True)
+    count = models.PositiveIntegerField(default=0)
+    total = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+    expires_at = models.DateTimeField(db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "token_digest"],
+                name="uniq_instant_charge_velocity",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["customer", "expires_at"], name="icv_customer_exp_idx"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"InstantChargeVelocity customer={self.customer_id} count={self.count} total={self.total}"
 
 
 class PlatformConfig(models.Model):
