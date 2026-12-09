@@ -1,4 +1,4 @@
-"""A3: PSP top-up seam — unit tests.
+﻿"""A3: PSP top-up seam — unit tests.
 
 All tests run without a database (SimpleTestCase) and without stripe installed,
 which mirrors production state before PSP_TOPUP_ENABLED=1 is set.
@@ -6,7 +6,8 @@ which mirrors production state before PSP_TOPUP_ENABLED=1 is set.
 Covered invariants:
   • Intent endpoint returns {"enabled": False} when flag is off.
   • Intent endpoint returns 401 when flag is on but no session.
-  • Webhook endpoint returns {"ok": False} when flag is off (no side-effects).
+  • Webhook endpoint returns {"ok": False} + 503 when flag is off (no side-effects,
+    retryable — R13 M-24).
   • Webhook handler credits the wallet idempotently on a valid event.
   • Webhook handler rejects events with missing metadata.
   • Idempotency key is namespaced as "stripe:<event_id>" (never a raw DB id).
@@ -96,16 +97,18 @@ class IntentUnauthenticatedTests(SimpleTestCase):
 # ── Webhook view ──────────────────────────────────────────────────────────────
 
 class WebhookDisabledTests(SimpleTestCase):
-    """Webhook endpoint is a safe no-op when the feature flag is off."""
+    """Webhook endpoint refuses (503, retryable) when the feature flag is off."""
 
     @override_settings(**_PSP_OFF)
     def test_returns_disabled(self):
+        # R13 M-24: PSP-disabled is 503 (retryable), not 200 — a 200 would
+        # make Stripe mark the event delivered and never retry the top-up.
         from accounts.views import CustomerTopUpWebhookView
         factory = APIRequestFactory()
         payload = json.dumps({"type": "checkout.session.completed"}).encode()
         req = factory.post("/api/customer/topup/webhook/", data=payload, content_type="application/json")
         resp = CustomerTopUpWebhookView.as_view()(req)
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 503)
         self.assertFalse(resp.data.get("ok"))
 
 

@@ -190,6 +190,27 @@ class AdminSettlementThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
 
 
+class AdminMoneyThrottle(SimpleRateThrottle):
+    """R13 M-15: per-admin-user throttle on the pre-existing admin money endpoints
+    (bonus / fund-tenant / customer credit / voucher mint).
+
+    Mirrors AdminSettlementThrottle (30/hour, per-admin-user keying) — the Phase 2
+    pattern. Separate scope so the settlement budget and the admin-money budget
+    don't eat each other. The per-call amount caps + idempotency keys are the
+    primary controls; this is the velocity backstop against a compromised admin
+    session firing unlimited credits.
+    """
+    scope = "admin_money"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {"scope": self.scope, "ident": f"admin:{pk}"}
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
 class WalletTransferThrottle(SimpleRateThrottle):
     """Rate-limit peer-to-peer wallet transfers, per customer (fallback: IP).
 
@@ -361,6 +382,47 @@ class OwnerWalletChargeThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"owner:{pk}"}
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class OwnerMoneyThrottle(SimpleRateThrottle):
+    """R13 M-15: per-user throttle on the owner wallet top-up endpoint.
+
+    Mirrors OwnerWalletChargeThrottle (per-user keying, ident ``owner:<pk>``) at
+    the Phase 2 admin-money rate (30/hour): float distribution is a rare,
+    deliberate action, so 30/hour never trips legitimate use while bounding a
+    compromised owner session to 30 top-ups/hour.
+    """
+    scope = "owner_money"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {"scope": self.scope, "ident": f"owner:{pk}"}
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class OrderPaymentThrottle(SimpleRateThrottle):
+    """R13 M-15: per-user throttle on the order-payment endpoints
+    (StaffOrderPaymentView / OwnerOrderMarkPaidView).
+
+    These settle real tables during service, so the rate is deliberately
+    generous (300/hour per user — a busy waiter settles far fewer than that,
+    and the idempotency keys + outstanding checks are the primary controls).
+    The throttle is the backstop against a compromised staff session firing
+    unlimited cash/wallet settlements. Keyed per authenticated user, falling
+    back to IP for the (unexpected) unauthenticated case.
+    """
+    scope = "order_payment"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {"scope": self.scope, "ident": f"staff:{pk}"}
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
 
 

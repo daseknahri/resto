@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 import json
 import logging
 import math
@@ -38,6 +38,7 @@ from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
 from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
+    AdminMoneyThrottle,
     AdminPIIThrottle,
     AdminSettlementThrottle,
     CustomerEmailOtpRequestThrottle,
@@ -2784,10 +2785,12 @@ class AdminWalletBonusView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this mints
+    # wallet credit from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
-        from django.db.models import F
         from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletTransaction
 
@@ -2812,6 +2815,21 @@ class AdminWalletBonusView(APIView):
         bonus_idem = f"adminbonus:{idempotency_key}"[:109] if idempotency_key else None
         customer_ids = request.data.get("customer_ids")
         all_customers = bool(request.data.get("all_customers"))
+
+        # R13 M-5: the no-key server fingerprint is built over the CURRENT
+        # verified-customer set, so a retry after a new customer verifies
+        # (or one is added) yields a different fingerprint and re-credits
+        # the original recipients. For explicit customer_ids the caller
+        # controls the set, so the fingerprint is stable; for
+        # all_customers=true the set is resolved server-side at call time,
+        # so a caller-supplied batch id is REQUIRED to make a retry
+        # idempotent. The AdminWallet page always sends explicit
+        # customer_ids + a key, so no frontend flow is affected.
+        if all_customers and not idempotency_key:
+            return Response(
+                {"detail": "idempotency_key is required when all_customers=true."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # No verified phone → no wallet: bonus credits only ever land in verified wallets.
         if customer_ids:
@@ -2840,7 +2858,10 @@ class AdminWalletBonusView(APIView):
         _lock_holder = {}
         try:
             with _dbtx.atomic():
-                ids = list(qs.values_list("id", flat=True))
+                # Sorted: the per-customer row locks below must always be
+                # taken in ascending id order, or two concurrent bonuses
+                # with overlapping sets could deadlock.
+                ids = sorted(qs.values_list("id", flat=True))
                 if not ids:
                     return Response({"detail": "No matching customers found."}, status=status.HTTP_400_BAD_REQUEST)
                 # Self-defending idempotency: bonus credits are REAL money, so a retry
@@ -2849,6 +2870,12 @@ class AdminWalletBonusView(APIView):
                 # when present, but ALWAYS fall back to a deterministic server-side
                 # fingerprint of the actor + amount + the normalized target set, so the same
                 # logical bonus maps to the same idempotency namespace regardless of client.
+                # (R13 M-5: the fingerprint fallback is only sound for explicit
+                # customer_ids, where the caller controls the set. For
+                # all_customers=true a key is REQUIRED - see the guard above -
+                # because the set is resolved server-side and a retry after a
+                # new customer verifies would otherwise mint a new fingerprint
+                # and re-credit the original recipients.)
                 # (Fail closed so the endpoint is self-defending — mirrors record_driver_payout
                 # in accounts/driver_service.py.) The fingerprint is short (46 chars) so the
                 # per-customer key f"{bonus_idem}:{cid}" stays well within DB max_length=120.
@@ -2871,6 +2898,22 @@ class AdminWalletBonusView(APIView):
                 _lock_holder["key"] = _lock_key
                 if not cache.add(_lock_key, "1", 60):
                     return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                # R13 M-5: lock every target customer row BEFORE the dedup
+                # check, in ascending id order. The old order (exists() check,
+                # then bulk F() update + read-back) let a racing same-key
+                # duplicate slip past exists() and double-credit before the
+                # unique ledger key stopped only the INSERT (IntegrityError /
+                # 500). Now a racer blocks on the first shared row lock until
+                # this transaction commits, so its exists() check below sees
+                # the committed rows and answers a clean duplicate instead.
+                # The locks also make balance_after exact by construction:
+                # each balance is read-modify-written under its row lock,
+                # which serialises with debit_wallet / credit_wallet (same
+                # lock), instead of a bulk update + read-back.
+                locked = {
+                    cid: Customer.objects.select_for_update().get(pk=cid)
+                    for cid in ids
+                }
                 # Idempotency: a repeated submit with the same key (double-click, retry) must
                 # not credit real money twice. Per-customer keys are derived from the batch key.
                 if WalletTransaction.objects.filter(
@@ -2878,16 +2921,14 @@ class AdminWalletBonusView(APIView):
                 ).exists():
                     return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
                 # OPS-5b: populate balance_after for ledger reconcilability.
-                # Bulk-update the balances first (single SQL UPDATE — fast), then read the
-                # new per-customer balances back to record in the transaction log.
-                # The idempotency key format {idempotency_key}:{cid} is preserved.
-                Customer.objects.filter(pk__in=ids).update(
-                    wallet_balance=F("wallet_balance") + amount
-                )
-                # Read new balances in a single query keyed by customer id.
-                new_balances = dict(
-                    Customer.objects.filter(pk__in=ids).values_list("id", "wallet_balance")
-                )
+                # Per-customer increment under the row lock (see above); the
+                # idempotency key format {idempotency_key}:{cid} is preserved.
+                new_balances = {}
+                for cid in ids:
+                    _cust = locked[cid]
+                    _cust.wallet_balance = (_cust.wallet_balance + amount).quantize(_Dec("0.01"))
+                    _cust.save(update_fields=["wallet_balance"])
+                    new_balances[cid] = _cust.wallet_balance
                 WalletTransaction.objects.bulk_create([
                     WalletTransaction(
                         customer_id=cid,
@@ -2925,6 +2966,9 @@ class AdminFundTenantView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this creates
+    # float from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
         user = getattr(request, "user", None)
@@ -3768,6 +3812,9 @@ class AdminCustomerCreditView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this credits a
+    # wallet from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, customer_id, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
@@ -3883,6 +3930,24 @@ class AdminCustomerOrdersView(APIView):
 ADMIN_VOUCHER_IDEM_TTL = 86400
 
 
+def _mask_voucher_code(code) -> str:
+    """Mask a voucher code for list/revoke responses (R13 M-6).
+
+    A voucher code is a bearer <redacted> whoever reads it can redeem it.
+    The admin list + revoke responses used to return the full code, so any
+    platform-admin session (or AdminAuditLog reader) could harvest unused
+    codes. Only the create response returns full codes (once, at mint time).
+    The masked form keeps the first/last 2 chars so an admin can still
+    identify a voucher in the list; the middle is unrecoverable. It is
+    returned under the `code` key so the AdminWallet page keeps rendering
+    the list unchanged - the value is NEVER the redeemable code.
+    """
+    code = str(code or "")
+    if len(code) <= 4:
+        return "*" * len(code)
+    return f"{code[:2]}{'*' * (len(code) - 4)}{code[-2:]}"
+
+
 class AdminWalletVoucherView(APIView):
     """
     GET  /api/admin/wallet/vouchers/          — list recent vouchers (last 100)
@@ -3891,6 +3956,9 @@ class AdminWalletVoucherView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - voucher minting
+    # is bearer money-token creation; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
@@ -3900,7 +3968,10 @@ class AdminWalletVoucherView(APIView):
         for v in qs:
             data.append({
                 "id": v.id,
-                "code": v.code,
+                # R13 M-6: the list never returns the redeemable code -
+                # only its masked form (the create response is the one
+                # place full codes are returned).
+                "code": _mask_voucher_code(v.code),
                 "amount": str(v.amount),
                 "note": v.note,
                 "is_used": v.is_used,
@@ -4093,12 +4164,16 @@ class AdminWalletVoucherRevokeView(APIView):
         log_admin_action(
             action=AdminAuditLog.Actions.VOUCHER_REVOKED,
             request=request,
-            target_repr=f"voucher:{voucher.code}",
+            # R13 M-6: audit by voucher id, never the bearer code -
+            # anyone who can read AdminAuditLog could otherwise harvest
+            # unused codes.
+            target_repr=f"voucher:{voucher.id}",
             metadata={"amount": str(voucher.amount)},
         )
         return Response({
             "id": voucher.id,
-            "code": voucher.code,
+            # R13 M-6: masked form only (see _mask_voucher_code).
+            "code": _mask_voucher_code(voucher.code),
             "amount": str(voucher.amount),
             "is_revoked": True,
         })
@@ -11679,7 +11754,17 @@ class CustomerTopUpWebhookView(APIView):
 
     def post(self, request):
         if not settings.PSP_TOPUP_ENABLED:
-            return Response({"ok": False, "detail": "PSP disabled."})
+            # R13 M-24: 503, not 200. Stripe treats 2xx as delivered and never
+            # retries, so a 200 here would silently drop every queued top-up
+            # event; 503 is retryable, so Stripe redelivers once PSP is
+            # re-enabled. (The other failure paths already return 400/422/503.)
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=503: PSP_TOPUP_ENABLED is off"
+            )
+            return Response(
+                {"ok": False, "detail": "PSP disabled."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         payload = request._request.body
         sig = request.META.get("HTTP_STRIPE_SIGNATURE", "")

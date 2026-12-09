@@ -1,4 +1,4 @@
-"""
+﻿"""
 Tests for owner wallet views:
   - OwnerWalletTopupView    POST /api/owner/wallet/topup/
   - OwnerWalletHistoryView  GET  /api/owner/wallet/history/<customer_id>/
@@ -98,6 +98,12 @@ class OwnerWalletTopupViewTests(SimpleTestCase):
         mock_resolve = self._resolve_patcher.start()
         mock_resolve.return_value = _make_customer(42)
         self.addCleanup(self._resolve_patcher.stop)
+        # R13 M-2: the view now writes an AdminAuditLog row (public schema)
+        # on success - mock it so these SimpleTestCase tests never touch
+        # the DB. The view imports log_admin_action at module level.
+        self._audit_patcher = patch("menu.views.log_admin_action")
+        self.mock_log = self._audit_patcher.start()
+        self.addCleanup(self._audit_patcher.stop)
 
     def _post(self, data, user=None, tenant=None):
         req = self.factory.post("/api/owner/wallet/topup/", data, format="json")
@@ -136,6 +142,46 @@ class OwnerWalletTopupViewTests(SimpleTestCase):
     def test_negative_amount_returns_400(self):
         resp = self._post({"customer_id": 42, "amount": "-5.00"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch("accounts.wallet_service.transfer_to_customer")
+    def test_amount_over_cap_returns_400(self, mock_transfer):
+        """R13 M-2: one call may not exceed the 100000 per-call cap - the
+        float balance was the only ceiling, so a single call could drain
+        the whole float to one customer."""
+        resp = self._post({"customer_id": 42, "amount": "100000.01"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_transfer.assert_not_called()
+
+    @patch("accounts.wallet_service.transfer_to_customer")
+    def test_amount_at_cap_accepted(self, mock_transfer):
+        """R13 M-2: exactly 100000 is allowed (cap is inclusive, like the
+        sibling money views)."""
+        float_tx = MagicMock()
+        float_tx.balance_after = Decimal("0.00")
+        wallet_tx = MagicMock()
+        wallet_tx.balance_after = Decimal("100000.00")
+        mock_transfer.return_value = (float_tx, wallet_tx)
+        resp = self._post({"customer_id": 42, "amount": "100000.00"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    @patch("accounts.wallet_service.transfer_to_customer")
+    def test_successful_topup_writes_audit_row(self, mock_transfer):
+        """R13 M-2: a successful top-up writes an AdminAuditLog row (the
+        money move was previously visible only in the ledger)."""
+        float_tx = MagicMock()
+        float_tx.balance_after = Decimal("490.00")
+        wallet_tx = MagicMock()
+        wallet_tx.balance_after = Decimal("30.00")
+        mock_transfer.return_value = (float_tx, wallet_tx)
+        resp = self._post({"customer_id": 42, "amount": "10.00", "note": "Birthday gift"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.mock_log.assert_called_once()
+        _, kwargs = self.mock_log.call_args
+        from sales.models import AdminAuditLog
+        self.assertEqual(kwargs["action"], AdminAuditLog.Actions.OWNER_WALLET_TOPUP)
+        self.assertEqual(kwargs["target_repr"], "customer:42")
+        self.assertEqual(kwargs["metadata"]["amount"], "10.00")
+        self.assertEqual(kwargs["metadata"]["float_balance"], "490.00")
 
     @patch("accounts.wallet_service.transfer_to_customer")
     def test_successful_topup_returns_200(self, mock_transfer):
@@ -455,6 +501,7 @@ from accounts.models import (
     TenantFloatTransaction as _FloatTxH1o,
     User as _UserH1o,
 )
+from sales.models import AdminAuditLog as _AdminAuditLogH1o
 from menu.views import OwnerWalletTopupView as _OwnerWalletTopupViewH1o
 from tenancy.models import Plan as _PlanH1o
 from tenancy.models import Tenant as _TenantH1o
@@ -527,6 +574,14 @@ class TestOwnerTopupNoKeyIdempotency(_TransactionTestCaseH1o):
         # tenant-app tables (menu_waitercall.acknowledged_by) that do not
         # exist in the public schema and raises UndefinedTable.
         with _connection_h1o.cursor() as cur:
+            # R13 M-2: a successful top-up now writes an AdminAuditLog row
+            # with actor=owner_h1. The raw user DELETE below bypasses the
+            # ORM collector (which would SET NULL the actor), so the audit
+            # rows must go first or the DELETE violates the actor FK.
+            cur.execute(
+                "DELETE FROM sales_adminauditlog WHERE actor_id IN "
+                "(SELECT id FROM accounts_user WHERE username = 'owner_h1')"
+            )
             cur.execute("DELETE FROM accounts_user WHERE username = 'owner_h1'")
             # One active link per tenant: clear stale links (and their
             # customers) so each test starts link-free. Wallet rows
@@ -626,3 +681,29 @@ class TestOwnerTopupNoKeyIdempotency(_TransactionTestCaseH1o):
         self.assertEqual(r.status_code, 400, r.data)
         cust.refresh_from_db()
         self.assertEqual(cust.wallet_balance, _DecimalH1o("0.00"))
+
+    def test_topup_over_cap_rejected(self):
+        """R13 M-2 (DB): a top-up above the 100000 per-call cap is rejected
+        before any money moves - the float is untouched."""
+        cust = self._linked_customer()
+        r = self._topup(cust.id, "100000.01")
+        self.assertEqual(r.status_code, 400, r.data)
+        cust.refresh_from_db()
+        self.assertEqual(cust.wallet_balance, _DecimalH1o("0.00"))
+        self.tenant_row.refresh_from_db()
+        self.assertEqual(self.tenant_row.float_balance, _DecimalH1o("1000.00"))
+
+    def test_successful_topup_writes_audit_row(self):
+        """R13 M-2 (DB): a successful top-up lands a real AdminAuditLog row
+        in the PUBLIC schema (sales is a shared app) - the view must switch
+        schema for the write, or the row silently never lands."""
+        cust = self._linked_customer()
+        r = self._topup(cust.id, "10.00")
+        self.assertEqual(r.status_code, 200, r.data)
+        row = _AdminAuditLogH1o.objects.filter(
+            action=_AdminAuditLogH1o.Actions.OWNER_WALLET_TOPUP,
+            target_repr=f"customer:{cust.id}",
+        ).order_by("-id").first()
+        self.assertIsNotNone(row, "no OWNER_WALLET_TOPUP audit row was written")
+        self.assertEqual(row.metadata.get("amount"), "10.00")
+        self.assertEqual(row.tenant_id, self.tenant_row.id)

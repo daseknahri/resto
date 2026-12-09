@@ -61,6 +61,16 @@ REST_FRAMEWORK = {
         # Settlement (8 Dec 2026): admin cash top-up / settle-commission
         # endpoints — per-admin-user money throttle (spec 3.1 rule 7, M-15).
         "admin_settlement": "30/hour",
+        # R13 M-15: the 7 pre-existing unthrottled money endpoints - same
+        # 30/hour per-admin-user pattern as admin_settlement, separate scope
+        # so the budgets don't collide.
+        "admin_money": "30/hour",
+        # R13 M-15: owner wallet top-up - rare deliberate action, same 30/hour.
+        "owner_money": "30/hour",
+        # R13 M-15: staff/owner order payments - generous per-user backstop
+        # (service settles many tables an hour; idempotency + outstanding
+        # checks are the primary controls).
+        "order_payment": "300/hour",
         # P2-2: PSP wallet top-up intent — each call mints a Stripe Checkout
         # Session; cap per customer like wallet_transfer.
         "customer_topup_intent": "20/hour",
