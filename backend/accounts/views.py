@@ -3893,6 +3893,24 @@ class AdminCustomerOrdersView(APIView):
 ADMIN_VOUCHER_IDEM_TTL = 86400
 
 
+def _mask_voucher_code(code) -> str:
+    """Mask a voucher code for list/revoke responses (R13 M-6).
+
+    A voucher code is a bearer <redacted> whoever reads it can redeem it.
+    The admin list + revoke responses used to return the full code, so any
+    platform-admin session (or AdminAuditLog reader) could harvest unused
+    codes. Only the create response returns full codes (once, at mint time).
+    The masked form keeps the first/last 2 chars so an admin can still
+    identify a voucher in the list; the middle is unrecoverable. It is
+    returned under the `code` key so the AdminWallet page keeps rendering
+    the list unchanged - the value is NEVER the redeemable code.
+    """
+    code = str(code or "")
+    if len(code) <= 4:
+        return "*" * len(code)
+    return f"{code[:2]}{'*' * (len(code) - 4)}{code[-2:]}"
+
+
 class AdminWalletVoucherView(APIView):
     """
     GET  /api/admin/wallet/vouchers/          — list recent vouchers (last 100)
@@ -3913,7 +3931,10 @@ class AdminWalletVoucherView(APIView):
         for v in qs:
             data.append({
                 "id": v.id,
-                "code": v.code,
+                # R13 M-6: the list never returns the redeemable code -
+                # only its masked form (the create response is the one
+                # place full codes are returned).
+                "code": _mask_voucher_code(v.code),
                 "amount": str(v.amount),
                 "note": v.note,
                 "is_used": v.is_used,
@@ -4106,12 +4127,16 @@ class AdminWalletVoucherRevokeView(APIView):
         log_admin_action(
             action=AdminAuditLog.Actions.VOUCHER_REVOKED,
             request=request,
-            target_repr=f"voucher:{voucher.code}",
+            # R13 M-6: audit by voucher id, never the bearer code -
+            # anyone who can read AdminAuditLog could otherwise harvest
+            # unused codes.
+            target_repr=f"voucher:{voucher.id}",
             metadata={"amount": str(voucher.amount)},
         )
         return Response({
             "id": voucher.id,
-            "code": voucher.code,
+            # R13 M-6: masked form only (see _mask_voucher_code).
+            "code": _mask_voucher_code(voucher.code),
             "amount": str(voucher.amount),
             "is_revoked": True,
         })

@@ -1,4 +1,4 @@
-"""
+﻿"""
 Tests for admin wallet views:
   - AdminWalletBonusView   POST /api/admin/wallet/bonus/
   - AdminWalletVoucherView GET/POST /api/admin/wallet/vouchers/
@@ -13,7 +13,7 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
-from accounts.views import AdminWalletBonusView, AdminWalletVoucherView
+from accounts.views import AdminWalletBonusView, AdminWalletVoucherRevokeView, AdminWalletVoucherView
 
 
 @contextmanager
@@ -201,6 +201,9 @@ class AdminWalletVoucherViewTests(SimpleTestCase):
         resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIsInstance(resp.data, list)
+        # R13 M-6: the list returns the MASKED code, never the redeemable one.
+        self.assertEqual(resp.data[0]["code"], "AB******EF")
+        self.assertNotIn("ABCD1234EF", str(resp.data))
 
     # ── POST validation ───────────────────────────────────────────────────────
 
@@ -403,6 +406,86 @@ _phone_seq_h1 = _itertools_h1.count(600800010)
 def _uphone_h1():
     return "+212" + str(next(_phone_seq_h1))
 
+
+
+
+# ── R13 M-6: voucher codes are masked outside the create response ───────
+
+
+class VoucherCodeMaskTests(SimpleTestCase):
+    """The mask helper itself: first/last 2 chars survive, the middle does not."""
+
+    def test_ten_char_code_masked(self):
+        from accounts.views import _mask_voucher_code
+        self.assertEqual(_mask_voucher_code("ABCD1234EF"), "AB******EF")
+
+    def test_short_code_fully_masked(self):
+        from accounts.views import _mask_voucher_code
+        self.assertEqual(_mask_voucher_code("ABC"), "***")
+        self.assertEqual(_mask_voucher_code(""), "")
+
+    def test_masked_form_never_equals_real_code(self):
+        from accounts.views import _mask_voucher_code
+        code = "ZX9QW7K2MN"
+        masked = _mask_voucher_code(code)
+        self.assertNotEqual(masked, code)
+        self.assertNotIn(code[2:8], masked)
+
+
+class AdminWalletVoucherRevokeViewTests(SimpleTestCase):
+    """R13 M-6: revoke must not leak the bearer code in its response or audit row."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = AdminWalletVoucherRevokeView.as_view()
+
+    def _post(self, voucher_id, user=None):
+        req = self.factory.post(
+            f"/api/admin/wallet/vouchers/{voucher_id}/revoke/", {}, format="json"
+        )
+        req.user = user or _admin()
+        return self.view(req, voucher_id=voucher_id)
+
+    def _voucher(self, voucher_id=7, code="ABCD1234EF", is_used=False, is_revoked=False):
+        v = MagicMock()
+        v.id = voucher_id
+        v.code = code
+        v.amount = Decimal("20.00")
+        v.is_used = is_used
+        v.is_revoked = is_revoked
+        return v
+
+    @patch("sales.audit.log_admin_action")
+    @patch("accounts.models.WalletVoucher.objects")
+    def test_revoke_masks_code_in_response_and_audit(self, mock_objs, mock_log):
+        mock_objs.get.return_value = self._voucher()
+        resp = self._post(7)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["code"], "AB******EF")
+        self.assertNotIn("ABCD1234EF", str(resp.data))
+        mock_log.assert_called_once()
+        _, kwargs = mock_log.call_args
+        self.assertEqual(kwargs["target_repr"], "voucher:7")
+        self.assertNotIn("ABCD1234EF", str(kwargs))
+
+    @patch("accounts.models.WalletVoucher.objects")
+    def test_revoke_missing_returns_404(self, mock_objs):
+        from accounts.models import WalletVoucher
+        mock_objs.get.side_effect = WalletVoucher.DoesNotExist
+        resp = self._post(999)
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    @patch("accounts.models.WalletVoucher.objects")
+    def test_revoke_used_returns_409(self, mock_objs):
+        mock_objs.get.return_value = self._voucher(is_used=True)
+        resp = self._post(7)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+
+    @patch("accounts.models.WalletVoucher.objects")
+    def test_revoke_already_revoked_returns_409(self, mock_objs):
+        mock_objs.get.return_value = self._voucher(is_revoked=True)
+        resp = self._post(7)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
 
 class ServerIdempotencyFingerprintTests(_SimpleTestCaseH1):
     """H-1 unit pins for server_idempotency_fingerprint (S1)."""
