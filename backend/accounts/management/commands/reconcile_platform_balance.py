@@ -42,6 +42,36 @@ logger on any problem):
   7. ``--order <order_number>`` inspect mode — prints the order (status,
      recorded, captured), every journal row for it, and the verdict. The
      human audit path for a single disputed order.
+  8. SETTLED (settlement spec §6.1): per tenant, journal SETTLEMENT net
+     (SETTLEMENT − settlement-REVERSAL) vs wallet COMMISSION_DEBIT net
+     (COMMISSION_DEBIT − COMMISSION_REVERSAL). The settle/reverse services
+     write both legs in one atomic unit, so a mismatch means one leg landed
+     without the other. Report-only — only the settle/reverse services may
+     move these legs, never ``--fix``.
+  9. CASH-BACKED (settlement spec §6.1; audit M-4): every cash-backed TOPUP
+     (``reference LIKE 'cash:%'``) must have exactly one PartnerCashReceipt
+     pointing at it (via ``receipt.wallet_transaction_id``), and every
+     receipt exactly one wallet transaction (same amount, same idempotency
+     key). Orphans in either direction are listed, never auto-fixed.
+  10. UNSETTLED-AGED (settlement spec §6.1): tenants whose unsettled
+     accrued commission includes amounts older than 7 days — the "who owes
+     us" list. Visibility only, no auto-action. The aged figure is a FIFO
+     approximation (unsettled minus the net commission accrued in the last
+     7 days), because settlements are tenant-level, not per-order.
+  11. NEGATIVE-BALANCE (cancel-after-settle detector, settlement record
+     §3): a platform balance below zero. A cancel that reverses commission
+     already collected by a settlement drives the balance negative — the
+     journal then says the platform owes the tenant. Report-only, never
+     auto-fixed; the service-level fix (reverse the settlement leg first)
+     is a follow-up — see the R13-G3 record.
+
+   Tenant rows without a Postgres schema (failed onboarding, deprovisioned
+   tenant) are SKIPPED by the order checks (2, 3, 4, 6) and ``--order`` —
+   entering such a schema would crash the run on the first ``menu_order``
+   query (``menu`` is a tenant app, so there is no public fallback table)
+   — and the skip is printed once per run as SKIPPED-TENANT-NO-SCHEMA.
+   The public-table checks (8, 9, 10) still see every tenant: a schemaless
+   tenant can still hold public journal rows and must still be reported.
 
     python manage.py reconcile_platform_balance [--limit 0] [--fix] [--deep] [--order <order_number>] [--dry-run] [--capture-missing] [--fix-missing-reversal]
 
@@ -67,6 +97,7 @@ payments_logger = logging.getLogger("payments")
 
 _CENT = Decimal("0.01")
 _MISSING_GRACE = timedelta(hours=1)
+_UNSETTLED_AGED_DAYS = 7
 
 
 def _money(value) -> Decimal:
@@ -138,30 +169,45 @@ class Command(BaseCommand):
         missing_reversal = self._check_missing_reversal()
         over_captured = self._check_over_captured()
         non_mad = self._check_non_mad()
+        settled = self._check_settled()
+        cash_backed = self._check_cash_backed()
+        unsettled_aged = self._check_unsettled_aged()
 
         summary = (
             f"reconcile_platform_balance: "
             f"balance[ok={balance['ok']} drift={balance['drift']} orphan={balance['orphan']} "
-            f"chain={balance['chain']} fixed={balance['fixed']}] "
+            f"chain={balance['chain']} fixed={balance['fixed']} negative={balance['negative']}] "
             f"per_order[scanned={per_order['scanned']} ok={per_order['ok']} drift={per_order['drift']} "
             f"fixed={per_order['fixed']}] "
             f"missing_capture={missing['count']} captured_missing={missing['captured']} "
             f"missing_reversal={missing_reversal['count']} fixed_missing_reversal={missing_reversal['fixed']} "
-            f"over_captured={over_captured['count']} non_mad={non_mad['count']}"
+            f"over_captured={over_captured['count']} non_mad={non_mad['count']} "
+            f"settled_drift={settled['count']} "
+            f"cash_backed[receipt_orphans={cash_backed['receipt_orphans']} "
+            f"wallet_orphans={cash_backed['wallet_orphans']} mismatch={cash_backed['mismatch']}] "
+            f"unsettled_aged={unsettled_aged['count']}"
         )
         total_bad = (
-            balance["drift"] + balance["orphan"] + balance["chain"]
+            balance["drift"] + balance["orphan"] + balance["chain"] + balance["negative"]
             + per_order["drift"] + missing["count"] + missing_reversal["count"]
             + over_captured["count"] + non_mad["count"]
+            + settled["count"]
+            + cash_backed["receipt_orphans"] + cash_backed["wallet_orphans"] + cash_backed["mismatch"]
+            + unsettled_aged["count"]
         )
         if total_bad:
             payments_logger.warning(
                 "platform balance reconciliation found problems "
-                "(balance: drift=%s orphan=%s chain=%s; per_order drift=%s; "
-                "missing_capture=%s missing_reversal=%s over_captured=%s non_mad=%s)",
-                balance["drift"], balance["orphan"], balance["chain"],
+                "(balance: drift=%s orphan=%s chain=%s negative=%s; per_order drift=%s; "
+                "missing_capture=%s missing_reversal=%s over_captured=%s non_mad=%s; "
+                "settled_drift=%s cash_backed receipt_orphans=%s wallet_orphans=%s mismatch=%s; "
+                "unsettled_aged=%s)",
+                balance["drift"], balance["orphan"], balance["chain"], balance["negative"],
                 per_order["drift"], missing["count"], missing_reversal["count"],
                 over_captured["count"], non_mad["count"],
+                settled["count"],
+                cash_backed["receipt_orphans"], cash_backed["wallet_orphans"], cash_backed["mismatch"],
+                unsettled_aged["count"],
             )
         self.stdout.write(self.style.SUCCESS(summary) if total_bad == 0 else summary)
 
@@ -199,11 +245,41 @@ class Command(BaseCommand):
 
         return list(Tenant.objects.all().values("id", "schema_name"))
 
+    def _tenants_with_schema(self):
+        """Tenants whose Postgres schema exists — the ones the order checks
+        (2, 3, 4, 6) and ``--order`` may enter. A tenant row without a schema
+        (failed onboarding, deprovisioned tenant) has no tenant-app rows to
+        check, and entering its schema would crash the whole run on the first
+        ``menu_order`` query (``menu`` is a tenant app, so there is no public
+        fallback table). The skip is printed once per run so it stays visible,
+        never silent. Checks that read only public tables (8 SETTLED, 9
+        CASH-BACKED, 10 UNSETTLED-AGED) keep iterating all tenants via
+        ``_tenants()`` — a schemaless tenant can still hold public journal
+        rows and must still be reported there."""
+        if getattr(self, "_schema_tenants", None) is None:
+            from django.db import connection
+
+            with connection.cursor() as cur:
+                cur.execute("SELECT schema_name FROM information_schema.schemata")
+                existing = {r[0] for r in cur.fetchall()}
+            tenants = self._tenants()
+            for t in tenants:
+                if t["schema_name"] not in existing:
+                    self.stdout.write(
+                        f"SKIPPED-TENANT-NO-SCHEMA tenant_id={t['id']} "
+                        f"schema={t['schema_name']} (tenant row has no Postgres "
+                        "schema — order checks skipped for this tenant)"
+                    )
+            self._schema_tenants = [
+                t for t in tenants if t["schema_name"] in existing
+            ]
+        return self._schema_tenants
+
     # ── check 1: BALANCE ────────────────────────────────────────────────────────
     def _check_balance(self):
         from accounts.models import PlatformBalance, PlatformBalanceTransaction as _PBT
 
-        counts = {"ok": 0, "drift": 0, "orphan": 0, "chain": 0, "fixed": 0}
+        counts = {"ok": 0, "drift": 0, "orphan": 0, "chain": 0, "fixed": 0, "negative": 0}
         head_row = (
             _PBT.objects.filter(balance_after__isnull=False)
             .order_by("-created_at", "-id")
@@ -212,6 +288,21 @@ class Command(BaseCommand):
         )
         bal_row = PlatformBalance.objects.filter(pk=1).first()
         balance = _money(bal_row.balance) if bal_row is not None else Decimal("0.00")
+
+        # R13-G3 check 11 (cancel-after-settle detector): a receivable below
+        # zero is nonsense books — a cancel that reverses commission already
+        # collected by a settlement drives the balance negative. Report-only;
+        # never auto-fixed (the service-level fix is a follow-up).
+        if balance < 0:
+            counts["negative"] += 1
+            self.stdout.write(
+                f"NEGATIVE-BALANCE platform balance={balance} "
+                "(receivable below zero — a cancel-after-settle over-reversal "
+                "can do this; never auto-fixed)"
+            )
+            payments_logger.error(
+                "platform balance is negative balance=%s", balance
+            )
 
         if head_row is None:
             if balance == 0:
@@ -308,7 +399,7 @@ class Command(BaseCommand):
         counts = {"scanned": 0, "ok": 0, "drift": 0, "fixed": 0}
         sums = self._journal_sums_by_order()
         scanned_total = 0
-        for tenant in self._tenants():
+        for tenant in self._tenants_with_schema():
             with schema_context(tenant["schema_name"]):
                 qs = Order.objects.filter(
                     source=Order.Source.MARKETPLACE,
@@ -400,7 +491,7 @@ class Command(BaseCommand):
         counts = {"count": 0, "captured": 0}
         capture_keys = self._capture_keys()
         cutoff = timezone.now() - _MISSING_GRACE
-        for tenant in self._tenants():
+        for tenant in self._tenants_with_schema():
             with schema_context(tenant["schema_name"]):
                 qs = Order.objects.filter(
                     source=Order.Source.MARKETPLACE,
@@ -450,7 +541,7 @@ class Command(BaseCommand):
         from menu.models import Order
 
         counts = {"count": 0, "fixed": 0}
-        for tenant in self._tenants():
+        for tenant in self._tenants_with_schema():
             with schema_context(tenant["schema_name"]):
                 qs = Order.objects.filter(
                     source=Order.Source.MARKETPLACE,
@@ -518,7 +609,7 @@ class Command(BaseCommand):
 
         counts = {"count": 0}
         sums = self._journal_sums_by_order()
-        for tenant in self._tenants():
+        for tenant in self._tenants_with_schema():
             with schema_context(tenant["schema_name"]):
                 qs = Order.objects.filter(
                     source=Order.Source.MARKETPLACE,
@@ -568,6 +659,227 @@ class Command(BaseCommand):
             row["order_number"], tenant["id"], journal_sum, recorded,
         )
 
+    # ── check 8 (settlement §6.1): SETTLED ────────────────────────────────────
+    def _check_settled(self):
+        """Per tenant, journal SETTLEMENT net vs wallet COMMISSION_DEBIT net.
+
+        settle_partner_commission writes both legs in one atomic unit (wallet
+        COMMISSION_DEBIT + platform SETTLEMENT row); reverse_partner_settlement
+        writes the COMMISSION_REVERSAL + settlement-REVERSAL pair. A mismatch
+        means one leg landed without the other — report-only, never auto-fixed
+        (only the settle/reverse services may move these legs).
+        """
+        from accounts.models import PlatformBalanceTransaction as _PBT
+        from accounts.models import WalletTransaction as _WT
+
+        counts = {"count": 0}
+        journal = {
+            r["tenant_id"]: (_money(r["settled"]), _money(r["settled_rev"]))
+            for r in (
+                _PBT.objects.filter(currency="MAD")
+                .values("tenant_id")
+                .annotate(
+                    settled=Sum("amount", filter=Q(type=_PBT.Type.SETTLEMENT)),
+                    settled_rev=Sum(
+                        "amount",
+                        filter=Q(type=_PBT.Type.REVERSAL)
+                        & Q(reference__startswith="settlement-rev:"),
+                    ),
+                )
+            )
+        }
+        wallet = {
+            r["tenant_id"]: (_money(r["debit"]), _money(r["reversal"]))
+            for r in (
+                _WT.objects.filter(currency="MAD")
+                .values("tenant_id")
+                .annotate(
+                    debit=Sum("amount", filter=Q(type=_WT.Type.COMMISSION_DEBIT)),
+                    reversal=Sum("amount", filter=Q(type=_WT.Type.COMMISSION_REVERSAL)),
+                )
+            )
+        }
+        for tid in sorted(
+            set(journal) | set(wallet),
+            key=lambda v: (v is None, v if isinstance(v, int) else 0),
+        ):
+            settled, settled_rev = journal.get(tid, (Decimal("0"), Decimal("0")))
+            debit, reversal = wallet.get(tid, (Decimal("0"), Decimal("0")))
+            journal_net = (settled - settled_rev).quantize(_CENT)
+            wallet_net = (debit - reversal).quantize(_CENT)
+            if journal_net == wallet_net:
+                continue
+            counts["count"] += 1
+            self.stdout.write(
+                f"SETTLED-DRIFT tenant_id={tid} journal_settled_net={journal_net} "
+                f"wallet_debit_net={wallet_net} (one settlement leg landed without "
+                "the other — report-only)"
+            )
+            payments_logger.warning(
+                "platform balance settled drift tenant_id=%s journal_net=%s wallet_net=%s",
+                tid, journal_net, wallet_net,
+            )
+        return counts
+
+    # ── check 9 (settlement §6.1; audit M-4): CASH-BACKED ─────────────────────
+    def _check_cash_backed(self):
+        """Every cash-backed TOPUP must have exactly one PartnerCashReceipt
+        pointing at it, and every receipt exactly one wallet transaction.
+
+        The durable link is ``receipt.wallet_transaction_id`` — the receipt
+        row keeps the full 120-char reference while the wallet row's reference
+        is the same string truncated to 100 chars, so the reference alone
+        cannot join them. The idempotency key is the second link:
+        record_cash_topup passes the receipt's key straight through to
+        credit_wallet. Orphans in either direction are listed, never
+        auto-fixed. No --limit here: receipts + cash TOPUPs are low-volume
+        admin data, and a truncated scan could not prove an orphan.
+        """
+        from accounts.models import PartnerCashReceipt as _Receipt
+        from accounts.models import WalletTransaction as _WT
+
+        counts = {"receipt_orphans": 0, "wallet_orphans": 0, "mismatch": 0}
+        receipts = list(_Receipt.objects.all().order_by("id"))
+        cash_txs = list(
+            _WT.objects.filter(type=_WT.Type.TOPUP, reference__startswith="cash:")
+            .order_by("id")
+        )
+        tx_by_id = {tx.id: tx for tx in cash_txs}
+        referenced_tx_ids = set()
+        for receipt in receipts:
+            tx_id = receipt.wallet_transaction_id
+            if tx_id is None:
+                counts["receipt_orphans"] += 1
+                self.stdout.write(
+                    f"CASH-ORPHAN-RECEIPT receipt_id={receipt.id} tenant_id={receipt.tenant_id} "
+                    f"reference={receipt.receipt_reference} amount={receipt.amount} "
+                    "(receipt has no wallet transaction)"
+                )
+                payments_logger.warning(
+                    "cash-backed receipt without wallet transaction receipt_id=%s tenant_id=%s",
+                    receipt.id, receipt.tenant_id,
+                )
+                continue
+            referenced_tx_ids.add(tx_id)
+            tx = tx_by_id.get(tx_id)
+            if tx is None:
+                # The wallet row may exist outside this scan's window only
+                # when --limit truncated it — this check does not limit, so
+                # a miss here is real; re-read by id to be certain.
+                tx = _WT.objects.filter(pk=tx_id).first()
+            if tx is None:
+                counts["receipt_orphans"] += 1
+                self.stdout.write(
+                    f"CASH-ORPHAN-RECEIPT receipt_id={receipt.id} tenant_id={receipt.tenant_id} "
+                    f"reference={receipt.receipt_reference} amount={receipt.amount} "
+                    f"(wallet_transaction_id={tx_id} does not exist)"
+                )
+                payments_logger.warning(
+                    "cash-backed receipt points at missing wallet transaction receipt_id=%s tenant_id=%s",
+                    receipt.id, receipt.tenant_id,
+                )
+                continue
+            if tx.type != _WT.Type.TOPUP or not (tx.reference or "").startswith("cash:"):
+                counts["mismatch"] += 1
+                self.stdout.write(
+                    f"CASH-MISMATCH receipt_id={receipt.id} tenant_id={receipt.tenant_id} "
+                    f"wallet_transaction_id={tx_id} type={tx.type} "
+                    "(receipt points at a non-cash wallet row)"
+                )
+                payments_logger.warning(
+                    "cash-backed receipt points at non-cash wallet row receipt_id=%s tenant_id=%s",
+                    receipt.id, receipt.tenant_id,
+                )
+                continue
+            if _money(tx.amount) != _money(receipt.amount):
+                counts["mismatch"] += 1
+                self.stdout.write(
+                    f"CASH-AMOUNT-MISMATCH receipt_id={receipt.id} tenant_id={receipt.tenant_id} "
+                    f"receipt_amount={receipt.amount} wallet_amount={tx.amount}"
+                )
+                payments_logger.warning(
+                    "cash-backed receipt/wallet amount mismatch receipt_id=%s tenant_id=%s",
+                    receipt.id, receipt.tenant_id,
+                )
+                continue
+            if (tx.idempotency_key or "") != (receipt.idempotency_key or ""):
+                counts["mismatch"] += 1
+                self.stdout.write(
+                    f"CASH-KEY-MISMATCH receipt_id={receipt.id} tenant_id={receipt.tenant_id} "
+                    "(receipt and wallet transaction idempotency keys differ)"
+                )
+                payments_logger.warning(
+                    "cash-backed receipt/wallet key mismatch receipt_id=%s tenant_id=%s",
+                    receipt.id, receipt.tenant_id,
+                )
+        for tx in cash_txs:
+            if tx.id not in referenced_tx_ids:
+                counts["wallet_orphans"] += 1
+                self.stdout.write(
+                    f"CASH-ORPHAN-WALLET wallet_transaction_id={tx.id} tenant_id={tx.tenant_id} "
+                    f"reference={tx.reference} amount={tx.amount} "
+                    "(cash-backed top-up has no receipt)"
+                )
+                payments_logger.warning(
+                    "cash-backed wallet top-up without receipt wallet_transaction_id=%s tenant_id=%s",
+                    tx.id, tx.tenant_id,
+                )
+        return counts
+
+    # ── check 10 (settlement §6.1): UNSETTLED-AGED ────────────────────────────
+    def _check_unsettled_aged(self):
+        """Tenants whose unsettled accrued commission includes amounts older
+        than 7 days — the "who owes us" list. Visibility only, no auto-action.
+
+        Settlements are tenant-level, not per-order, so the aged figure is a
+        FIFO approximation: unsettled (journal-derived, via
+        unsettled_commission) minus the net commission accrued in the last 7
+        days, floored at 0. A tenant whose whole receivable accrued recently
+        reports aged 0.
+        """
+        from accounts.models import PlatformBalanceTransaction as _PBT
+        from accounts.wallet_service import unsettled_commission
+
+        counts = {"count": 0}
+        cutoff = timezone.now() - timedelta(days=_UNSETTLED_AGED_DAYS)
+        for tenant in self._tenants():
+            tid = tenant["id"]
+            unsettled = unsettled_commission(tid)
+            if unsettled <= 0:
+                continue
+            recent = (
+                _PBT.objects.filter(
+                    tenant_id=tid, currency="MAD", created_at__gte=cutoff
+                ).aggregate(
+                    captured=Sum("amount", filter=Q(type=_PBT.Type.CAPTURE)),
+                    reversed_=Sum(
+                        "amount",
+                        filter=Q(type=_PBT.Type.REVERSAL)
+                        & ~Q(reference__startswith="settlement-rev:"),
+                    ),
+                )
+            )
+            recent_net = (_money(recent["captured"]) - _money(recent["reversed_"])).quantize(_CENT)
+            aged = max(unsettled - recent_net, Decimal("0"))
+            if aged <= 0:
+                continue
+            oldest = (
+                _PBT.objects.filter(tenant_id=tid, type=_PBT.Type.CAPTURE)
+                .order_by("created_at", "id")
+                .values_list("created_at", flat=True)
+                .first()
+            )
+            counts["count"] += 1
+            self.stdout.write(
+                f"UNSETTLED-AGED tenant_id={tid} unsettled={unsettled} aged={aged} "
+                f"oldest_capture={oldest}"
+            )
+            payments_logger.warning(
+                "tenant has aged unsettled commission tenant_id=%s unsettled=%s aged=%s",
+                tid, unsettled, aged,
+            )
+        return counts
+
     # ── check 5: NON-MAD ──────────────────────────────────────────────────────────
     def _check_non_mad(self):
         from accounts.models import PlatformBalanceTransaction as _PBT
@@ -594,7 +906,7 @@ class Command(BaseCommand):
         from menu.models import Order
 
         found = False
-        for tenant in self._tenants():
+        for tenant in self._tenants_with_schema():
             with schema_context(tenant["schema_name"]):
                 order = Order.objects.filter(order_number=order_number).first()
                 if order is None:

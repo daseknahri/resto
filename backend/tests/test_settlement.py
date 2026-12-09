@@ -2,7 +2,7 @@
 collection, partner link, partner P2P.
 
 Covers spec S1-S10 (S11 reconciler is a follow-up wave — the reconciler
-extension in spec 6.1 is not built here; S12 grep guards live in
+extension in spec 6.1 is built here; S12 grep guards live in
 test_platform_balance.CommissionGrepGuardTests):
   S1  cash top-up happy path (receipt + TOPUP + audit, platform untouched)
   S2  cash top-up idempotency (same key replays; different amount warns)
@@ -21,12 +21,16 @@ setUpClass, _fixture_teardown overridden). They skip without Postgres.
 """
 import itertools
 import threading
+from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
 
 import pytest
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 from django_tenants.utils import schema_context
 from rest_framework import status
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
@@ -45,6 +49,8 @@ from accounts.views import CustomerWalletTransferView
 from accounts.wallet_service import (
     capture_marketplace_commission,
     credit_wallet,
+    record_cash_topup,
+    reverse_marketplace_commission,
     reverse_partner_settlement,
     settle_partner_commission,
     unsettled_commission,
@@ -948,3 +954,173 @@ class TestPartnerP2P(_SettlementDBBase):
         recipient = self._customer()
         r = self._p2p(sender, recipient.phone)
         self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN, r.data)
+
+
+class ReconcileSettlementExtensionTests(_SettlementDBBase):
+    """R13-G3 (M-1/M-4): reconciler extension — checks 8 SETTLED, 9 CASH-BACKED,
+    10 UNSETTLED-AGED, 11 NEGATIVE-BALANCE (settlement spec §6.1, S11). All
+    report-only: the run completes and the ledger is untouched."""
+
+    def _run_reconcile(self, *args):
+        out = StringIO()
+        call_command("reconcile_platform_balance", *args, stdout=out, stderr=out)
+        return out.getvalue()
+
+    def _settle_all(self, accrued="100.00", wallet="150.00"):
+        cust = self._customer(balance=wallet)
+        self._link(cust)
+        self._accrue(accrued)
+        settle_partner_commission(
+            self.admin.id, self.tenant.id, customer_id=cust.id,
+            idempotency_key=f"r13g3-settle-{next(_receipt_seq)}",
+            reference="STL-R13G3",
+        )
+        return cust
+
+    def _cash_topup(self, amount="100.00"):
+        cust = self._customer(balance="0.00")
+        self._link(cust)
+        result = record_cash_topup(
+            admin_user_id=self.admin.id, tenant_id=self.tenant.id,
+            customer_id=cust.id, amount=Decimal(amount),
+            receipt_reference=self._receipt_ref(), received_at=timezone.now(),
+            idempotency_key=f"r13g3-cash-{next(_receipt_seq)}",
+        )
+        return cust, result
+
+    # ── check 8: SETTLED ────────────────────────────────────────────────
+    def test_settled_match_is_clean(self):
+        self._settle_all()
+        out = self._run_reconcile()
+        self.assertIn("settled_drift=0", out)
+        self.assertNotIn("SETTLED-DRIFT", out)
+
+    def test_settled_drift_is_reported(self):
+        cust = self._settle_all()
+        WalletTransaction.objects.filter(
+            customer=cust, type=WalletTransaction.Type.COMMISSION_DEBIT,
+        ).update(amount=Decimal("50.00"))
+        out = self._run_reconcile()
+        self.assertIn("SETTLED-DRIFT", out)
+        self.assertIn("settled_drift=1", out)
+
+    def test_settled_drift_is_report_only(self):
+        cust = self._settle_all()
+        WalletTransaction.objects.filter(
+            customer=cust, type=WalletTransaction.Type.COMMISSION_DEBIT,
+        ).update(amount=Decimal("50.00"))
+        before = list(WalletTransaction.objects.values("id", "amount"))
+        out = self._run_reconcile("--fix")
+        self.assertIn("SETTLED-DRIFT", out)
+        self.assertEqual(list(WalletTransaction.objects.values("id", "amount")), before)
+
+    # ── check 9: CASH-BACKED ────────────────────────────────────────────
+    def test_cash_backed_match_is_clean(self):
+        self._cash_topup()
+        out = self._run_reconcile()
+        self.assertIn("cash_backed[receipt_orphans=0 wallet_orphans=0 mismatch=0]", out)
+        self.assertNotIn("CASH-", out)
+
+    def test_cash_backed_orphan_receipt(self):
+        PartnerCashReceipt.objects.create(
+            tenant_id=self.tenant.id, customer_id=self._customer().id,
+            amount=Decimal("25.00"), receipt_reference=self._receipt_ref(),
+            received_by_user_id=self.admin.id, received_at=timezone.now(),
+            wallet_transaction_id=None,
+            idempotency_key=f"r13g3-orphan-rcpt-{next(_receipt_seq)}",
+        )
+        out = self._run_reconcile()
+        self.assertIn("CASH-ORPHAN-RECEIPT", out)
+        self.assertIn("cash_backed[receipt_orphans=1", out)
+
+    def test_cash_backed_orphan_wallet(self):
+        cust = self._customer(balance="0.00")
+        credit_wallet(
+            cust.id, Decimal("40.00"),
+            tx_type=WalletTransaction.Type.TOPUP,
+            idempotency_key=f"r13g3-orphan-wtx-{next(_receipt_seq)}",
+            reference="cash:ORPHAN-NO-RECEIPT",
+        )
+        out = self._run_reconcile()
+        self.assertIn("CASH-ORPHAN-WALLET", out)
+        self.assertIn("cash_backed[receipt_orphans=0 wallet_orphans=1", out)
+
+    def test_cash_backed_amount_mismatch(self):
+        _cust, result = self._cash_topup()
+        PartnerCashReceipt.objects.filter(pk=result["receipt"].id).update(
+            amount=Decimal("90.00")
+        )
+        out = self._run_reconcile()
+        self.assertIn("CASH-AMOUNT-MISMATCH", out)
+        self.assertIn("cash_backed[receipt_orphans=0 wallet_orphans=0 mismatch=1]", out)
+
+    def test_cash_backed_key_mismatch(self):
+        _cust, result = self._cash_topup()
+        PartnerCashReceipt.objects.filter(pk=result["receipt"].id).update(
+            idempotency_key=f"r13g3-other-key-{next(_receipt_seq)}"
+        )
+        out = self._run_reconcile()
+        self.assertIn("CASH-KEY-MISMATCH", out)
+        self.assertIn("cash_backed[receipt_orphans=0 wallet_orphans=0 mismatch=1]", out)
+
+    # ── check 10: UNSETTLED-AGED ────────────────────────────────────────
+    def test_unsettled_aged_old_capture_is_flagged(self):
+        self._accrue("100.00")
+        PlatformBalanceTransaction.objects.filter(
+            type=PlatformBalanceTransaction.Type.CAPTURE,
+        ).update(created_at=timezone.now() - timedelta(days=10))
+        out = self._run_reconcile()
+        self.assertIn("UNSETTLED-AGED", out)
+        self.assertIn("unsettled_aged=1", out)
+
+    def test_unsettled_aged_recent_capture_is_clean(self):
+        self._accrue("100.00")
+        out = self._run_reconcile()
+        self.assertIn("unsettled_aged=0", out)
+        self.assertNotIn("UNSETTLED-AGED", out)
+
+    # ── check 11: NEGATIVE-BALANCE (cancel-after-settle, R14 follow-up) ──
+    def test_negative_balance_cancel_after_settle_is_flagged(self):
+        cust = self._customer(balance="150.00")
+        self._link(cust)
+        number = f"ORD-ST-{next(_order_seq):04d}"
+        self._accrue("100.00", number=number)
+        settle_partner_commission(
+            self.admin.id, self.tenant.id, customer_id=cust.id,
+            idempotency_key=f"r13g3-settle-neg-{next(_receipt_seq)}",
+            reference="STL-R13G3-NEG",
+        )
+        self.assertEqual(self._platform(), Decimal("0.00"))
+        with schema_context(self.SCHEMA):
+            from menu.models import Order
+
+            order = Order.objects.get(order_number=number)
+            reverse_marketplace_commission(
+                order, tenant_id=self.tenant.id, amount=Decimal("100.00"),
+                reason="cancel", reference_suffix="cancel",
+            )
+        # The reversal clamps to captured-minus-reversed (100.00), not to the
+        # platform balance — the balance goes to -100.00. The reconciler must
+        # surface it; the service fix (reverse the settlement leg first) is
+        # the R14 follow-up, not this wave.
+        self.assertEqual(self._platform(), Decimal("-100.00"))
+        out = self._run_reconcile()
+        self.assertIn("NEGATIVE-BALANCE", out)
+        self.assertIn("negative=1", out)
+
+    # ── schemaless tenants: order checks skip, run completes ──────────
+    def test_schemaless_tenant_rows_do_not_crash_reconciler(self):
+        """R13-G3: the base fixture deliberately carries two tenant rows with
+        no Postgres schema (settle_p2_b inactive, settle_p2_c active). The
+        order checks (2, 3, 4, 6) enter each tenant's schema to read
+        menu_order — a tenant-app table with no public fallback — so a
+        schemaless row used to crash the whole run with UndefinedTable
+        before any check reported. The run must complete and print one
+        SKIPPED-TENANT-NO-SCHEMA line per schemaless tenant; the public-table
+        checks still see every tenant."""
+        out = self._run_reconcile()
+        self.assertIn("reconcile_platform_balance:", out)
+        for schema in ("settle_p2_b", "settle_p2_c"):
+            self.assertIn("SKIPPED-TENANT-NO-SCHEMA", out)
+            self.assertIn(f"schema={schema}", out)
+            self.assertEqual(out.count(f"schema={schema}"), 1)
