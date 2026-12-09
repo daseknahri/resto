@@ -351,43 +351,62 @@ class SessionView(APIView):
 
 
 class RepairTenantLinkView(APIView):
-    """POST /api/repair-tenant-link/
+    """POST /api/repair-tenant-link/ — platform admin only.
 
-    Self-service endpoint for a tenant_owner whose tenant FK was NULLed by a
-    cascade delete (tenant row deleted then recreated → new PK → old FK gone).
+    Re-links a tenant_owner whose tenant FK was NULLed by a cascade delete
+    (tenant row deleted then recreated → new PK → old FK gone).
 
-    Safe because:
-      1. Requires the user to already be authenticated.
-      2. Only works when the user's role is tenant_owner AND tenant FK is NULL.
-      3. Only links to the tenant that owns the domain the request arrived on.
+    M-16: this was self-service — any authenticated TENANT_OWNER with
+    tenant_id=None could claim the tenant the request arrived on, with no
+    proof they owned it (a dangling owner claiming ANY tenant). Now only a
+    platform admin may link, naming both the user and the tenant explicitly,
+    and the link is audited (action "tenant_owner_linked"). No frontend
+    calls this endpoint.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
-        user = request.user
-        if user.role != user.Roles.TENANT_OWNER:
+        from tenancy.models import Tenant
+
+        from .models import User as _User
+
+        user_id = request.data.get("user_id")
+        tenant_id = request.data.get("tenant_id")
+        if not user_id or not tenant_id:
             return Response(
-                {"detail": "Only tenant owners can use this endpoint.", "code": "forbidden"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        if user.tenant_id is not None:
-            # Already linked — just return current session so frontend can refresh
-            return Response(
-                {"detail": "Already linked.", "user": serialize_user_session(user)},
-                status=status.HTTP_200_OK,
-            )
-        tenant = getattr(request, "tenant", None)
-        if tenant is None:
-            return Response(
-                {"detail": "Could not resolve tenant from request domain.", "code": "no_tenant"},
+                {"detail": "user_id and tenant_id are required.", "code": "missing_fields"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            target = _User.objects.get(pk=user_id)
+        except _User.DoesNotExist:
+            return Response(
+                {"detail": "User not found.", "code": "user_not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            tenant = Tenant.objects.get(pk=tenant_id)
+        except Tenant.DoesNotExist:
+            return Response(
+                {"detail": "Restaurant not found.", "code": "tenant_not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if target.role != _User.Roles.TENANT_OWNER:
+            return Response(
+                {"detail": "Only a tenant owner can be linked to a restaurant.", "code": "not_owner"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if target.tenant_id is not None:
+            # Already linked — idempotent.
+            return Response(
+                {"detail": "Already linked.", "user": serialize_user_session(target)},
+                status=status.HTTP_200_OK,
+            )
         # Check no other owner is already linked to this tenant
-        from .models import User as _User
         existing_owner = _User.objects.filter(
             tenant=tenant, role=_User.Roles.TENANT_OWNER
-        ).exclude(id=user.id).first()
+        ).exclude(id=target.id).first()
         if existing_owner:
             return Response(
                 {
@@ -396,14 +415,21 @@ class RepairTenantLinkView(APIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
-        user.tenant = tenant
-        user.save(update_fields=["tenant"])
+        target.tenant = tenant
+        target.save(update_fields=["tenant"])
+        log_admin_action(
+            action="tenant_owner_linked",
+            request=request,
+            target_repr=f"user:{target.id}/tenant:{tenant.id}",
+            metadata={"user_id": target.id, "tenant_id": tenant.id},
+        )
         logger.info(
-            "repair_tenant_link: user %s (id=%s) re-linked to tenant %s (id=%s)",
-            user.email, user.id, tenant.schema_name, tenant.id,
+            "repair_tenant_link: admin %s linked user %s (id=%s) to tenant %s (id=%s)",
+            getattr(request.user, "email", None), getattr(target, "email", None),
+            target.id, tenant.schema_name, tenant.id,
         )
         return Response(
-            {"detail": "Tenant link repaired.", "user": serialize_user_session(user)},
+            {"detail": "Tenant link repaired.", "user": serialize_user_session(target)},
             status=status.HTTP_200_OK,
         )
 
