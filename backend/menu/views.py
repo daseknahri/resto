@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone as dt_timezone
+﻿from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import csv
 import hashlib
@@ -101,6 +101,8 @@ from accounts.throttles import (
     DriverCashoutConfirmThrottle,
     CustomerOrderRateThrottle,
     OwnerWalletChargeThrottle,
+    OwnerMoneyThrottle,
+    OrderPaymentThrottle,
     LoyaltyRedeemThrottle,
 )
 
@@ -7961,6 +7963,9 @@ class StaffOrderPaymentView(APIView):
     no payment is tracked at all (POS-UX-2).
     """
     permission_classes = [IsAuthenticated]
+    # R13 M-15: per-user money throttle (300/hour) - records cash/wallet
+    # payments against an order; previously unthrottled.
+    throttle_classes = [OrderPaymentThrottle]
 
     _TERMINAL_STATUSES = {Order.Status.COMPLETED, Order.Status.CANCELLED}
     _CENT = Decimal("0.01")
@@ -11340,6 +11345,9 @@ class OwnerOrderMarkPaidView(APIView):
     """
 
     permission_classes = [IsAuthenticated]
+    # R13 M-15: per-user money throttle (300/hour) - settles an order bill
+    # and can write a CASH ledger row; previously unthrottled.
+    throttle_classes = [OrderPaymentThrottle]
 
     def post(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
@@ -17066,6 +17074,9 @@ class OwnerWalletTopupView(APIView):
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Access denied.").
     permission_classes = [IsTenantOwnerAccessDenied]
+    # R13 M-15: per-user money throttle (30/hour) - drains the restaurant
+    # float into a customer wallet; previously unthrottled.
+    throttle_classes = [OwnerMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation

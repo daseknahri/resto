@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 import json
 import logging
 import math
@@ -38,6 +38,7 @@ from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
 from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
+    AdminMoneyThrottle,
     AdminPIIThrottle,
     AdminSettlementThrottle,
     CustomerEmailOtpRequestThrottle,
@@ -2784,6 +2785,9 @@ class AdminWalletBonusView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this mints
+    # wallet credit from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
@@ -2925,6 +2929,9 @@ class AdminFundTenantView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this creates
+    # float from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
         user = getattr(request, "user", None)
@@ -3768,6 +3775,9 @@ class AdminCustomerCreditView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - this credits a
+    # wallet from nothing; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, customer_id, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
@@ -3891,6 +3901,9 @@ class AdminWalletVoucherView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    # R13 M-15: per-admin-user money throttle (30/hour) - voucher minting
+    # is bearer money-token creation; previously unthrottled.
+    throttle_classes = [AdminMoneyThrottle]
 
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
