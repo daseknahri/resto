@@ -3006,6 +3006,17 @@ def _validate_option_group_selections(dish, option_ids):
     ({"code": "option_selection_invalid", "group": ..., "reason": ...}) to reject with.
     Options with group=None (ungrouped/legacy) are not subject to group bounds.
     """
+    # R13-G4 (M-23/C-9): prefetch once when the dish is a real model
+    # instance. The order paths already fetch dishes via
+    # resolve_available_dishes (which prefetches option_groups__options), so
+    # this is a no-op there — but any other caller passing a bare dish paid
+    # 1 query per option group + 1 per group for its options, on the hot
+    # order path. Guarded on Model so the mock-dish unit tests keep working
+    # (a MagicMock is not a Model instance and skips the prefetch).
+    from django.db.models import Model as _Model
+    from django.db.models import prefetch_related_objects as _prefetch
+    if isinstance(dish, _Model):
+        _prefetch([dish], "option_groups__options")
     selected = set(option_ids)
     for group in dish.option_groups.all():
         group_option_ids = {o.id for o in group.options.all()}
