@@ -7,7 +7,8 @@ branches not already tested by test_login_serializer_tenant_inactive.py:
   - Whitespace-only identifier → same error (stripped to "")
   - User not found → "Invalid credentials"
   - Wrong password  → "Invalid credentials"
-  - Inactive user (is_active=False) → "Account is inactive"
+  - Inactive user (is_active=False) → "Invalid credentials" (M-18: generic,
+    so a correct password cannot enumerate inactive accounts)
   - Valid user, no tenant → succeeds, attrs["user"] = user
   - Valid user, active tenant → succeeds, attrs["user"] = user
   - Identifier is stripped before lookup (leading/trailing whitespace)
@@ -101,7 +102,9 @@ class LoginSerializerValidateTests(SimpleTestCase):
         user_objects.filter.return_value = _scope(user)
         s = LoginSerializer(data={"identifier": "user@example.com", "password": "secret123"})
         s.is_valid()
-        self.assertIn("Account is inactive", str(s.errors))
+        # M-18: generic message — indistinguishable from a wrong password.
+        self.assertIn("Invalid credentials", str(s.errors))
+        self.assertNotIn("inactive", str(s.errors).lower())
 
     # ── valid user without tenant → success ───────────────────────────────────
 

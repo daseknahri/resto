@@ -23,6 +23,7 @@ from accounts.views import (
     CustomerPhoneVerifyView,
     CustomerProfileUpdateView,
     CustomerSessionView,
+    _otp_code_hash,
     _serialize_customer,
 )
 
@@ -201,13 +202,13 @@ class CustomerPhoneRequestViewTests(SimpleTestCase):
 
     @patch("accounts.views.cache")
     @patch("accounts.views._send_otp")
-    def test_debug_mode_includes_code_in_response(self, send_mock, cache_mock):
+    def test_debug_mode_still_omits_code(self, send_mock, cache_mock):
+        # M-19: the code is NEVER returned in the response, not even in DEBUG.
         cache_mock.get.return_value = None
         cache_mock.add.return_value = True
         with self.settings(DEBUG=True):
             resp = self._post({"phone": "+21261234567"})
-        self.assertIn("debug_code", resp.data)
-        self.assertEqual(len(str(resp.data["debug_code"])), 6)
+        self.assertNotIn("debug_code", resp.data)
 
     @patch("accounts.views.cache")
     @patch("accounts.views._send_otp")
@@ -217,6 +218,17 @@ class CustomerPhoneRequestViewTests(SimpleTestCase):
         with self.settings(DEBUG=False):
             resp = self._post({"phone": "+21261234567"})
         self.assertNotIn("debug_code", resp.data)
+
+
+def _otp_cache_mock(cache_mock, code="123456", attempts=1, present=True):
+    """Configure a mocked cache so the M-14/M-19 OTP helpers see a stored
+    hashed code: add -> True (first in window), incr -> attempts,
+    has_key -> present, get -> {"code_hash": ...}."""
+    cache_mock.add.return_value = True
+    cache_mock.incr.return_value = attempts
+    cache_mock.has_key.return_value = present
+    cache_mock.get.return_value = {"code_hash": _otp_code_hash(code), "expires_at": 9999999999}
+    return cache_mock
 
 
 # ── CustomerPhoneVerifyView ───────────────────────────────────────────────────
@@ -240,47 +252,47 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
 
     @patch("accounts.views.cache")
     def test_rejects_expired_otp(self, cache_mock):
-        cache_mock.get.return_value = None
+        _otp_cache_mock(cache_mock, present=False)
         resp = self._post({"phone": "+21261234567", "code": "123456"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "otp_expired")
 
     @patch("accounts.views.cache")
     def test_rejects_wrong_code(self, cache_mock):
-        cache_mock.get.return_value = {"code": "999999", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="999999")
         resp = self._post({"phone": "+21261234567", "code": "000000"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "invalid_code")
-        # Attempts counter should have been incremented and re-cached
-        cache_mock.set.assert_called_once()
+        # The attempt is counted atomically (incr); the code entry is NOT
+        # rewritten (no read-modify-write write-back anymore).
+        cache_mock.incr.assert_called_once()
+        cache_mock.set.assert_not_called()
 
-    @patch("accounts.views.time")
     @patch("accounts.views.cache")
-    def test_wrong_code_write_back_uses_remaining_ttl(self, cache_mock, time_mock):
-        """Wrong-guess write-back must use remaining TTL, not a fresh 5 min window."""
-        # Simulate OTP was created 3 minutes ago (expires in 2 min = 120 s)
-        expires_at = 1_000_120.0  # absolute timestamp
-        time_mock.time.return_value = 1_000_000.0
-        cache_mock.get.return_value = {"code": "999999", "attempts": 0, "expires_at": expires_at}
+    def test_attempts_counter_uses_otp_ttl(self, cache_mock):
+        """M-14/M-19: failed guesses count in a separate atomic counter key
+        whose TTL is the OTP TTL (300 s) — there is no read-modify-write of
+        the code entry anymore."""
+        _otp_cache_mock(cache_mock, code="999999")
         self._post({"phone": "+21261234567", "code": "000000"})
-        # The timeout kwarg passed to cache.set must be ~120 s (remaining), not 300 s
-        _, kwargs = cache_mock.set.call_args
-        timeout = kwargs.get("timeout") or cache_mock.set.call_args[0][2]
-        self.assertLessEqual(timeout, 120)
+        add_calls = [c for c in cache_mock.add.call_args_list if c[0][0].endswith(":attempts")]
+        self.assertEqual(len(add_calls), 1)
+        self.assertEqual(add_calls[0][0][2], 300)
 
     @patch("accounts.views.cache")
     def test_locks_after_max_attempts(self, cache_mock):
-        cache_mock.get.return_value = {"code": "999999", "attempts": 5}
+        _otp_cache_mock(cache_mock, code="999999", attempts=6)
         resp = self._post({"phone": "+21261234567", "code": "000000"})
         self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(resp.data["code"], "too_many_attempts")
-        cache_mock.delete.assert_called_once()
+        # Both the code entry and the attempts counter are deleted.
+        self.assertEqual(cache_mock.delete.call_count, 2)
 
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_creates_customer_on_first_verify(self, cache_mock, objects_mock):
         """get_or_create returns (customer, created=True) the first time."""
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer()
         objects_mock.get_or_create.return_value = (customer, True)
         sess = _session()
@@ -294,7 +306,7 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.cache")
     def test_updates_existing_customer_on_reverify(self, cache_mock, objects_mock):
         """get_or_create returns (customer, created=False) for existing phone."""
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(phone_verified=False)
         objects_mock.get_or_create.return_value = (customer, False)
         resp = self._post({"phone": "+21261234567", "code": "123456"})
@@ -305,7 +317,7 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_sets_name_on_existing_nameless_customer(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="", phone_verified=True)
         objects_mock.get_or_create.return_value = (customer, False)
         resp = self._post({"phone": "+21261234567", "code": "123456", "name": "Bob"})
@@ -315,7 +327,7 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_does_not_overwrite_existing_name(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="Alice", phone_verified=True)
         objects_mock.get_or_create.return_value = (customer, False)
         resp = self._post({"phone": "+21261234567", "code": "123456", "name": "Other"})
@@ -327,7 +339,7 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
     def test_links_phone_to_existing_session_customer(self, cache_mock, objects_mock):
         """When a session customer already exists (e.g. Google/email auth), a verified
         phone should be linked to that existing account rather than creating a new one."""
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         existing = _make_customer(pk=42, phone=None, phone_verified=False)
         objects_mock.get.return_value = existing
         objects_mock.filter.return_value.exclude.return_value.first.return_value = None  # no conflict
@@ -345,7 +357,7 @@ class CustomerPhoneVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.cache")
     def test_phone_taken_by_other_account_returns_error(self, cache_mock, objects_mock):
         """If the phone is already registered to a *different* account, return phone_taken."""
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         existing = _make_customer(pk=42, phone=None, phone_verified=False)
         conflict = _make_customer(pk=99, phone="+21261234567", phone_verified=True)
         objects_mock.get.return_value = existing
@@ -399,7 +411,8 @@ class CustomerEmailRequestViewTests(SimpleTestCase):
         cache_mock.set.assert_called()
 
     @patch("accounts.views.cache")
-    def test_debug_mode_includes_code(self, cache_mock):
+    def test_debug_mode_still_omits_code(self, cache_mock):
+        # M-19: the code is NEVER returned in the response, not even in DEBUG.
         cache_mock.get.return_value = None
         cache_mock.add.return_value = True
         with self.settings(DEBUG=True):
@@ -411,7 +424,7 @@ class CustomerEmailRequestViewTests(SimpleTestCase):
                 )
                 req.session = _session()
                 resp = CustomerEmailRequestView.as_view()(req)
-        self.assertIn("debug_code", resp.data)
+        self.assertNotIn("debug_code", resp.data)
 
     @patch("accounts.views.cache")
     def test_production_mode_omits_code(self, cache_mock):
@@ -450,21 +463,21 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
 
     @patch("accounts.views.cache")
     def test_rejects_expired_otp(self, cache_mock):
-        cache_mock.get.return_value = None
+        _otp_cache_mock(cache_mock, present=False)
         resp = self._post({"email": "a@b.com", "code": "123456"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "otp_expired")
 
     @patch("accounts.views.cache")
     def test_rejects_wrong_code(self, cache_mock):
-        cache_mock.get.return_value = {"code": "999999", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="999999")
         resp = self._post({"email": "a@b.com", "code": "000000"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "invalid_code")
 
     @patch("accounts.views.cache")
     def test_locks_after_max_attempts(self, cache_mock):
-        cache_mock.get.return_value = {"code": "999999", "attempts": 5}
+        _otp_cache_mock(cache_mock, code="999999", attempts=6)
         resp = self._post({"email": "a@b.com", "code": "000000"})
         self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(resp.data["code"], "too_many_attempts")
@@ -472,9 +485,9 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_creates_new_customer_on_first_verify(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(pk=5, phone=None, phone_verified=False, email_verified=True)
-        objects_mock.filter.return_value.first.return_value = None
+        objects_mock.filter.return_value.__getitem__.return_value = []
         objects_mock.create.return_value = customer
         sess = _session()
         resp = self._post({"email": "new@example.com", "code": "123456"}, session=sess)
@@ -485,9 +498,9 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_marks_existing_customer_email_verified(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(customer.email_verified)
@@ -496,9 +509,9 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_sets_name_on_existing_nameless_customer(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="", email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456", "name": "Carol"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(customer.name, "Carol")
@@ -506,12 +519,25 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_does_not_overwrite_existing_name(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         customer = _make_customer(name="Existing", email_verified=False)
-        objects_mock.filter.return_value.first.return_value = customer
+        objects_mock.filter.return_value.__getitem__.return_value = [customer]
         resp = self._post({"email": "alice@example.com", "code": "123456", "name": "Other"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(customer.name, "Existing")
+
+    @patch("accounts.views.Customer.objects")
+    @patch("accounts.views.cache")
+    def test_refuses_ambiguous_email_with_multiple_rows(self, cache_mock, objects_mock):
+        # M-17: two rows share the email — fail closed instead of .first().
+        _otp_cache_mock(cache_mock, code="123456")
+        row1 = _make_customer(pk=1, email="alice@example.com")
+        row2 = _make_customer(pk=2, email="alice@example.com")
+        objects_mock.filter.return_value.__getitem__.return_value = [row1, row2]
+        resp = self._post({"email": "alice@example.com", "code": "123456"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "email_ambiguous")
+        objects_mock.create.assert_not_called()
 
 
 # ── CustomerGoogleAuthView ────────────────────────────────────────────────────
@@ -599,7 +625,7 @@ class CustomerGoogleAuthViewTests(SimpleTestCase):
             if "google_sub" in kwargs:
                 # First call: look up by google_sub → not found
                 m.first.return_value = None
-            elif "email" in kwargs:
+            elif "email" in kwargs or "email__iexact" in kwargs:
                 # Second call: look up by email → found (after .exclude())
                 m.exclude.return_value.first.return_value = email_customer
             return m
@@ -611,6 +637,43 @@ class CustomerGoogleAuthViewTests(SimpleTestCase):
         # google_sub should have been linked
         self.assertEqual(email_customer.google_sub, "google-sub-link")
         email_customer.save.assert_called_once()
+        objects_mock.create.assert_not_called()
+
+    @patch("accounts.views.Customer.objects")
+    @patch("accounts.views._verify_google_token")
+    def test_rejects_email_linked_to_other_google_account(self, verify_mock, objects_mock):
+        """M-17: the email belongs to a row already linked to a DIFFERENT
+        google_sub — refuse instead of creating a duplicate row."""
+        verify_mock.return_value = {
+            "sub": "google-sub-new",
+            "email": "taken@example.com",
+            "name": "Taken",
+        }
+        other = _make_customer(pk=9, google_sub="google-sub-other", email="taken@example.com")
+
+        # Step 2 and the M-17 conflict check both call
+        # filter(email__iexact=...) — distinguish them by call order.
+        call_count = [0]
+
+        def filter_side_effect(**kwargs):
+            m = MagicMock()
+            call_count[0] += 1
+            if "google_sub" in kwargs:
+                # Step 1: no row with this google_sub
+                m.first.return_value = None
+            elif call_count[0] == 2:
+                # Step 2: no linkable (google_sub NULL) row with this email
+                m.exclude.return_value.first.return_value = None
+            elif "email__iexact" in kwargs:
+                # M-17 conflict check: a row with this email, other google_sub
+                m.__getitem__.return_value = [other]
+            return m
+
+        objects_mock.filter.side_effect = filter_side_effect
+
+        resp = self._post({"credential": "valid-token"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "email_linked_to_other_google_account")
         objects_mock.create.assert_not_called()
 
 

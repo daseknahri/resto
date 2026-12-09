@@ -366,3 +366,47 @@ class MFAAdminMiddleware:
                 if not request.session.get("mfa_verified_at"):
                     return _redirect(f"/signin?next={_quote(request.get_full_path(), safe='')}")
         return self.get_response(request)
+
+
+class MustChangePasswordMiddleware:
+    """M-9: enforce the forced-password-change flag server-side.
+
+    A staff user with ``must_change_password=True`` (invited with an emailed
+    temp password) may only call the password-change endpoint — plus logout
+    and the session read — until the password is changed. The frontend
+    already forces the change step client-side; without this the flag was a
+    hint and an invited waiter could use every staff endpoint with the
+    emailed temp password indefinitely.
+
+    Only /api/ and /admin/ paths are gated: the SPA shell, public menu and
+    OG routes are untouched, and unauthenticated / customer sessions are
+    unaffected (customers are not User rows and never carry the flag).
+    """
+
+    _ALLOWED_PATHS = (
+        "/api/staff/change-password/",
+        "/api/logout/",
+        "/api/session/",
+    )
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            if getattr(user, "must_change_password", False):
+                path = request.path
+                admin_prefix = "/" + str(getattr(settings, "ADMIN_URL_PREFIX", "admin/")).strip("/")
+                gated = (
+                    path.startswith("/api/")
+                    or path == admin_prefix
+                    or path.startswith(admin_prefix + "/")
+                )
+                if gated and path not in self._ALLOWED_PATHS:
+                    return JsonResponse(
+                        {"detail": "You must change your password before continuing.",
+                         "code": "must_change_password"},
+                        status=403,
+                    )
+        return self.get_response(request)

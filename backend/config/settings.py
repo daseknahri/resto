@@ -185,6 +185,8 @@ MIDDLEWARE = [
     # AuthenticationMiddleware (needs request.user) and BEFORE
     # CrossTenantSessionGuardMiddleware. See config/middleware.py.
     "config.middleware.MFAAdminMiddleware",
+    # M-9: enforce must_change_password server-side (see config/middleware.py).
+    "config.middleware.MustChangePasswordMiddleware",
     # AUTHZ-1 backstop: must run AFTER AuthenticationMiddleware (needs
     # request.user) and before any view logic — downgrades a staff session
     # to anonymous on a foreign tenant's host so forgotten per-view tenant
@@ -674,6 +676,10 @@ PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Kepoli").strip() or "Kepoli"
 # already-confirmed TOTP device. With the flag empty AND no enrolled device,
 # LoginView behaves byte-for-byte as before this feature landed (no MFA gate).
 MFA_REQUIRED_ROLES: list[str] = parse_csv_env("DJANGO_MFA_REQUIRED_ROLES", "")
+# M-9: how long an invited staff member's temporary password stays valid
+# (hours). After expiry the temp password cannot log in; recovery is
+# "Forgot password" or a fresh invite.
+TEMP_PASSWORD_VALID_HOURS = parse_int_env("DJANGO_TEMP_PASSWORD_VALID_HOURS", 72)
 
 # ── Web Push (VAPID) ──────────────────────────────────────────────────────────
 # Generate a key pair once with:  python -c "from py_vapid import Vapid; v=Vapid(); v.generate_keys(); print('PRIVATE:', v.private_pem().decode()); print('PUBLIC:', v.public_key.public_bytes_raw().hex())"

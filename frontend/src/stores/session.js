@@ -72,10 +72,13 @@ export const useSessionStore = defineStore("session", {
       try {
         const { data, status } = await api.post("/login/", { identifier, password });
         // HTTP 202 means MFA is required — do NOT set the user yet.
+        // M-10: a role-forced user with no device gets 202 with
+        // mfa_enrollment_required — the caller routes to the enrollment UI
+        // (SecuritySettings) instead of the verify-code UI.
         if (status === 202 || data?.mfa_required === true) {
           this.user = null;
           this.loaded = false;
-          return { mfaRequired: true };
+          return { mfaRequired: true, mfaEnrollmentRequired: data?.mfa_enrollment_required === true };
         }
         this.user = data?.user || null;
         this.loaded = true;

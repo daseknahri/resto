@@ -4678,27 +4678,49 @@ class CustomerOrdersByPhoneView(APIView):
 
     Returns a brief list (max 20, last 90 days) of orders matching the given
     phone number at this tenant.  Only safe, non-PII fields are returned —
-    the full phone number is *not* echoed back.  A simple IP-based rate-limit
-    (10 requests / minute) is applied via the cache backend.
+    the full phone number is *not* echoed back.  The caller must supply their
+    full national number (at least 9 digits); the stored lookup key is the
+    last 9 digits.  Rate-limited 10 requests / minute per client IP
+    (trusted-proxy-aware IP, atomic counter, fail-closed 503 on cache outage).
     """
     permission_classes = [AllowAny]
     _RATE_LIMIT = 10  # requests per window
     _RATE_WINDOW = 60  # seconds
 
     def _is_rate_limited(self, request) -> bool:
-        ip = (
-            request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")[0].strip()
-            or request.META.get("REMOTE_ADDR", "unknown")
+        """M-12: per-IP fixed-window counter, atomic + fail-closed.
+
+        Keys on the trusted-proxy-aware client IP (sales.audit.get_request_ip:
+        rightmost-minus-TRUSTED_PROXY_COUNT, REMOTE_ADDR fallback) — never the
+        spoofable leftmost X-Forwarded-For entry. The counter is incremented
+        atomically (cache.add + cache.incr, TTL anchored at the first hit in
+        the window) via accounts.cache_fail_closed.cache_incr_fixed_window.
+        Raises CacheUnavailable when the cache is unreachable — the caller
+        refuses the lookup (503) instead of letting an uncounted probe through.
+        """
+        from accounts.cache_fail_closed import cache_incr_fixed_window
+        from sales.audit import get_request_ip
+
+        ip = get_request_ip(request) or "unknown"
+        hits = cache_incr_fixed_window(
+            cache, f"phone_lookup_{ip}", self._RATE_WINDOW, where="phone_lookup_limit"
         )
-        cache_key = f"phone_lookup_{ip}"
-        hits = cache.get(cache_key, 0)
-        if hits >= self._RATE_LIMIT:
-            return True
-        cache.set(cache_key, hits + 1, self._RATE_WINDOW)
-        return False
+        return hits > self._RATE_LIMIT
 
     def get(self, request, *args, **kwargs):
-        if self._is_rate_limited(request):
+        from accounts.cache_fail_closed import CacheUnavailable
+
+        try:
+            limited = self._is_rate_limited(request)
+        except CacheUnavailable:
+            # M-12: the lookup counter could not be counted — refuse rather
+            # than let an uncounted probe through.
+            return Response(
+                {"detail": "Service temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if limited:
             return Response(
                 {"detail": "Too many requests. Please wait a moment.", "code": "rate_limited"},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -4707,9 +4729,12 @@ class CustomerOrdersByPhoneView(APIView):
         phone = (request.query_params.get("phone") or "").strip()
         # Normalize: strip non-digit chars for flexible matching
         digits = "".join(c for c in phone if c.isdigit())
-        if len(digits) < 6:
+        # M-12: require the full national number — a 6-digit suffix matched
+        # any order sharing those digits (suffix enumeration across a tenant's
+        # order book). The stored key is the last 9 digits.
+        if len(digits) < 9:
             return Response(
-                {"detail": "Please enter at least 6 digits of your phone number.", "code": "phone_too_short"},
+                {"detail": "Please enter your full phone number (at least 9 digits).", "code": "phone_too_short"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -8522,6 +8547,11 @@ class OwnerDriverCashoutConfirmView(APIView):
             return Response({"detail": "The driver's balance no longer covers this cash-out.",
                              "code": "insufficient_funds"}, status=status.HTTP_409_CONFLICT)
         except CashoutError as e:
+            if getattr(e, "code", "") == "service_unavailable":
+                # M-13: the cash-out lockout cache is down — fail closed with
+                # a 503 (retryable) instead of the 404 the other codes map to.
+                return Response({"detail": str(e), "code": "service_unavailable"},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
             _http = status.HTTP_410_GONE if getattr(e, "code", "") == "expired" else status.HTTP_404_NOT_FOUND
             return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")}, status=_http)
         except WalletError as e:

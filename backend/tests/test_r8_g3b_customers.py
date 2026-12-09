@@ -146,8 +146,12 @@ class AdminCustomerProfileEditTests(SimpleTestCase):
         self.assertEqual(resp.data["email"], "sara@example.com")
         # save() recomputes phone_digits from phone — it must be in update_fields
         # or the digits search index goes stale.
+        # M-17: both identities changed here, so both verified flags are cleared.
         fields = c.save.call_args.kwargs["update_fields"]
-        self.assertEqual(set(fields), {"name", "phone", "email", "updated_at", "phone_digits"})
+        self.assertEqual(
+            set(fields),
+            {"name", "phone", "email", "email_verified", "phone_verified", "updated_at", "phone_digits"},
+        )
 
     def test_profile_edit_invalid_email_400(self):
         c = _customer()
@@ -164,6 +168,50 @@ class AdminCustomerProfileEditTests(SimpleTestCase):
             resp = self._patch({"name": "x" * 81})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         c.save.assert_not_called()
+
+    def test_profile_edit_duplicate_email_400(self):
+        # M-17: an email already linked to another customer is rejected.
+        c = _customer(email="mine@example.com", email_verified=True)
+        with patch("accounts.views.Customer") as mock_cust, patch("accounts.views.log_admin_action"):
+            self._mock_customer(mock_cust, c, phone_taken=True)
+            resp = self._patch({"email": "taken@example.com"})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "email_taken")
+        c.save.assert_not_called()
+
+    def test_profile_edit_email_change_clears_email_verified(self):
+        # M-17: changing the email invalidates the old verification.
+        c = _customer(email="old@example.com", email_verified=True)
+        with patch("accounts.views.Customer") as mock_cust, patch("accounts.views.log_admin_action"):
+            self._mock_customer(mock_cust, c)
+            resp = self._patch({"email": "new@example.com"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(c.email_verified)
+        fields = c.save.call_args.kwargs["update_fields"]
+        self.assertIn("email_verified", fields)
+
+    def test_profile_edit_phone_change_clears_phone_verified(self):
+        # M-17: changing the phone invalidates the old verification.
+        c = _customer(phone="0611223344", phone_verified=True)
+        with patch("accounts.views.Customer") as mock_cust, patch("accounts.views.log_admin_action"):
+            self._mock_customer(mock_cust, c)
+            resp = self._patch({"phone": "0699887766"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(c.phone_verified)
+        fields = c.save.call_args.kwargs["update_fields"]
+        self.assertIn("phone_verified", fields)
+
+    def test_profile_edit_same_email_keeps_verified(self):
+        # M-17: re-saving the same email (even in different case) is not a
+        # change — the verification stands.
+        c = _customer(email="same@example.com", email_verified=True)
+        with patch("accounts.views.Customer") as mock_cust, patch("accounts.views.log_admin_action"):
+            self._mock_customer(mock_cust, c)
+            resp = self._patch({"email": "SAME@Example.com"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(c.email_verified)
+        fields = c.save.call_args.kwargs["update_fields"]
+        self.assertNotIn("email_verified", fields)
 
     def test_profile_edit_duplicate_phone_400(self):
         c = _customer()

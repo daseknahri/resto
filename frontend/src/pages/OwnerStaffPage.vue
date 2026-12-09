@@ -73,9 +73,8 @@
           <span class="shrink-0 text-xs font-medium uppercase tracking-wider text-slate-500">{{ t("common.email") }}</span>
           <span class="min-w-0 truncate text-slate-100">{{ newCredentials.email }}</span>
         </div>
-        <div class="border-t border-slate-700/40 pt-2.5 flex items-center justify-between gap-3">
-          <span class="shrink-0 text-xs font-medium uppercase tracking-wider text-slate-500">{{ t("ownerStaff.credentialsPasswordLabel") }}</span>
-          <span class="text-emerald-300 font-bold tracking-wider tabular-nums">{{ newCredentials.temp_password }}</span>
+        <div class="border-t border-slate-700/40 pt-2.5">
+          <span class="text-xs text-slate-400">{{ t("ownerStaff.credentialsEmailedNote") }}</span>
         </div>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -574,9 +573,8 @@ const removeStaff = async (member) => {
 const _staffLoginUrl = `${window.location.origin}/signin`;
 const shareWhatsAppHref = computed(() => {
   if (!newCredentials.value) return '#';
-  const text = t('ownerStaff.shareCredentialsText', {
+  const text = t('ownerStaff.shareCredentialsTextNoPassword', {
     email: newCredentials.value.email,
-    password: newCredentials.value.temp_password,
     url: _staffLoginUrl,
   });
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
@@ -584,9 +582,8 @@ const shareWhatsAppHref = computed(() => {
 const shareMailtoHref = computed(() => {
   if (!newCredentials.value) return '#';
   const subject = encodeURIComponent(t('ownerStaff.shareEmailSubject'));
-  const body = encodeURIComponent(t('ownerStaff.shareCredentialsText', {
+  const body = encodeURIComponent(t('ownerStaff.shareCredentialsTextNoPassword', {
     email: newCredentials.value.email,
-    password: newCredentials.value.temp_password,
     url: _staffLoginUrl,
   }));
   return `mailto:${encodeURIComponent(newCredentials.value.email)}?subject=${subject}&body=${body}`;
@@ -595,7 +592,7 @@ const shareMailtoHref = computed(() => {
 // ── Copy credentials ───────────────────────────────────────────────────────────
 const copyCredentials = async () => {
   if (!newCredentials.value) return;
-  const text = `Email: ${newCredentials.value.email}\nPassword: ${newCredentials.value.temp_password}`;
+  const text = `Email: ${newCredentials.value.email}\nLogin at: ${_staffLoginUrl}`;
   try {
     await navigator.clipboard.writeText(text);
     copied.value = true;

@@ -26,12 +26,15 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
+from tests.test_customer_auth import _otp_cache_mock
+
 from accounts.views import (
     CustomerEmailRequestView,
     CustomerEmailVerifyView,
     CustomerGoogleAuthView,
     CustomerPhoneRequestView,
     CustomerPhoneVerifyView,
+    _otp_code_hash,
     _otp_recipient_guard,
     _otp_recipient_mark_sent,
     _rotate_customer_session,
@@ -118,7 +121,7 @@ class PhoneVerifyRotatesSessionTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_rotates_session_before_setting_customer_id(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
+        _otp_cache_mock(cache_mock, code="123456")
         objects_mock.get_or_create.return_value = (_make_customer(), True)
         sess = _RecordingSession()
         req = self.factory.post(
@@ -164,8 +167,8 @@ class EmailVerifyRotatesSessionTests(SimpleTestCase):
     @patch("accounts.views.Customer.objects")
     @patch("accounts.views.cache")
     def test_rotates_session_before_setting_customer_id(self, cache_mock, objects_mock):
-        cache_mock.get.return_value = {"code": "123456", "attempts": 0}
-        objects_mock.filter.return_value.first.return_value = None
+        _otp_cache_mock(cache_mock, code="123456")
+        objects_mock.filter.return_value.__getitem__.return_value = []
         objects_mock.create.return_value = _make_customer(email="a@b.co")
         sess = _RecordingSession()
         req = self.factory.post(
@@ -355,12 +358,19 @@ class OtpCsprngSourceTests(SimpleTestCase):
             )
             req.session = MagicMock()
             with self.settings(DEBUG=True):
-                resp = CustomerPhoneRequestView.as_view()(req)
-        code = str(resp.data["debug_code"])
-        self.assertEqual(len(code), 6)
-        self.assertTrue(code.isdigit())
-        self.assertGreaterEqual(int(code), 100000)
-        self.assertLessEqual(int(code), 999999)
+                # M-19: pin the generated code (randbelow 23456 -> "123456").
+                with patch("accounts.views.secrets.randbelow", return_value=23456):
+                    resp = CustomerPhoneRequestView.as_view()(req)
+        self.assertNotIn("debug_code", resp.data)
+        # M-14: the stored entry holds a hash of the 6-digit code, never the code.
+        # (cache.set is also called for the recipient-count key — find the OTP
+        # entry by key prefix.)
+        otp_sets = [c for c in cache_mock.set.call_args_list if c[0][0].startswith("customer_otp:")]
+        self.assertEqual(len(otp_sets), 1)
+        stored = otp_sets[0][0][1]
+        self.assertNotIn("code", stored)
+        self.assertEqual(stored["code_hash"], _otp_code_hash("123456"))
+        self.assertNotEqual(stored["code_hash"], "123456")
 
     @patch("accounts.views.CustomerEmailOtpRequestThrottle.allow_request", return_value=True)
     @patch("accounts.views.cache")
@@ -375,10 +385,18 @@ class OtpCsprngSourceTests(SimpleTestCase):
             )
             req.session = MagicMock()
             with self.settings(DEBUG=True):
-                resp = CustomerEmailRequestView.as_view()(req)
-        code = str(resp.data["debug_code"])
-        self.assertEqual(len(code), 6)
-        self.assertTrue(code.isdigit())
+                # M-19: pin the generated code (randbelow 23456 -> "123456").
+                with patch("accounts.views.secrets.randbelow", return_value=23456):
+                    resp = CustomerEmailRequestView.as_view()(req)
+        self.assertNotIn("debug_code", resp.data)
+        # M-14: the stored entry holds a hash of the 6-digit code, never the code.
+        # (cache.set is also called for the recipient-count key — find the OTP
+        # entry by key prefix.)
+        otp_sets = [c for c in cache_mock.set.call_args_list if c[0][0].startswith("customer_email_otp:")]
+        self.assertEqual(len(otp_sets), 1)
+        stored = otp_sets[0][0][1]
+        self.assertNotIn("code", stored)
+        self.assertEqual(stored["code_hash"], _otp_code_hash("123456"))
 
 
 # Sanity: the cooldown TTL constant exists and is the documented short window.

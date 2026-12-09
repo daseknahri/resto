@@ -923,6 +923,12 @@ class User(AbstractUser):
         default=False,
         help_text="User must change their password before continuing (set at staff invite).",
     )
+    # M-9: expiry for the emailed temp password. Set at invite creation
+    # (TEMP_PASSWORD_VALID_HOURS, default 72h); null for users who never had
+    # a temp password, or who predate this field — the login check falls back
+    # to date_joined + TTL for those. Cleared when the user sets their own
+    # password, together with must_change_password.
+    temp_password_expires_at = models.DateTimeField(null=True, blank=True)
 
     @property
     def is_platform_admin(self) -> bool:

@@ -1,4 +1,5 @@
-﻿import hashlib
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -35,6 +36,14 @@ from django.core.management import call_command
 from .authentication import CustomerSessionAuthentication
 from .messaging import send_password_reset_email
 from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
+from .cache_fail_closed import (
+    CacheUnavailable,
+    cache_counter,
+    cache_delete_best_effort,
+    cache_incr_fixed_window,
+    cache_read,
+    cache_store,
+)
 from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
@@ -223,6 +232,14 @@ class ActivationView(APIView):
                 {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
                 status=status.HTTP_200_OK,
             )
+        # M-10: same rule for role-forced users without a device — activation
+        # must not log them in past the enrollment requirement. The password
+        # is set; they sign in through LoginView (→ 202 enrollment challenge).
+        if user.role in getattr(settings, "MFA_REQUIRED_ROLES", []):
+            return Response(
+                {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
+                status=status.HTTP_200_OK,
+            )
         login(request, user)
         return Response({"detail": "Account activated", "user": serialize_user_session(user)}, status=status.HTTP_200_OK)
 
@@ -233,7 +250,9 @@ class LoginView(APIView):
     throttle_classes = [LoginBurstThrottle, LoginSustainedThrottle]
 
     def post(self, request):
-        serializer = LoginSerializer(data=request.data)
+        # M-18: the serializer keys the lockout on (account, IP), so it needs
+        # the request for the trusted-proxy-aware client IP.
+        serializer = LoginSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         user = serializer.validated_data["user"]
 
@@ -262,12 +281,17 @@ class LoginView(APIView):
             # surfaces as a 500 rather than silently skipping the MFA gate.
             has_confirmed_device = False
 
-        # R7b (updated): the 202 MFA challenge is issued ONLY when the user has a
-        # CONFIRMED device.  A role-forced user with NO enrolled device must still
-        # be able to reach the enrollment UI, so we let login() proceed (200) and
-        # include "mfa_enrollment_required": True as a frontend hint.
-        # HARD block-until-enrolled is a future owner-gated flow (R7c).
-        mfa_required = has_confirmed_device  # confirmed device is the ONLY 202 trigger
+        # M-10: MFA_REQUIRED_ROLES now ENFORCES. The 202 challenge is issued
+        # when the user has a CONFIRMED device OR their role is in
+        # MFA_REQUIRED_ROLES without a device (enrollment required). A
+        # role-forced user with no device gets 202 with
+        # mfa_enrollment_required=True and a pending session that lets them
+        # reach /api/mfa/setup/ + /api/mfa/confirm/ to enrol; they are NOT
+        # logged in until enrollment completes (confirm finishes the login).
+        # With MFA_REQUIRED_ROLES empty AND no enrolled device, neither branch
+        # is taken and login() runs exactly as before.
+        mfa_required = has_confirmed_device or role_forces_mfa
+        enrollment_challenge = role_forces_mfa and not has_confirmed_device
 
         if mfa_required:
             # Do NOT call login() — the session must not be authenticated yet.
@@ -275,12 +299,20 @@ class LoginView(APIView):
             from django.utils.timezone import now as _tz_now
             request.session["_mfa_pending_user_id"] = user.pk
             request.session["_mfa_pending_ts"] = _tz_now().timestamp()
+            # M-10: mark this pending challenge as enrollment-required so the
+            # setup/confirm endpoints accept the pending actor.
+            request.session["_mfa_enrollment_required"] = enrollment_challenge
             request.session.modified = True
-            return Response({"mfa_required": True}, status=status.HTTP_202_ACCEPTED)
+            return Response(
+                {"mfa_required": True, "mfa_enrollment_required": enrollment_challenge},
+                status=status.HTTP_202_ACCEPTED,
+            )
         # ── End R7b gate ──────────────────────────────────────────────────────
 
         login(request, user)
-        # Hint the frontend when the user's role mandates MFA but no device is enrolled yet.
+        # M-10: a role-forced user without a device never reaches this 200 path
+        # (they get the 202 enrollment challenge above), so this hint is False
+        # whenever it is sent. Kept for response-shape stability.
         enrollment_required = role_forces_mfa and not has_confirmed_device
         return Response(
             {"detail": "Signed in", "user": serialize_user_session(user),
@@ -322,43 +354,62 @@ class SessionView(APIView):
 
 
 class RepairTenantLinkView(APIView):
-    """POST /api/repair-tenant-link/
+    """POST /api/repair-tenant-link/ — platform admin only.
 
-    Self-service endpoint for a tenant_owner whose tenant FK was NULLed by a
-    cascade delete (tenant row deleted then recreated → new PK → old FK gone).
+    Re-links a tenant_owner whose tenant FK was NULLed by a cascade delete
+    (tenant row deleted then recreated → new PK → old FK gone).
 
-    Safe because:
-      1. Requires the user to already be authenticated.
-      2. Only works when the user's role is tenant_owner AND tenant FK is NULL.
-      3. Only links to the tenant that owns the domain the request arrived on.
+    M-16: this was self-service — any authenticated TENANT_OWNER with
+    tenant_id=None could claim the tenant the request arrived on, with no
+    proof they owned it (a dangling owner claiming ANY tenant). Now only a
+    platform admin may link, naming both the user and the tenant explicitly,
+    and the link is audited (action "tenant_owner_linked"). No frontend
+    calls this endpoint.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
-        user = request.user
-        if user.role != user.Roles.TENANT_OWNER:
+        from tenancy.models import Tenant
+
+        from .models import User as _User
+
+        user_id = request.data.get("user_id")
+        tenant_id = request.data.get("tenant_id")
+        if not user_id or not tenant_id:
             return Response(
-                {"detail": "Only tenant owners can use this endpoint.", "code": "forbidden"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        if user.tenant_id is not None:
-            # Already linked — just return current session so frontend can refresh
-            return Response(
-                {"detail": "Already linked.", "user": serialize_user_session(user)},
-                status=status.HTTP_200_OK,
-            )
-        tenant = getattr(request, "tenant", None)
-        if tenant is None:
-            return Response(
-                {"detail": "Could not resolve tenant from request domain.", "code": "no_tenant"},
+                {"detail": "user_id and tenant_id are required.", "code": "missing_fields"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            target = _User.objects.get(pk=user_id)
+        except _User.DoesNotExist:
+            return Response(
+                {"detail": "User not found.", "code": "user_not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            tenant = Tenant.objects.get(pk=tenant_id)
+        except Tenant.DoesNotExist:
+            return Response(
+                {"detail": "Restaurant not found.", "code": "tenant_not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if target.role != _User.Roles.TENANT_OWNER:
+            return Response(
+                {"detail": "Only a tenant owner can be linked to a restaurant.", "code": "not_owner"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if target.tenant_id is not None:
+            # Already linked — idempotent.
+            return Response(
+                {"detail": "Already linked.", "user": serialize_user_session(target)},
+                status=status.HTTP_200_OK,
+            )
         # Check no other owner is already linked to this tenant
-        from .models import User as _User
         existing_owner = _User.objects.filter(
             tenant=tenant, role=_User.Roles.TENANT_OWNER
-        ).exclude(id=user.id).first()
+        ).exclude(id=target.id).first()
         if existing_owner:
             return Response(
                 {
@@ -367,14 +418,21 @@ class RepairTenantLinkView(APIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
-        user.tenant = tenant
-        user.save(update_fields=["tenant"])
+        target.tenant = tenant
+        target.save(update_fields=["tenant"])
+        log_admin_action(
+            action="tenant_owner_linked",
+            request=request,
+            target_repr=f"user:{target.id}/tenant:{tenant.id}",
+            metadata={"user_id": target.id, "tenant_id": tenant.id},
+        )
         logger.info(
-            "repair_tenant_link: user %s (id=%s) re-linked to tenant %s (id=%s)",
-            user.email, user.id, tenant.schema_name, tenant.id,
+            "repair_tenant_link: admin %s linked user %s (id=%s) to tenant %s (id=%s)",
+            getattr(request.user, "email", None), getattr(target, "email", None),
+            target.id, tenant.schema_name, tenant.id,
         )
         return Response(
-            {"detail": "Tenant link repaired.", "user": serialize_user_session(user)},
+            {"detail": "Tenant link repaired.", "user": serialize_user_session(target)},
             status=status.HTTP_200_OK,
         )
 
@@ -393,16 +451,8 @@ class PasswordResetRequestView(APIView):
             reset_url = f"{base_url}/reset-password?token={reset.token}"
             send_password_reset_email(reset.user.email, reset_url, reset.token)
 
-            # Helpful for local/dev testing; avoid in production responses.
-            if settings.DEBUG:
-                return Response(
-                    {
-                        "detail": "If the account exists, a reset link has been sent.",
-                        "debug_reset_url": reset_url,
-                    },
-                    status=status.HTTP_200_OK,
-                )
-
+        # M-19: the reset URL is NEVER returned in the response (not even in
+        # DEBUG) — it is a live credential-equivalent link.
         return Response({"detail": "If the account exists, a reset link has been sent."}, status=status.HTTP_200_OK)
 
 
@@ -600,7 +650,8 @@ def _send_otp(phone: str, code: str) -> None:
     with it into the task.
     """
     if getattr(settings, "DEBUG", False):
-        logger.info("Customer OTP for %s: %s", phone, code)
+        # M-19: never log the code — not even in DEBUG. (The fast-path stays:
+        # in DEBUG there is no Twilio send to enqueue.)
         return
 
     from accounts.tasks import enqueue, customer_otp_sms
@@ -610,6 +661,91 @@ def _send_otp(phone: str, code: str) -> None:
 _OTP_CACHE_KEY = "customer_otp:{phone}"
 _OTP_TTL = 300  # 5 minutes
 _OTP_MAX_ATTEMPTS = 5
+
+
+def _otp_code_hash(code: str) -> str:
+    """HMAC-SHA256 of a customer OTP code (M-14/M-19).
+
+    Keyed with SECRET_KEY and domain-separated ("customer-otp:") so a leaked
+    cache dump cannot be reversed into usable codes and the hash cannot be
+    reused as a hash for any other purpose.
+    """
+    return hmac.new(
+        settings.SECRET_KEY.encode(), f"customer-otp:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _store_customer_otp(cache_key: str, code: str) -> None:
+    """Store a customer OTP as a hash only (M-14/M-19) — never the plaintext.
+
+    Also resets the verify-attempt counter for this key (a re-request starts
+    fresh, as before). Raises CacheUnavailable when the cache is unreachable
+    (fail closed: the caller must refuse the request rather than pretend a
+    code was stored).
+    """
+    cache_store(
+        cache,
+        cache_key,
+        {"code_hash": _otp_code_hash(code), "expires_at": time.time() + _OTP_TTL},
+        _OTP_TTL,
+        where="otp_store",
+    )
+    cache_delete_best_effort(cache, f"{cache_key}:attempts")
+
+
+def _verify_customer_otp(cache_key: str, code: str, *, expired_detail: str,
+                         too_many_detail: str, invalid_detail: str = "Incorrect code."):
+    """Verify a customer OTP against its stored hash (M-14/M-19).
+
+    Returns (ok, response): ok True means the code matched and the entry was
+    consumed (deleted); otherwise response is the error Response to return
+    (400 expired / 429 too many attempts / 400 invalid code / 503 cache
+    outage). The detail strings are caller-supplied so the phone and email
+    endpoints keep their exact existing messages.
+
+    Attempts are counted atomically in a separate counter key, incremented
+    FIRST: a racing flood of guesses cannot slip extra attempts past the cap
+    the way the old read-modify-write could. Once attempts exceed
+    _OTP_MAX_ATTEMPTS the code entry is deleted and the caller must request
+    a new code. Entries without a code_hash (legacy plaintext rows) are
+    treated as expired — there is no legacy plaintext path.
+    """
+    _unavailable = Response(
+        {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+         "code": "service_unavailable"},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    attempts_key = f"{cache_key}:attempts"
+    try:
+        attempts = cache_incr_fixed_window(
+            cache, attempts_key, _OTP_TTL, where="otp_attempts"
+        )
+    except CacheUnavailable:
+        return False, _unavailable
+    if attempts > _OTP_MAX_ATTEMPTS:
+        cache_delete_best_effort(cache, cache_key)
+        cache_delete_best_effort(cache, attempts_key)
+        return False, Response(
+            {"detail": too_many_detail, "code": "too_many_attempts"},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    try:
+        found, data = cache_read(cache, cache_key, where="otp_verify")
+    except CacheUnavailable:
+        return False, _unavailable
+    if not found or not isinstance(data, dict) or not data.get("code_hash"):
+        return False, Response(
+            {"detail": expired_detail, "code": "otp_expired"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not hmac.compare_digest(data["code_hash"], _otp_code_hash(code)):
+        return False, Response(
+            {"detail": invalid_detail, "code": "invalid_code"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    cache_delete_best_effort(cache, cache_key)
+    cache_delete_best_effort(cache, attempts_key)
+    return True, None
 
 # OPS-5h: per-recipient SMS/email toll-fraud guards, independent of the IP throttle.
 # A re-request resets the verify attempt counter to 0, so an IP-only throttle leaves a
@@ -633,14 +769,41 @@ def _otp_recipient_guard(recipient: str):
     """
     cooldown_key = f"otp_cooldown:{recipient}"
     count_key = f"otp_count:{recipient}"
-    if (cache.get(count_key) or 0) >= _OTP_RECIPIENT_MAX_PER_HOUR:
+    # M-13: the per-recipient cap FAILS CLOSED. cache.get cannot tell "no
+    # sends yet" from "Redis is down" (both yield the default), so the count
+    # is read through cache_counter, which raises CacheUnavailable on outage.
+    try:
+        _sent = cache_counter(cache, count_key, where="otp_recipient_guard")
+    except CacheUnavailable:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if _sent >= _OTP_RECIPIENT_MAX_PER_HOUR:
         return Response(
             {"detail": "Too many codes requested for this recipient. Please try again later.",
              "code": "otp_rate_limited"},
             status=status.HTTP_429_TOO_MANY_REQUESTS,
         )
-    # cache.add returns False when the key already exists → still inside the cooldown.
-    if not cache.add(cooldown_key, "1", _OTP_RESEND_COOLDOWN):
+    # cache.add returns False when the key already exists → still inside the
+    # cooldown — and None when django-redis swallows a backend error (M-13:
+    # fail closed with a 503 instead of treating it as a cooldown hit).
+    try:
+        _cooldown_armed = cache.add(cooldown_key, "1", _OTP_RESEND_COOLDOWN)
+    except Exception:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if _cooldown_armed is None:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if not _cooldown_armed:
         return Response(
             {"detail": "A code was just sent — please wait a moment before requesting another.",
              "code": "otp_cooldown"},
@@ -1068,15 +1231,19 @@ class CustomerPhoneRequestView(APIView):
 
         code = f"{secrets.randbelow(900000) + 100000}"
         cache_key = _OTP_CACHE_KEY.format(phone=phone)
-        cache.set(cache_key, {"code": code, "attempts": 0, "expires_at": time.time() + _OTP_TTL}, timeout=_OTP_TTL)
+        try:
+            _store_customer_otp(cache_key, code)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         _send_otp(phone, code)
         _otp_recipient_mark_sent(phone)
 
-        resp = {"ok": True, "detail": "OTP sent. Check your phone."}
-        # In DEBUG, include the code in the response so developers can test without SMS
-        if getattr(settings, "DEBUG", False):
-            resp["debug_code"] = code
-        return Response(resp)
+        # M-19: the code is NEVER returned in the response (not even in DEBUG).
+        return Response({"ok": True, "detail": "OTP sent. Check your phone."})
 
 
 class CustomerPhoneVerifyView(APIView):
@@ -1101,28 +1268,13 @@ class CustomerPhoneVerifyView(APIView):
             return conflict
 
         cache_key = _OTP_CACHE_KEY.format(phone=phone)
-        data = cache.get(cache_key)
-        if data is None:
-            return Response(
-                {"detail": "OTP expired or not requested. Please request a new code.", "code": "otp_expired"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if data["attempts"] >= _OTP_MAX_ATTEMPTS:
-            cache.delete(cache_key)
-            return Response(
-                {"detail": "Too many incorrect attempts. Please request a new code.", "code": "too_many_attempts"},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-            )
-        if data["code"] != code:
-            data["attempts"] += 1
-            remaining = max(1, int(data.get("expires_at", time.time() + _OTP_TTL) - time.time()))
-            cache.set(cache_key, data, timeout=remaining)
-            return Response(
-                {"detail": "Incorrect code.", "code": "invalid_code"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        cache.delete(cache_key)
+        ok, err = _verify_customer_otp(
+            cache_key, code,
+            expired_detail="OTP expired or not requested. Please request a new code.",
+            too_many_detail="Too many incorrect attempts. Please request a new code.",
+        )
+        if not ok:
+            return err
 
         # If the customer is already signed in (e.g. via Google or email), add
         # the verified phone to their existing account rather than creating a new one.
@@ -1223,9 +1375,11 @@ class CustomerGoogleAuthView(APIView):
         customer = Customer.objects.filter(google_sub=google_sub).first()
 
         if customer is None:
-            # 2. Find by email (link to phone-authed account)
+            # 2. Find by email (link to phone-authed account). Case-insensitive:
+            # stored emails are lowercase, but a legacy mixed-case row must
+            # still match instead of spawning a duplicate.
             if email:
-                customer = Customer.objects.filter(email=email).exclude(google_sub__isnull=False).first()
+                customer = Customer.objects.filter(email__iexact=email).exclude(google_sub__isnull=False).first()
 
             if customer is not None:
                 customer.google_sub = google_sub
@@ -1235,6 +1389,24 @@ class CustomerGoogleAuthView(APIView):
                     update_fields.append("name")
                 customer.save(update_fields=update_fields)
             else:
+                # M-17: a row with this email may already be linked to a
+                # DIFFERENT Google account — step 2 excludes those rows, so
+                # it found nothing. Creating another row would duplicate the
+                # identity. Refuse instead of creating a second account.
+                # (list()[:2] keeps this mock-safe: a mocked queryset yields
+                # [] rather than a truthy .exists().)
+                if email:
+                    _email_rows = list(
+                        Customer.objects.filter(email__iexact=email)[:2]
+                    )
+                    if any(
+                        r.google_sub and r.google_sub != google_sub
+                        for r in _email_rows
+                    ):
+                        return Response(
+                            {"detail": "This email is already linked to a different Google account.", "code": "email_linked_to_other_google_account"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                 # 3. Create new customer
                 customer = Customer.objects.create(
                     google_sub=google_sub,
@@ -1743,14 +1915,19 @@ class CustomerEmailRequestView(APIView):
 
         code = f"{secrets.randbelow(900000) + 100000}"
         cache_key = f"customer_email_otp:{email}"
-        cache.set(cache_key, {"code": code, "attempts": 0, "expires_at": time.time() + _OTP_TTL}, timeout=_OTP_TTL)
+        try:
+            _store_customer_otp(cache_key, code)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         send_otp_email(email, code)
         _otp_recipient_mark_sent(email)
 
-        resp = {"ok": True, "detail": "OTP sent. Check your email."}
-        if getattr(settings, "DEBUG", False):
-            resp["debug_code"] = code
-        return Response(resp)
+        # M-19: the code is NEVER returned in the response (not even in DEBUG).
+        return Response({"ok": True, "detail": "OTP sent. Check your email."})
 
 
 class CustomerEmailVerifyView(APIView):
@@ -1771,22 +1948,25 @@ class CustomerEmailVerifyView(APIView):
             return conflict
 
         cache_key = f"customer_email_otp:{email}"
-        data = cache.get(cache_key)
-        if data is None:
-            return Response({"detail": "OTP expired or not requested.", "code": "otp_expired"}, status=status.HTTP_400_BAD_REQUEST)
-        if data["attempts"] >= _OTP_MAX_ATTEMPTS:
-            cache.delete(cache_key)
-            return Response({"detail": "Too many incorrect attempts.", "code": "too_many_attempts"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
-        if data["code"] != code:
-            data["attempts"] += 1
-            remaining = max(1, int(data.get("expires_at", time.time() + _OTP_TTL) - time.time()))
-            cache.set(cache_key, data, timeout=remaining)
-            return Response({"detail": "Incorrect code.", "code": "invalid_code"}, status=status.HTTP_400_BAD_REQUEST)
-
-        cache.delete(cache_key)
+        ok, err = _verify_customer_otp(
+            cache_key, code,
+            expired_detail="OTP expired or not requested.",
+            too_many_detail="Too many incorrect attempts.",
+        )
+        if not ok:
+            return err
 
         # Find by email, or create. Do NOT match google_sub rows (those are already linked).
-        customer = Customer.objects.filter(email=email).first()
+        # M-17: if several rows share the email, refuse instead of picking
+        # .first() — verifying the wrong identity. (list()[:2] keeps this
+        # mock-safe: a mocked queryset yields [] rather than a truthy count.)
+        _email_rows = list(Customer.objects.filter(email=email)[:2])
+        if len(_email_rows) > 1:
+            return Response(
+                {"detail": "This email is linked to multiple accounts. Contact support.", "code": "email_ambiguous"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        customer = _email_rows[0] if _email_rows else None
         if customer is None:
             customer = Customer.objects.create(email=email, name=name, email_verified=True)
         else:
@@ -2007,6 +2187,16 @@ class OwnerStaffListCreateView(APIView):
         if User.objects.filter(email=email).exists():
             return Response({"detail": "A user with this email already exists.", "code": "email_taken"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # M-9: the temp password expires TEMP_PASSWORD_VALID_HOURS after the
+        # invite (default 72h); the login check enforces it. Computed once
+        # here so both create branches (plan-limited / unlimited) stamp the
+        # same deadline.
+        from datetime import timedelta as _td
+        from django.utils import timezone as _tz
+        _temp_pw_expires = _tz.now() + _td(
+            hours=int(getattr(settings, "TEMP_PASSWORD_VALID_HOURS", 72))
+        )
+
         # Enforce the per-plan staff-account limit (mirrors the dish limit). 0 = unlimited.
         # Concurrency note: when a limit is set, wrap the count AND create in
         # transaction.atomic() + select_for_update() so concurrent creates queue on the
@@ -2048,6 +2238,7 @@ class OwnerStaffListCreateView(APIView):
                         first_name=_fn, last_name=_ln,
                         role=User.Roles.TENANT_STAFF, tenant=tenant,
                         must_change_password=True,
+                        temp_password_expires_at=_temp_pw_expires,
                     )
                     first_name, last_name, temp_password, username = _fn, _ln, _pw, _u
         if _limit_error_response is not None:
@@ -2082,6 +2273,7 @@ class OwnerStaffListCreateView(APIView):
                 role=User.Roles.TENANT_STAFF,
                 tenant=tenant,
                 must_change_password=True,
+                temp_password_expires_at=_temp_pw_expires,
             )
 
         # Email invite
@@ -2123,13 +2315,14 @@ class OwnerStaffListCreateView(APIView):
         except Exception:
             pass
 
+        # M-9: the temp password is NOT returned — it reaches the staff
+        # member by email only (see OwnerStaffPage: share/copy email + link).
         return Response(
             {
                 "id": user.id,
                 "email": user.email,
                 "name": f"{first_name} {last_name}".strip(),
                 "username": user.username,
-                "temp_password": temp_password,  # Displayed once so owner can share it
             },
             status=status.HTTP_201_CREATED,
         )
@@ -2269,6 +2462,10 @@ class StaffChangePasswordView(APIView):
         if getattr(user, "must_change_password", False):
             user.must_change_password = False
             _update_fields.append("must_change_password")
+        # M-9: the temp password's expiry dies with the temp password.
+        if getattr(user, "temp_password_expires_at", None) is not None:
+            user.temp_password_expires_at = None
+            _update_fields.append("temp_password_expires_at")
         user.save(update_fields=_update_fields)
 
         # Keep the session alive after a password change so the staff member
@@ -3751,11 +3948,24 @@ class AdminCustomerDetailView(APIView):
                     return Response({"detail": "Phone must be 30 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
                 if _phone and Customer.objects.filter(phone=_phone).exclude(pk=c.pk).exists():
                     return Response({"detail": "Phone is already used by another customer."}, status=status.HTTP_400_BAD_REQUEST)
+                if _phone != (c.phone or ""):
+                    # M-17: the verified identity changed — the old
+                    # verification no longer applies.
+                    _profile["phone_verified"] = False
                 _profile["phone"] = _phone
             if "email" in request.data:
-                _email = str(request.data["email"] or "").strip()
+                _email = str(request.data["email"] or "").strip().lower()
                 if len(_email) > 254 or (_email and "@" not in _email):
                     return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+                if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
+                    return Response(
+                        {"detail": "This email is already linked to another account.", "code": "email_taken"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if _email != (c.email or "").lower():
+                    # M-17: the verified identity changed (or was cleared) —
+                    # the old verification no longer applies.
+                    _profile["email_verified"] = False
                 _profile["email"] = _email
             for _k, _v in _profile.items():
                 setattr(c, _k, _v)

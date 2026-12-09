@@ -26,7 +26,8 @@ import pyotp
 import pytest
 
 from django.core.cache import cache
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, APIClient
 
@@ -162,19 +163,21 @@ class A2_TOTPVerifyTests(SimpleTestCase):
 
 
 class A3_MFARequiredPredicateTests(SimpleTestCase):
-    """The 'is MFA required' (202 challenge) predicate: confirmed-device ONLY.
+    """The 'is MFA required' (202 challenge) predicate: confirmed device OR
+    role in MFA_REQUIRED_ROLES.
 
-    R7b (updated): the 202 MFA challenge is issued ONLY when the user has a
-    confirmed device.  A role-forced user with no device gets a 200 login with
-    "mfa_enrollment_required": True — they can still reach the enrollment UI.
-    HARD block-until-enrolled is a future owner-gated flow (R7c).
+    M-10: MFA_REQUIRED_ROLES now ENFORCES. A role-forced user with no device
+    gets a 202 enrollment challenge (with mfa_enrollment_required=True) and a
+    pending session for setup/confirm — they are NOT logged in until
+    enrollment completes. (R7b let them through with a 200 + hint; that was
+    the M-10 gap.)
     """
 
     def _run_login_post(self, user, mfa_required_roles=None, has_confirmed_device=False):
         """Simulate LoginView.post logic — extract the 202 predicate and the
-        enrollment-hint separately (matching the updated code)."""
+        enrollment-challenge flag separately (matching the M-10 code)."""
         role_forces_mfa = user.role in (mfa_required_roles or [])
-        mfa_required = has_confirmed_device  # ONLY confirmed device triggers 202
+        mfa_required = has_confirmed_device or role_forces_mfa  # M-10: either triggers 202
         enrollment_required = role_forces_mfa and not has_confirmed_device
         return mfa_required, enrollment_required
 
@@ -186,19 +189,18 @@ class A3_MFARequiredPredicateTests(SimpleTestCase):
         self.assertTrue(mfa_required)
         self.assertFalse(enrollment_required)
 
-    def test_role_forced_no_device_does_not_trigger_202(self):
-        """R7b updated: role in MFA_REQUIRED_ROLES but NO device => 200 + enrollment hint.
-
-        Previously this asserted 202; now it must assert 200 + mfa_enrollment_required.
-        (Hard block is R7c, not yet shipped.)
+    def test_role_forced_no_device_triggers_enrollment_202(self):
+        """M-10: role in MFA_REQUIRED_ROLES but NO device => 202 enrollment
+        challenge (mfa_enrollment_required=True). Previously (R7b) this
+        asserted 200 + hint — that non-enforcing behaviour was the M-10 gap.
         """
         user = MagicMock()
         user.role = "platform_superadmin"
         mfa_required, enrollment_required = self._run_login_post(
             user, mfa_required_roles=["platform_superadmin"], has_confirmed_device=False
         )
-        self.assertFalse(mfa_required, "role-forced without device must NOT trigger 202")
-        self.assertTrue(enrollment_required, "role-forced without device must set enrollment hint")
+        self.assertTrue(mfa_required, "role-forced without device must trigger 202")
+        self.assertTrue(enrollment_required, "role-forced without device must set enrollment flag")
 
     def test_confirmed_device_plus_role_still_triggers_202(self):
         """Confirmed device + role in flag => 202 (device wins)."""
@@ -454,7 +456,7 @@ class B1_EnrollmentFlowTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     def test_setup_creates_pending_device(self):
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("provisioning_uri", resp.data)
         self.assertIn("secret", resp.data)
@@ -463,7 +465,7 @@ class B1_EnrollmentFlowTests(TestCase):
 
     def test_confirm_with_valid_code_sets_confirmed(self):
         # Setup first
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
 
@@ -478,13 +480,13 @@ class B1_EnrollmentFlowTests(TestCase):
         self.assertEqual(len(device.backup_codes), 10)
 
     def test_confirm_with_wrong_code_returns_400(self):
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         resp = self.client.post("/api/mfa/confirm/", {"code": "000000"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_backup_codes_are_hashed_not_plaintext(self):
         """Stored backup_codes must not contain any plaintext code fragment."""
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
         resp = self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
@@ -508,12 +510,12 @@ class B1_EnrollmentFlowTests(TestCase):
 
     def test_setup_confirmed_returns_409(self):
         """Setup on an already-confirmed device returns 409."""
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
         self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
 
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
 
     def test_staff_cannot_enroll(self):
@@ -523,7 +525,7 @@ class B1_EnrollmentFlowTests(TestCase):
             role=User.Roles.TENANT_STAFF,
         )
         self.client.force_authenticate(user=staff)
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
 
@@ -571,6 +573,20 @@ class B2_LoginGateTests(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("user", resp.data)
 
+    def test_login_returns_202_for_role_forced_user_without_device(self):
+        """M-10: role in MFA_REQUIRED_ROLES + no device => 202 enrollment
+        challenge (NOT a 200 with a hint)."""
+        with override_settings(MFA_REQUIRED_ROLES=["tenant_owner"]):
+            resp = self.client.post(
+                "/api/login/",
+                {"identifier": self.user.username, "password": "testpass123"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertTrue(resp.data.get("mfa_required"))
+        self.assertTrue(resp.data.get("mfa_enrollment_required"))
+        self.assertNotIn("user", resp.data)
+
     def test_login_wrong_password_returns_400(self):
         resp = self.client.post(
             "/api/login/",
@@ -578,6 +594,64 @@ class B2_LoginGateTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@pytest.mark.skipif(not _DB_AVAILABLE, reason="Postgres not available locally")
+class B8_PendingEnrollmentTests(TestCase):
+    """M-10: a role-forced user enrols from the pending 202 challenge and the
+    confirm completes their login."""
+
+    def setUp(self):
+        _reset_throttles()
+        self.user = User.objects.create_user(
+            username="owner_mfa_b8",
+            password="testpass123",
+            role=User.Roles.TENANT_OWNER,
+        )
+        self.client = APIClient(SERVER_NAME=_PUBLIC_HOST)
+
+    def _login_202(self):
+        with override_settings(MFA_REQUIRED_ROLES=["tenant_owner"]):
+            resp = self.client.post(
+                "/api/login/",
+                {"identifier": self.user.username, "password": "testpass123"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        return resp
+
+    def test_pending_enrollment_flow_completes_login(self):
+        self._login_202()
+        # Not logged in yet: setup works from the pending challenge (no auth).
+        resp = self.client.post("/api/mfa/setup/", format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        device = UserTOTPDevice.objects.get(user=self.user)
+        code = pyotp.TOTP(device.secret).now()
+        resp = self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("backup_codes", resp.data)
+        self.assertIn("user", resp.data)
+        # Now authenticated: the session endpoint returns the user.
+        resp = self.client.get("/api/session/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["user"]["id"], self.user.pk)
+
+    def test_pending_setup_rejected_without_challenge(self):
+        resp = self.client.post("/api/mfa/setup/", format="json")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_pending_confirm_rejected_without_challenge(self):
+        resp = self.client.post("/api/mfa/confirm/", {"code": "123456"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_stale_pending_challenge_rejected(self):
+        self._login_202()
+        # Age the pending challenge past the 10-minute TTL.
+        session = self.client.session
+        session["_mfa_pending_ts"] = timezone.now().timestamp() - 3600
+        session.save()
+        resp = self.client.post("/api/mfa/setup/", format="json")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 @pytest.mark.skipif(not _DB_AVAILABLE, reason="Postgres not available locally")

@@ -97,64 +97,107 @@ def _make_job(pk=1):
 # ── RepairTenantLinkView ──────────────────────────────────────────────────────
 
 class RepairTenantLinkViewTests(SimpleTestCase):
+    """M-16: the repair is platform-admin-only — the old self-service caller
+    (a dangling owner claiming the request tenant) is now refused."""
+
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = RepairTenantLinkView.as_view()
 
-    def _post(self, user=None, tenant=None):
-        req = self.factory.post("/api/repair-tenant-link/")
-        req.user = user or _owner_user()
-        if tenant is not None:
-            req.tenant = tenant
+    def _post(self, user=None, data=None):
+        req = self.factory.post(
+            "/api/repair-tenant-link/",
+            data if data is not None else {"user_id": 5, "tenant_id": 1},
+            format="json",
+        )
+        req.user = user or _admin()
         return self.view(req)
 
-    def test_non_owner_role_returns_403(self):
-        u = MagicMock(spec=User)
-        u.is_authenticated = True
-        u.role = User.Roles.TENANT_STAFF  # not a tenant owner
-        u.Roles = User.Roles
-        u.tenant_id = None
-        resp = self._post(user=u)
+    def _mocks(self, target, tenant):
+        """Patch User.objects.get -> target, Tenant.objects.get -> tenant."""
+        user_patcher = patch("accounts.models.User.objects")
+        tenant_patcher = patch("tenancy.models.Tenant.objects")
+        mock_user_objs = user_patcher.start()
+        mock_tenant_objs = tenant_patcher.start()
+        self.addCleanup(user_patcher.stop)
+        self.addCleanup(tenant_patcher.stop)
+        mock_user_objs.get.return_value = target
+        mock_tenant_objs.get.return_value = tenant
+        return mock_user_objs, mock_tenant_objs
+
+    def test_non_admin_returns_403(self):
+        resp = self._post(user=_non_admin())
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(resp.data["code"], "forbidden")
+
+    def test_dangling_owner_cannot_repair_own_link_returns_403(self):
+        # The M-16 regression: the old self-service caller is refused.
+        resp = self._post(user=_owner_user(tenant_id=None))
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_missing_fields_returns_400(self):
+        resp = self._post(data={})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "missing_fields")
+
+    def test_user_not_found_returns_404(self):
+        with patch("accounts.models.User.objects") as mock_user_objs:
+            mock_user_objs.get.side_effect = User.DoesNotExist
+            resp = self._post()
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.data["code"], "user_not_found")
+
+    def test_tenant_not_found_returns_404(self):
+        from tenancy.models import Tenant
+
+        target = _owner_user(tenant_id=None)
+        with patch("accounts.models.User.objects") as mock_user_objs:
+            mock_user_objs.get.return_value = target
+            with patch("tenancy.models.Tenant.objects") as mock_tenant_objs:
+                mock_tenant_objs.get.side_effect = Tenant.DoesNotExist
+                resp = self._post()
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.data["code"], "tenant_not_found")
+
+    def test_non_owner_target_returns_400(self):
+        target = _owner_user(tenant_id=None)
+        target.role = User.Roles.TENANT_STAFF
+        self._mocks(target, _tenant())
+        resp = self._post()
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "not_owner")
 
     def test_already_linked_returns_200(self):
-        u = _owner_user(tenant_id=1)  # already has tenant_id
+        target = _owner_user(tenant_id=1)  # already has tenant_id
+        self._mocks(target, _tenant())
         with patch("accounts.views.serialize_user_session", return_value={"id": 5}):
-            resp = self._post(user=u)
+            resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["detail"], "Already linked.")
 
-    def test_no_tenant_in_request_returns_400(self):
-        u = _owner_user(tenant_id=None)
-        resp = self._post(user=u, tenant=None)
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(resp.data["code"], "no_tenant")
-
     def test_conflict_if_another_owner_exists_returns_409(self):
-        u = _owner_user(tenant_id=None)
+        target = _owner_user(tenant_id=None)
         other_owner = MagicMock()
-
-        with patch("accounts.models.User.objects") as mock_user_objs:
-            mock_user_objs.filter.return_value.exclude.return_value.first.return_value = other_owner
-            resp = self._post(user=u, tenant=_tenant())
-
+        mock_user_objs, _ = self._mocks(target, _tenant())
+        mock_user_objs.filter.return_value.exclude.return_value.first.return_value = other_owner
+        resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "conflict")
 
-    def test_successful_repair_links_tenant_and_returns_200(self):
-        u = _owner_user(tenant_id=None)
+    def test_successful_repair_links_tenant_returns_200_and_audits(self):
+        target = _owner_user(tenant_id=None)
         tenant = _tenant()
-
-        with patch("accounts.models.User.objects") as mock_user_objs:
-            mock_user_objs.filter.return_value.exclude.return_value.first.return_value = None
-            with patch("accounts.views.serialize_user_session", return_value={"id": 5}):
-                resp = self._post(user=u, tenant=tenant)
-
+        mock_user_objs, _ = self._mocks(target, tenant)
+        mock_user_objs.filter.return_value.exclude.return_value.first.return_value = None
+        with patch("accounts.views.serialize_user_session", return_value={"id": 5}), patch(
+            "accounts.views.log_admin_action"
+        ) as mock_log:
+            resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["detail"], "Tenant link repaired.")
-        self.assertEqual(u.tenant, tenant)
-        u.save.assert_called_once_with(update_fields=["tenant"])
+        self.assertEqual(target.tenant, tenant)
+        target.save.assert_called_once_with(update_fields=["tenant"])
+        mock_log.assert_called_once()
+        self.assertEqual(mock_log.call_args[1]["action"], "tenant_owner_linked")
 
 
 # ── AdminWalletListView ───────────────────────────────────────────────────────

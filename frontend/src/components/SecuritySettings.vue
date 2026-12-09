@@ -75,6 +75,19 @@
             <div class="flex-1 min-w-0">
               <p class="text-sm font-semibold text-slate-200">{{ t("mfa.notEnabledTitle") }}</p>
               <p class="mt-0.5 text-xs text-slate-400">{{ t("mfa.notEnabledHint") }}</p>
+              <label class="mt-3 block space-y-1.5 text-sm font-medium text-slate-200">
+                {{ t("mfa.disablePasswordLabel") }}
+                <input
+                  ref="setupPasswordInputRef"
+                  v-model="setupPassword"
+                  type="password"
+                  autocomplete="current-password"
+                  class="ui-input mt-1 font-normal"
+                  :placeholder="t('mfa.disablePasswordPlaceholder')"
+                  aria-required="true"
+                  @input="setupError = ''"
+                />
+              </label>
             </div>
             <button
               type="button"
@@ -240,6 +253,10 @@ const step = ref("idle"); // 'idle' | 'scan' | 'backup'
 // setup flow
 const setupLoading = ref(false);
 const setupError = ref("");
+// M-11: current-password re-auth for setup (mirrors the disable form). The
+// password is sent once and cleared on success — never stored.
+const setupPassword = ref("");
+const setupPasswordInputRef = ref(null);
 const setupSecret = ref("");
 const qrDataUrl = ref("");
 const confirmCode = ref("");
@@ -296,9 +313,15 @@ onMounted(async () => {
 // ── setup flow ─────────────────────────────────────────────────────────────
 const startSetup = async () => {
   setupError.value = "";
+  if (!setupPassword.value.trim()) {
+    setupError.value = t("mfa.setupPasswordRequired");
+    nextTick(() => setupPasswordInputRef.value?.focus());
+    return;
+  }
   setupLoading.value = true;
   try {
-    const { data } = await api.post("/mfa/setup/");
+    const { data } = await api.post("/mfa/setup/", { password: setupPassword.value });
+    setupPassword.value = "";
     setupSecret.value = data.secret || "";
     await generateQr(data.provisioning_uri);
     step.value = "scan";
@@ -309,7 +332,13 @@ const startSetup = async () => {
       return;
     }
     if (err?.response?.status === 403) {
-      setupError.value = t("mfa.errorForbidden");
+      // M-11: a wrong-password 403 carries code=password_incorrect and must
+      // show the server detail, not the role-forbidden message.
+      if (err?.response?.data?.code === "password_incorrect") {
+        setupError.value = extractError(err, t("mfa.setupFailed"));
+      } else {
+        setupError.value = t("mfa.errorForbidden");
+      }
       return;
     }
     setupError.value = extractError(err, t("mfa.setupFailed"));
