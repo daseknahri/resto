@@ -81,6 +81,23 @@ class TestEmailSuppressionWebhookView(SimpleTestCase):
         resp = self._view()(req)
         self.assertEqual(resp.status_code, 422)
 
+    def test_view_is_throttled(self):
+        # R13-G4 (L-7): the public webhook must carry the IP throttle.
+        from accounts.throttles import EmailSuppressionThrottle
+        from accounts.views import EmailSuppressionWebhookView
+
+        self.assertIn(
+            EmailSuppressionThrottle, EmailSuppressionWebhookView.throttle_classes
+        )
+
+    def test_throttle_rate_configured(self):
+        from django.conf import settings
+
+        self.assertEqual(
+            settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["email_suppression"],
+            "60/hour",
+        )
+
     @override_settings(EMAIL_SUPPRESSION_WEBHOOK_SECRET="secret123")
     @patch("accounts.models.CustomerEmailSuppression")
     def test_unknown_event_reason_maps_to_manual(self, mock_model):

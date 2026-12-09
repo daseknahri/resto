@@ -1380,7 +1380,7 @@ def _notify_admins_car_docs(driver):
 
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True) | Q(is_staff=True)
+                Q(is_platform_admin=True) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)

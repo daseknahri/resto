@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -54,6 +55,7 @@ from .throttles import (
     DeliveryRatingThrottle,
     DeliveryTrackingThrottle,
     EmailUnsubscribeThrottle,
+    EmailSuppressionThrottle,
     DriverJobAcceptThrottle,
     DriverPositionThrottle,
     DriverStatusUpdateThrottle,
@@ -7744,7 +7746,7 @@ def _notify_admins_new_driver(customer):
 
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True) | Q(is_staff=True)
+                Q(is_platform_admin=True) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)
@@ -12255,6 +12257,9 @@ class EmailSuppressionWebhookView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    # R13-G4 (L-7): the endpoint is public + secret-authenticated; throttle
+    # wrong-secret floods at the IP level like the unsubscribe endpoint.
+    throttle_classes = [EmailSuppressionThrottle]
 
     _EVENT_TO_REASON = {
         "bounce": "bounce",
@@ -12271,9 +12276,12 @@ class EmailSuppressionWebhookView(APIView):
             return Response({"ok": False, "detail": "Webhook not configured."},
                             status=status.HTTP_403_FORBIDDEN)
 
-        # Simple Bearer token authentication.
+        # Simple Bearer token authentication — constant-time compare so a
+        # wrong-secret flood cannot learn the secret byte by byte (R13-G4 L-7).
         auth = request.META.get("HTTP_AUTHORIZATION", "")
-        if not auth.startswith("Bearer ") or auth[len("Bearer "):] != secret:
+        if not auth.startswith("Bearer ") or not hmac.compare_digest(
+            auth[len("Bearer "):], secret
+        ):
             return Response({"ok": False}, status=status.HTTP_403_FORBIDDEN)
 
         try:

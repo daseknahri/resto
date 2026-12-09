@@ -419,6 +419,16 @@ class EmailUnsubscribeThrottle(_IPThrottle):
     scope = "email_unsubscribe"
 
 
+class EmailSuppressionThrottle(_IPThrottle):
+    """R13-G4 (L-7): rate-limit the public email-suppression webhook.
+
+    The endpoint is AllowAny + Bearer-secret auth; the secret check is cheap
+    but a wrong-secret flood should not be able to hammer it (or the
+    suppression upsert) at line rate. Keyed on the trusted-proxy-aware
+    client IP (via _IPThrottle), mirroring EmailUnsubscribeThrottle."""
+    scope = "email_suppression"
+
+
 # ── R7b: TOTP MFA throttles ───────────────────────────────────────────────────
 
 class MFAConfirmThrottle(_IPThrottle):

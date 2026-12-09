@@ -215,6 +215,18 @@ class LogoutViewTests(SimpleTestCase):
             self._post()
         mock_logout.assert_called_once()
 
+    def test_logout_flushes_session(self):
+        # R13-G4 (L-8): the real django logout (not mocked) must flush the
+        # session and drop the user to anonymous — the session must not survive.
+        req = self.factory.post("/api/logout/")
+        req.user = _user()
+        mock_session = MagicMock()
+        req.session = mock_session
+        resp = self.view(req)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_session.flush.assert_called_once()
+        self.assertFalse(req.user.is_authenticated)
+
 
 # ── SessionView ───────────────────────────────────────────────────────────────
 
