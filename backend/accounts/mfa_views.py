@@ -10,9 +10,12 @@ POST /api/mfa/disable/  — Remove the TOTP device; requires re-auth.
 Safety invariant
 ----------------
 LoginView still calls login() immediately for users who have no confirmed device AND
-whose role is not in settings.MFA_REQUIRED_ROLES. Only when MFA is required does
-LoginView return HTTP 202 and set request.session["_mfa_pending_user_id"]. This module
-provides the /api/mfa/verify/ endpoint that completes that deferred auth.
+whose role is not in settings.MFA_REQUIRED_ROLES. When MFA is required LoginView
+returns HTTP 202 and sets request.session["_mfa_pending_user_id"] (plus
+"_mfa_enrollment_required" for a role-forced user with no device, who must enrol
+before logging in). This module provides /api/mfa/verify/ (completes the deferred
+auth for confirmed-device users) and the pending-enrollment path of /api/mfa/setup/
++ /api/mfa/confirm/ (lets a role-forced user enrol, then completes their login).
 
 Lockout
 -------
@@ -162,6 +165,44 @@ def _is_enrollment_role(user) -> bool:
     )
 
 
+def _resolve_mfa_actor(request):
+    """Resolve the user for MFA setup/confirm (M-10).
+
+    Returns (user, via_pending): via_pending is True when the actor was
+    resolved from a pending enrollment challenge rather than a logged-in
+    session.
+
+    - Authenticated path: request.user, as before.
+    - Pending path: the session holds _mfa_pending_user_id + _mfa_pending_ts
+      (+ _mfa_enrollment_required) set by LoginView's 202 for a role-forced
+      user with no device. The challenge must be fresh (same 10-minute TTL
+      as MFAVerifyView), the user must still exist, their role must still be
+      in MFA_REQUIRED_ROLES, and they must still have NO confirmed device
+      (otherwise the challenge is stale — enrolment already happened or the
+      role changed — and the caller must log in normally).
+
+    Returns (None, False) when neither path resolves.
+    """
+    user = getattr(request, "user", None)
+    if user is not None and getattr(user, "is_authenticated", False):
+        return user, False
+    pending_pk = request.session.get("_mfa_pending_user_id")
+    pending_ts = request.session.get("_mfa_pending_ts")
+    if not pending_pk or not request.session.get("_mfa_enrollment_required"):
+        return None, False
+    if not pending_ts or (timezone.now().timestamp() - pending_ts) > MFA_PENDING_TTL_SECONDS:
+        return None, False
+    try:
+        pending_user = User.objects.get(pk=pending_pk)
+    except User.DoesNotExist:
+        return None, False
+    if pending_user.role not in getattr(settings, "MFA_REQUIRED_ROLES", []):
+        return None, False
+    if UserTOTPDevice.objects.filter(user=pending_user, confirmed=True).exists():
+        return None, False
+    return pending_user, True
+
+
 class MFASetupView(APIView):
     """POST /api/mfa/setup/
 
@@ -173,10 +214,18 @@ class MFASetupView(APIView):
     The secret is never written to application logs.
     """
 
-    permission_classes = [IsAuthenticated]
+    # M-10: AllowAny — a role-forced user enrolling from the pending 202
+    # challenge is NOT logged in yet. The actor is resolved (and 401'd) inside
+    # post() via _resolve_mfa_actor.
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        user = request.user
+        user, _via_pending = _resolve_mfa_actor(request)
+        if user is None:
+            return Response(
+                {"detail": "Authentication required."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
         if not _is_enrollment_role(user):
             return Response(
                 {"detail": "MFA enrollment is restricted to platform admins and tenant owners."},
@@ -232,11 +281,17 @@ class MFAConfirmView(APIView):
     Throttled: 10/hour per IP (mfa_confirm scope).
     """
 
-    permission_classes = [IsAuthenticated]
+    # M-10: AllowAny — see MFASetupView (pending enrollment challenge).
+    permission_classes = [AllowAny]
     throttle_classes = [MFAConfirmThrottle]
 
     def post(self, request):
-        user = request.user
+        user, via_pending = _resolve_mfa_actor(request)
+        if user is None:
+            return Response(
+                {"detail": "Authentication required."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
         if not _is_enrollment_role(user):
             return Response(
                 {"detail": "MFA enrollment is restricted to platform admins and tenant owners."},
@@ -281,6 +336,24 @@ class MFAConfirmView(APIView):
         # enrolling. Same flag as MFAVerifyView.
         request.session["mfa_verified_at"] = int(timezone.now().timestamp())
         request.session.modified = True
+
+        if via_pending:
+            # M-10: this confirm completes the deferred login from the 202
+            # enrollment challenge — the user proved a live TOTP code from
+            # the device they just enrolled. Clear the pending keys and mint
+            # the authenticated session (same shape as MFAVerifyView).
+            request.session.pop("_mfa_pending_user_id", None)
+            request.session.pop("_mfa_pending_ts", None)
+            request.session.pop("_mfa_enrollment_required", None)
+            login(request, user)
+            return Response(
+                {
+                    "detail": "MFA confirmed. Save these backup codes — they will not be shown again.",
+                    "backup_codes": plaintext_codes,
+                    "user": serialize_user_session(user),
+                },
+                status=status.HTTP_200_OK,
+            )
 
         return Response(
             {

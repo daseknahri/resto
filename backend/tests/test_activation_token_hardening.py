@@ -275,6 +275,10 @@ class ActivationTokenConsumeCasTests(SimpleTestCase):
 class ActivationSerializerSaveRaceTests(SimpleTestCase):
     def setUp(self):
         self.locked_user = _account(last_login=None)
+        # M-9: explicit defaults — a bare MagicMock attribute would be truthy
+        # and would wrongly land in update_fields.
+        self.locked_user.must_change_password = False
+        self.locked_user.temp_password_expires_at = None
         user_patcher = patch("accounts.serializers.User")
         user_cls = user_patcher.start()
         self.addCleanup(user_patcher.stop)

@@ -223,6 +223,14 @@ class ActivationView(APIView):
                 {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
                 status=status.HTTP_200_OK,
             )
+        # M-10: same rule for role-forced users without a device — activation
+        # must not log them in past the enrollment requirement. The password
+        # is set; they sign in through LoginView (→ 202 enrollment challenge).
+        if user.role in getattr(settings, "MFA_REQUIRED_ROLES", []):
+            return Response(
+                {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
+                status=status.HTTP_200_OK,
+            )
         login(request, user)
         return Response({"detail": "Account activated", "user": serialize_user_session(user)}, status=status.HTTP_200_OK)
 
@@ -262,12 +270,17 @@ class LoginView(APIView):
             # surfaces as a 500 rather than silently skipping the MFA gate.
             has_confirmed_device = False
 
-        # R7b (updated): the 202 MFA challenge is issued ONLY when the user has a
-        # CONFIRMED device.  A role-forced user with NO enrolled device must still
-        # be able to reach the enrollment UI, so we let login() proceed (200) and
-        # include "mfa_enrollment_required": True as a frontend hint.
-        # HARD block-until-enrolled is a future owner-gated flow (R7c).
-        mfa_required = has_confirmed_device  # confirmed device is the ONLY 202 trigger
+        # M-10: MFA_REQUIRED_ROLES now ENFORCES. The 202 challenge is issued
+        # when the user has a CONFIRMED device OR their role is in
+        # MFA_REQUIRED_ROLES without a device (enrollment required). A
+        # role-forced user with no device gets 202 with
+        # mfa_enrollment_required=True and a pending session that lets them
+        # reach /api/mfa/setup/ + /api/mfa/confirm/ to enrol; they are NOT
+        # logged in until enrollment completes (confirm finishes the login).
+        # With MFA_REQUIRED_ROLES empty AND no enrolled device, neither branch
+        # is taken and login() runs exactly as before.
+        mfa_required = has_confirmed_device or role_forces_mfa
+        enrollment_challenge = role_forces_mfa and not has_confirmed_device
 
         if mfa_required:
             # Do NOT call login() — the session must not be authenticated yet.
@@ -275,12 +288,20 @@ class LoginView(APIView):
             from django.utils.timezone import now as _tz_now
             request.session["_mfa_pending_user_id"] = user.pk
             request.session["_mfa_pending_ts"] = _tz_now().timestamp()
+            # M-10: mark this pending challenge as enrollment-required so the
+            # setup/confirm endpoints accept the pending actor.
+            request.session["_mfa_enrollment_required"] = enrollment_challenge
             request.session.modified = True
-            return Response({"mfa_required": True}, status=status.HTTP_202_ACCEPTED)
+            return Response(
+                {"mfa_required": True, "mfa_enrollment_required": enrollment_challenge},
+                status=status.HTTP_202_ACCEPTED,
+            )
         # ── End R7b gate ──────────────────────────────────────────────────────
 
         login(request, user)
-        # Hint the frontend when the user's role mandates MFA but no device is enrolled yet.
+        # M-10: a role-forced user without a device never reaches this 200 path
+        # (they get the 202 enrollment challenge above), so this hint is False
+        # whenever it is sent. Kept for response-shape stability.
         enrollment_required = role_forces_mfa and not has_confirmed_device
         return Response(
             {"detail": "Signed in", "user": serialize_user_session(user),
