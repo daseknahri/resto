@@ -18,6 +18,7 @@ Two layers, both mock-based (SimpleTestCase, no DB):
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock, Mock, call, patch
 
 from django.test import SimpleTestCase
@@ -55,6 +56,12 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         o.status = status
         o.order_number = "ORD-1"
         o.payment_status = "paid"
+        # R13-G3 (C-3a): the commission reversal now runs inside the cancel's
+        # atomic unit, un-swallowed, so the mocks must carry a real Decimal
+        # commission_captured like a real Order row (the old swallowed
+        # try/except used to mask the MagicMock default). 0.00: nothing was
+        # captured on these orders, so the reversal is a no-op.
+        o.commission_captured = Decimal("0.00")
         return o
 
     def _wire_lock(self, order_m, locked_status):
@@ -66,6 +73,7 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         order_m.Status.CANCELLED = Order.Status.CANCELLED
         locked = MagicMock()
         locked.status = locked_status
+        locked.commission_captured = Decimal("0.00")
         (order_m.objects.select_for_update.return_value
             .filter.return_value.first.return_value) = locked
         return locked
@@ -77,7 +85,10 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         (wallet refund + loyalty claw-back + restock + broadcast), returning True."""
         self._wire_lock(order_m, locked_status="pending")  # the locked row is still live
         order = self._order("pending")
-        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        # R13-G3 (C-3a): patch the DB-touching reversal service at the seam —
+        # its own behaviour is covered by the DB tests in test_platform_balance.py.
+        with patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
 
         self.assertTrue(result)
         self.assertEqual(order.status, Order.Status.CANCELLED)
@@ -85,6 +96,10 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         loyalty_m.assert_called_once_with(order)
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
 
     def test_scheduled_order_is_cancelled_and_refunded(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
@@ -94,7 +109,8 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         reversal, including the keyed wallet credit."""
         self._wire_lock(order_m, locked_status="scheduled")
         order = self._order("scheduled")
-        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        with patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
 
         self.assertTrue(result)
         self.assertEqual(order.status, Order.Status.CANCELLED)
@@ -102,6 +118,10 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         loyalty_m.assert_called_once_with(order)
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
 
     def test_already_cancelled_order_replays_wallet_only(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
@@ -205,13 +225,18 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         still works exactly as today (the new lock must not block legitimate
         cancels)."""
         with patch("accounts.delivery_service.is_job_picked_up_locked",
-                   return_value=False):
+                   return_value=False), \
+             patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
             self._wire_lock(order_m, locked_status="pending")
             order = self._order("pending")
             result = refund_and_cancel_delivery_order(order, tenant_id=1)
         self.assertTrue(result)
         self.assertEqual(order.status, Order.Status.CANCELLED)
         refund_m.assert_called_once_with(order, tenant_id=1)
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
 
     def test_refund_cancel_never_overwrites_noshow_paid_resolution(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
@@ -221,7 +246,8 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         resolution and reconcile_driver_earnings can still backfill the payout."""
         self._wire_lock(order_m, locked_status="pending")
         order = self._order("pending")
-        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        with patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
         self.assertTrue(result)
         self.assertIn(
             call(tenant_id=1, order_number="ORD-1",
@@ -230,6 +256,10 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         )
         dj_m.objects.filter.return_value.update.assert_called_once_with(
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
         )
 
     def test_failed_picked_up_job_proceeds_on_owner_decision(
@@ -247,7 +277,8 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         _locked_job.status = "failed"
         _locked_job.picked_up_at = _picked
         with patch("accounts.delivery_service.is_job_picked_up", return_value=True), \
-             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True):
+             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True), \
+             patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
             self._wire_lock(order_m, locked_status="pending")
             dj_m.objects.filter.return_value.values_list.return_value.first.return_value = "failed"
             (dj_m.objects.select_for_update.return_value
@@ -265,6 +296,10 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         cancel_job_m.assert_called_once_with(1, "ORD-1")
         dj_m.objects.filter.return_value.update.assert_called_once_with(
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
+        )
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
         )
 
     def test_live_picked_up_job_still_refuses_on_owner_decision(

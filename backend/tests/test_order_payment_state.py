@@ -848,3 +848,106 @@ class MarkPaidNettedOverpayTests(SimpleTestCase):
         self.assertEqual(resp.data["overpay_cash"], "20.00")
         self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
         self._op_objects_mock.create.assert_not_called()
+
+
+class MarkPaidSettleCompleteAtomicityTests(_MarkPaidR7Harness):
+    """R13-G3 (C-4 + audit Q3): the settle-and-complete path was never traced
+    — pin it structurally. The CASH ledger row, mark_paid(), the COMPLETED
+    save and the table-dirty update must ALL happen inside the one
+    transaction.atomic() block (menu/views.py OwnerOrderMarkPaidView.post),
+    so a failure anywhere rolls the whole settle back instead of leaving a
+    PAID order with no ledger row or a COMPLETED order on a clean table.
+    The broadcast after the block is deliberately outside (best-effort)."""
+
+    def test_settle_and_complete_writes_all_happen_inside_one_atomic_block(self):
+        events = []
+
+        class _TrackingAtomic:
+            """Records whether the block is entered at each observed write."""
+
+            def __init__(self):
+                self.inside = False
+
+            def __enter__(self):
+                self.inside = True
+                events.append(("atomic_enter", True))
+                return self
+
+            def __exit__(self, *a):
+                self.inside = False
+                events.append(("atomic_exit", True))
+                return False
+
+        tracking = _TrackingAtomic()
+        self._tx_mock.atomic.return_value = tracking
+
+        order = self._order(table_slug="t1-a")
+        _orig_mark_paid = order.mark_paid
+
+        def _mark_paid_rec(*a, **k):
+            events.append(("mark_paid", tracking.inside))
+            return _orig_mark_paid(*a, **k)
+
+        order.mark_paid = _mark_paid_rec
+        _orig_save = order.save
+
+        def _save_rec(*a, **k):
+            events.append(
+                ("order_save", tracking.inside, tuple(k.get("update_fields", ())))
+            )
+            return _orig_save(*a, **k)
+
+        order.save = _save_rec
+
+        def _create_rec(*a, **k):
+            events.append(("ledger_create", tracking.inside))
+            return MagicMock()
+
+        self._op_objects_mock.create.side_effect = _create_rec
+
+        with (
+            patch("menu.views._can_edit_tenant_order", return_value=True),
+            patch("menu.views.Order.objects") as objects_mock,
+            patch("menu.views.TableLink.objects") as tl_mock,
+        ):
+            self._locked(objects_mock, order)
+            # No other active order for this table slug → the table dirties.
+            objects_mock.filter.return_value.exclude.return_value.exists.return_value = False
+
+            def _update_rec(*a, **k):
+                events.append(("table_dirty_update", tracking.inside))
+                return 1
+
+            tl_mock.filter.return_value.update.side_effect = _update_rec
+            req = self.factory.post(
+                "/api/owner/orders/5/mark-paid/", {"complete": True}, format="json"
+            )
+            req.user = MagicMock(id=9)
+            resp = self.view(req, order_id=5)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["completed"])
+        self.assertEqual(resp.data["status"], Order.Status.COMPLETED)
+        self.assertTrue(resp.data["table_dirtied"])
+
+        # The atomic block was entered exactly once for the whole settle.
+        self.assertEqual(events.count(("atomic_enter", True)), 1)
+        # Every money/state write happened inside it — none outside.
+        ledger = [e for e in events if e[0] == "ledger_create"]
+        self.assertEqual(len(ledger), 1, f"expected one POS-UX-2 ledger row: {events}")
+        self.assertTrue(ledger[0][1], f"ledger row created outside atomic: {events}")
+        mark_paid = [e for e in events if e[0] == "mark_paid"]
+        self.assertEqual(len(mark_paid), 1)
+        self.assertTrue(mark_paid[0][1], f"mark_paid ran outside atomic: {events}")
+        saves = [e for e in events if e[0] == "order_save"]
+        self.assertTrue(saves, f"no order saves recorded: {events}")
+        self.assertTrue(
+            all(e[1] for e in saves), f"an order save ran outside atomic: {events}"
+        )
+        self.assertTrue(
+            any("status" in e[2] for e in saves),
+            f"no COMPLETED save recorded: {events}",
+        )
+        dirty = [e for e in events if e[0] == "table_dirty_update"]
+        self.assertEqual(len(dirty), 1, f"expected one table-dirty update: {events}")
+        self.assertTrue(dirty[0][1], f"table-dirty update ran outside atomic: {events}")

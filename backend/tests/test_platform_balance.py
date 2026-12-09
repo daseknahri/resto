@@ -651,6 +651,83 @@ class CommissionHookTests(_MoneyRailDBBase):
         self.assertEqual(self._balance(), Decimal("0.00"))
         self.assertEqual(self._order("ORD-MR-H6").commission_captured, Decimal("0.00"))
 
+    # ── R13-G3 (C-3a): a failed commission reversal rolls the cancel back ──
+    # The reversal is part of the cancel's atomic unit at all three sites now
+    # (owner PATCH, shared refund_cancel helper, customer self-cancel): a
+    # failure used to be swallowed, leaving a CANCELLED order with the
+    # platform still holding its commission. Each test below fails the
+    # reversal and pins the rollback — order stays confirmed, journal stays
+    # [capture], balance untouched — and the caller can retry.
+    def test_patch_cancel_reversal_failure_rolls_back(self):
+        from unittest.mock import patch
+
+        order = self._mk_order("ORD-MR-H6C", status_val="pending")
+        self.assertEqual(self._patch_status(order, "confirmed").status_code, 200)
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        with patch(
+            "accounts.wallet_service.reverse_marketplace_commission",
+            side_effect=RuntimeError("reversal boom"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self._patch_status(order, "cancelled")
+        self.assertEqual(self._order("ORD-MR-H6C").status, "confirmed")
+        self.assertEqual([r["type"] for r in self._journal()], ["capture"])
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        self.assertEqual(self._order("ORD-MR-H6C").commission_captured, Decimal("10.00"))
+
+    def test_refund_cancel_helper_reversal_failure_rolls_back(self):
+        from unittest.mock import patch
+
+        from menu.views import refund_and_cancel_delivery_order
+
+        order = self._mk_order(
+            "ORD-MR-H6D", status_val="confirmed", fulfillment="delivery"
+        )
+        self._capture(order)
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        with patch(
+            "accounts.wallet_service.reverse_marketplace_commission",
+            side_effect=RuntimeError("reversal boom"),
+        ):
+            with schema_context(self.SCHEMA):
+                with self.assertRaises(RuntimeError):
+                    refund_and_cancel_delivery_order(order, self.tenant_row.id)
+        self.assertEqual(self._order("ORD-MR-H6D").status, "confirmed")
+        self.assertEqual([r["type"] for r in self._journal()], ["capture"])
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        self.assertEqual(self._order("ORD-MR-H6D").commission_captured, Decimal("10.00"))
+
+    def test_customer_cancel_reversal_failure_rolls_back(self):
+        from unittest.mock import patch
+
+        from accounts.models import Customer
+        from menu.views import CustomerOrderCancelView
+
+        cust = Customer.objects.create(phone=_uphone(), phone_verified=True)
+        order = self._mk_order("ORD-MR-H6E", status_val="confirmed")
+        with schema_context(self.SCHEMA):
+            from menu.models import Order
+
+            Order.objects.filter(pk=order.pk).update(customer_id=cust.id)
+        self._capture(order)
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        req = self.factory.post(
+            f"/api/order-status/{order.order_number}/cancel/", {}, format="json"
+        )
+        req.tenant = self.tenant_row
+        force_authenticate(req, user=cust)
+        with patch(
+            "accounts.wallet_service.reverse_marketplace_commission",
+            side_effect=RuntimeError("reversal boom"),
+        ):
+            with schema_context(self.SCHEMA):
+                with self.assertRaises(RuntimeError):
+                    CustomerOrderCancelView.as_view()(req, order_number=order.order_number)
+        self.assertEqual(self._order("ORD-MR-H6E").status, "confirmed")
+        self.assertEqual([r["type"] for r in self._journal()], ["capture"])
+        self.assertEqual(self._balance(), Decimal("10.00"))
+        self.assertEqual(self._order("ORD-MR-H6E").commission_captured, Decimal("10.00"))
+
     # ── §4.3 auto-accept checkout (adapted a5 harness: real tenant schema,
     # real capture; the fake menu module's Order counter update is wired
     # through to the real Order row — see _real_counter_update).
@@ -991,3 +1068,75 @@ class ReconcilePlatformBalanceTests(_MoneyRailDBBase):
         cron_task()
         self.assertEqual(self._balance(), Decimal("10.00"))
         self.assertEqual(self._order("ORD-MR-H4-5").commission_captured, Decimal("10.00"))
+
+
+class RedispatchRevertAtomicityTests(_MoneyRailDBBase):
+    """R13-G3 (C-3b): the OUT_FOR_DELIVERY -> READY revert on redispatch lives
+    inside the same atomic unit as the job transition now. A save failure
+    used to be swallowed by try/except: pass in the tail block, silently
+    leaving the order OUT_FOR_DELIVERY while the job was SEARCHING again.
+    This test fails the order save and pins the rollback: the job never
+    leaves FAILED and the order never leaves OUT_FOR_DELIVERY."""
+
+    SCHEMA = "mr_money_rail_redispatch"
+    PLAN_CODE = "mr-money-rail-redispatch"
+
+    def _redispatch(self, order):
+        from menu.views import OwnerDeliveryJobActionView
+
+        req = self.factory.post(
+            f"/api/owner/orders/{order.id}/delivery-action/",
+            {"action": "redispatch"},
+            format="json",
+        )
+        req.tenant = self.tenant_row
+        force_authenticate(req, user=self._owner())
+        with schema_context(self.SCHEMA):
+            return OwnerDeliveryJobActionView.as_view()(req, order_id=order.id)
+
+    def test_revert_failure_rolls_job_back_to_failed(self):
+        from unittest.mock import patch
+
+        from accounts.models import DeliveryJob
+        from menu.models import Order
+
+        order = self._mk_order(
+            "ORD-MR-RD1", status_val=Order.Status.OUT_FOR_DELIVERY,
+            fulfillment="delivery",
+        )
+        job = DeliveryJob.objects.create(
+            tenant_id=self.tenant_row.id, order_number="ORD-MR-RD1",
+            status=DeliveryJob.Status.FAILED,
+            driver_payout=Decimal("15.00"),
+            redispatch_count=0, resolution="",
+        )
+        with patch.object(
+            Order, "save", side_effect=RuntimeError("order save boom")
+        ):
+            with self.assertRaises(RuntimeError):
+                self._redispatch(order)
+        job.refresh_from_db()
+        self.assertEqual(job.status, DeliveryJob.Status.FAILED)
+        self.assertEqual(
+            self._order("ORD-MR-RD1").status, Order.Status.OUT_FOR_DELIVERY
+        )
+
+    def test_redispatch_happy_path_reverts_order_to_ready(self):
+        from accounts.models import DeliveryJob
+        from menu.models import Order
+
+        order = self._mk_order(
+            "ORD-MR-RD2", status_val=Order.Status.OUT_FOR_DELIVERY,
+            fulfillment="delivery",
+        )
+        DeliveryJob.objects.create(
+            tenant_id=self.tenant_row.id, order_number="ORD-MR-RD2",
+            status=DeliveryJob.Status.FAILED,
+            driver_payout=Decimal("15.00"),
+            redispatch_count=0, resolution="",
+        )
+        resp = self._redispatch(order)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self._order("ORD-MR-RD2").status, Order.Status.READY
+        )
