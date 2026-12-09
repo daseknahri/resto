@@ -187,7 +187,8 @@ class OwnerStaffCreateViewTests(SimpleTestCase):
         self.assertEqual(resp.data["current"], 2)
 
     def test_creates_staff_and_returns_credentials(self):
-        """Successful creation returns id, email, name, username, temp_password."""
+        """Successful creation returns id, email, name, username — and never
+        the temp password (M-9: it reaches the staff member by email only)."""
         req = self._post({"name": "Jean Dupont", "email": "jean@demo.com"})
         new_user = MagicMock()
         new_user.id = 20
@@ -205,9 +206,9 @@ class OwnerStaffCreateViewTests(SimpleTestCase):
             resp = self.view(req)
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        for field in ("id", "email", "name", "username", "temp_password"):
+        for field in ("id", "email", "name", "username"):
             self.assertIn(field, resp.data, f"Missing field: {field}")
-        self.assertTrue(resp.data["temp_password"])  # non-empty
+        self.assertNotIn("temp_password", resp.data)
 
     def test_invited_staff_created_with_must_change_password_true(self):
         """U4: a staff account created via invite must have must_change_password=True
@@ -227,6 +228,8 @@ class OwnerStaffCreateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         _, kwargs = obj_mock.create_user.call_args
         self.assertTrue(kwargs.get("must_change_password"))
+        # M-9: the invite stamps a temp-password expiry (default 72h out).
+        self.assertIsNotNone(kwargs.get("temp_password_expires_at"))
 
 
 # ── OwnerStaffDeleteView ──────────────────────────────────────────────────────

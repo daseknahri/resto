@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -111,7 +112,16 @@ class ActivationSerializer(serializers.Serializer):
                 raise serializers.ValidationError(ACTIVATION_TOKEN_EXPIRED_OR_USED)
             user.set_password(password)
             # is_active is deliberately NOT touched (see _ensure_account_activatable).
-            user.save(update_fields=["password"])
+            # M-9: a self-set password satisfies the forced-change flag —
+            # whether the old credential was a temp password or not.
+            _pw_fields = ["password"]
+            if getattr(user, "must_change_password", False):
+                user.must_change_password = False
+                _pw_fields.append("must_change_password")
+            if getattr(user, "temp_password_expires_at", None) is not None:
+                user.temp_password_expires_at = None
+                _pw_fields.append("temp_password_expires_at")
+            user.save(update_fields=_pw_fields)
         return user
 
 
@@ -178,6 +188,25 @@ class LoginSerializer(serializers.Serializer):
             raise serializers.ValidationError("Invalid credentials")
 
         # Step 4: post-auth checks; on success clear the counter.
+        # M-9: a temporary (invited) password expires. must_change_password
+        # marks invite-issued credentials; temp_password_expires_at bounds
+        # them. Legacy rows predate the field: fall back to date_joined +
+        # TTL. An expired temp password cannot log in — recovery is "Forgot
+        # password" or a fresh invite. This runs only AFTER the password
+        # check, so it leaks nothing to a wrong-password caller.
+        if getattr(user, "must_change_password", False):
+            from datetime import timedelta as _td
+            from django.utils import timezone as _tz
+            _ttl_hours = getattr(settings, "TEMP_PASSWORD_VALID_HOURS", 72)
+            _expires = getattr(user, "temp_password_expires_at", None)
+            if _expires is None:
+                _joined = getattr(user, "date_joined", None)
+                _expires = (_joined + _td(hours=_ttl_hours)) if _joined else None
+            if _expires is not None and _tz.now() > _expires:
+                raise serializers.ValidationError(
+                    "Your temporary password has expired. Ask your restaurant owner "
+                    "for a new invite, or use \"Forgot password\" to set a new password."
+                )
         if not user.is_active:
             raise serializers.ValidationError("Account is inactive")
         if getattr(user, "tenant_id", None) and not getattr(getattr(user, "tenant", None), "is_active", True):
@@ -245,7 +274,16 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
             if not reset.consume():
                 raise serializers.ValidationError(PASSWORD_RESET_TOKEN_EXPIRED_OR_USED)
             user.set_password(password)
-            user.save(update_fields=["password"])
+            # M-9: a self-set password satisfies the forced-change flag —
+            # whether the old credential was a temp password or not.
+            _pw_fields = ["password"]
+            if getattr(user, "must_change_password", False):
+                user.must_change_password = False
+                _pw_fields.append("must_change_password")
+            if getattr(user, "temp_password_expires_at", None) is not None:
+                user.temp_password_expires_at = None
+                _pw_fields.append("temp_password_expires_at")
+            user.save(update_fields=_pw_fields)
         # OPS-5f: invalidate the user's OTHER sessions on reset so a stolen/active
         # session dies the moment the password is reset (account-recovery hardening).
         # set_password rotates the password hash; Django's SessionAuthenticationMiddleware

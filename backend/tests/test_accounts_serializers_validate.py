@@ -107,6 +107,10 @@ class ActivationSerializerSaveTests(SimpleTestCase):
     def setUp(self):
         self.locked_user = MagicMock()
         self.locked_user.is_active = True
+        # M-9: explicit defaults — a bare MagicMock attribute would be truthy
+        # and would wrongly land in update_fields.
+        self.locked_user.must_change_password = False
+        self.locked_user.temp_password_expires_at = None
         user_patcher = patch("accounts.serializers.User")
         self.user_cls = user_patcher.start()
         self.addCleanup(user_patcher.stop)
@@ -141,6 +145,22 @@ class ActivationSerializerSaveTests(SimpleTestCase):
         activation = self._activation()
         self._s_validated(activation).save()
         self.locked_user.save.assert_called_once_with(update_fields=["password"])
+
+    def test_save_clears_forced_change_flag_and_temp_expiry(self):
+        # M-9: an invited user setting their own password via activation gets
+        # the flag AND the temp expiry cleared (and persisted).
+        import datetime as _dt
+        self.locked_user.must_change_password = True
+        self.locked_user.temp_password_expires_at = _dt.datetime(
+            2026, 12, 12, tzinfo=_dt.timezone.utc
+        )
+        activation = self._activation()
+        self._s_validated(activation).save()
+        self.assertFalse(self.locked_user.must_change_password)
+        self.assertIsNone(self.locked_user.temp_password_expires_at)
+        self.locked_user.save.assert_called_once_with(update_fields=[
+            "password", "must_change_password", "temp_password_expires_at"
+        ])
 
     def test_save_consumes_token_atomically(self):
         activation = self._activation()
@@ -281,6 +301,10 @@ class PasswordResetConfirmSaveTests(SimpleTestCase):
 
     def setUp(self):
         self.locked_user = MagicMock()
+        # M-9: explicit defaults — a bare MagicMock attribute would be truthy
+        # and would wrongly land in update_fields.
+        self.locked_user.must_change_password = False
+        self.locked_user.temp_password_expires_at = None
         user_patcher = patch("accounts.serializers.User")
         self.user_cls = user_patcher.start()
         self.addCleanup(user_patcher.stop)
@@ -313,6 +337,23 @@ class PasswordResetConfirmSaveTests(SimpleTestCase):
         reset = self._reset()
         self._s_validated(reset).save()
         self.locked_user.save.assert_called_once_with(update_fields=["password"])
+
+    def test_save_clears_forced_change_flag_and_temp_expiry(self):
+        # M-9: an invited user resetting their password gets the flag AND the
+        # temp expiry cleared (and persisted) — this is the recovery path for
+        # an expired temp password.
+        import datetime as _dt
+        self.locked_user.must_change_password = True
+        self.locked_user.temp_password_expires_at = _dt.datetime(
+            2026, 12, 12, tzinfo=_dt.timezone.utc
+        )
+        reset = self._reset()
+        self._s_validated(reset).save()
+        self.assertFalse(self.locked_user.must_change_password)
+        self.assertIsNone(self.locked_user.temp_password_expires_at)
+        self.locked_user.save.assert_called_once_with(update_fields=[
+            "password", "must_change_password", "temp_password_expires_at"
+        ])
 
     def test_save_consumes_token_atomically(self):
         reset = self._reset()

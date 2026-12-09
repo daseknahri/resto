@@ -18,7 +18,8 @@ from accounts.views import StaffChangePasswordView
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _make_user(is_authenticated=True, password_ok=True, must_change_password=False):
+def _make_user(is_authenticated=True, password_ok=True, must_change_password=False,
+               temp_password_expires_at=None):
     """Return a mock User for staff/owner."""
     u = MagicMock()
     u.is_authenticated = is_authenticated
@@ -28,6 +29,9 @@ def _make_user(is_authenticated=True, password_ok=True, must_change_password=Fal
     # U4: defaults False so existing happy-path tests (which never set this) see
     # the un-forced update_fields=["password"] save exactly as before.
     u.must_change_password = must_change_password
+    # M-9: explicit None default (a bare MagicMock attribute would be truthy
+    # and would wrongly land in update_fields).
+    u.temp_password_expires_at = temp_password_expires_at
     return u
 
 
@@ -154,6 +158,30 @@ class StaffChangePasswordViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertFalse(user.must_change_password)
         user.save.assert_called_once_with(update_fields=["password", "must_change_password"])
+
+    def test_forced_change_also_clears_temp_password_expiry(self):
+        """M-9: an invited user whose temp password had an expiry set gets
+        both the flag AND the expiry cleared (and persisted) on a self-set
+        password."""
+        import datetime as _dt
+        user = _make_user(
+            password_ok=True,
+            must_change_password=True,
+            temp_password_expires_at=_dt.datetime(2026, 12, 12, tzinfo=_dt.timezone.utc),
+        )
+        with patch("accounts.views.validate_password") as mock_validate, \
+             patch("accounts.views._update_session_auth_hash"):
+            mock_validate.return_value = None
+            resp = self._post(
+                {"current_password": "OldPass123", "new_password": "Str0ngNewPass!9"},
+                user=user,
+            )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(user.must_change_password)
+        self.assertIsNone(user.temp_password_expires_at)
+        user.save.assert_called_once_with(update_fields=[
+            "password", "must_change_password", "temp_password_expires_at"
+        ])
 
     def test_normal_change_does_not_add_must_change_password_to_update_fields(self):
         """A normal user (must_change_password already False) keeps the

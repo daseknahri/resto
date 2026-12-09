@@ -2034,6 +2034,16 @@ class OwnerStaffListCreateView(APIView):
         if User.objects.filter(email=email).exists():
             return Response({"detail": "A user with this email already exists.", "code": "email_taken"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # M-9: the temp password expires TEMP_PASSWORD_VALID_HOURS after the
+        # invite (default 72h); the login check enforces it. Computed once
+        # here so both create branches (plan-limited / unlimited) stamp the
+        # same deadline.
+        from datetime import timedelta as _td
+        from django.utils import timezone as _tz
+        _temp_pw_expires = _tz.now() + _td(
+            hours=int(getattr(settings, "TEMP_PASSWORD_VALID_HOURS", 72))
+        )
+
         # Enforce the per-plan staff-account limit (mirrors the dish limit). 0 = unlimited.
         # Concurrency note: when a limit is set, wrap the count AND create in
         # transaction.atomic() + select_for_update() so concurrent creates queue on the
@@ -2075,6 +2085,7 @@ class OwnerStaffListCreateView(APIView):
                         first_name=_fn, last_name=_ln,
                         role=User.Roles.TENANT_STAFF, tenant=tenant,
                         must_change_password=True,
+                        temp_password_expires_at=_temp_pw_expires,
                     )
                     first_name, last_name, temp_password, username = _fn, _ln, _pw, _u
         if _limit_error_response is not None:
@@ -2109,6 +2120,7 @@ class OwnerStaffListCreateView(APIView):
                 role=User.Roles.TENANT_STAFF,
                 tenant=tenant,
                 must_change_password=True,
+                temp_password_expires_at=_temp_pw_expires,
             )
 
         # Email invite
@@ -2150,13 +2162,14 @@ class OwnerStaffListCreateView(APIView):
         except Exception:
             pass
 
+        # M-9: the temp password is NOT returned — it reaches the staff
+        # member by email only (see OwnerStaffPage: share/copy email + link).
         return Response(
             {
                 "id": user.id,
                 "email": user.email,
                 "name": f"{first_name} {last_name}".strip(),
                 "username": user.username,
-                "temp_password": temp_password,  # Displayed once so owner can share it
             },
             status=status.HTTP_201_CREATED,
         )
@@ -2296,6 +2309,10 @@ class StaffChangePasswordView(APIView):
         if getattr(user, "must_change_password", False):
             user.must_change_password = False
             _update_fields.append("must_change_password")
+        # M-9: the temp password's expiry dies with the temp password.
+        if getattr(user, "temp_password_expires_at", None) is not None:
+            user.temp_password_expires_at = None
+            _update_fields.append("temp_password_expires_at")
         user.save(update_fields=_update_fields)
 
         # Keep the session alive after a password change so the staff member
