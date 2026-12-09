@@ -3202,6 +3202,35 @@ class OwnerDashboardView(APIView):
             "commission_captured": float(_mkt_agg["mkt_commission_captured"] or 0),
         }
 
+        # R13-G3 (M-1): what the platform actually SETTLED out of the
+        # captured commission in this window — the settlement off-ramp
+        # (§6.1 of the settlement spec). Net SETTLEMENT minus
+        # settlement-REVERSAL, MAD rows only, this tenant, same `since`
+        # window as the captured column above (so captured − settled is
+        # the still-held balance for the period). PlatformBalanceTransaction
+        # lives in the shared public schema — the explicit context keeps
+        # this from ever reading another tenant's rows. Raw net, not
+        # clamped: a reversal of an earlier window's settlement landing
+        # in this window is a real outflow the owner should see.
+        from accounts.models import PlatformBalanceTransaction as _PBTSettled
+        with schema_context(get_public_schema_name()):
+            _settled_agg = _PBTSettled.objects.filter(
+                tenant_id=tenant.id,
+                currency="MAD",
+                created_at__gte=since,
+            ).aggregate(
+                settled=Sum("amount", filter=Q(type=_PBTSettled.Type.SETTLEMENT)),
+                settled_reversed=Sum(
+                    "amount",
+                    filter=Q(type=_PBTSettled.Type.REVERSAL)
+                    & Q(reference__startswith="settlement-rev:"),
+                ),
+            )
+        marketplace_stats["commission_settled"] = (
+            float(_settled_agg["settled"] or 0)
+            - float(_settled_agg["settled_reversed"] or 0)
+        )
+
         # ── Payment split (ledger-aware wallet/cash) ──────────────────────────
         # Contract C (revenue-truth fix): the split must only include orders where
         # money has actually been collected (payment_status=PAID).  Using the full

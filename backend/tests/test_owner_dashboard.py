@@ -191,6 +191,7 @@ def _apply_common_mocks(
     mock_orderitem=None,
     mock_split=None,
     mock_wallet_tx=None,
+    mock_pbt=None,
 ):
     """Wire up the minimum mocks needed for OwnerDashboardView to return 200.
 
@@ -198,6 +199,9 @@ def _apply_common_mocks(
 
     Contract C: mock_wallet_tx patches accounts.models.WalletTransaction so the
     refunds_issued aggregation (new) does not hit the real DB in SimpleTestCase.
+
+    R13-G3 (M-1): mock_pbt patches accounts.models.PlatformBalanceTransaction
+    so the marketplace commission_settled aggregation does not hit the real DB.
     """
     mock_schema.return_value.__enter__ = MagicMock(return_value=None)
     mock_schema.return_value.__exit__ = MagicMock(return_value=False)
@@ -217,6 +221,16 @@ def _apply_common_mocks(
         _wtx_refund_qs.aggregate.return_value = {"refunds_total": None}
         mock_wallet_tx.Type.REFUND = "refund"
         mock_wallet_tx.objects.filter.return_value = _wtx_refund_qs
+    # R13-G3 (M-1): stub the PlatformBalanceTransaction settled aggregate to
+    # return None (0.0) — tests that care override the return value.
+    if mock_pbt is not None:
+        _pbt_settled_qs = MagicMock()
+        _pbt_settled_qs.aggregate.return_value = {
+            "settled": None, "settled_reversed": None,
+        }
+        mock_pbt.Type.SETTLEMENT = "settlement"
+        mock_pbt.Type.REVERSAL = "reversal"
+        mock_pbt.objects.filter.return_value = _pbt_settled_qs
 
     plan_obj = MagicMock()
     plan_obj.code = "basic"
@@ -245,6 +259,7 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
         req.tenant = tenant or _tenant()
         return req
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -261,13 +276,14 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_response_includes_required_keys(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """200 response must contain analytics_summary, upgrade_meta, upgrade_targets, and revenue_summary."""
         _apply_common_mocks(
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         resp = self.view(self._get())
 
@@ -283,6 +299,7 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
         self.assertIn("prev_counts", resp.data["analytics_summary"])
         self.assertIn("prev_interaction_rate_pct", resp.data["analytics_summary"])
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -299,19 +316,21 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_days_param_clamped_to_90(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """?days=999 must be clamped to 90 in the response."""
         _apply_common_mocks(
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         resp = self.view(self._get({"days": 999}))
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["analytics_summary"]["days"], 90)
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -328,19 +347,21 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_days_param_defaults_to_30(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """Omitting ?days defaults to 30."""
         _apply_common_mocks(
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         resp = self.view(self._get())
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["analytics_summary"]["days"], 30)
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -357,13 +378,14 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_revenue_summary_shape(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """revenue_summary must contain all required keys including new statement.refunds_issued (Contract C)."""
         _apply_common_mocks(
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         resp = self.view(self._get())
 
@@ -387,6 +409,9 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
         # Money rail: the marketplace block surfaces what the platform
         # actually captured (None aggregate -> 0.0, like mkt_commission).
         self.assertEqual(rs["marketplace"]["commission_captured"], 0.0)
+        # R13-G3 (M-1): the settled strip — net SETTLEMENT minus
+        # settlement-REVERSAL in the window (None aggregates -> 0.0).
+        self.assertEqual(rs["marketplace"]["commission_settled"], 0.0)
         self.assertIsInstance(rs["daily"], list)
         self.assertIsInstance(rs["popular_dishes"], list)
         self.assertIn("by_hour", rs["peak_hours"])
@@ -405,6 +430,7 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
         # refunds_issued = "0.0" when no refunds (mock returns None → 0)
         self.assertEqual(rs["statement"]["refunds_issued"], "0.0")
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -421,19 +447,21 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_revenue_avg_zero_when_no_orders(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """avg_order_value must be 0.0 when there are no orders (no division-by-zero)."""
         _apply_common_mocks(
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         resp = self.view(self._get())
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["revenue_summary"]["avg_order_value"], 0.0)
 
+    @patch("accounts.models.PlatformBalanceTransaction")
     @patch("accounts.models.WalletTransaction")
     @patch("menu.revenue.split_revenue_for_orders")
     @patch("sales.views.Lead.objects")
@@ -450,7 +478,7 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
     def test_today_reservations_use_tenant_local_day(
         self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
         mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
-        mock_split, mock_wallet_tx,
+        mock_split, mock_wallet_tx, mock_pbt,
     ):
         """R9-20: "today" for the dashboard counts is the TENANT-local day.
 
@@ -478,6 +506,7 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
             mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
             mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
             mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
         )
         with patch("datetime.datetime", _FixedDt):
             resp = self.view(self._get(tenant=tenant))
@@ -495,3 +524,41 @@ class OwnerDashboardViewResponseTests(SimpleTestCase):
             "today must end at the next LOCAL midnight",
         )
         self.assertNotIn("created_at__date", _kwargs)
+
+    # ── R13-G3 (M-1): commission_settled wiring ──────────────────────────
+    @patch("accounts.models.PlatformBalanceTransaction")
+    @patch("accounts.models.WalletTransaction")
+    @patch("menu.revenue.split_revenue_for_orders")
+    @patch("sales.views.Lead.objects")
+    @patch("sales.views.OrderItem.objects")
+    @patch("sales.views.TierUpgradeRequestSerializer")
+    @patch("sales.views.TierUpgradeRequest.objects")
+    @patch("sales.views.Plan.objects")
+    @patch("sales.views.Tenant.objects")
+    @patch("sales.views.AnalyticsEvent.objects")
+    @patch("sales.views.Order.objects")
+    @patch("sales.views.Dish.objects")
+    @patch("sales.views.Category.objects")
+    @patch("sales.views.schema_context")
+    def test_marketplace_settled_is_net_of_settlement_reversals(
+        self, mock_schema, mock_cat, mock_dish, mock_order, mock_analytics,
+        mock_tenant, mock_plan, mock_upgrade_req, mock_ts, mock_orderitem, mock_lead,
+        mock_split, mock_wallet_tx, mock_pbt,
+    ):
+        """commission_settled = SETTLEMENT sum minus settlement-REVERSAL sum
+        in the window (45.00 settled, 5.00 reversed -> 40.0)."""
+        from decimal import Decimal
+
+        _apply_common_mocks(
+            mock_ts, mock_upgrade_req, mock_plan, mock_tenant,
+            mock_analytics, mock_order, mock_dish, mock_cat, mock_schema, mock_lead, mock_orderitem,
+            mock_split=mock_split, mock_wallet_tx=mock_wallet_tx,
+            mock_pbt=mock_pbt,
+        )
+        mock_pbt.objects.filter.return_value.aggregate.return_value = {
+            "settled": Decimal("45.00"), "settled_reversed": Decimal("5.00"),
+        }
+        resp = self.view(self._get())
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["revenue_summary"]["marketplace"]["commission_settled"], 40.0)
