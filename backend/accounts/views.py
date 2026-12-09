@@ -249,7 +249,9 @@ class LoginView(APIView):
     throttle_classes = [LoginBurstThrottle, LoginSustainedThrottle]
 
     def post(self, request):
-        serializer = LoginSerializer(data=request.data)
+        # M-18: the serializer keys the lockout on (account, IP), so it needs
+        # the request for the trusted-proxy-aware client IP.
+        serializer = LoginSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         user = serializer.validated_data["user"]
 

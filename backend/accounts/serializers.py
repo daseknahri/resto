@@ -1,3 +1,5 @@
+import hashlib
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
@@ -6,6 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework import serializers
 
+from sales.audit import get_request_ip
 from sales.models import ActivationToken, account_is_activated
 
 from .cache_fail_closed import (
@@ -18,8 +21,13 @@ from .models import PasswordResetToken
 User = get_user_model()
 
 # ── Per-account login brute-force lockout ────────────────────────────────────
-# Keyed on the user PK (not the submitted identifier) so rotating identifiers
-# cannot avoid the cap and a non-existent identifier never creates a key.
+# M-18: keyed on (user PK, IP-hash) — NOT the PK alone — so one attacker's
+# failures cannot lock the account for its owner (account-lockout DoS), plus
+# a per-account GLOBAL backstop across IPs so a distributed attack still
+# trips. Keyed on the user PK (not the submitted identifier) so rotating
+# identifiers cannot avoid the cap and a non-existent identifier never
+# creates a key. The IP is hashed (SHA-256, truncated) — the raw IP is never
+# stored in a cache key.
 #
 # Window semantics: FIXED, anchored at the FIRST failure in a window.
 #   - cache.add() sets the key + TTL only when the key does not yet exist
@@ -32,13 +40,36 @@ User = get_user_model()
 #   1. Atomicity — concurrent wrong-password bursts cannot undercount.
 #   2. Fixed window — a slow-drip attacker cannot extend the lock indefinitely
 #      by resetting the TTL; the key expires 15 min after the window opened.
-LOGIN_MAX_FAILURES = 10        # generous: operators mistype; trip after 10 wrong passwords
+LOGIN_MAX_FAILURES = 10        # per-(account, IP): generous, operators mistype
+LOGIN_GLOBAL_MAX_FAILURES = 30  # per-account across IPs: the distributed-attack backstop
 LOGIN_LOCK_SECONDS = 900       # 15-minute FIXED window from first failure
 
 
 def _login_fail_cache_key(user_pk: int) -> str:
-    """Cache key for the per-user failed login counter."""
+    """Cache key for the per-account GLOBAL failed-login counter (backstop)."""
     return f"login_fail:u{user_pk}"
+
+
+def _login_fail_ip_cache_key(user_pk: int, ip_hash: str) -> str:
+    """Cache key for the per-(account, IP) failed-login counter."""
+    return f"login_fail:u{user_pk}|ip{ip_hash}"
+
+
+def _login_ip_hash(request) -> str:
+    """Hash of the trusted-proxy-aware client IP for the lockout key.
+
+    "unknown" when no request is available (direct serializer use in tests,
+    or a caller that did not pass context) — all such attempts share one
+    bucket, which is the safe direction (fail closed, never fail open).
+    """
+    ip = None
+    if request is not None:
+        try:
+            ip = get_request_ip(request)
+        except Exception:  # noqa: BLE001 - any proxy-header weirdness -> unknown bucket
+            ip = None
+    ip = ip or "unknown"
+    return hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
 
 
 def _check_password_strength(password: str, user=None) -> None:
@@ -152,23 +183,27 @@ class LoginSerializer(serializers.Serializer):
         # swallows a Redis outage and cache.get would return None ("no
         # failures"); cache_counter raises CacheUnavailable instead, and the
         # login is refused — an unknown lockout state must never admit a login.
+        # M-18: either counter trips the lockout — the per-(account, IP)
+        # counter, or the per-account global backstop.
+        ip_hash = _login_ip_hash(self.context.get("request")) if user is not None else None
         if user is not None:
-            fail_key = _login_fail_cache_key(user.pk)
+            ip_key = _login_fail_ip_cache_key(user.pk, ip_hash)
+            global_key = _login_fail_cache_key(user.pk)
             try:
-                fail_count = cache_counter(cache, fail_key, where="login_lockout_check")
+                ip_count = cache_counter(cache, ip_key, where="login_lockout_check")
+                global_count = cache_counter(cache, global_key, where="login_lockout_check")
             except CacheUnavailable:
                 raise serializers.ValidationError(
                     "Authentication is temporarily unavailable. Please try again shortly."
                 )
-            if fail_count >= LOGIN_MAX_FAILURES:
+            if ip_count >= LOGIN_MAX_FAILURES or global_count >= LOGIN_GLOBAL_MAX_FAILURES:
                 raise serializers.ValidationError(
                     "Too many failed attempts. Please try again in a few minutes."
                 )
 
-        # Step 3: validate credentials; on failure increment the per-user counter.
+        # Step 3: validate credentials; on failure increment the counters.
         if user is None or not user.check_password(password):
             if user is not None:
-                fail_key = _login_fail_cache_key(user.pk)
                 try:
                     # Atomic fixed-window increment (R7a fix), via the M-13
                     # fail-closed helper: cache.add sets the key to 0 with
@@ -178,8 +213,15 @@ class LoginSerializer(serializers.Serializer):
                     # increment. A cache outage raises CacheUnavailable and
                     # the attempt is refused — an uncounted failure must not
                     # let a brute-force run slip past the lockout.
+                    # M-18: increment BOTH the per-(account, IP) counter and
+                    # the per-account global backstop.
                     cache_incr_fixed_window(
-                        cache, fail_key, LOGIN_LOCK_SECONDS, where="login_lockout_incr"
+                        cache, _login_fail_ip_cache_key(user.pk, ip_hash),
+                        LOGIN_LOCK_SECONDS, where="login_lockout_incr",
+                    )
+                    cache_incr_fixed_window(
+                        cache, _login_fail_cache_key(user.pk),
+                        LOGIN_LOCK_SECONDS, where="login_lockout_incr",
                     )
                 except CacheUnavailable:
                     raise serializers.ValidationError(
@@ -207,13 +249,18 @@ class LoginSerializer(serializers.Serializer):
                     "Your temporary password has expired. Ask your restaurant owner "
                     "for a new invite, or use \"Forgot password\" to set a new password."
                 )
+        # M-18: generic message for both post-auth rejections. The specific
+        # states ("Account is inactive", "Tenant is suspended") let a caller
+        # who guessed the RIGHT password enumerate inactive accounts/tenants;
+        # a wrong password already returns "Invalid credentials", so the two
+        # cases must be indistinguishable.
         if not user.is_active:
-            raise serializers.ValidationError("Account is inactive")
+            raise serializers.ValidationError("Invalid credentials")
         if getattr(user, "tenant_id", None) and not getattr(getattr(user, "tenant", None), "is_active", True):
-            lifecycle = getattr(getattr(user, "tenant", None), "lifecycle_status", "suspended")
-            raise serializers.ValidationError(f"Tenant is {lifecycle}. Contact support.")
+            raise serializers.ValidationError("Invalid credentials")
 
         try:
+            cache.delete(_login_fail_ip_cache_key(user.pk, ip_hash))
             cache.delete(_login_fail_cache_key(user.pk))
         except Exception:
             pass  # best-effort; clearing the counter is not critical

@@ -25,7 +25,14 @@ from __future__ import annotations
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from accounts.serializers import LOGIN_MAX_FAILURES, LOGIN_LOCK_SECONDS, _login_fail_cache_key
+from accounts.serializers import (
+    LOGIN_GLOBAL_MAX_FAILURES,
+    LOGIN_MAX_FAILURES,
+    LOGIN_LOCK_SECONDS,
+    _login_fail_cache_key,
+    _login_fail_ip_cache_key,
+    _login_ip_hash,
+)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -35,15 +42,39 @@ from accounts.serializers import LOGIN_MAX_FAILURES, LOGIN_LOCK_SECONDS, _login_
 @override_settings(CACHES={"default": {
     "BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
 class LoginLockoutCacheKeyTests(SimpleTestCase):
-    """The cache key must embed the user PK, not the raw identifier."""
+    """The cache keys must embed the user PK, not the raw identifier; the
+    per-(account, IP) key must embed the IP hash, never the raw IP."""
 
     def test_key_format(self):
+        # Global backstop key keeps its format.
         self.assertEqual(_login_fail_cache_key(42), "login_fail:u42")
         self.assertEqual(_login_fail_cache_key(1), "login_fail:u1")
         self.assertEqual(_login_fail_cache_key(999), "login_fail:u999")
 
     def test_different_pks_produce_different_keys(self):
         self.assertNotEqual(_login_fail_cache_key(1), _login_fail_cache_key(2))
+
+    def test_ip_key_format(self):
+        # M-18: per-(account, IP) key embeds the PK + the IP hash.
+        self.assertEqual(
+            _login_fail_ip_cache_key(42, "abcdef0123456789"),
+            "login_fail:u42|ipabcdef0123456789",
+        )
+
+    def test_ip_key_differs_by_ip_and_pk(self):
+        self.assertNotEqual(
+            _login_fail_ip_cache_key(1, "aaaa"), _login_fail_ip_cache_key(1, "bbbb")
+        )
+        self.assertNotEqual(
+            _login_fail_ip_cache_key(1, "aaaa"), _login_fail_ip_cache_key(2, "aaaa")
+        )
+
+    def test_ip_hash_never_contains_raw_ip(self):
+        # M-18: the raw IP must never appear in a cache key.
+        self.assertNotIn("203.0.113.7", _login_fail_ip_cache_key(1, _login_ip_hash(None)))
+        h = _login_ip_hash(None)
+        self.assertEqual(h, _login_ip_hash(None))  # deterministic
+        self.assertEqual(len(h), 16)
 
 
 @override_settings(CACHES={"default": {
@@ -166,12 +197,21 @@ class LoginLockoutDBTests(TestCase):
         from django.core.cache import cache
         cache.clear()
 
-    def _validate(self, identifier, password):
+    def _validate(self, identifier, password, ip=None):
         """Run LoginSerializer.validate and return (user, error_message).
         Returns (user, None) on success, (None, str) on ValidationError.
+        ip carries the client IP via request context (M-18); None means no
+        request context (the "unknown" bucket, as in direct serializer use).
         """
         from accounts.serializers import LoginSerializer
-        s = LoginSerializer(data={"identifier": identifier, "password": password})
+        from rest_framework.test import APIRequestFactory
+        context = {}
+        if ip is not None:
+            req = APIRequestFactory().post("/api/login/", {}, REMOTE_ADDR=ip)
+            context = {"request": req}
+        s = LoginSerializer(
+            data={"identifier": identifier, "password": password}, context=context
+        )
         # Run validation EXACTLY ONCE (via is_valid). The old helper also called
         # s.validate() explicitly afterwards, which ran the failed-attempt counter twice
         # per attempt — so the counter read 2 after one attempt and the lockout tripped at
@@ -199,7 +239,9 @@ class LoginLockoutDBTests(TestCase):
         """Once locked, the CORRECT password is also rejected (lockout precedes check_password)."""
         from django.core.cache import cache
         key = _login_fail_cache_key(self.user_a.pk)
-        cache.set(key, LOGIN_MAX_FAILURES, LOGIN_LOCK_SECONDS)
+        # M-18: the seeded key is the GLOBAL backstop — it trips at the
+        # global threshold (30), not the per-IP threshold (10).
+        cache.set(key, LOGIN_GLOBAL_MAX_FAILURES, LOGIN_LOCK_SECONDS)
         _, err = self._validate("lockouta", "CorrectPassA1!")
         self.assertIn("Too many failed attempts", err)
 
@@ -247,3 +289,30 @@ class LoginLockoutDBTests(TestCase):
         for i in range(1, min(4, LOGIN_MAX_FAILURES)):
             self._validate("lockouta", "WrongPassword!")
             self.assertEqual(cache.get(key), i)
+
+    def test_per_ip_lockout_does_not_block_other_ip(self):
+        """M-18: exhausting the per-(account, IP) cap from one IP must not
+        lock the account for its owner on another IP (account-lockout DoS)."""
+        # 10 wrong passwords from IP-A trip the per-IP cap (global is 10 < 30).
+        for _ in range(LOGIN_MAX_FAILURES):
+            _, err = self._validate("lockouta", "WrongPassword!", ip="203.0.113.7")
+            self.assertIn("Invalid credentials", err)
+        _, err = self._validate("lockouta", "WrongPassword!", ip="203.0.113.7")
+        self.assertIn("Too many failed attempts", err)
+        # Same account, different IP, correct password: must succeed.
+        user, err = self._validate("lockouta", "CorrectPassA1!", ip="198.51.100.9")
+        self.assertIsNone(err)
+        self.assertEqual(user.pk, self.user_a.pk)
+
+    def test_global_backstop_locks_across_ips(self):
+        """M-18: 30 failures spread across IPs trip the per-account global
+        backstop, even though no single IP hit its own cap in a way that
+        would block the others first."""
+        # 10 wrong from each of 3 IPs: each IP hits its own cap at 10, but
+        # the global counter reaches 30 across them.
+        for ip in ("203.0.113.7", "198.51.100.9", "192.0.2.44"):
+            for _ in range(LOGIN_MAX_FAILURES):
+                self._validate("lockouta", "WrongPassword!", ip=ip)
+        # A fourth IP with the CORRECT password is now locked by the backstop.
+        _, err = self._validate("lockouta", "CorrectPassA1!", ip="192.0.2.99")
+        self.assertIn("Too many failed attempts", err)

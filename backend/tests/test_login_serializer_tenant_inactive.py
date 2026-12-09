@@ -25,4 +25,6 @@ class LoginSerializerTenantInactiveTests(SimpleTestCase):
         is_valid = serializer.is_valid()
 
         self.assertFalse(is_valid)
-        self.assertIn("Tenant is suspended. Contact support.", str(serializer.errors))
+        # M-18: generic message — indistinguishable from a wrong password.
+        self.assertIn("Invalid credentials", str(serializer.errors))
+        self.assertNotIn("suspended", str(serializer.errors).lower())
