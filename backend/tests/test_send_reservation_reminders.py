@@ -168,6 +168,21 @@ class SendReminderSmsTests(SimpleTestCase):
             result = _send_reminder_sms(lead, "Demo Restaurant")
         self.assertFalse(result)
 
+    def test_invalid_phone_log_is_masked(self):
+        # R13-G4 (L-18): the invalid-phone log must carry the masked phone,
+        # never the raw digits.
+        lead = _lead(phone="123", booked_for=None)
+        with patch("menu.sms._credentials", return_value=("SID", "TOKEN", "+15550000")):
+            with self.assertLogs(
+                "sales.management.commands.send_reservation_reminders",
+                level="WARNING",
+            ) as logs:
+                result = _send_reminder_sms(lead, "Demo Restaurant")
+        self.assertFalse(result)
+        joined = "\n".join(logs.output)
+        self.assertIn("***", joined)
+        self.assertNotIn("123", joined)
+
     def test_sends_sms_and_returns_true(self):
         lead = _lead(booked_for=None)
         resp_mock = MagicMock()

@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.http import Http404
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import generics, permissions
@@ -101,12 +102,10 @@ def _optimize_image(uploaded_file, variant: str = ""):
     spec = VARIANT_SPECS.get(normalized_variant, {})
 
     if Image is None:
-        return (
-            raw,
-            _safe_extension(uploaded_file.name),
-            uploaded_file.content_type or "application/octet-stream",
-            normalized_variant,
-        )
+        # R13-G4 (L-14): fail CLOSED when Pillow is absent — never fall back
+        # to raw client bytes with a client-supplied content-type. Both
+        # callers map ValueError to a generic 400.
+        raise ValueError("Image processing is unavailable.")
 
     try:
         image = Image.open(io.BytesIO(raw))
@@ -401,6 +400,13 @@ class ProfileView(generics.RetrieveUpdateAPIView):
 
     def get_object(self):
         tenant = getattr(self.request, "tenant", None)
+        if tenant is None:
+            # R13-G4 (L-13): never get_or_create a null-tenant profile on the
+            # public host — a profile with tenant=None is not a real business.
+            # (The write path is already gated via update() + _can_edit_tenant;
+            # GET returns public business info, so only the null-tenant case
+            # is gated here. The full AUTHZ-1 migration is out of scope.)
+            raise Http404("No tenant profile on this host.")
         profile, _ = Profile.objects.get_or_create(tenant=tenant)
         return profile
 

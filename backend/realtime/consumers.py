@@ -118,21 +118,23 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
       2. The order exists AND the caller presents the correct delivery_code.
          This covers delivery orders where the customer shares a tracking link
          that embeds the code, and is intentionally a low-entropy secret
-         (12-char alphanumeric, generated at order time).
+         (4-digit numeric, generated at order time).
       3. The order exists AND order.customer_id is null (anonymous / dine-in
          order with no linked account).  The order number itself is the
          credential for anonymous flows, mirroring the AllowAny HTTP endpoint.
 
     Residual risk (documented):
-      - Order numbers are short (sequential / low entropy) and this endpoint is
-        unauthenticated.  An attacker who can enumerate order numbers and who
-        connects from a browser that has never placed an order (no session
-        customer_id) can subscribe to an anonymous order's status stream.  The
-        stream carries only status-change pings (no PII), so the practical
-        impact is low.  The mitigation is: for orders WITH a linked customer
-        (customer_id set), the session gate enforces ownership strictly.
-      - delivery_code is 12 chars (alphanumeric), giving ~62^12 ≈ 3×10^21
-        combinations — brute-force infeasible in practice.
+      - Order numbers are 48-bit random (token_hex(6), ~2.8×10^14 space) and
+        this endpoint is unauthenticated.  An attacker who can guess an order
+        number and who connects from a browser that has never placed an order
+        (no session customer_id) can subscribe to an anonymous order's status
+        stream.  The stream carries only status-change pings (no PII), so the
+        practical impact is low.  The mitigation is: for orders WITH a linked
+        customer (customer_id set), the session gate enforces ownership strictly.
+      - delivery_code is a 4-digit code (10,000 combinations) — weak on its
+        own; it is accepted here only as one of three gates, and the stream
+        carries only status-change pings (no PII). The code's own brute-force
+        bound is the 5-attempt / 5-minute lockout on the driver status endpoint.
     """
     if tenant is None or not order_number:
         return False

@@ -42,6 +42,16 @@ def _normalize_phone(phone: str) -> str:
     return digits if len(digits) >= 8 else ""
 
 
+def _mask_phone(phone) -> str:
+    """R13-G4 (L-18): mask a phone number for logs — last 4 digits only."""
+    digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    if not digits:
+        return "?"
+    if len(digits) <= 4:
+        return "*" * len(digits)
+    return "*" * (len(digits) - 4) + digits[-4:]
+
+
 def send_order_ready_sms(
     phone: str,
     tenant_name: str,
@@ -67,7 +77,7 @@ def send_order_ready_sms(
 
     to_phone = _normalize_phone(phone)
     if not to_phone:
-        logger.warning("SMS skipped: invalid phone number %r.", phone)
+        logger.warning("SMS skipped: invalid phone number %s.", _mask_phone(phone))
         record_notification(channel="sms", event="order.ready", status="skipped",
                             detail=tenant_name, reference=str(order_number), error="invalid phone", tenant_id=tenant_id)
         return False
@@ -142,7 +152,7 @@ def send_sms(
 
     to_phone = _normalize_phone(phone)
     if not to_phone:
-        logger.warning("SMS skipped: invalid phone number %r.", phone)
+        logger.warning("SMS skipped: invalid phone number %s.", _mask_phone(phone))
         record_notification(channel="sms", event=event, status="skipped",
                             reference=str(reference), detail=detail, error="invalid phone", tenant_id=tenant_id)
         return False

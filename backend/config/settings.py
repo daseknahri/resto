@@ -863,8 +863,9 @@ SECURE_SSL_REDIRECT = parse_bool_env("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
 SECURE_REDIRECT_EXEMPT = [r"^api/health/?$"]
 
 # HSTS: tell browsers to only ever use HTTPS for this domain.
-# Start with 1 hour in staging, bump to 1 year (31536000) once confident.
-SECURE_HSTS_SECONDS = parse_int_env("DJANGO_SECURE_HSTS_SECONDS", 0 if DEBUG else 3600)
+# R13-G4 (L-17): 1 year in prod (the "bump once confident" step is done);
+# 0 in DEBUG so local dev over HTTP keeps working. Env-overridable.
+SECURE_HSTS_SECONDS = parse_int_env("DJANGO_SECURE_HSTS_SECONDS", 0 if DEBUG else 31536000)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = parse_bool_env("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG)
 SECURE_HSTS_PRELOAD = parse_bool_env("DJANGO_SECURE_HSTS_PRELOAD", False)
 

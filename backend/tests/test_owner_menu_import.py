@@ -287,6 +287,8 @@ class OwnerMenuImportViewTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         self.assertEqual(resp.data["code"], "failed")
+        # R13-G4 (L-14): the server-side exception text must not leak to clients.
+        self.assertNotIn("boom", resp.data["detail"])
         mock_bust.assert_not_called()
 
 

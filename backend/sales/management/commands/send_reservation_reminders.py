@@ -118,7 +118,7 @@ def _send_reminder_sms(lead: Lead, tenant_name: str) -> bool:
     try:
         # Reuse the sms helper from menu.sms — it normalises the phone and
         # handles Twilio credentials gracefully.
-        from menu.sms import _credentials, _normalize_phone  # noqa: PLC0415
+        from menu.sms import _credentials, _mask_phone, _normalize_phone  # noqa: PLC0415
 
         import requests as _requests  # noqa: PLC0415
 
@@ -129,7 +129,7 @@ def _send_reminder_sms(lead: Lead, tenant_name: str) -> bool:
 
         to_phone = _normalize_phone(lead.phone)
         if not to_phone:
-            logger.warning("Reminder SMS skipped for lead %s: invalid phone %r", lead.pk, lead.phone)
+            logger.warning("Reminder SMS skipped for lead %s: invalid phone %s", lead.pk, _mask_phone(lead.phone))
             return False
 
         sid, token, from_num = creds
@@ -140,7 +140,7 @@ def _send_reminder_sms(lead: Lead, tenant_name: str) -> bool:
             timeout=10,
         )
         if resp.status_code in (200, 201):
-            logger.info("Reminder SMS sent to %s (lead %s) via Twilio", to_phone, lead.pk)
+            logger.info("Reminder SMS sent to %s (lead %s) via Twilio", _mask_phone(to_phone), lead.pk)
             return True
         logger.warning(
             "Reminder SMS failed for lead %s: Twilio %s — %s",
