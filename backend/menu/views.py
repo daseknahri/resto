@@ -17086,6 +17086,7 @@ class OwnerWalletTopupView(APIView):
             InsufficientFunds,
             UnverifiedWallet,
             WalletError,
+            MAX_SINGLE_MONEY_CREDIT,
         )
 
         tenant = getattr(request, "tenant", None)
@@ -17145,6 +17146,15 @@ class OwnerWalletTopupView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+        # R13 M-2: per-call cap matching the Decimal("100000") pattern used
+        # by the sibling money views (AdminFundTenantView /
+        # AdminCustomerCreditView / AdminWalletBonusView) - the float balance
+        # was the only ceiling, so one call could drain the whole float.
+        if amount > MAX_SINGLE_MONEY_CREDIT:
+            return Response(
+                {"detail": "Amount must be between 0 and 100000."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         note = str(request.data.get("note") or "Owner credit").strip()[:200]
         # OPS-5e: WalletTransaction/TenantFloatTransaction live in the PUBLIC schema
@@ -17208,6 +17218,27 @@ class OwnerWalletTopupView(APIView):
             new_balance = str(wallet_tx.balance_after)
         else:
             new_balance = str(Customer.objects.get(pk=customer_id).wallet_balance)
+
+        # R13 M-2: owner money moves need an AdminAuditLog row - the ledger-only
+        # trail was invisible to the admin audit. AdminAuditLog lives in the
+        # PUBLIC schema (sales is a SHARED_APP) while this view runs in the
+        # tenant schema, so the write must switch schema or it silently fails
+        # (log_admin_action swallows persistence errors).
+        from django_tenants.utils import get_public_schema_name, schema_context as _audit_ctx
+        with _audit_ctx(get_public_schema_name()):
+            log_admin_action(
+                action=AdminAuditLog.Actions.OWNER_WALLET_TOPUP,
+                request=request,
+                tenant=tenant,
+                target_repr=f"customer:{customer_id}",
+                metadata={
+                    "amount": str(amount),
+                    "new_balance": new_balance,
+                    "float_balance": str(float_tx.balance_after),
+                    "note": note,
+                    "duplicate": duplicate,
+                },
+            )
 
         return Response({
             "customer_id": int(customer_id),

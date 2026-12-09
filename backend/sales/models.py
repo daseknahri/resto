@@ -397,6 +397,8 @@ class AdminAuditLog(models.Model):
         CUSTOMER_PROFILE_UPDATED = "customer_profile_updated", "Customer profile updated"
         # Settlement (8 Dec 2026, option C): cash hand-in + commission collection.
         PARTNER_CASH_TOPUP = "partner_cash_topup", "Partner cash top-up"
+        # R13 M-2: owner float -> partner wallet top-up (tenant-context view).
+        OWNER_WALLET_TOPUP = "owner_wallet_topup", "Owner wallet top-up"
         COMMISSION_SETTLED = "commission_settled", "Commission settled"
         COMMISSION_SETTLEMENT_REVERSED = "commission_settlement_reversed", "Commission settlement reversed"
         TENANT_CUSTOMER_LINKED = "tenant_customer_linked", "Tenant customer linked"
