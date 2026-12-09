@@ -2791,7 +2791,6 @@ class AdminWalletBonusView(APIView):
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
-        from django.db.models import F
         from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         from .models import WalletTransaction
 
@@ -2816,6 +2815,21 @@ class AdminWalletBonusView(APIView):
         bonus_idem = f"adminbonus:{idempotency_key}"[:109] if idempotency_key else None
         customer_ids = request.data.get("customer_ids")
         all_customers = bool(request.data.get("all_customers"))
+
+        # R13 M-5: the no-key server fingerprint is built over the CURRENT
+        # verified-customer set, so a retry after a new customer verifies
+        # (or one is added) yields a different fingerprint and re-credits
+        # the original recipients. For explicit customer_ids the caller
+        # controls the set, so the fingerprint is stable; for
+        # all_customers=true the set is resolved server-side at call time,
+        # so a caller-supplied batch id is REQUIRED to make a retry
+        # idempotent. The AdminWallet page always sends explicit
+        # customer_ids + a key, so no frontend flow is affected.
+        if all_customers and not idempotency_key:
+            return Response(
+                {"detail": "idempotency_key is required when all_customers=true."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # No verified phone → no wallet: bonus credits only ever land in verified wallets.
         if customer_ids:
@@ -2844,7 +2858,10 @@ class AdminWalletBonusView(APIView):
         _lock_holder = {}
         try:
             with _dbtx.atomic():
-                ids = list(qs.values_list("id", flat=True))
+                # Sorted: the per-customer row locks below must always be
+                # taken in ascending id order, or two concurrent bonuses
+                # with overlapping sets could deadlock.
+                ids = sorted(qs.values_list("id", flat=True))
                 if not ids:
                     return Response({"detail": "No matching customers found."}, status=status.HTTP_400_BAD_REQUEST)
                 # Self-defending idempotency: bonus credits are REAL money, so a retry
@@ -2853,6 +2870,12 @@ class AdminWalletBonusView(APIView):
                 # when present, but ALWAYS fall back to a deterministic server-side
                 # fingerprint of the actor + amount + the normalized target set, so the same
                 # logical bonus maps to the same idempotency namespace regardless of client.
+                # (R13 M-5: the fingerprint fallback is only sound for explicit
+                # customer_ids, where the caller controls the set. For
+                # all_customers=true a key is REQUIRED - see the guard above -
+                # because the set is resolved server-side and a retry after a
+                # new customer verifies would otherwise mint a new fingerprint
+                # and re-credit the original recipients.)
                 # (Fail closed so the endpoint is self-defending — mirrors record_driver_payout
                 # in accounts/driver_service.py.) The fingerprint is short (46 chars) so the
                 # per-customer key f"{bonus_idem}:{cid}" stays well within DB max_length=120.
@@ -2875,6 +2898,22 @@ class AdminWalletBonusView(APIView):
                 _lock_holder["key"] = _lock_key
                 if not cache.add(_lock_key, "1", 60):
                     return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                # R13 M-5: lock every target customer row BEFORE the dedup
+                # check, in ascending id order. The old order (exists() check,
+                # then bulk F() update + read-back) let a racing same-key
+                # duplicate slip past exists() and double-credit before the
+                # unique ledger key stopped only the INSERT (IntegrityError /
+                # 500). Now a racer blocks on the first shared row lock until
+                # this transaction commits, so its exists() check below sees
+                # the committed rows and answers a clean duplicate instead.
+                # The locks also make balance_after exact by construction:
+                # each balance is read-modify-written under its row lock,
+                # which serialises with debit_wallet / credit_wallet (same
+                # lock), instead of a bulk update + read-back.
+                locked = {
+                    cid: Customer.objects.select_for_update().get(pk=cid)
+                    for cid in ids
+                }
                 # Idempotency: a repeated submit with the same key (double-click, retry) must
                 # not credit real money twice. Per-customer keys are derived from the batch key.
                 if WalletTransaction.objects.filter(
@@ -2882,16 +2921,14 @@ class AdminWalletBonusView(APIView):
                 ).exists():
                     return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
                 # OPS-5b: populate balance_after for ledger reconcilability.
-                # Bulk-update the balances first (single SQL UPDATE — fast), then read the
-                # new per-customer balances back to record in the transaction log.
-                # The idempotency key format {idempotency_key}:{cid} is preserved.
-                Customer.objects.filter(pk__in=ids).update(
-                    wallet_balance=F("wallet_balance") + amount
-                )
-                # Read new balances in a single query keyed by customer id.
-                new_balances = dict(
-                    Customer.objects.filter(pk__in=ids).values_list("id", "wallet_balance")
-                )
+                # Per-customer increment under the row lock (see above); the
+                # idempotency key format {idempotency_key}:{cid} is preserved.
+                new_balances = {}
+                for cid in ids:
+                    _cust = locked[cid]
+                    _cust.wallet_balance = (_cust.wallet_balance + amount).quantize(_Dec("0.01"))
+                    _cust.save(update_fields=["wallet_balance"])
+                    new_balances[cid] = _cust.wallet_balance
                 WalletTransaction.objects.bulk_create([
                     WalletTransaction(
                         customer_id=cid,

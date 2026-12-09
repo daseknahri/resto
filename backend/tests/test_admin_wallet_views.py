@@ -129,10 +129,44 @@ class AdminWalletBonusViewTests(SimpleTestCase):
         mock_tx_objs.bulk_create.return_value = []
 
         with patch("django.db.transaction.atomic"):
-            resp = self._post({"amount": "5.00", "all_customers": True})
+            # R13 M-5: all_customers=true now requires a caller-supplied key.
+            resp = self._post({"amount": "5.00", "all_customers": True,
+                              "idempotency_key": "batch-all-1"})
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["issued_to"], 3)
+
+    def test_all_customers_without_key_returns_400(self):
+        """R13 M-5: all_customers=true without an idempotency_key is rejected -
+        the old server fingerprint was built over the then-current customer
+        set, so a retry after a new customer verified re-credited everyone."""
+        resp = self._post({"amount": "5.00", "all_customers": True})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch("accounts.models.WalletTransaction.objects")
+    @patch("accounts.models.Customer.objects")
+    def test_all_customers_retry_after_new_customer_is_duplicate(
+        self, mock_cust_objs, mock_tx_objs):
+        """R13 M-5: with a caller key, a retry after a new customer verifies is
+        a duplicate, not a second credit to the original recipients. The
+        cache mutex is cleared between the posts to simulate eviction, so
+        the durable DB dedup (not the cache) must answer duplicate."""
+        from django.core.cache import cache
+        mock_cust_objs.filter.return_value.values_list.side_effect = [[1, 2], [1, 2, 3]]
+        mock_tx_objs.filter.return_value.exists.side_effect = [False, True]
+        mock_tx_objs.bulk_create.return_value = []
+        with patch("django.db.transaction.atomic"):
+            r1 = self._post({"amount": "5.00", "all_customers": True,
+                          "idempotency_key": "batch-1"})
+            self.assertEqual(r1.status_code, status.HTTP_200_OK)
+            self.assertFalse(r1.data.get("duplicate"))
+            self.assertEqual(r1.data["issued_to"], 2)
+            cache.clear()  # simulate mutex eviction between retries
+            r2 = self._post({"amount": "5.00", "all_customers": True,
+                          "idempotency_key": "batch-1"})
+            self.assertEqual(r2.status_code, status.HTTP_200_OK)
+            self.assertTrue(r2.data.get("duplicate"))
+            self.assertEqual(r2.data["issued_to"], 0)
 
     @patch("accounts.models.WalletTransaction.objects")
     @patch("accounts.models.Customer.objects")
