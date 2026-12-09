@@ -26,6 +26,7 @@ from test_admin_wallet_bonus_readback.py; they run in the DB stage.
 
 import itertools
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -442,6 +443,62 @@ class IntentPhoneGateTests(SimpleTestCase):
             resp = CustomerTopUpIntentView.as_view()(req)
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.data.get("enabled"))
+
+
+class IntentIdempotencyKeyTests(SimpleTestCase):
+    """R13-G4 (L-6): Stripe sessions carry a minute-bucketed idempotency key —
+    a double-click dedups, a later top-up does not."""
+
+    def setUp(self):
+        cache.clear()
+
+    def _intent(self, mock_stripe, now):
+        from accounts.views import CustomerTopUpIntentView
+
+        factory = APIRequestFactory()
+        req = factory.post("/api/customer/topup/intent/", {"amount": "100"}, format="json")
+        req.session = {}
+        force_authenticate(req, user=Customer(id=1, phone_verified=True))
+        with (
+            patch.dict("sys.modules", {"stripe": mock_stripe}),
+            patch("django.utils.timezone.now", return_value=now),
+        ):
+            return CustomerTopUpIntentView.as_view()(req)
+
+    def _mock_stripe(self):
+        mock_session = MagicMock()
+        mock_session.url = "https://checkout.stripe.com/pay/cs_test"
+        mock_stripe = MagicMock()
+        mock_stripe.checkout.Session.create.return_value = mock_session
+        return mock_stripe
+
+    def _keys(self, mock_stripe):
+        return [
+            c.kwargs["idempotency_key"]
+            for c in mock_stripe.checkout.Session.create.call_args_list
+        ]
+
+    @override_settings(**_PSP_ON)
+    def test_same_minute_same_key(self):
+        mock_stripe = self._mock_stripe()
+        now = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+        self.assertEqual(self._intent(mock_stripe, now).status_code, 200)
+        self.assertEqual(self._intent(mock_stripe, now).status_code, 200)
+        keys = self._keys(mock_stripe)
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(keys[0], "topup-intent:1:100.00:202612091030")
+
+    @override_settings(**_PSP_ON)
+    def test_next_minute_different_key(self):
+        mock_stripe = self._mock_stripe()
+        first = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+        second = datetime(2026, 12, 9, 10, 31, tzinfo=timezone.utc)
+        self.assertEqual(self._intent(mock_stripe, first).status_code, 200)
+        self.assertEqual(self._intent(mock_stripe, second).status_code, 200)
+        keys = self._keys(mock_stripe)
+        self.assertEqual(len(keys), 2)
+        self.assertNotEqual(keys[0], keys[1])
 
 
 def _get_attempts(customer, view=None):

@@ -2366,6 +2366,13 @@ def _validate_charge_request_order(cr):
         from decimal import Decimal as _Dec
         tenant = Tenant.objects.get(pk=cr.tenant_id)
     except Exception:
+        # R13-G4 (L-6): fail-open is deliberate (docstring) — the bill-sync
+        # guard re-checks before applying. Log it so a silent pass-through is
+        # visible instead of invisible.
+        logger.warning(
+            "charge-request order guard fail-open tenant_id=%s order_number=%s",
+            getattr(cr, "tenant_id", None), getattr(cr, "order_number", None), exc_info=True,
+        )
         return None
     try:
         with _tc(tenant):
@@ -11639,6 +11646,12 @@ class CustomerTopUpIntentView(APIView):
             )
 
         site_url = settings.PSP_SITE_URL or "/"
+        # R13-G4 (L-6): minute-bucketed idempotency key dedups double-clicks /
+        # retries; a fresh UUID per call would dedup nothing, and a bare
+        # customer+amount key would wrongly dedup a legitimate second top-up
+        # later the same day.
+        from django.utils import timezone as _tz
+        _minute_bucket = _tz.now().strftime("%Y%m%d%H%M")
         try:
             session = _stripe.checkout.Session.create(
                 payment_method_types=["card"],
@@ -11659,6 +11672,7 @@ class CustomerTopUpIntentView(APIView):
                 cancel_url=f"{site_url}/account?topup=cancelled",
                 metadata={"customer_id": str(customer.pk), "amount": str(amount)},
                 client_reference_id=str(customer.pk),
+                idempotency_key=f"topup-intent:{customer.pk}:{amount}:{_minute_bucket}",
             )
         except Exception:
             return Response(

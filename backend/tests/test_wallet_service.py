@@ -6,7 +6,9 @@ and covered by a SimpleTestCase that runs anywhere.
 """
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+from django.db import IntegrityError
 from django.test import SimpleTestCase, TransactionTestCase
 
 from accounts.wallet_service import (
@@ -15,6 +17,7 @@ from accounts.wallet_service import (
     UnverifiedWallet,
     WalletError,
     _money,
+    _platform_balance_locked,
     _warn_idempotency_amount_mismatch,
     credit_tenant_float,
     credit_wallet,
@@ -102,6 +105,23 @@ class IdempotencyMismatchWarningTests(SimpleTestCase):
         existing = SimpleNamespace(amount=Decimal("10.00"), idempotency_key="k1")
         with self.assertNoLogs("payments", level="WARNING"):
             _warn_idempotency_amount_mismatch(existing, Decimal("10.00"), "wallet credit")
+
+
+class PlatformBalanceLockedRaceTests(SimpleTestCase):
+    """R13-G4 (L-6): a get_or_create insert race retries with a locked get."""
+
+    def test_insert_collision_retries_with_locked_get(self):
+        from accounts.models import PlatformBalance
+
+        mock_row = MagicMock()
+        mock_qs = MagicMock()
+        mock_qs.get_or_create.side_effect = IntegrityError("duplicate key")
+        mock_qs.get.return_value = mock_row
+        with patch.object(
+            PlatformBalance.objects, "select_for_update", return_value=mock_qs
+        ):
+            self.assertIs(_platform_balance_locked(), mock_row)
+        mock_qs.get.assert_called_once_with(pk=1)
 
 
 class WalletServiceTests(TransactionTestCase):

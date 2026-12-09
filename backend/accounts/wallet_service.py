@@ -16,7 +16,7 @@ through here so the ledger stays consistent and reconcilable.
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import F, Sum, Value
 from django.db.models.functions import Greatest
 
@@ -635,8 +635,14 @@ def _find_idempotent_platform(idempotency_key):
 def _platform_balance_locked():
     """The single PlatformBalance row, locked. Created lazily (pk=1)."""
     from .models import PlatformBalance
-    row, _ = PlatformBalance.objects.select_for_update().get_or_create(
-        pk=1, defaults={"balance": Decimal("0"), "currency": "MAD"})
+    try:
+        row, _ = PlatformBalance.objects.select_for_update().get_or_create(
+            pk=1, defaults={"balance": Decimal("0"), "currency": "MAD"})
+    except IntegrityError:
+        # R13-G4 (L-6): two concurrent first-touch creators can both pass the
+        # get and collide on insert — the loser retries with a plain locked
+        # get (the winner's committed row is visible under READ COMMITTED).
+        row = PlatformBalance.objects.select_for_update().get(pk=1)
     return row
 
 
