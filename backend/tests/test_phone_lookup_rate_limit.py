@@ -1,19 +1,25 @@
-"""
-Unit tests for CustomerOrdersByPhoneView._is_rate_limited in menu/views.py.
+"""Unit tests for CustomerOrdersByPhoneView (M-12 hardening).
 
-The method:
-  1. Extracts client IP from X-Forwarded-For or REMOTE_ADDR
-  2. Checks a per-IP counter in Django's cache
-  3. Returns True if hits >= _RATE_LIMIT (10), False otherwise
-  4. Increments the counter on each non-blocked call
+The rate limit now:
+  1. Keys on the trusted-proxy-aware client IP (sales.audit.get_request_ip),
+     never the spoofable leftmost X-Forwarded-For entry.
+  2. Counts atomically via accounts.cache_fail_closed.cache_incr_fixed_window
+     (add + incr, TTL anchored at the first hit in the window).
+  3. Raises CacheUnavailable on a cache outage -> the view answers 503.
+The lookup requires the full national number (>= 9 digits); the stored key
+is the last 9 digits (customer_phone_digits is a 9-char field).
 
-All tests are unit-level (SimpleTestCase — cache is mocked via patch).
+All tests are unit-level (SimpleTestCase — cache + Order are mocked).
 """
+from datetime import datetime, timezone as _tz
+from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from rest_framework.test import APIRequestFactory
 
+from accounts.cache_fail_closed import CacheUnavailable
 from menu.views import CustomerOrdersByPhoneView
 
 
@@ -32,120 +38,202 @@ def _request(ip=None, forwarded_for=None):
     return SimpleNamespace(META=meta)
 
 
-def _patched_cache(get_return=0):
-    """Return (cache_mock, patch_context_manager)."""
-    from unittest.mock import MagicMock
-    cache_mock = MagicMock()
-    cache_mock.get.return_value = get_return
-    return cache_mock
+def _patched_incr(return_value=1):
+    """Patch cache_incr_fixed_window; return the mock."""
+    patcher = patch("accounts.cache_fail_closed.cache_incr_fixed_window")
+    mock = patcher.start()
+    mock.return_value = return_value
+    return patcher, mock
+
+
+def _mock_order_qs(orders):
+    """Patch menu.views.Order so the filter chain yields `orders`."""
+    patcher = patch("menu.views.Order")
+    order_cls = patcher.start()
+    order_by_mock = MagicMock()
+    order_by_mock.__getitem__.return_value = list(orders)
+    order_cls.objects.filter.return_value.prefetch_related.return_value.order_by.return_value = order_by_mock
+    return patcher, order_cls
+
+
+def _order():
+    order = SimpleNamespace(
+        order_number="A-1001",
+        status="confirmed",
+        payment_status="paid",
+        fulfillment_type="pickup",
+        total=Decimal("125.50"),
+        currency="MAD",
+        created_at=datetime(2026, 12, 8, 12, 0, tzinfo=_tz.utc),
+        status_updated_at=None,
+    )
+    order.items = MagicMock()
+    order.items.all.return_value = []
+    return order
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# IP extraction
+# IP extraction (real get_request_ip — trusted-proxy-aware)
 # ══════════════════════════════════════════════════════════════════════════════
 
 class RateLimitIpExtractionTests(SimpleTestCase):
-    """The rate-limit key is built from the extracted client IP."""
+    """The rate-limit key is built from the trusted client IP."""
 
-    def test_uses_first_forwarded_ip(self):
-        req = _request(forwarded_for="203.0.113.1, 10.0.0.1")
-        cache_mock = _patched_cache(get_return=0)
-        with patch("menu.views.cache", cache_mock):
+    def test_uses_trusted_ip_not_leftmost_xff(self):
+        # Spoofed leftmost entry "1.2.3.4" must NOT determine the key: with the
+        # default TRUSTED_PROXY_COUNT=1 the client IP is the LAST XFF entry.
+        req = _request(ip="10.0.0.1", forwarded_for="1.2.3.4, 203.0.113.9")
+        patcher, incr_mock = _patched_incr(1)
+        try:
             _view()._is_rate_limited(req)
-        # The cache key should use the first forwarded IP
-        get_call_key = cache_mock.get.call_args[0][0]
-        self.assertIn("203.0.113.1", get_call_key)
+        finally:
+            patcher.stop()
+        key = incr_mock.call_args[0][1]
+        self.assertIn("203.0.113.9", key)
+        self.assertNotIn("1.2.3.4", key)
 
     def test_falls_back_to_remote_addr(self):
         req = _request(ip="192.168.0.1")
-        cache_mock = _patched_cache(get_return=0)
-        with patch("menu.views.cache", cache_mock):
+        patcher, incr_mock = _patched_incr(1)
+        try:
             _view()._is_rate_limited(req)
-        get_call_key = cache_mock.get.call_args[0][0]
-        self.assertIn("192.168.0.1", get_call_key)
+        finally:
+            patcher.stop()
+        self.assertIn("192.168.0.1", incr_mock.call_args[0][1])
 
     def test_uses_unknown_when_no_ip(self):
-        req = _request()  # neither forwarded-for nor remote-addr
-        cache_mock = _patched_cache(get_return=0)
-        with patch("menu.views.cache", cache_mock):
+        req = _request()
+        patcher, incr_mock = _patched_incr(1)
+        try:
             _view()._is_rate_limited(req)
-        get_call_key = cache_mock.get.call_args[0][0]
-        self.assertIn("unknown", get_call_key)
-
-    def test_strips_whitespace_from_forwarded_ip(self):
-        req = _request(forwarded_for="  10.1.2.3  , 10.0.0.1")
-        cache_mock = _patched_cache(get_return=0)
-        with patch("menu.views.cache", cache_mock):
-            _view()._is_rate_limited(req)
-        get_call_key = cache_mock.get.call_args[0][0]
-        self.assertIn("10.1.2.3", get_call_key)
+        finally:
+            patcher.stop()
+        self.assertIn("unknown", incr_mock.call_args[0][1])
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Rate-limit decision
+# Rate-limit decision (atomic increment-first semantics)
 # ══════════════════════════════════════════════════════════════════════════════
 
 class RateLimitDecisionTests(SimpleTestCase):
-    """Returns True when at/over the limit, False otherwise."""
+    """Returns True once the atomic counter passes _RATE_LIMIT (10)."""
 
-    def test_below_limit_returns_false(self):
+    def test_first_hit_returns_false(self):
         req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=0)   # 0 hits so far
-        with patch("menu.views.cache", cache_mock):
-            result = _view()._is_rate_limited(req)
-        self.assertFalse(result)
+        patcher, _ = _patched_incr(1)
+        try:
+            self.assertFalse(_view()._is_rate_limited(req))
+        finally:
+            patcher.stop()
 
-    def test_at_limit_returns_true(self):
+    def test_tenth_hit_returns_false(self):
         req = _request(ip="10.0.0.1")
-        # _RATE_LIMIT is 10; 10 hits means rate-limited
-        cache_mock = _patched_cache(get_return=10)
-        with patch("menu.views.cache", cache_mock):
-            result = _view()._is_rate_limited(req)
-        self.assertTrue(result)
+        patcher, _ = _patched_incr(10)
+        try:
+            self.assertFalse(_view()._is_rate_limited(req))
+        finally:
+            patcher.stop()
 
-    def test_over_limit_returns_true(self):
+    def test_eleventh_hit_returns_true(self):
         req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=99)
-        with patch("menu.views.cache", cache_mock):
-            result = _view()._is_rate_limited(req)
-        self.assertTrue(result)
+        patcher, _ = _patched_incr(11)
+        try:
+            self.assertTrue(_view()._is_rate_limited(req))
+        finally:
+            patcher.stop()
 
-    def test_one_below_limit_returns_false(self):
+    def test_window_and_where_passed_to_counter(self):
         req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=9)  # 9 < 10
-        with patch("menu.views.cache", cache_mock):
-            result = _view()._is_rate_limited(req)
-        self.assertFalse(result)
+        patcher, incr_mock = _patched_incr(1)
+        try:
+            _view()._is_rate_limited(req)
+        finally:
+            patcher.stop()
+        args, kwargs = incr_mock.call_args
+        self.assertEqual(args[2], 60)  # _RATE_WINDOW
+        self.assertEqual(kwargs.get("where"), "phone_lookup_limit")
+
+    def test_cache_outage_raises(self):
+        req = _request(ip="10.0.0.1")
+        patcher = patch("accounts.cache_fail_closed.cache_incr_fixed_window")
+        mock = patcher.start()
+        mock.side_effect = CacheUnavailable("down")
+        try:
+            with self.assertRaises(CacheUnavailable):
+                _view()._is_rate_limited(req)
+        finally:
+            patcher.stop()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Counter increment
+# GET: fail-closed 503, 429, >=9 digits, last-9 match
 # ══════════════════════════════════════════════════════════════════════════════
 
-class RateLimitCounterTests(SimpleTestCase):
-    """When not rate-limited, the cache counter is incremented."""
+class ByPhoneGetTests(SimpleTestCase):
+    def _get(self, phone, *, incr_value=1, incr_error=None):
+        factory = APIRequestFactory()
+        req = factory.get("/api/orders/by-phone/", {"phone": phone})
+        patcher = patch("accounts.cache_fail_closed.cache_incr_fixed_window")
+        mock = patcher.start()
+        if incr_error is not None:
+            mock.side_effect = incr_error
+        else:
+            mock.return_value = incr_value
+        order_patcher, order_cls = _mock_order_qs([])
+        try:
+            resp = CustomerOrdersByPhoneView.as_view()(req)
+        finally:
+            patcher.stop()
+            order_patcher.stop()
+        return resp, order_cls
 
-    def test_counter_incremented_when_not_rate_limited(self):
-        req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=3)
-        with patch("menu.views.cache", cache_mock):
-            _view()._is_rate_limited(req)
-        cache_mock.set.assert_called_once()
-        set_args = cache_mock.set.call_args[0]
-        self.assertEqual(set_args[1], 4)   # hits + 1 = 4
+    def test_get_503_on_cache_outage(self):
+        resp, _ = self._get("0612345678", incr_error=CacheUnavailable("down"))
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.data.get("code"), "service_unavailable")
 
-    def test_counter_not_incremented_when_rate_limited(self):
-        req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=10)   # at limit
-        with patch("menu.views.cache", cache_mock):
-            _view()._is_rate_limited(req)
-        cache_mock.set.assert_not_called()
+    def test_get_429_when_limited(self):
+        resp, _ = self._get("0612345678", incr_value=11)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(resp.data.get("code"), "rate_limited")
 
-    def test_cache_window_passed_to_set(self):
-        req = _request(ip="10.0.0.1")
-        cache_mock = _patched_cache(get_return=0)
-        with patch("menu.views.cache", cache_mock):
-            _view()._is_rate_limited(req)
-        set_args = cache_mock.set.call_args[0]
-        # Third positional arg is the timeout (_RATE_WINDOW = 60)
-        self.assertEqual(set_args[2], 60)
+    def test_get_rejects_6_digit_suffix(self):
+        # M-12: a 6-digit suffix is no longer enough (suffix enumeration).
+        resp, order_cls = self._get("123456")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("code"), "phone_too_short")
+        order_cls.objects.filter.assert_not_called()
+
+    def test_get_rejects_8_digits(self):
+        resp, _ = self._get("61234567")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data.get("code"), "phone_too_short")
+
+    def test_get_accepts_9_digits_and_matches_last_9(self):
+        resp, order_cls = self._get("612345678")
+        self.assertEqual(resp.status_code, 200)
+        _, kwargs = order_cls.objects.filter.call_args
+        self.assertEqual(kwargs.get("customer_phone_digits"), "612345678")
+
+    def test_get_matches_last_9_of_longer_number(self):
+        # International format: only the last 9 digits are the lookup key.
+        resp, order_cls = self._get("+212612345678")
+        self.assertEqual(resp.status_code, 200)
+        _, kwargs = order_cls.objects.filter.call_args
+        self.assertEqual(kwargs.get("customer_phone_digits"), "612345678")
+
+    def test_get_returns_results(self):
+        factory = APIRequestFactory()
+        req = factory.get("/api/orders/by-phone/", {"phone": "0612345678"})
+        patcher, _ = _patched_incr(1)
+        order_patcher, _ = _mock_order_qs([_order()])
+        try:
+            resp = CustomerOrdersByPhoneView.as_view()(req)
+        finally:
+            patcher.stop()
+            order_patcher.stop()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["count"], 1)
+        self.assertEqual(resp.data["results"][0]["order_number"], "A-1001")
+        # The full phone number is never echoed back.
+        self.assertNotIn("0612345678", str(resp.data))
