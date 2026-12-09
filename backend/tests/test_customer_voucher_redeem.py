@@ -111,6 +111,34 @@ class CustomerWalletRedeemVoucherViewTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
+    # ── R13-G3 (M-8): the idempotent replay must return the CURRENT balance ──
+    @patch("accounts.models.WalletVoucher.objects")
+    def test_replay_by_same_customer_returns_current_balance(self, mock_voucher_objs):
+        """A lost-response retry replays with duplicate=True — but the balance
+        must be re-read from the DB. request.user is the sign-in snapshot, so
+        its wallet_balance is stale whenever any credit/debit landed after the
+        session started (the original redeem included)."""
+        customer = _customer(customer_id=1)
+        customer.wallet_balance = Decimal("10.00")  # stale session snapshot
+        voucher = _make_voucher(is_used=True, amount=Decimal("15.00"))
+        voucher.used_by_id = customer.id
+        mock_voucher_objs.select_for_update.return_value.get.return_value = voucher
+
+        req = self._post({"code": "GIFT1234AB"}, customer=customer)
+        with patch("django.db.transaction.atomic"), \
+                patch.object(Customer, "refresh_from_db", autospec=True) as mock_refresh:
+            # The DB row now holds 35.00 (original redeem + later credits).
+            mock_refresh.side_effect = lambda *args, **kwargs: setattr(
+                customer, "wallet_balance", Decimal("35.00")
+            )
+            resp = self.view(req)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["duplicate"])
+        self.assertEqual(resp.data["credited"], "15.00")
+        self.assertEqual(resp.data["new_balance"], "35.00")
+        mock_refresh.assert_called_once()
+
     @patch("accounts.models.WalletVoucher.objects")
     def test_expired_voucher_returns_400(self, mock_voucher_objs):
         from django.utils import timezone

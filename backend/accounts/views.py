@@ -3895,7 +3895,11 @@ class AdminWalletVoucherView(APIView):
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import WalletVoucher
-        qs = WalletVoucher.objects.select_related("used_by")[:100]
+        # R13-G3 (M-8): pin the "last 100" contract — Meta ordering is
+        # ("-created_at",) but an explicit order_by (with the -id tiebreak
+        # for same-timestamp rows) makes the list order a code-level
+        # guarantee, not a Meta default a later edit could silently drop.
+        qs = WalletVoucher.objects.select_related("used_by").order_by("-created_at", "-id")[:100]
         data = []
         for v in qs:
             data.append({
@@ -4204,6 +4208,12 @@ class CustomerWalletRedeemVoucherView(APIView):
                 # lost-response retry), return success with their current balance
                 # instead of a false "already used" error. The credit happened once.
                 if voucher.used_by_id == customer.id:
+                    # R13-G3 (M-8): `customer` is the request.user snapshot
+                    # from sign-in — its wallet_balance is stale whenever any
+                    # credit/debit landed after the session started (the
+                    # original redeem included). Re-read the row so the
+                    # replay returns the CURRENT balance, not the snapshot.
+                    customer.refresh_from_db()
                     return Response({
                         "credited": str(voucher.amount),
                         "new_balance": str(customer.wallet_balance),
@@ -8583,133 +8593,159 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
     try:
         from tenancy.models import Tenant as _T
         from django_tenants.utils import schema_context
+        from django.db import transaction as _tx
         from django.utils import timezone as _tz
         from menu.models import Order as _O
 
         tenant = _T.objects.filter(id=job.tenant_id).first()
         if not tenant:
             return
-        with schema_context(tenant.schema_name):
-            order = _O.objects.filter(order_number=job.order_number).first()
-            if not order:
-                return
-            # Never resurrect a cancelled order: if it was cancelled (and refunded), a late
-            # driver completion must not flip it back to completed/paid.
-            if order.status == _O.Status.CANCELLED:
-                return
-            # D G2: capture the outstanding BEFORE flipping to PAID — the cash the
-            # driver collected is the order total minus everything already collected
-            # (wallet + any staff-collected cash/card partials, via the shared
-            # NET _order_collected_net measure, R9-02: a gross read double-counts
-            # wallet money refunded by a void/comp and flips the order PAID
-            # short). 0 for a prepaid order.
-            # R12-M1: strict net read (R11-M7 contract) — a failed read fails
-            # CLOSED. There is no safe fallback figure: the wallet counter is
-            # wrong exactly when staff partials or void/comp refunds exist.
-            # Leave the order OUT_FOR_DELIVERY for the next sweep retry rather
-            # than flipping PAID on a guessed figure.
-            from decimal import Decimal as _D
-            from menu.views import _order_collected_net as _collected
-            try:
-                _already = _collected(order, job.tenant_id, strict=True)
-            except Exception:
-                logger.warning(
-                    "Refusing delivery completion for %s: net collected unreadable",
-                    getattr(job, "order_number", "?"),
-                )
-                return  # order stays OUT_FOR_DELIVERY; sweep retry re-attempts
-            _total = _D(str(order.total or "0"))
-            _outstanding = max(_D("0"), (_total - _already))
-            # R6-10: the driver-entered amount wins; None (old clients) defaults to
-            # the full outstanding, today's behaviour. A prepaid order (nothing
-            # outstanding) collects nothing — a stray entered amount is ignored
-            # rather than booking phantom cash.
-            if cash_collected is None:
-                _cash_collected = _outstanding
-            else:
-                _cash_collected = max(_D("0"), _D(str(cash_collected)))
-                if _already >= _total:
-                    _cash_collected = _D("0")
-            # R8-08: re-validate against THIS fresh read of the outstanding.
-            # The view's R7-15 guard ran before the job lock released, and a
-            # void / counter settle may have shrunk the outstanding since
-            # (COD 150 entered, 50 voided before this helper runs → the
-            # outstanding is now 100). Clamp here, at the point the
-            # outstanding is computed, and record the CLAMPED value on the
-            # job below — never the stale entered amount — so no phantom
-            # overpay is booked on the job (the ledger row was already
-            # clamped; the job row was not). The PAID flip below also uses
-            # the clamped figure.
-            _cash_collected = min(_cash_collected, _outstanding)
-            fields = []
-            if order.status != _O.Status.COMPLETED:
-                order.status = _O.Status.COMPLETED
-                order.status_updated_at = _tz.now()
-                fields += ["status", "status_updated_at"]
-            # R6-10: PAID only when the collection covers the total. A short
-            # payment leaves the order UNPAID — the outstanding stays visible for
-            # the owner to chase, and the Z-report/drawer never count it as cash.
-            _fully_collected = (_already + _cash_collected) >= _total
-            if order.payment_status != _O.PaymentStatus.PAID and _fully_collected:
-                order.payment_status = _O.PaymentStatus.PAID
-                order.paid_at = _tz.now()
-                fields += ["payment_status", "paid_at"]
-            if proof_photo_url and not order.delivery_proof_photo_url:
-                order.delivery_proof_photo_url = proof_photo_url[:500]
-                fields.append("delivery_proof_photo_url")
-            if fields:
-                fields.append("updated_at")
-                order.save(update_fields=fields)
-                # Ping the customer's live order channel (COMPLETED/PAID flip).
-                from menu.views import _broadcast_order_change
-                _broadcast_order_change(order)
-                # R7-27: the bill just closed on handover (COMPLETED + PAID) —
-                # the first PAID order earns the referral reward (best-effort).
-                if "payment_status" in fields:
-                    from menu.views import _maybe_award_referral_on_paid as _award_on_paid
-                    _award_on_paid(order, profile=getattr(tenant, "profile", None))
-            # R7-16: write a CASH ledger row for the driver-collected amount so
-            # _order_collected (and every guard built on it: Mark Paid S1,
-            # wallet-charge validation, Z-report) sees the driver's collection.
-            # Clamped to the outstanding: any over-entry beyond the total is
-            # recorded on the job only (R7-05), never as ledger cash. Idempotent
-            # on drivercash:{job.id} — a replayed completion replays, never
-            # double-books. Must land with R7-05's drawer exclusion (same wave):
-            # the ledger row alone would make the drawer count driver cash as
-            # till cash even more firmly.
-            if _cash_collected and _cash_collected > _D("0"):
+        # R13-G3 (M-7): one transaction for the order save, the CASH
+        # ledger row and the job.cash_collected stamp below — the whole
+        # tenant block plus the public-schema job stamp commit or roll
+        # back together (same connection; schema_context only switches
+        # search_path). A failure leaves the order OUT_FOR_DELIVERY for
+        # the next sweep retry instead of COMPLETED with no cash row.
+        with _tx.atomic():
+            with schema_context(tenant.schema_name):
+                order = _O.objects.filter(order_number=job.order_number).first()
+                if not order:
+                    return
+                # Never resurrect a cancelled order: if it was cancelled (and refunded), a late
+                # driver completion must not flip it back to completed/paid.
+                if order.status == _O.Status.CANCELLED:
+                    return
+                # D G2: capture the outstanding BEFORE flipping to PAID — the cash the
+                # driver collected is the order total minus everything already collected
+                # (wallet + any staff-collected cash/card partials, via the shared
+                # NET _order_collected_net measure, R9-02: a gross read double-counts
+                # wallet money refunded by a void/comp and flips the order PAID
+                # short). 0 for a prepaid order.
+                # R12-M1: strict net read (R11-M7 contract) — a failed read fails
+                # CLOSED. There is no safe fallback figure: the wallet counter is
+                # wrong exactly when staff partials or void/comp refunds exist.
+                # Leave the order OUT_FOR_DELIVERY for the next sweep retry rather
+                # than flipping PAID on a guessed figure.
+                from decimal import Decimal as _D
+                from menu.views import _order_collected_net as _collected
                 try:
+                    _already = _collected(order, job.tenant_id, strict=True)
+                except Exception:
+                    logger.warning(
+                        "Refusing delivery completion for %s: net collected unreadable",
+                        getattr(job, "order_number", "?"),
+                    )
+                    return  # order stays OUT_FOR_DELIVERY; sweep retry re-attempts
+                _total = _D(str(order.total or "0"))
+                _outstanding = max(_D("0"), (_total - _already))
+                # R6-10: the driver-entered amount wins; None (old clients) defaults to
+                # the full outstanding, today's behaviour. A prepaid order (nothing
+                # outstanding) collects nothing — a stray entered amount is ignored
+                # rather than booking phantom cash.
+                if cash_collected is None:
+                    _cash_collected = _outstanding
+                else:
+                    _cash_collected = max(_D("0"), _D(str(cash_collected)))
+                    if _already >= _total:
+                        _cash_collected = _D("0")
+                # R8-08: re-validate against THIS fresh read of the outstanding.
+                # The view's R7-15 guard ran before the job lock released, and a
+                # void / counter settle may have shrunk the outstanding since
+                # (COD 150 entered, 50 voided before this helper runs → the
+                # outstanding is now 100). Clamp here, at the point the
+                # outstanding is computed, and record the CLAMPED value on the
+                # job below — never the stale entered amount — so no phantom
+                # overpay is booked on the job (the ledger row was already
+                # clamped; the job row was not). The PAID flip below also uses
+                # the clamped figure.
+                _cash_collected = min(_cash_collected, _outstanding)
+                fields = []
+                if order.status != _O.Status.COMPLETED:
+                    order.status = _O.Status.COMPLETED
+                    order.status_updated_at = _tz.now()
+                    fields += ["status", "status_updated_at"]
+                # R6-10: PAID only when the collection covers the total. A short
+                # payment leaves the order UNPAID — the outstanding stays visible for
+                # the owner to chase, and the Z-report/drawer never count it as cash.
+                _fully_collected = (_already + _cash_collected) >= _total
+                if order.payment_status != _O.PaymentStatus.PAID and _fully_collected:
+                    order.payment_status = _O.PaymentStatus.PAID
+                    order.paid_at = _tz.now()
+                    fields += ["payment_status", "paid_at"]
+                if proof_photo_url and not order.delivery_proof_photo_url:
+                    order.delivery_proof_photo_url = proof_photo_url[:500]
+                    fields.append("delivery_proof_photo_url")
+                # R13-G3 (M-7): the order save and the CASH ledger row below
+                # are ONE atomic unit with the job stamp further down (the outer
+                # transaction.atomic around this block) — a failure mid-way used
+                # to leave the order COMPLETED with no cash ledger row. The
+                # broadcast + referral moved AFTER the commit (see below):
+                # best-effort notifications must never roll the money back.
+                _changed_fields = list(fields)
+                if fields:
+                    fields.append("updated_at")
+                    order.save(update_fields=fields)
+                # R7-16: write a CASH ledger row for the driver-collected amount so
+                # _order_collected (and every guard built on it: Mark Paid S1,
+                # wallet-charge validation, Z-report) sees the driver's collection.
+                # Clamped to the outstanding: any over-entry beyond the total is
+                # recorded on the job only (R7-05), never as ledger cash. Idempotent
+                # on drivercash:{job.id} — a replayed completion replays, never
+                # double-books. Must land with R7-05's drawer exclusion (same wave):
+                # the ledger row alone would make the drawer count driver cash as
+                # till cash even more firmly.
+                if _cash_collected and _cash_collected > _D("0"):
                     from django.db import IntegrityError as _DCIE
                     from menu.models import OrderPayment as _DCOP
 
                     _ledger_amount = min(_cash_collected, _outstanding)
                     if _ledger_amount > _D("0"):
-                        _DCOP.objects.create(
-                            order=order,
-                            amount=_ledger_amount,
-                            method=_DCOP.Method.CASH,
-                            idempotency_key=f"drivercash:{job.id}",
-                            note="Driver cash collected on delivery",
-                        )
-                except _DCIE:
-                    pass  # replayed completion — the row already exists
-                except Exception:
-                    logger.warning(
-                        "Failed to record driver-cash ledger row for %s",
-                        getattr(job, "order_number", "?"),
-                    )
+                        # Check-then-create inside a SAVEPOINT: a concurrent
+                        # duplicate-key rolls back only the ledger insert, never
+                        # the order save above — catching IntegrityError without
+                        # the savepoint would poison the whole transaction.
+                        if not _DCOP.objects.filter(idempotency_key=f"drivercash:{job.id}").exists():
+                            try:
+                                with _tx.atomic():
+                                    _DCOP.objects.create(
+                                        order=order,
+                                        amount=_ledger_amount,
+                                        method=_DCOP.Method.CASH,
+                                        idempotency_key=f"drivercash:{job.id}",
+                                        note="Driver cash collected on delivery",
+                                    )
+                            except _DCIE:
+                                pass  # concurrent replay won the race — the row exists
+                            except Exception:
+                                # Any other ledger failure fails the completion:
+                                # the outer atomic unit rolls back, so the order
+                                # can never land COMPLETED with no cash row.
+                                logger.warning(
+                                    "Failed to record driver-cash ledger row for %s",
+                                    getattr(job, "order_number", "?"),
+                                )
+                                raise
+            # Record the COD cash on the job (public schema — the tenant
+            # context above has exited — same transaction, so the stamp
+            # commits or rolls back with the order + ledger rows). Only
+            # when cash actually changed hands; a prepaid order leaves
+            # the field at 0.
+            if _cash_collected:
+                job.cash_collected = _cash_collected
+                job.save(update_fields=["cash_collected"])
+        # After the commit: ping the customer's live order channel
+        # (COMPLETED/PAID flip) + the R7-27 referral reward. Best-effort
+        # notifications — they run after the money commits so a push
+        # failure can never roll it back.
+        if _changed_fields:
+            with schema_context(tenant.schema_name):
+                from menu.views import _broadcast_order_change
+                _broadcast_order_change(order)
+                if "payment_status" in _changed_fields:
+                    from menu.views import _maybe_award_referral_on_paid as _award_on_paid
+                    _award_on_paid(order, profile=getattr(tenant, "profile", None))
     except Exception:
         logger.exception("Failed to complete delivered order %s", getattr(job, "order_number", "?"))
-    # Record the COD cash on the job (public schema — outside the tenant context).
-    # Only when cash actually changed hands; a prepaid order leaves the field at 0.
-    if _cash_collected:
-        try:
-            job.cash_collected = _cash_collected
-            job.save(update_fields=["cash_collected"])
-        except Exception:
-            logger.exception(
-                "Failed to record cash collected for %s", getattr(job, "order_number", "?")
-            )
     # Driver earnings live in the public schema — credit outside the tenant context.
     _credit_driver_earnings(job)
 
