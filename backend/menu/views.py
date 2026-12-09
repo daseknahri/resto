@@ -4641,15 +4641,24 @@ class CustomerOrderCancelView(APIView):
                 # Money rail (7 Dec 2026): customer self-cancel of a
                 # CONFIRMED order — same full reversal as §5.1 (same
                 # "cancel" key; the paths can never double-reverse).
-                try:
+                # R13-G3 (C-3a): the reversal is part of the cancel — it
+                # used to be swallowed on failure, leaving a CANCELLED
+                # order with the platform still holding its commission.
+                # Un-swallowed now: a failure rolls this atomic block
+                # back (order stays confirmed, refund/loyalty/restock
+                # undone) and the caller retries. No capture can exist
+                # without a tenant (capture requires tenant_id too), so
+                # a missing tenant skips the reversal with a warning
+                # instead of raising WalletError.
+                if _cancel_tenant_id is None:
+                    import logging as _mr_logging
+                    _mr_logging.getLogger("payments").warning(
+                        "commission reversal skipped (no tenant) order=%s",
+                        getattr(order, "order_number", "?"),
+                    )
+                else:
                     from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
                     _reverse_comm(order, tenant_id=_cancel_tenant_id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
-                except Exception:
-                    import logging as _mr_logging
-                    _mr_logging.getLogger("payments").exception(
-                        "commission reversal failed order=%s tenant_id=%s",
-                        getattr(order, "order_number", "?"), _cancel_tenant_id,
-                    )
 
         # Stand down any assigned delivery driver (public-schema job; best-effort).
         tenant = getattr(request, "tenant", None)
@@ -8641,6 +8650,9 @@ class OwnerDeliveryJobActionView(APIView):
                              "payment_status": order.payment_status, "resolution": "refunded_cancelled"})
 
         # ── Re-dispatch / confirm no-show (operate on the job) ──────────────────
+        # R13-G3 (C-3b): set by the READY revert inside the atomic block below;
+        # the tail block broadcasts only when a revert actually happened.
+        _reverted = False
         with _tx.atomic():
             job = (
                 _DJob.objects.select_for_update()
@@ -8866,6 +8878,24 @@ class OwnerDeliveryJobActionView(APIView):
                     "pickup_arrival_notified",
                 ])
 
+            # R13-G3 (C-3b): keep the customer timeline coherent — a
+            # re-dispatched / unassigned order isn't "out for delivery".
+            # This revert used to live in the tail block below, in a
+            # try/except: pass OUTSIDE the transaction, on the stale
+            # `order` snapshot: a save failure silently left the order
+            # OUT_FOR_DELIVERY while the job was SEARCHING again, and a
+            # status change landing between the lock and the tail could
+            # be overwritten. Inside the atomic unit now, on the LOCKED
+            # _fresh_order: the revert commits or rolls back with the
+            # job transition. Only the broadcast stays outside (below).
+            if action in ("redispatch", "unassign"):
+                _revert_target = _fresh_order if _fresh_order is not None else order
+                if _revert_target.status == Order.Status.OUT_FOR_DELIVERY:
+                    _revert_target.status = Order.Status.READY
+                    _revert_target.status_updated_at = _tz.now()
+                    _revert_target.save(update_fields=["status", "status_updated_at", "updated_at"])
+                    _reverted = True
+
         if action in ("redispatch", "unassign"):
             try:
                 # Re-enter the ranked-offer cascade (nearest driver first, then pool).
@@ -8900,15 +8930,15 @@ class OwnerDeliveryJobActionView(APIView):
                         )
                 except Exception:
                     pass
-            # Keep the customer timeline coherent: a re-dispatched order isn't "out for delivery".
-            try:
-                if order.status == Order.Status.OUT_FOR_DELIVERY:
-                    order.status = Order.Status.READY
-                    order.status_updated_at = _tz.now()
-                    order.save(update_fields=["status", "status_updated_at", "updated_at"])
-                    _broadcast_order_change(order)
-            except Exception:
-                pass
+            # R13-G3 (C-3b): the READY revert itself moved INSIDE the
+            # atomic block above (on the locked _fresh_order); only the
+            # broadcast stays here — best-effort, after the commit, so a
+            # push failure can never roll the job transition back.
+            if _reverted:
+                try:
+                    _broadcast_order_change(_fresh_order if _fresh_order is not None else order)
+                except Exception:
+                    pass
             return Response({"ok": True,
                              "resolution": "redispatched" if action == "redispatch" else "unassigned"})
         return Response({"ok": True, "resolution": "noshow_paid"})
@@ -10406,6 +10436,10 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
       3. Reverse loyalty (claw back earned / restore spent) and restock inventory, but
          ONLY on the call that actually cancelled the order: neither is internally
          idempotent, so a replay (or a concurrent second sweep) must not run them twice.
+         The marketplace-commission reversal (same "cancel" key as the other cancel
+         paths) runs here too, inside the same atomic unit — a reversal failure
+         rolls the whole cancel back instead of leaving a CANCELLED order with
+         the platform still holding its commission (R13-G3, C-3a).
       4. Cancel the public-schema delivery job (stands the driver down) + stamp
          Resolution.REFUNDED_CANCELLED (best-effort, post-commit).
       5. Broadcast the change so the customer's tracking page AND the owner's orders
@@ -10504,6 +10538,20 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         if newly_cancelled:
             _reverse_loyalty_for_cancelled_order(order)
             _restock_cancelled_order(order)
+            # R13-G3 (C-3a): the commission reversal is part of the cancel —
+            # it used to run AFTER this block committed, swallowed on
+            # failure, so a failed reversal left a CANCELLED order with the
+            # platform still holding its commission (and the refund already
+            # paid out). Inside the atomic unit now: a reversal failure
+            # rolls the cancel back — order stays confirmed, refund /
+            # loyalty / restock undone — and the caller retries. The
+            # reconciler's MISSING-REVERSAL check remains the safety net
+            # for a reversal that never ran at all. No reversal when
+            # nothing was captured (the helper returns None — e.g. a
+            # PENDING order cancelled before confirm).
+            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+            _captured = Decimal(str((locked.commission_captured if locked is not None else order.commission_captured) or "0"))
+            _reverse_comm(order, tenant_id=tenant_id, amount=_captured, reason="cancel", reference_suffix="cancel")
 
     try:
         from accounts.delivery_service import cancel_delivery_job_for_order
@@ -10520,27 +10568,6 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         )
     except Exception:
         pass
-
-    # Money rail (7 Dec 2026): a cancelled order was never earned — reverse
-    # any capture in full. Runs for every caller of this helper (owner
-    # refund_cancel, D4 auto-refund sweep, escalate auto-cancel, R12-D10/D11
-    # held-order refund) so no cancel path can forget it. Only on the call
-    # that actually cancelled (newly_cancelled); a replay replays the
-    # reversal via its idempotency key. Best-effort with payments logging;
-    # the reconcile command surfaces a missed reversal. No reversal when
-    # nothing was captured (helper returns None — e.g. a PENDING order
-    # cancelled before confirm).
-    if newly_cancelled:
-        try:
-            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
-            _captured = Decimal(str((locked.commission_captured if locked is not None else order.commission_captured) or "0"))
-            _reverse_comm(order, tenant_id=tenant_id, amount=_captured, reason="cancel", reference_suffix="cancel")
-        except Exception:
-            import logging as _mr_logging
-            _mr_logging.getLogger("payments").exception(
-                "commission reversal failed order=%s tenant_id=%s",
-                getattr(order, "order_number", "?"), tenant_id,
-            )
 
     _broadcast_order_change(order)
     return newly_cancelled
@@ -10886,15 +10913,22 @@ class OwnerOrderStatusUpdateView(APIView):
                 # This path refunds inline, not via the helper, so the
                 # reversal must live here too (same "cancel" key — the
                 # two paths can never double-reverse one order).
-                try:
-                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
-                    _reverse_comm(order, tenant_id=_ct.id if _ct else None, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
-                except Exception:
+                # R13-G3 (C-3a): un-swallowed — a reversal failure rolls
+                # this atomic block back (status stays, refund/loyalty/
+                # restock undone) instead of leaving a CANCELLED order
+                # with the platform still holding its commission. No
+                # capture can exist without a tenant (capture requires
+                # tenant_id too), so a missing tenant skips the reversal
+                # with a warning instead of raising WalletError.
+                if _ct is None:
                     import logging as _mr_logging
-                    _mr_logging.getLogger("payments").exception(
-                        "commission reversal failed order=%s tenant_id=%s",
-                        getattr(order, "order_number", "?"), _ct.id if _ct else "?",
+                    _mr_logging.getLogger("payments").warning(
+                        "commission reversal skipped (no tenant) order=%s",
+                        getattr(order, "order_number", "?"),
                     )
+                else:
+                    from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                    _reverse_comm(order, tenant_id=_ct.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
             else:
                 order.save(update_fields=update_fields)
 

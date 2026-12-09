@@ -485,14 +485,19 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
     def _redispatch(self, *, job_resolution, ledger_exists, redispatch_count=0,
                     order_status="ready", fresh_status=None,
                     pickup_arrival_notified=False, return_job=False,
-                    picked_up_at=None):
+                    picked_up_at=None, fresh_save=None, return_fresh=False):
         """Drive a `redispatch` action on a FAILED job with the DB collaborators mocked.
         fresh_status: what the R7-28 under-lock re-read returns (defaults to the
-        same order — pass a different status to model the race)."""
+        same order — pass a different status to model the race).
+        fresh_save: a save mock attached to the fresh-order namespace (R13-G3
+        C-3b: the READY revert now saves the LOCKED fresh row inside the atomic
+        block — the harness must supply a save to observe it)."""
         import contextlib
         order = SimpleNamespace(order_number="ORD-1", status=order_status, pk=1)
         fresh_order = order if fresh_status is None else SimpleNamespace(
             order_number="ORD-1", status=fresh_status, pk=1)
+        if fresh_save is not None:
+            fresh_order.save = fresh_save
         job = MagicMock()
         job.id = 55
         job.status = "failed"
@@ -522,6 +527,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             resp = self.view(req, order_id=1)
             if return_job:
                 return resp, job
+            if return_fresh:
+                return resp, fresh_order
             return resp
 
     def test_redispatch_after_noshow_paid_is_rejected(self):
@@ -549,6 +556,46 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertFalse(job.pickup_arrival_notified)
         _fields = job.save.call_args.kwargs.get("update_fields")
         self.assertIn("pickup_arrival_notified", _fields)
+
+    # ── R13-G3 (C-3b): the READY revert is inside the atomic unit ─────────
+    def test_redispatch_reverts_out_for_delivery_on_fresh_row(self):
+        """The order was OUT_FOR_DELIVERY when the job failed; redispatch must
+        flip it back to READY — on the LOCKED fresh row, inside the same atomic
+        block as the job transition (not the stale snapshot, not a swallowed
+        try/except in the tail). The snapshot here is stale ('ready') to prove
+        the revert reads the fresh row."""
+        from menu.models import Order
+
+        fresh_save = MagicMock()
+        resp, fresh_order = self._redispatch(
+            job_resolution="", ledger_exists=False,
+            order_status="ready", fresh_status=Order.Status.OUT_FOR_DELIVERY,
+            fresh_save=fresh_save, return_fresh=True,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(fresh_order.status, Order.Status.READY)
+        fresh_save.assert_called_once()
+        self.assertEqual(
+            fresh_save.call_args.kwargs.get("update_fields"),
+            ["status", "status_updated_at", "updated_at"],
+        )
+
+    def test_redispatch_revert_failure_propagates(self):
+        """A save failure in the READY revert propagates now (it used to be
+        swallowed by try/except: pass in the tail, silently leaving the order
+        OUT_FOR_DELIVERY while the job was SEARCHING again). The atomic block
+        rolls the job transition back with it — the DB rollback is pinned in
+        test_platform_balance.RedispatchRevertAtomicityTests."""
+        from menu.models import Order
+
+        fresh_save = MagicMock(side_effect=RuntimeError("order save boom"))
+        with self.assertRaises(RuntimeError):
+            self._redispatch(
+                job_resolution="", ledger_exists=False,
+                order_status="ready", fresh_status=Order.Status.OUT_FOR_DELIVERY,
+                fresh_save=fresh_save,
+            )
+        fresh_save.assert_called_once()
 
     def test_unassign_resets_arrival_flag(self):
         """R7-29: an owner unassign stands the driver down and re-opens the job —
@@ -945,6 +992,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         owner-decision flag and the helper honours it."""
         from contextlib import contextmanager
         from datetime import datetime, timezone as _tz
+        from decimal import Decimal
 
         @contextmanager
         def _noop_cm(*a, **k):
@@ -957,9 +1005,16 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         order.status = Order.Status.OUT_FOR_DELIVERY
         order.payment_status = "paid"
         order.pk = 1
+        # R13-G3 (C-3a): the commission reversal now runs inside the cancel's
+        # atomic unit, un-swallowed — so the mocks must carry a real Decimal
+        # commission_captured like a real Order row (the old swallowed
+        # try/except used to mask the MagicMock default). 0.00: nothing was
+        # captured on this order, so the reversal is a no-op.
+        order.commission_captured = Decimal("0.00")
         locked = MagicMock()
         locked.status = "pending"
         locked.wallet_amount_paid = 0
+        locked.commission_captured = Decimal("0.00")
         _locked_job = MagicMock()
         _locked_job.status = "failed"
         _locked_job.picked_up_at = _picked
@@ -977,7 +1032,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
              patch("menu.views._reverse_loyalty_for_cancelled_order") as loyalty_m, \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund_m, \
              patch("accounts.delivery_service.is_job_picked_up", return_value=True), \
-             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True):
+             patch("accounts.delivery_service.is_job_picked_up_locked", return_value=True), \
+             patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
             om.filter.return_value.first.return_value = order
             om.select_for_update.return_value.filter.return_value.first.return_value = locked
             dj_m.Status.FAILED = "failed"
@@ -994,6 +1050,14 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         loyalty_m.assert_called_once_with(order)
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
+        # R13-G3 (C-3a): the cancel now invokes the commission reversal inside
+        # its atomic unit — the DB-touching service is patched at the seam
+        # (its own behaviour is covered by the DB tests in
+        # test_platform_balance.py).
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
         cancel_job_m.assert_called_once_with(1, "ORD-1")
         dj_m.objects.filter.return_value.update.assert_called_once_with(
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
@@ -1073,3 +1137,144 @@ class CancelDeliveryJobPickedUpTests(SimpleTestCase):
         self.assertEqual(job.status, "picked_up")  # untouched
         job.save.assert_not_called()
         enq.assert_not_called()  # driver NOT told to stand down
+
+
+class CompleteDeliveredOrderAtomicityTests(SimpleTestCase):
+    """R13-G3 (M-7): _complete_delivered_order (accounts/views.py, the driver
+    DELIVERED tap) must land the order save, the CASH ledger row and the
+    job.cash_collected stamp in ONE atomic unit, with the broadcast +
+    referral after the commit. A ledger failure used to be swallowed with a
+    warning, leaving the order COMPLETED with no cash row — now it aborts
+    the unit (no job stamp, no broadcast) and the sweep retries."""
+
+    def _tracking_atomic(self, events):
+        """Re-entrant tracking context manager: the ledger create runs in a
+        nested savepoint atomic(), so depth (not a boolean) tracks nesting."""
+
+        class _TrackingAtomic:
+            def __init__(self):
+                self.depth = 0
+
+            def __enter__(self):
+                self.depth += 1
+                events.append(("atomic_enter", self.depth))
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                events.append(("atomic_exit", self.depth, exc_type is not None))
+                self.depth -= 1
+                return False
+
+        return _TrackingAtomic()
+
+    def _run(self, *, ledger_create=None, cash_collected="100.00"):
+        """Drive _complete_delivered_order with the DB collaborators mocked.
+        Returns (events, order, job, mocks)."""
+        import contextlib
+        from decimal import Decimal
+
+        from accounts.views import _complete_delivered_order
+        from menu.models import Order
+
+        events = []
+        tracking = self._tracking_atomic(events)
+
+        tenant = SimpleNamespace(id=7, schema_name="t7", profile=None)
+        order = Order(
+            id=5, order_number="ORD-1",
+            status=Order.Status.OUT_FOR_DELIVERY,
+            fulfillment_type=Order.FulfillmentType.DELIVERY,
+            payment_status=Order.PaymentStatus.UNPAID,
+            total=Decimal("100.00"), wallet_amount_paid=Decimal("0.00"),
+        )
+        order.save = MagicMock()
+        job = SimpleNamespace(
+            id=55, tenant_id=7, order_number="ORD-1",
+            cash_collected=Decimal("0.00"), save=MagicMock(),
+        )
+
+        def _save_rec(*a, **k):
+            events.append(("order_save", tracking.depth, tuple(k.get("update_fields", ()))) )
+            return MagicMock()
+
+        order.save.side_effect = _save_rec
+
+        def _job_save_rec(*a, **k):
+            events.append(("job_save", tracking.depth, tuple(k.get("update_fields", ()))) )
+            return MagicMock()
+
+        job.save.side_effect = _job_save_rec
+
+        mocks = {}
+        with (
+            patch("tenancy.models.Tenant.objects") as tenant_objects,
+            patch("django_tenants.utils.schema_context", lambda *a, **k: contextlib.nullcontext()),
+            patch("menu.models.Order.objects") as order_objects,
+            patch("menu.models.OrderPayment.objects") as op_objects,
+            patch("menu.views._order_collected_net", return_value=Decimal("0.00")),
+            patch("menu.views._broadcast_order_change") as mock_broadcast,
+            patch("menu.views._maybe_award_referral_on_paid") as mock_referral,
+            patch("accounts.views._credit_driver_earnings") as mock_credit,
+            patch("django.db.transaction.atomic", return_value=tracking),
+        ):
+            tenant_objects.filter.return_value.first.return_value = tenant
+            order_objects.filter.return_value.first.return_value = order
+            op_objects.filter.return_value.exists.return_value = False
+            if ledger_create is not None:
+                op_objects.create.side_effect = ledger_create
+            else:
+                def _create_rec(*a, **k):
+                    events.append(("ledger_create", tracking.depth))
+                    return MagicMock()
+
+                op_objects.create.side_effect = _create_rec
+            mocks.update(
+                broadcast=mock_broadcast, referral=mock_referral,
+                credit=mock_credit, op_objects=op_objects,
+            )
+            _complete_delivered_order(
+                job, cash_collected=Decimal(cash_collected)
+            )
+        return events, order, job, mocks
+
+    def test_order_save_ledger_and_job_stamp_share_one_atomic_unit(self):
+        from menu.models import Order
+
+        events, order, job, mocks = self._run()
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        # All three money writes happened inside the atomic unit (depth >= 1).
+        saves = [e for e in events if e[0] == "order_save"]
+        self.assertTrue(saves, f"no order saves recorded: {events}")
+        self.assertTrue(all(e[1] >= 1 for e in saves), events)
+        ledger = [e for e in events if e[0] == "ledger_create"]
+        self.assertEqual(len(ledger), 1, events)
+        self.assertGreaterEqual(ledger[0][1], 1, events)
+        job_saves = [e for e in events if e[0] == "job_save"]
+        self.assertEqual(len(job_saves), 1, events)
+        self.assertGreaterEqual(job_saves[0][1], 1, events)
+        self.assertEqual(job_saves[0][2], ("cash_collected",))
+        # The ledger create ran inside the nested savepoint (depth 2), so a
+        # duplicate-key failure there rolls back only the insert.
+        self.assertEqual(ledger[0][1], 2, events)
+        # The broadcast + referral ran AFTER the commit (depth 0).
+        mocks["broadcast"].assert_called_once()
+        mocks["referral"].assert_called_once()
+        # The driver earning credit still runs at the end.
+        mocks["credit"].assert_called_once_with(job)
+
+    def test_ledger_failure_aborts_the_unit_without_job_stamp_or_broadcast(self):
+        events, order, job, mocks = self._run(
+            ledger_create=RuntimeError("ledger boom")
+        )
+        # The helper logs the failure and returns (outer try) — it does not
+        # raise — but the atomic unit exited via exception (rollback), so
+        # the job stamp and the broadcast never ran.
+        job.save.assert_not_called()
+        mocks["broadcast"].assert_not_called()
+        mocks["referral"].assert_not_called()
+        exits_with_exc = [e for e in events if e[0] == "atomic_exit" and e[2]]
+        self.assertEqual(len(exits_with_exc), 2, events)  # savepoint + outer
+        # The driver earning credit still runs (the job IS delivered; the
+        # sweep retries the completion).
+        mocks["credit"].assert_called_once_with(job)

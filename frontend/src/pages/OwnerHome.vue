@@ -316,6 +316,7 @@
             <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceCommission') }}</p>
             <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceStats.commission_total) }}</p>
             <p class="text-xs text-slate-500">{{ t('ownerHome.marketplaceCaptured') }}: {{ fmtMarketplaceMoney(marketplaceStats.commission_captured) }}</p>
+            <p class="text-xs text-slate-500">{{ t('ownerHome.marketplaceSettled') }}: {{ fmtMarketplaceMoney(marketplaceStats.commission_settled) }}</p>
           </div>
           <div>
             <p class="text-[11px] text-slate-500">{{ t('ownerHome.marketplaceNet') }}</p>
@@ -1007,10 +1008,11 @@ const avgTicketLabel = computed(() => {
 
 // ── Marketplace commission (D-10) ───────────────────────────────────────────
 // The dashboard aggregate already ships revenue_summary.marketplace
-// (order_count / revenue / commission_total — marketplace-only, same billable
-// statuses as the owner statement) and revenue_summary.statement (gross /
-// tips / commission / net). Render the marketplace figures instead of
-// fetching anything new; the net is marketplace revenue minus commission.
+// (order_count / revenue / commission_total / commission_captured /
+// commission_settled — marketplace-only, same billable statuses as the
+// owner statement) and revenue_summary.statement (gross / tips /
+// commission / net). Render the marketplace figures instead of fetching
+// anything new; the net is marketplace revenue minus commission.
 const marketplaceStats = computed(() => revenueSummary.value?.marketplace || null)
 const marketplaceNet = computed(() => {
   const m = marketplaceStats.value

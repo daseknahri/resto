@@ -240,7 +240,7 @@ describe("OwnerHome — mount smoke", () => {
         data: {
           revenue_summary: {
             currency: "MAD",
-            marketplace: { order_count: 13, revenue: "1234.56", commission_total: "123.45" },
+            marketplace: { order_count: 13, revenue: "1234.56", commission_total: "123.45", commission_captured: "45.00", commission_settled: "78.95" },
             statement: {
               gross: "1234.56",
               promo_discounts: "0.00",
@@ -270,6 +270,11 @@ describe("OwnerHome — mount smoke", () => {
     expect(text).toContain("1234.56"); // marketplace revenue
     expect(text).toContain("123.45"); // marketplace commission
     expect(text).toContain("1111.11"); // marketplace net (revenue − commission)
+    // R13-G3 (M-1): settled to platform. The mocked formatNumber is
+    // String(Number(v)), so a trailing-zero value like "78.90" renders as
+    // "78.9" — the fixture carries a non-zero second decimal (78.95) so the
+    // assertion proves the settled line renders, not just a prefix.
+    expect(text).toContain("78.95");
   });
 });
 
