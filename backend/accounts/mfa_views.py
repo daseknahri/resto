@@ -36,6 +36,13 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .cache_fail_closed import (
+    CacheUnavailable,
+    cache_counter,
+    cache_delete_best_effort,
+    cache_incr_fixed_window,
+    cache_read,
+)
 from .models import UserTOTPDevice
 from .throttles import (
     MFAConfirmThrottle,
@@ -68,29 +75,31 @@ def _mfa_fail_cache_key(user_pk: int) -> str:
 
 
 def _increment_mfa_failure(user_pk: int) -> int:
-    """Atomic fixed-window increment; return new count. Never raises."""
-    key = _mfa_fail_cache_key(user_pk)
-    try:
-        cache.add(key, 0, MFA_LOCK_SECONDS)
-        return cache.incr(key)
-    except Exception:
-        return 0
+    """Atomic fixed-window increment; return new count.
+
+    M-13: raises CacheUnavailable when the cache is unreachable — the caller
+    refuses the attempt instead of letting an uncounted MFA guess through.
+    """
+    return cache_incr_fixed_window(
+        cache, _mfa_fail_cache_key(user_pk), MFA_LOCK_SECONDS, where="mfa_lockout_incr"
+    )
 
 
 def _check_mfa_lockout(user_pk: int) -> bool:
-    """Return True if the account is currently locked out for MFA failures."""
-    try:
-        count = cache.get(_mfa_fail_cache_key(user_pk)) or 0
-        return count >= MFA_MAX_FAILURES
-    except Exception:
-        return False  # fail open
+    """Return True if the account is currently locked out for MFA failures.
+
+    M-13: raises CacheUnavailable when the cache is unreachable — the caller
+    refuses the attempt (fail closed) instead of reading "no failures".
+    """
+    return (
+        cache_counter(cache, _mfa_fail_cache_key(user_pk), where="mfa_lockout_check")
+        >= MFA_MAX_FAILURES
+    )
 
 
 def _clear_mfa_lockout(user_pk: int) -> None:
-    try:
-        cache.delete(_mfa_fail_cache_key(user_pk))
-    except Exception:
-        pass
+    # Best-effort: clearing a counter is never security-critical.
+    cache_delete_best_effort(cache, _mfa_fail_cache_key(user_pk))
 
 
 # ── TOTP replay-within-window prevention ────────────────────────────────────
@@ -107,11 +116,19 @@ def _mfa_last_code_cache_key(user_pk: int) -> str:
 
 
 def _is_totp_replay(user_pk: int, code: str) -> bool:
-    """Return True if *code* was the last successfully accepted TOTP for this user."""
+    """Return True if *code* was the last successfully accepted TOTP for this user.
+
+    M-13: on a cache outage treat the code as a replay (fail closed) — a code
+    whose freshness cannot be verified must not authenticate. The caller
+    turns the refused verification into a 503 via the increment below.
+    """
     try:
-        return cache.get(_mfa_last_code_cache_key(user_pk)) == code
-    except Exception:
-        return False  # fail open — never block a valid login on cache errors
+        found, value = cache_read(
+            cache, _mfa_last_code_cache_key(user_pk), where="mfa_replay_check"
+        )
+    except CacheUnavailable:
+        return True
+    return bool(found) and value == code
 
 
 def _record_totp_used(user_pk: int, code: str) -> None:
@@ -119,7 +136,9 @@ def _record_totp_used(user_pk: int, code: str) -> None:
     try:
         cache.set(_mfa_last_code_cache_key(user_pk), code, _TOTP_REPLAY_TTL)
     except Exception:
-        pass  # best-effort; a cache miss just means the next call verifies via pyotp
+        pass  # best-effort; the lockout/replay checks above already fail
+        # closed before this runs, so a record failure here cannot admit a
+        # bad login — it only weakens replay detection for 90 s.
 
 
 def _generate_backup_codes() -> tuple[list[str], list[str]]:
@@ -347,8 +366,17 @@ class MFAVerifyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Per-account lockout check (mirrors LoginSerializer).
-        if _check_mfa_lockout(user.pk):
+        # Per-account lockout check (mirrors LoginSerializer). M-13: a cache
+        # outage refuses the attempt (503) instead of reading "not locked".
+        try:
+            _mfa_locked = _check_mfa_lockout(user.pk)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if _mfa_locked:
             return Response(
                 {"detail": "Too many failed MFA attempts. Please try again in a few minutes."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -393,7 +421,16 @@ class MFAVerifyView(APIView):
                 pass
 
         if not verified:
-            _increment_mfa_failure(user.pk)
+            try:
+                _increment_mfa_failure(user.pk)
+            except CacheUnavailable:
+                # M-13: the failure could not be counted — refuse rather than
+                # let an uncounted guess through.
+                return Response(
+                    {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                     "code": "service_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             return Response(
                 {"detail": "Invalid MFA code."},
                 status=status.HTTP_401_UNAUTHORIZED,

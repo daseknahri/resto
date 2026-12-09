@@ -8517,6 +8517,11 @@ class OwnerDriverCashoutConfirmView(APIView):
             return Response({"detail": "The driver's balance no longer covers this cash-out.",
                              "code": "insufficient_funds"}, status=status.HTTP_409_CONFLICT)
         except CashoutError as e:
+            if getattr(e, "code", "") == "service_unavailable":
+                # M-13: the cash-out lockout cache is down — fail closed with
+                # a 503 (retryable) instead of the 404 the other codes map to.
+                return Response({"detail": str(e), "code": "service_unavailable"},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
             _http = status.HTTP_410_GONE if getattr(e, "code", "") == "expired" else status.HTTP_404_NOT_FOUND
             return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")}, status=_http)
         except WalletError as e:

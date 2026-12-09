@@ -35,6 +35,7 @@ from django.core.management import call_command
 from .authentication import CustomerSessionAuthentication
 from .messaging import send_password_reset_email
 from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
+from .cache_fail_closed import CacheUnavailable, cache_counter
 from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
@@ -632,14 +633,41 @@ def _otp_recipient_guard(recipient: str):
     """
     cooldown_key = f"otp_cooldown:{recipient}"
     count_key = f"otp_count:{recipient}"
-    if (cache.get(count_key) or 0) >= _OTP_RECIPIENT_MAX_PER_HOUR:
+    # M-13: the per-recipient cap FAILS CLOSED. cache.get cannot tell "no
+    # sends yet" from "Redis is down" (both yield the default), so the count
+    # is read through cache_counter, which raises CacheUnavailable on outage.
+    try:
+        _sent = cache_counter(cache, count_key, where="otp_recipient_guard")
+    except CacheUnavailable:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if _sent >= _OTP_RECIPIENT_MAX_PER_HOUR:
         return Response(
             {"detail": "Too many codes requested for this recipient. Please try again later.",
              "code": "otp_rate_limited"},
             status=status.HTTP_429_TOO_MANY_REQUESTS,
         )
-    # cache.add returns False when the key already exists → still inside the cooldown.
-    if not cache.add(cooldown_key, "1", _OTP_RESEND_COOLDOWN):
+    # cache.add returns False when the key already exists → still inside the
+    # cooldown — and None when django-redis swallows a backend error (M-13:
+    # fail closed with a 503 instead of treating it as a cooldown hit).
+    try:
+        _cooldown_armed = cache.add(cooldown_key, "1", _OTP_RESEND_COOLDOWN)
+    except Exception:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if _cooldown_armed is None:
+        return Response(
+            {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+             "code": "service_unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if not _cooldown_armed:
         return Response(
             {"detail": "A code was just sent — please wait a moment before requesting another.",
              "code": "otp_cooldown"},

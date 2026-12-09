@@ -10,6 +10,12 @@ from decimal import Decimal
 from django.db import connection, transaction
 from django.db.models import Sum
 
+from .cache_fail_closed import (
+    CacheUnavailable,
+    cache_counter,
+    cache_delete_best_effort,
+    cache_incr_fixed_window,
+)
 from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + error semantics + safe ref kind
 
 # R15b: the cash-out confirm is a money mutation (debit driver wallet → credit tenant
@@ -425,18 +431,34 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
     # Per-actor brute-force lockout: a scanner iterating the 6-digit code racks up
     # failures fast and is locked out; a legit confirm (right code first try) never
     # increments the counter, so this is transparent to honest callers.
+    # M-13: both the check and the increment FAIL CLOSED — with
+    # IGNORE_EXCEPTIONS=True a Redis outage would otherwise read as "no
+    # failures" and swallow the increment, leaving the code space unguarded.
     fail_key = _cashout_fail_cache_key(actor_user_id=actor_user_id, tenant_id=tenant_id)
-    if (cache.get(fail_key) or 0) >= CASHOUT_CONFIRM_MAX_FAILURES:
+    try:
+        _cashout_failures = cache_counter(cache, fail_key, where="cashout_lockout_check")
+    except CacheUnavailable:
+        raise CashoutError(
+            "Cash-out is temporarily unavailable. Please try again shortly.",
+            code="service_unavailable",
+        )
+    if _cashout_failures >= CASHOUT_CONFIRM_MAX_FAILURES:
         raise CashoutError(
             "Too many incorrect cash-out codes — try again shortly.", code="locked"
         )
 
     def _record_failure():
         try:
-            cache.add(fail_key, 0, CASHOUT_CONFIRM_LOCK_SECONDS)
-            cache.incr(fail_key)
-        except Exception:
-            pass
+            cache_incr_fixed_window(
+                cache, fail_key, CASHOUT_CONFIRM_LOCK_SECONDS, where="cashout_lockout_incr"
+            )
+        except CacheUnavailable:
+            # The failure could not be counted — refuse this attempt rather
+            # than let an uncounted guess through.
+            raise CashoutError(
+                "Cash-out is temporarily unavailable. Please try again shortly.",
+                code="service_unavailable",
+            )
 
     expired = False
     with transaction.atomic():
@@ -515,8 +537,5 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
         # here, AFTER the block, so signalling the caller doesn't roll that write back.
         raise CashoutError("That cash-out code has expired", code="expired")
     # A successful confirm clears the actor's failed-attempt counter.
-    try:
-        cache.delete(fail_key)
-    except Exception:
-        pass
+    cache_delete_best_effort(cache, fail_key)
     return req

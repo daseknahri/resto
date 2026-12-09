@@ -7,6 +7,11 @@ from rest_framework import serializers
 
 from sales.models import ActivationToken, account_is_activated
 
+from .cache_fail_closed import (
+    CacheUnavailable,
+    cache_counter,
+    cache_incr_fixed_window,
+)
 from .models import PasswordResetToken
 
 User = get_user_model()
@@ -133,13 +138,18 @@ class LoginSerializer(serializers.Serializer):
         # Step 2: if a user was found, check the lockout BEFORE check_password.
         # A locked account is rejected even with the correct password (the TTL
         # governs the window; we do NOT increment here — the existing count governs).
+        # M-13: the check FAILS CLOSED. With IGNORE_EXCEPTIONS=True the cache
+        # swallows a Redis outage and cache.get would return None ("no
+        # failures"); cache_counter raises CacheUnavailable instead, and the
+        # login is refused — an unknown lockout state must never admit a login.
         if user is not None:
             fail_key = _login_fail_cache_key(user.pk)
             try:
-                fail_count = cache.get(fail_key) or 0
-            except Exception:
-                # Cache unavailable — fail OPEN so a Redis blip can't lock everyone out.
-                fail_count = 0
+                fail_count = cache_counter(cache, fail_key, where="login_lockout_check")
+            except CacheUnavailable:
+                raise serializers.ValidationError(
+                    "Authentication is temporarily unavailable. Please try again shortly."
+                )
             if fail_count >= LOGIN_MAX_FAILURES:
                 raise serializers.ValidationError(
                     "Too many failed attempts. Please try again in a few minutes."
@@ -150,15 +160,21 @@ class LoginSerializer(serializers.Serializer):
             if user is not None:
                 fail_key = _login_fail_cache_key(user.pk)
                 try:
-                    # Atomic fixed-window increment (R7a fix):
-                    #   cache.add  — sets key to 0 with full TTL only on first call
-                    #               in the window; no-op on subsequent calls, so the
-                    #               TTL is anchored at the first failure (fixed window).
-                    #   cache.incr — atomic server-side increment; no race condition.
-                    cache.add(fail_key, 0, LOGIN_LOCK_SECONDS)
-                    cache.incr(fail_key)
-                except Exception:
-                    pass  # best-effort; a cache error must not 500 the login endpoint
+                    # Atomic fixed-window increment (R7a fix), via the M-13
+                    # fail-closed helper: cache.add sets the key to 0 with
+                    # the full TTL only on the first call in the window (a
+                    # no-op afterwards, so the TTL stays anchored at the
+                    # first failure); cache.incr is the atomic server-side
+                    # increment. A cache outage raises CacheUnavailable and
+                    # the attempt is refused — an uncounted failure must not
+                    # let a brute-force run slip past the lockout.
+                    cache_incr_fixed_window(
+                        cache, fail_key, LOGIN_LOCK_SECONDS, where="login_lockout_incr"
+                    )
+                except CacheUnavailable:
+                    raise serializers.ValidationError(
+                        "Authentication is temporarily unavailable. Please try again shortly."
+                    )
             raise serializers.ValidationError("Invalid credentials")
 
         # Step 4: post-auth checks; on success clear the counter.
