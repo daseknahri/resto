@@ -559,6 +559,8 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             return []
         if not isinstance(value, list):
             raise serializers.ValidationError("Tags must be a list.")
+        if len(value) > 50:
+            raise serializers.ValidationError("Tags must have at most 50 items.")
         seen = set()
         cleaned = []
         for item in value:
@@ -573,6 +575,8 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             return []
         if not isinstance(value, list):
             raise serializers.ValidationError("Allergens must be a list.")
+        if len(value) > 50:
+            raise serializers.ValidationError("Allergens must have at most 50 items.")
         allowed = {
             "gluten", "crustaceans", "eggs", "fish", "peanuts", "soy",
             "milk", "tree_nuts", "celery", "mustard", "sesame",

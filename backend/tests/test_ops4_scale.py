@@ -422,6 +422,9 @@ class TestCustomerListPagination(SimpleTestCase):
         mock_linked_qs.filter.return_value = mock_linked_qs
         mock_linked_qs.values.return_value = mock_linked_qs
         mock_linked_qs.annotate.return_value = mock_linked_qs
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        mock_linked_qs.order_by.return_value = mock_linked_qs
+        mock_linked_qs.__getitem__ = lambda s, key: mock_linked_qs
         # list() call on the qs returns linked_rows
         mock_linked_qs.__iter__ = lambda s: iter(linked_rows)
 
@@ -429,6 +432,9 @@ class TestCustomerListPagination(SimpleTestCase):
         mock_anon_qs.filter.return_value = mock_anon_qs
         mock_anon_qs.values.return_value = mock_anon_qs
         mock_anon_qs.annotate.return_value = mock_anon_qs
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        mock_anon_qs.order_by.return_value = mock_anon_qs
+        mock_anon_qs.__getitem__ = lambda s, key: mock_anon_qs
         mock_anon_qs.__iter__ = lambda s: iter(anon_rows)
 
         objects_mock = MagicMock()
@@ -469,12 +475,18 @@ class TestCustomerListPagination(SimpleTestCase):
         qs1.filter.return_value = qs1
         qs1.values.return_value = qs1
         qs1.annotate.return_value = qs1
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs1.order_by.return_value = qs1
+        qs1.__getitem__ = lambda s, key: qs1
         qs1.__iter__ = lambda s: iter([row])
 
         qs2 = MagicMock()
         qs2.filter.return_value = qs2
         qs2.values.return_value = qs2
         qs2.annotate.return_value = qs2
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs2.order_by.return_value = qs2
+        qs2.__getitem__ = lambda s, key: qs2
         qs2.__iter__ = lambda s: iter([])
 
         call_count = [0]
@@ -518,6 +530,9 @@ class TestCustomerListPagination(SimpleTestCase):
         qs1.filter.return_value = qs1
         qs1.values.return_value = qs1
         qs1.annotate.return_value = qs1
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs1.order_by.return_value = qs1
+        qs1.__getitem__ = lambda s, key: qs1
         # list() is called once in the view — after that it's a plain Python list
         qs1.__iter__ = lambda s: iter(tracked)
 
@@ -525,6 +540,9 @@ class TestCustomerListPagination(SimpleTestCase):
         qs2.filter.return_value = qs2
         qs2.values.return_value = qs2
         qs2.annotate.return_value = qs2
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs2.order_by.return_value = qs2
+        qs2.__getitem__ = lambda s, key: qs2
         qs2.__iter__ = lambda s: iter([])
 
         call_count = [0]
@@ -560,12 +578,18 @@ class TestCustomerListPagination(SimpleTestCase):
         qs1.filter.return_value = qs1
         qs1.values.return_value = qs1
         qs1.annotate.return_value = qs1
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs1.order_by.return_value = qs1
+        qs1.__getitem__ = lambda s, key: qs1
         qs1.__iter__ = lambda s: iter(rows)
 
         qs2 = MagicMock()
         qs2.filter.return_value = qs2
         qs2.values.return_value = qs2
         qs2.annotate.return_value = qs2
+        # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ].
+        qs2.order_by.return_value = qs2
+        qs2.__getitem__ = lambda s, key: qs2
         qs2.__iter__ = lambda s: iter([])
 
         call_count = [0]

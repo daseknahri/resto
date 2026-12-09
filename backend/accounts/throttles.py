@@ -217,6 +217,13 @@ class CustomerTopUpIntentThrottle(_CustomerThrottle):
     scope = "customer_topup_intent"
 
 
+class CustomerPushSubscribeThrottle(_CustomerThrottle):
+    """R13-G4 (L-16): rate-limit customer push-subscribe, per customer
+    (fallback: IP). An uncapped caller could churn push subscriptions at
+    will. 30/hour matches the owner side."""
+    scope = "push_subscribe"
+
+
 class CustomerTopUpStatusThrottle(_CustomerThrottle):
     """Rate-limit PSP wallet top-up status polls, per customer (fallback: IP).
 

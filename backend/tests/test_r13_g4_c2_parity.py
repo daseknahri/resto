@@ -135,6 +135,31 @@ class JobNoshowPaidTests(SimpleTestCase):
             self.assertFalse(job_noshow_paid(job))
 
 
+class PushSubscribeThrottleTests(SimpleTestCase):
+    """R13-G4 (L-16): both push-subscribe endpoints carry the shared
+    push_subscribe throttle (30/hour)."""
+
+    def test_owner_view_is_throttled(self):
+        from menu.throttles import OwnerPushSubscribeThrottle
+
+        self.assertIn(OwnerPushSubscribeThrottle, OwnerPushSubscribeView.throttle_classes)
+
+    def test_customer_view_is_throttled(self):
+        from accounts.throttles import CustomerPushSubscribeThrottle
+
+        self.assertIn(
+            CustomerPushSubscribeThrottle, CustomerPushSubscribeView.throttle_classes
+        )
+
+    def test_push_subscribe_rate_configured(self):
+        from django.conf import settings
+
+        self.assertEqual(
+            settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["push_subscribe"],
+            "30/hour",
+        )
+
+
 class CashoutErrorPayloadTests(SimpleTestCase):
     def test_cashout_error_keeps_code(self):
         self.assertEqual(

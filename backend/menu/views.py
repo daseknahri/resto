@@ -93,7 +93,7 @@ from .serializers import (
     SuperCategorySerializer,
     TableLinkSerializer,
 )
-from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, PlaceOrderThrottle, StaffOrderListThrottle
+from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, OwnerPushSubscribeThrottle, PlaceOrderThrottle, StaffOrderListThrottle
 from accounts.throttles import (
     AdminPIIThrottle,
     ReservationAvailabilityThrottle,
@@ -4291,8 +4291,8 @@ class CustomerOrderStatusView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Ownership gate. This endpoint is AllowAny and order numbers are ~16M-guessable
-        # (ORD-XXXXXX), so the full order body — items, prices, customer name, delivery
+        # Ownership gate. This endpoint is AllowAny and order numbers are 48-bit
+        # random (token_hex(6), ~2.8×10^14 space), so the full order body — items, prices, customer name, delivery
         # address, financials, rating text — is exposed ONLY to the order's own signed-in
         # customer, or when the order has no linked customer at all (anonymous dine-in /
         # cash tab: no account PII to protect, and the table-QR viewer needs their bill).
@@ -4474,7 +4474,7 @@ class CustomerOrderStatusView(APIView):
             "customer_name": order.customer_name,
             # NOTE: customer_phone is intentionally omitted — this endpoint is
             # AllowAny so exposing phone numbers would let anyone enumerate PII
-            # by guessing order numbers (ORD-XXXXXX ≈ 16M space).
+            # by guessing order numbers (48-bit token_hex(6) space).
             "delivery_address": order.delivery_address,
             "total": str(order.total),
             "delivery_fee": str(order.delivery_fee),
@@ -14517,6 +14517,8 @@ class OwnerPushSubscribeView(APIView):
     """
     # RISK AUTHZ-1: owner-only, all methods (was per-method inline _is_tenant_owner → 403 "Access denied.").
     permission_classes = [IsTenantOwnerAccessDenied]
+    # R13-G4 (L-16): throttle subscription churn per owner user.
+    throttle_classes = [OwnerPushSubscribeThrottle]
 
     def post(self, request, *args, **kwargs):
         endpoint = (request.data.get("endpoint") or "").strip()
@@ -14595,6 +14597,12 @@ class OwnerCustomerListView(APIView):
     _DEFAULT_LIMIT = 100
     _MAX_LIMIT = 500
 
+    # R13-G4 (L-16): hard cap on each GROUP BY aggregation — the two querysets
+    # below are materialised in full in Python, so an unbounded search match
+    # could pull the whole customer base into memory. The slice bounds the DB
+    # fetch; the truncated flag tells the client the data is incomplete.
+    _AGGREGATION_CAP = 5000
+
     def get(self, request, *args, **kwargs):
         from django.db.models import Count, Sum, Max, Avg, FloatField, Q
         from django.db.models.functions import Coalesce
@@ -14665,7 +14673,14 @@ class OwnerCustomerListView(APIView):
                 last_phone=Max("customer_phone"),
                 currency=Max("currency"),
             )
+            .order_by("customer_id")[: self._AGGREGATION_CAP + 1]
         )
+        # R13-G4 (L-16): the +1 row above is the truncation probe — if it is
+        # present the set was capped; drop it so exactly _AGGREGATION_CAP rows
+        # flow into the summary and results.
+        linked_truncated = len(linked_rows) > self._AGGREGATION_CAP
+        if linked_truncated:
+            linked_rows = linked_rows[: self._AGGREGATION_CAP]
 
         # ── 2. Aggregate anonymous orders (no customer_id, phone only) ───────
         anon_rows = list(
@@ -14680,7 +14695,11 @@ class OwnerCustomerListView(APIView):
                 last_name=Max("customer_name"),
                 currency=Max("currency"),
             )
+            .order_by("customer_phone")[: self._AGGREGATION_CAP + 1]
         )
+        anon_truncated = len(anon_rows) > self._AGGREGATION_CAP
+        if anon_truncated:
+            anon_rows = anon_rows[: self._AGGREGATION_CAP]
 
         # ── 3. Fetch CustomerRating for linked customers (public schema) ──────
         linked_customer_ids = [r["customer_id"] for r in linked_rows]
@@ -14892,6 +14911,7 @@ class OwnerCustomerListView(APIView):
         return Response({
             "results": _page,
             "has_more": _has_more,
+            "truncated": linked_truncated or anon_truncated,
             "limit": _c_limit,
             "offset": _c_offset,
             "summary": {
@@ -15725,8 +15745,12 @@ class OwnerMenuImportView(APIView):
         # Fetch the default super-category (position=0 / first) or create one for imports
         try:
             default_super_cat = get_or_create_default_super_category()
-        except Exception as _e:
-            return Response({"detail": f"Could not access menu structure: {_e}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception:
+            # R13-G4 (L-14): never echo exception text to clients — log it
+            # server-side and return a generic message.
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu CSV import: menu structure unreadable")
+            return Response({"detail": "Could not access the menu. Please try again later."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         # R6-29: the whole row loop runs in one transaction (see
         # _import_menu_rows) — any unexpected exception rolls the import
@@ -15738,9 +15762,13 @@ class OwnerMenuImportView(APIView):
                 created_categories, created_dishes, skipped, errors = _import_menu_rows(
                     reader, default_super_cat
                 )
-        except Exception as exc:
+        except Exception:
+            # R13-G4 (L-14): never echo exception text to clients — log it
+            # server-side and return a generic message.
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu CSV import failed; nothing saved")
             return Response(
-                {"detail": f"Import failed — nothing was saved: {exc}", "code": "failed"},
+                {"detail": "Import failed — nothing was saved. Please try again later.", "code": "failed"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 

@@ -52,6 +52,7 @@ from .throttles import (
     CustomerReservationsThrottle,
     CustomerTopUpIntentThrottle,
     CustomerTopUpStatusThrottle,
+    CustomerPushSubscribeThrottle,
     DeliveryRatingThrottle,
     DeliveryTrackingThrottle,
     EmailUnsubscribeThrottle,
@@ -2551,6 +2552,8 @@ class CustomerPushSubscribeView(APIView):
     # IDENTITY-1 sweep: single-role customer write; no staff/owner branch, no money.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    # R13-G4 (L-16): throttle subscription churn per customer.
+    throttle_classes = [CustomerPushSubscribeThrottle]
 
     def post(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -8805,6 +8808,13 @@ class DriverJobStatusUpdateView(APIView):
 
     Body: { "status": "at_restaurant" | "picked_up" | "delivered" | "failed",
             "code"?: str (delivered), "failure_reason"?: str (failed), "failure_note"?: str }
+
+    Photo bypass (accepted residual risk, R13-G4 L-10): completing a delivery
+    with a photo instead of the 4-digit code skips the code check — the photo
+    is the leave-at-door proof, and the code already has a 5-attempt /
+    5-minute lockout. A 6-digit code was considered and deferred: the lockout
+    already bounds guessing, the photo path exists anyway, and changing the
+    length changes the driver/customer read-aloud UX (product call).
     """
 
     VALID_TRANSITIONS = {

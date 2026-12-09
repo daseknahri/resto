@@ -116,6 +116,28 @@ class StaffOrderListThrottle(SimpleRateThrottle):
         }
 
 
+class OwnerPushSubscribeThrottle(SimpleRateThrottle):
+    """R13-G4 (L-16): rate-limit owner push-subscribe, per authenticated user
+    (IP fallback for anonymous), mirroring StaffOrderListThrottle."""
+
+    scope = "push_subscribe"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {
+                    "scope": self.scope,
+                    "ident": f"user:{pk}",
+                }
+        # Fallback: anonymous callers → IP-based (standard behaviour)
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }
+
+
 class WaiterCallThrottle(SimpleRateThrottle):
     """OPS-3 contract G: scoped per (tenant-schema + table_slug), not per IP.
 

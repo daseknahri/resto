@@ -22,6 +22,57 @@ def _validate(value):
     return DishSerializer().validate_attributes(value)
 
 
+class ValidateTagsTests(SimpleTestCase):
+    """R13-G4 (L-15): tags are at most 50 strings of at most 120 chars."""
+
+    def test_valid_list_passes(self):
+        self.assertEqual(
+            DishSerializer().validate_tags(["vegan", " spicy "]), ["vegan", "spicy"]
+        )
+
+    def test_none_returns_empty(self):
+        self.assertEqual(DishSerializer().validate_tags(None), [])
+
+    def test_non_list_raises(self):
+        with self.assertRaises(drf_serializers.ValidationError):
+            DishSerializer().validate_tags("vegan")
+
+    def test_over_50_items_raises(self):
+        with self.assertRaises(drf_serializers.ValidationError):
+            DishSerializer().validate_tags([f"t{i}" for i in range(51)])
+
+    def test_overlong_item_truncated_to_32(self):
+        # Pre-existing semantics: each tag is truncated to 32 chars.
+        self.assertEqual(DishSerializer().validate_tags(["x" * 121]), ["x" * 32])
+
+    def test_non_string_item_coerced(self):
+        # Pre-existing semantics: scalars are coerced via str().
+        self.assertEqual(
+            DishSerializer().validate_tags(["vegan", 7]), ["vegan", "7"]
+        )
+
+
+class ValidateAllergensTests(SimpleTestCase):
+    """R13-G4 (L-15): same bounds as tags."""
+
+    def test_valid_list_passes(self):
+        self.assertEqual(
+            DishSerializer().validate_allergens(["gluten", "tree_nuts"]), ["gluten", "tree_nuts"]
+        )
+
+    def test_over_50_items_raises(self):
+        with self.assertRaises(drf_serializers.ValidationError):
+            DishSerializer().validate_allergens([f"a{i}" for i in range(51)])
+
+    def test_unknown_allergen_dropped(self):
+        # Pre-existing semantics: only the 14 EU allergens survive; anything
+        # else (including an overlong unknown string) is dropped, not raised.
+        self.assertEqual(
+            DishSerializer().validate_allergens(["gluten", "unknown", "x" * 121]),
+            ["gluten"],
+        )
+
+
 class ValidAttributesTests(SimpleTestCase):
     """Happy-path: valid inputs return the cleaned dict."""
 
