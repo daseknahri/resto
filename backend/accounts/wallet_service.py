@@ -14,7 +14,7 @@ across the platform (orders, top-ups, refunds, bonuses, loyalty) should funnel
 through here so the ledger stays consistent and reconcilable.
 """
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.db.models import F, Sum, Value
@@ -106,9 +106,43 @@ class InactiveTenant(WalletError):
 
 def _money(value) -> Decimal:
     try:
-        return Decimal(str(value if value is not None else 0)).quantize(_CENT)
+        return Decimal(str(value if value is not None else 0)).quantize(_CENT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError):
         raise WalletError("invalid amount")
+
+
+def _coerce_id(value, what):
+    """R13-G4 (L-3): coerce a caller-supplied id to int at the service entry.
+
+    A malformed id ("abc") used to surface as a raw ValueError -> 500 from the
+    ORM layer. WalletError is the service's contract error (callers map it to
+    400), so a bad id is a client error, never a server error.
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise WalletError(f"invalid {what} id")
+
+
+def _warn_idempotency_amount_mismatch(existing, requested_amount, what):
+    """R13-G4 (L-4): a true retry repeats the same amount, so a replayed row
+    with a DIFFERENT amount is always suspicious — log it on payments.
+
+    Warns, never blocks: the identity checks above assert customer/tenant
+    only, because a partial debit legitimately stores a different amount than
+    the requested one — but a mismatch on a same-key replay is still worth
+    an alertable log line.
+    """
+    try:
+        existing_amount = _money(existing.amount)
+        requested = _money(requested_amount)
+    except Exception:
+        return
+    if existing_amount != requested:
+        payments_logger.warning(
+            "idempotency replay amount mismatch %s existing_amount=%s requested_amount=%s key=%s",
+            what, existing_amount, requested, getattr(existing, "idempotency_key", None),
+        )
 
 
 def _find_idempotent(idempotency_key):
@@ -146,6 +180,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     False for system-originated credits the owner didn't ask for, e.g. driver delivery
     earnings — the driver clearly exists and shouldn't lose pay over an unverified phone.
     """
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("credit amount must be positive")
@@ -162,6 +197,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
                 _schema(), customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
         return existing
 
     # P1b: tag the row's consumer vertical for per-service spend views. An explicit
@@ -183,10 +219,11 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         if existing is not None:
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
             return existing
     if require_verified:
         _require_verified(cust)
-    new_balance = (_money(cust.wallet_balance) + amount).quantize(_CENT)
+    new_balance = (_money(cust.wallet_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     cust.wallet_balance = new_balance
     cust.save(update_fields=["wallet_balance", "updated_at"])
 
@@ -215,6 +252,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     (returns None if the balance is zero). Returns the WalletTransaction (existing
     one on retry); the stored amount is the positive magnitude actually charged.
     """
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("debit amount must be positive")
@@ -232,6 +270,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
                 _schema(), customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
         return existing
 
     # P1b: derive vertical from tenant_id (explicit wins) before the row lock.
@@ -248,6 +287,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         if existing is not None:
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
             return existing
     balance = _money(cust.wallet_balance)
 
@@ -265,7 +305,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     if charge <= 0:
         return None
 
-    new_balance = (balance - charge).quantize(_CENT)
+    new_balance = (balance - charge).quantize(_CENT, rounding=ROUND_HALF_UP)
     cust.wallet_balance = new_balance
     cust.save(update_fields=["wallet_balance", "updated_at"])
 
@@ -299,6 +339,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     """
     from tenancy.models import Tenant
 
+    tenant_id = _coerce_id(tenant_id, "tenant")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("funding amount must be positive")
@@ -314,6 +355,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
                 _schema(), tenant_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant")
+        _warn_idempotency_amount_mismatch(existing, amount, "float funding")
         return existing
 
     tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
@@ -323,9 +365,10 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
         if existing is not None:
             if existing.tenant_id != int(tenant_id):
                 raise WalletError("idempotency key collision: belongs to another tenant")
+            _warn_idempotency_amount_mismatch(existing, amount, "float funding")
             return existing
     _require_active_tenant(tenant)
-    new_balance = (_money(tenant.float_balance) + amount).quantize(_CENT)
+    new_balance = (_money(tenant.float_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     tenant.float_balance = new_balance
     tenant.save(update_fields=["float_balance"])
 
@@ -354,6 +397,8 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
     """
     from tenancy.models import Tenant
 
+    tenant_id = _coerce_id(tenant_id, "tenant")
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -373,6 +418,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
                 _schema(), tenant_id, customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant")
+        _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
         wallet_tx = None
         if idempotency_key:
             wallet_tx = WalletTransaction.objects.filter(
@@ -395,6 +441,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         if existing is not None:
             if existing.tenant_id != int(tenant_id):
                 raise WalletError("idempotency key collision: belongs to another tenant")
+            _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
             wallet_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:w"
             ).first()
@@ -410,8 +457,8 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         )
         raise InsufficientFunds("restaurant float is insufficient")
 
-    new_float = (float_balance - amount).quantize(_CENT)
-    new_wallet = (_money(cust.wallet_balance) + amount).quantize(_CENT)
+    new_float = (float_balance - amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+    new_wallet = (_money(cust.wallet_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
 
     tenant.float_balance = new_float
     tenant.save(update_fields=["float_balance"])
@@ -461,6 +508,8 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
     InsufficientFunds if the sender can't cover it (nothing moves), or WalletError on
     bad input (non-positive amount, or sending to yourself). Returns (out_tx, in_tx).
     """
+    sender_id = _coerce_id(sender_id, "sender")
+    recipient_id = _coerce_id(recipient_id, "recipient")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -482,6 +531,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
                 _schema(), sender_id, recipient_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
         in_tx = None
         if idempotency_key:
             in_tx = WalletTransaction.objects.filter(
@@ -506,6 +556,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         if existing is not None:
             if existing.customer_id != int(sender_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
             in_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:in"
             ).first()
@@ -521,8 +572,8 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         )
         raise InsufficientFunds("wallet balance is insufficient")
 
-    new_sender = (sender_balance - amount).quantize(_CENT)
-    new_recipient = (_money(recipient.wallet_balance) + amount).quantize(_CENT)
+    new_sender = (sender_balance - amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+    new_recipient = (_money(recipient.wallet_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
 
     sender.wallet_balance = new_sender
     sender.save(update_fields=["wallet_balance", "updated_at"])
@@ -671,7 +722,7 @@ def _capture_marketplace_commission(order, *, tenant_id):
             note=f"Non-MAD commission capture ({currency}) — journal-only, not added to the MAD platform balance",
             currency=currency,
         )
-    new_balance = (_money(bal.balance) + amount).quantize(_CENT)
+    new_balance = (_money(bal.balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     bal.balance = new_balance
     bal.save(update_fields=["balance", "updated_at"])
     tx = _PBT.objects.create(
@@ -718,7 +769,7 @@ def reverse_marketplace_commission(order, *, tenant_id, amount, reason, referenc
         return existing
     order_number = getattr(order, "order_number", "")
     captured, reversed_so_far = _platform_journal_sums(tenant_id, order_number)
-    max_reversible = (captured - reversed_so_far).quantize(_CENT)
+    max_reversible = (captured - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
     if max_reversible <= 0:
         payments_logger.warning(
             "commission reversal nothing captured schema=%s order=%s tenant_id=%s",
@@ -731,7 +782,7 @@ def reverse_marketplace_commission(order, *, tenant_id, amount, reason, referenc
             _schema(), order_number, tenant_id,
         )
         amount = max_reversible
-    new_balance = (_money(bal.balance) - amount).quantize(_CENT)
+    new_balance = (_money(bal.balance) - amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     bal.balance = new_balance
     bal.save(update_fields=["balance", "updated_at"])
     tx = _PBT.objects.create(
@@ -758,7 +809,7 @@ def adjust_marketplace_commission_after_void_comp(order, *, tenant_id, old_commi
     captured = _money(getattr(order, "commission_captured", 0) or 0)
     if captured <= 0:
         return None  # never captured (direct order / never confirmed) — nothing to adjust
-    delta = (captured - new).quantize(_CENT)
+    delta = (captured - new).quantize(_CENT, rounding=ROUND_HALF_UP)
     if delta <= 0:
         # A void/comp can only shrink commission; a non-positive delta with
         # a positive captured amount means the recompute RAISED it, which
@@ -833,8 +884,8 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
             _schema(), customer_id,
         )
         raise InsufficientFunds("platform balance is insufficient")
-    new_platform = (platform_balance - amount).quantize(_CENT)
-    new_wallet = (_money(cust.wallet_balance) + amount).quantize(_CENT)
+    new_platform = (platform_balance - amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+    new_wallet = (_money(cust.wallet_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
 
     bal.balance = new_platform
     bal.save(update_fields=["balance", "updated_at"])
@@ -952,7 +1003,7 @@ def unsettled_commission(tenant_id):
     settled, rev_settle = _settlement_sums(tenant_id)
     unsettled = (
         _money(captured) - _money(rev_order) - _money(settled) + rev_settle
-    ).quantize(_CENT)
+    ).quantize(_CENT, rounding=ROUND_HALF_UP)
     return max(unsettled, Decimal("0"))
 
 
@@ -1203,7 +1254,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         note=(note or "")[:200],
         currency="MAD",
     )
-    new_platform = (platform_balance - target).quantize(_CENT)
+    new_platform = (platform_balance - target).quantize(_CENT, rounding=ROUND_HALF_UP)
     bal.balance = new_platform
     bal.save(update_fields=["balance", "updated_at"])
     platform_tx = _PBT.objects.create(
@@ -1221,7 +1272,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         platform_actor_user_id, "COMMISSION_SETTLED",
         f"tenant:{tenant_id}/customer:{customer_id}",
         {"amount": str(target), "reference": reference,
-         "remaining_receivable": str((unsettled - target).quantize(_CENT))},
+         "remaining_receivable": str((unsettled - target).quantize(_CENT, rounding=ROUND_HALF_UP))},
     )
     return platform_tx, wallet_tx, False
 
@@ -1270,7 +1321,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     _require_verified(cust)
     settled, reversed_so_far = _settlement_sums(tenant_id)
-    max_reversible = (settled - reversed_so_far).quantize(_CENT)
+    max_reversible = (settled - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
     if max_reversible <= 0:
         payments_logger.warning(
             "commission settlement reversal nothing settled schema=%s tenant_id=%s",
@@ -1292,7 +1343,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         note=(note or "")[:200],
         currency="MAD",
     )
-    new_platform = (_money(bal.balance) + amount).quantize(_CENT)
+    new_platform = (_money(bal.balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     bal.balance = new_platform
     bal.save(update_fields=["balance", "updated_at"])
     platform_tx = _PBT.objects.create(

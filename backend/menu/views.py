@@ -6523,10 +6523,11 @@ class StaffVoidOrderItemView(APIView):
                     _pre_subtotal = _non_voided_subtotal + _voided_item_subtotal
                     if _pre_subtotal > Decimal("0"):
                         # Proportional clawback: fraction of subtotal being removed
-                        _raw_clawback = int(
-                            round(float(_orig_earned) * float(_voided_item_subtotal) / float(_pre_subtotal))
+                        # R13-G4 (L-2): Decimal-exact via _proportional_points
+                        # (the old float() round() banker's-rounded the half-point edge).
+                        _loyalty_clawback_pts = _proportional_points(
+                            _orig_earned, _voided_item_subtotal, _pre_subtotal
                         )
-                        _loyalty_clawback_pts = max(0, min(_raw_clawback, _orig_earned))
                     if _loyalty_clawback_pts > 0:
                         from accounts.models import Customer as _CustC
                         _cust_locked = _CustC.objects.select_for_update().get(pk=order.customer_id)
@@ -10103,8 +10104,9 @@ def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transf
         return 0
     if _pre <= Decimal("0") or _moved <= Decimal("0"):
         return 0
-    _raw = int(round(float(_earned) * float(_moved) / float(_pre)))
-    return max(0, min(_raw, _earned))
+    # R13-G4 (L-2): Decimal-exact via _proportional_points (same half-point
+    # fix as the void clawback above).
+    return _proportional_points(_earned, _moved, _pre)
 
 
 def _move_loyalty_points_to_destination(src, dest) -> bool:
@@ -10149,6 +10151,26 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
         setattr(src, "loyalty_discount", Decimal("0"))
         _moved_any = True
     return _moved_any
+
+
+def _proportional_points(earned, part, whole) -> int:
+    """R13-G4 (L-2): proportional loyalty points, Decimal-exact.
+
+    The old float() + round() path banker's-rounded the half-point edge
+    (round-half-even) and lost precision on large subtotals. Decimal with
+    ROUND_HALF_UP matches the money rule in accounts.wallet_service._money.
+    Returns an int in [0, earned].
+    """
+    try:
+        _earned = int(earned or 0)
+        _part = Decimal(str(part or "0"))
+        _whole = Decimal(str(whole or "0"))
+    except Exception:
+        return 0
+    if _earned <= 0 or _whole <= 0 or _part <= 0:
+        return 0
+    _raw = (_part * _earned / _whole).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return max(0, min(int(_raw), _earned))
 
 
 def _reverse_loyalty_for_cancelled_order(order) -> None:
