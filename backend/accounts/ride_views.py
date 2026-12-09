@@ -1236,9 +1236,11 @@ class RecipientTrackView(APIView):
 
 # ── Car-document upload ───────────────────────────────────────────────────────────
 
-# Storage constants mirrored from tenancy.api.ImageUploadView
-_MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
-_BLOCKED_CT = {"image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"}
+# R13-G4 (M-21/C-2): the upload size cap + blocked content-types live in ONE
+# place — tenancy.api (ImageUploadView). This module used to mirror the cap and
+# a SHORTER blocklist (missing image/svg), so the two lists had already
+# drifted. _save_driver_doc_image imports them from tenancy.api (function-
+# local, like its _optimize_image import) instead of redefining them.
 
 
 def _save_driver_doc_image(upload, request) -> str:
@@ -1255,6 +1257,8 @@ def _save_driver_doc_image(upload, request) -> str:
 
     if upload is None:
         raise ValueError("Image file is required.")
+    from tenancy.api import MAX_UPLOAD_BYTES as _MAX_UPLOAD_BYTES
+    from tenancy.api import _BLOCKED_IMAGE_CONTENT_TYPES as _BLOCKED_CT
     if upload.size > _MAX_UPLOAD_BYTES:
         raise ValueError("Image too large. Max size is 8MB.")
     ct = (upload.content_type or "").strip().lower()

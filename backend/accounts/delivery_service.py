@@ -22,6 +22,24 @@ SILENT_POSITION_AFTER = _td(minutes=15)
 SILENT_PICKED_UP_AFTER = _td(minutes=60)
 
 
+def job_noshow_paid(job) -> bool:
+    """R13-G4 (M-21/C-2): single source of truth for "this job's no-show was already paid".
+
+    A no-show payout leaves job.status = FAILED, so the status/count guards on the
+    redispatch paths still pass — re-dispatching would pay driver_payout twice for one
+    delivery fee. ``resolution`` is the fast signal; the wallet ledger (``noshow:{job.id}``)
+    is the durable backstop if resolution was ever overwritten. Shared verbatim by the
+    owner action (menu.views.OwnerDeliveryJobActionView) and the admin action
+    (accounts.views.AdminDeliveryJobActionView).
+    """
+    from .models import DeliveryJob as _DJ
+    from .models import WalletTransaction as _WTx
+
+    if getattr(job, "resolution", None) == _DJ.Resolution.NOSHOW_PAID:
+        return True
+    return _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()
+
+
 def is_job_driver_silent(job, now) -> bool:
     """R6-11: is this PICKED_UP job's driver silent? True when the driver has sent
     no position fix for SILENT_POSITION_AFTER, or the pickup itself is older than

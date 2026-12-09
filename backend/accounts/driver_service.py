@@ -351,6 +351,17 @@ class CashoutError(WalletError):
         self.code = code
 
 
+def cashout_error_payload(exc) -> dict:
+    """R13-G4 (M-21/C-2): single source of truth for the cash-out error body.
+
+    CashoutError/WalletError messages are curated user-facing strings (never raw
+    tracebacks), so the driver create view and the owner confirm view return the
+    same {"detail", "code"} shape. Status codes stay per-view: the confirm view
+    maps expired -> 410 and other CashoutErrors -> 404, the create view 400s.
+    """
+    return {"detail": str(exc), "code": getattr(exc, "code", "cashout_error")}
+
+
 def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS):
     """Driver requests a cash-out: validates wallet ≥ CASHOUT_MIN and amount ≤ balance,
     then creates a PENDING request with a short code. Returns the DriverCashoutRequest."""

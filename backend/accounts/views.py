@@ -2557,12 +2557,21 @@ class CustomerPushSubscribeView(APIView):
         # customer to this session — a push hijack (this customer would then
         # receive the other customer's notifications). Including customer_id in
         # the lookup means a foreign-owned endpoint row is never matched/stolen;
-        # the only row this session can update is its own.
-        CustomerPushSubscription.objects.update_or_create(
-            customer_id=customer_id,
-            endpoint=endpoint,
-            defaults={"customer_id": customer_id, "p256dh": p256dh, "auth": auth},
-        )
+        # the only row this session can update is its own. The unique endpoint
+        # constraint then rejects the insert for a foreign-owned endpoint —
+        # surface that as a 409 (parity with the owner side), not a 500.
+        from django.db import IntegrityError as _IntegrityError
+        try:
+            CustomerPushSubscription.objects.update_or_create(
+                customer_id=customer_id,
+                endpoint=endpoint,
+                defaults={"customer_id": customer_id, "p256dh": p256dh, "auth": auth},
+            )
+        except _IntegrityError:
+            return Response(
+                {"detail": "This push endpoint is already registered to another customer.", "code": "endpoint_conflict"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response({"subscribed": True}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
@@ -10018,15 +10027,14 @@ class DriverCashoutView(APIView):
         cust, err = self._driver(request)
         if err:
             return err
-        from .driver_service import create_cashout_request, CashoutError
+        from .driver_service import cashout_error_payload, create_cashout_request, CashoutError
         from .wallet_service import WalletError
         try:
             req = create_cashout_request(cust.id, request.data.get("amount"))
         except CashoutError as e:
-            return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         except WalletError as e:
-            return Response({"detail": str(e), "code": "cashout_error"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         return Response(self._serialize(req), status=status.HTTP_201_CREATED)
 
 
@@ -11237,7 +11245,6 @@ class AdminDeliveryJobActionView(APIView):
         from django.utils import timezone as _tz
         from sales.audit import log_admin_action
         from .models import DeliveryJob as _DJob
-        from .models import WalletTransaction as _WTx
 
         action = (request.data.get("action") or "").strip()
         if action not in ("redispatch", "cancel"):
@@ -11283,8 +11290,8 @@ class AdminDeliveryJobActionView(APIView):
                                      "code": "redispatch_limit"}, status=status.HTTP_409_CONFLICT)
                 # A no-show that was already PAID must NOT re-enter dispatch (same
                 # guard as the owner action: paying driver_payout twice for one fee).
-                if (job.resolution == _DJob.Resolution.NOSHOW_PAID
-                        or _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()):
+                from accounts.delivery_service import job_noshow_paid as _job_noshow_paid
+                if _job_noshow_paid(job):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},

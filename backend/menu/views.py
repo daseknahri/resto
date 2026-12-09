@@ -8509,7 +8509,7 @@ class OwnerDriverCashoutConfirmView(APIView):
         if not code:
             return Response({"detail": "code is required.", "code": "missing_code"}, status=status.HTTP_400_BAD_REQUEST)
 
-        from accounts.driver_service import confirm_cashout, CashoutError
+        from accounts.driver_service import cashout_error_payload, confirm_cashout, CashoutError
         from accounts.wallet_service import InsufficientFunds, WalletError
         try:
             req = confirm_cashout(code, tenant_id=tenant.id, actor_user_id=getattr(request.user, "id", None))
@@ -8518,9 +8518,9 @@ class OwnerDriverCashoutConfirmView(APIView):
                              "code": "insufficient_funds"}, status=status.HTTP_409_CONFLICT)
         except CashoutError as e:
             _http = status.HTTP_410_GONE if getattr(e, "code", "") == "expired" else status.HTTP_404_NOT_FOUND
-            return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")}, status=_http)
+            return Response(cashout_error_payload(e), status=_http)
         except WalletError as e:
-            return Response({"detail": str(e), "code": "cashout_error"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         return Response({"paid": True, "amount": str(req.amount)})
 
 
@@ -8664,9 +8664,8 @@ class OwnerDeliveryJobActionView(APIView):
                 # earning:{job.id}, paying driver_payout twice for one delivery fee. resolution
                 # is the fast signal; the wallet ledger (noshow:{job.id}) is the durable backstop
                 # if resolution was ever overwritten. Owner must refund/cancel instead.
-                from accounts.models import WalletTransaction as _WTx
-                if (job.resolution == _DJob.Resolution.NOSHOW_PAID
-                        or _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()):
+                from accounts.delivery_service import job_noshow_paid as _job_noshow_paid
+                if _job_noshow_paid(job):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},
@@ -14476,17 +14475,35 @@ class OwnerPushSubscribeView(APIView):
             )
 
         from .models import PushSubscription
-        PushSubscription.objects.update_or_create(
-            endpoint=endpoint,
-            defaults={"user_id": request.user.id, "p256dh": p256dh, "auth": auth_key},
-        )
+        # R13-G4 (M-21/C-2): scope the upsert lookup on (user_id, endpoint) —
+        # the customer side already does this (accounts.views). With endpoint=
+        # ALONE, update_or_create would silently REASSIGN a row owned by
+        # another staff member to this session (push hijack: this user would
+        # then receive the other user's "new order" pushes). Including user_id
+        # means a foreign-owned endpoint row is never matched/stolen; the
+        # unique endpoint constraint then rejects the insert instead, which
+        # surfaces here as a 409 (not a 500).
+        try:
+            PushSubscription.objects.update_or_create(
+                user_id=request.user.id,
+                endpoint=endpoint,
+                defaults={"p256dh": p256dh, "auth": auth_key},
+            )
+        except IntegrityError:
+            return Response(
+                {"detail": "This push endpoint is already registered to another user.", "code": "endpoint_conflict"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response({"subscribed": True}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
         endpoint = (request.data.get("endpoint") or "").strip()
         if endpoint:
             from .models import PushSubscription
-            PushSubscription.objects.filter(endpoint=endpoint).delete()
+            # R13-G4 (M-21/C-2): delete only this user's own row — an
+            # endpoint-only filter let one staff member delete another's
+            # subscription (same hijack shape as the upsert above).
+            PushSubscription.objects.filter(endpoint=endpoint, user_id=request.user.id).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
