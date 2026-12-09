@@ -456,7 +456,7 @@ class B1_EnrollmentFlowTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     def test_setup_creates_pending_device(self):
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("provisioning_uri", resp.data)
         self.assertIn("secret", resp.data)
@@ -465,7 +465,7 @@ class B1_EnrollmentFlowTests(TestCase):
 
     def test_confirm_with_valid_code_sets_confirmed(self):
         # Setup first
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
 
@@ -480,13 +480,13 @@ class B1_EnrollmentFlowTests(TestCase):
         self.assertEqual(len(device.backup_codes), 10)
 
     def test_confirm_with_wrong_code_returns_400(self):
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         resp = self.client.post("/api/mfa/confirm/", {"code": "000000"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_backup_codes_are_hashed_not_plaintext(self):
         """Stored backup_codes must not contain any plaintext code fragment."""
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
         resp = self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
@@ -510,12 +510,12 @@ class B1_EnrollmentFlowTests(TestCase):
 
     def test_setup_confirmed_returns_409(self):
         """Setup on an already-confirmed device returns 409."""
-        self.client.post("/api/mfa/setup/", format="json")
+        self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         device = UserTOTPDevice.objects.get(user=self.user)
         code = pyotp.TOTP(device.secret).now()
         self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
 
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
 
     def test_staff_cannot_enroll(self):
@@ -525,7 +525,7 @@ class B1_EnrollmentFlowTests(TestCase):
             role=User.Roles.TENANT_STAFF,
         )
         self.client.force_authenticate(user=staff)
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        resp = self.client.post("/api/mfa/setup/", {"password": "testpass123"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
 

@@ -367,6 +367,7 @@ mfa: {
   disablePasswordLabel: "Mot de passe actuel",
   disablePasswordPlaceholder: "Votre mot de passe actuel",
   disableCredentialRequired: "Le mot de passe est requis pour desactiver la 2FA.",
+  setupPasswordRequired: "Entrez votre mot de passe actuel pour demarrer la configuration 2FA.",
   disableFailed: "Impossible de desactiver la 2FA. Verifiez votre mot de passe et reessayez.",
   disabling: "Desactivation...",
   disableConfirmBtn: "Desactiver la 2FA",

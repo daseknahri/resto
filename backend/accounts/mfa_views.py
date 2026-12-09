@@ -50,6 +50,7 @@ from .models import UserTOTPDevice
 from .throttles import (
     MFAConfirmThrottle,
     MFADisableThrottle,
+    MFASetupThrottle,
     MFAVerifyBurstThrottle,
     MFAVerifySustainedThrottle,
 )
@@ -218,9 +219,11 @@ class MFASetupView(APIView):
     # challenge is NOT logged in yet. The actor is resolved (and 401'd) inside
     # post() via _resolve_mfa_actor.
     permission_classes = [AllowAny]
+    # M-11: per-actor throttle (authenticated pk / pending pk / IP).
+    throttle_classes = [MFASetupThrottle]
 
     def post(self, request):
-        user, _via_pending = _resolve_mfa_actor(request)
+        user, via_pending = _resolve_mfa_actor(request)
         if user is None:
             return Response(
                 {"detail": "Authentication required."},
@@ -231,6 +234,26 @@ class MFASetupView(APIView):
                 {"detail": "MFA enrollment is restricted to platform admins and tenant owners."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # M-11: re-auth on the authenticated path — a hijacked session must
+        # not be able to (re)generate the TOTP secret and hijack the account's
+        # second factor (the attacker knows their own generated code, so a
+        # confirm-failure lockout alone would NOT stop this). The pending
+        # path skips it: the fresh login proof from the 202 challenge IS the
+        # re-auth, and the pending actor has no password to re-check here.
+        if not via_pending:
+            password = (request.data.get("password") or "").strip()
+            if not password:
+                return Response(
+                    {"detail": "Current password is required to begin MFA setup.",
+                     "code": "password_required"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not user.check_password(password):
+                return Response(
+                    {"detail": "Current password is incorrect.",
+                     "code": "password_incorrect"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         try:
             existing = user.totp_device
@@ -278,7 +301,8 @@ class MFAConfirmView(APIView):
     Body: {code: "123456"}
     Response: {backup_codes: ["xxxx-xxxx-xxxx-xxxx", ...]}
 
-    Throttled: 10/hour per IP (mfa_confirm scope).
+    Throttled: 10/hour per IP (mfa_confirm scope). Per-account lockout: 10
+    failures / 15 min (mfa_fail key); fail-closed 503 on a cache outage.
     """
 
     # M-10: AllowAny — see MFASetupView (pending enrollment challenge).
@@ -296,6 +320,22 @@ class MFAConfirmView(APIView):
             return Response(
                 {"detail": "MFA enrollment is restricted to platform admins and tenant owners."},
                 status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # M-11: per-account lockout check (mirrors MFAVerifyView). A cache
+        # outage refuses the attempt (503) instead of reading "not locked".
+        try:
+            _confirm_locked = _check_mfa_lockout(user.pk)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if _confirm_locked:
+            return Response(
+                {"detail": "Too many failed MFA attempts. Please try again in a few minutes."},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
 
         try:
@@ -318,6 +358,17 @@ class MFAConfirmView(APIView):
 
         totp = pyotp.TOTP(device.secret)
         if not totp.verify(code, valid_window=1):
+            # M-11: count the failure toward the per-account lockout.
+            try:
+                _increment_mfa_failure(user.pk)
+            except CacheUnavailable:
+                # The failure could not be counted — refuse rather than let
+                # an uncounted guess through.
+                return Response(
+                    {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                     "code": "service_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             return Response(
                 {"detail": "Invalid or expired TOTP code."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -562,6 +613,22 @@ class MFADisableView(APIView):
     def post(self, request):
         user = request.user
 
+        # M-11: per-account lockout check (mirrors MFAVerifyView). A cache
+        # outage refuses the attempt (503) instead of reading "not locked".
+        try:
+            _disable_locked = _check_mfa_lockout(user.pk)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if _disable_locked:
+            return Response(
+                {"detail": "Too many failed MFA attempts. Please try again in a few minutes."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
         try:
             device = user.totp_device
         except UserTOTPDevice.DoesNotExist:
@@ -587,10 +654,22 @@ class MFADisableView(APIView):
             authed = totp.verify(code, valid_window=1)
 
         if not authed:
+            # M-11: count the failed re-auth toward the per-account lockout.
+            try:
+                _increment_mfa_failure(user.pk)
+            except CacheUnavailable:
+                return Response(
+                    {"detail": "Authentication is temporarily unavailable. Please try again shortly.",
+                     "code": "service_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             return Response(
                 {"detail": "Re-authentication failed. Provide a valid current password or TOTP code."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        # M-11: success clears the lockout counter (mirrors MFAVerifyView).
+        _clear_mfa_lockout(user.pk)
 
         device.delete()
 

@@ -421,6 +421,35 @@ class EmailUnsubscribeThrottle(_IPThrottle):
 
 # ── R7b: TOTP MFA throttles ───────────────────────────────────────────────────
 
+class MFASetupThrottle(SimpleRateThrottle):
+    """M-11: rate-limit MFA setup per actor (authenticated pk, else pending
+    pk, else IP).
+
+    Setup (re)generates the TOTP secret — an uncapped caller could churn
+    secrets and force re-enrollment loops, and the authenticated path now
+    checks the current password (brute-force-sensitive). Keyed on the same
+    actor the view resolves (authenticated user, else the pending enrollment
+    challenge), falling back to the trusted-proxy-aware IP.
+    """
+    scope = "mfa_setup"
+
+    def get_cache_key(self, request, view):
+        from sales.audit import get_request_ip
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {"scope": self.scope, "ident": f"mfasetup:{pk}"}
+        try:
+            pending_pk = request.session.get("_mfa_pending_user_id")
+        except Exception:
+            pending_pk = None
+        if pending_pk:
+            return self.cache_format % {"scope": self.scope, "ident": f"mfasetup:pending:{pending_pk}"}
+        ident = get_request_ip(request) or self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
 class MFAConfirmThrottle(_IPThrottle):
     """R7b: rate-limit TOTP confirm during enrollment (brute-force-sensitive, IP-keyed)."""
     scope = "mfa_confirm"

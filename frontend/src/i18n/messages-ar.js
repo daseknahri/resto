@@ -330,6 +330,7 @@ const arabicMessages = {
     "disablePasswordLabel": "كلمة المرور الحالية",
     "disablePasswordPlaceholder": "كلمة مرورك الحالية",
     "disableCredentialRequired": "كلمة المرور مطلوبة لتعطيل التحقق بخطوتين.",
+    "setupPasswordRequired": "أدخل كلمة المرور الحالية لبدء إعداد التحقق بخطوتين.",
     "disableFailed": "تعذر تعطيل التحقق بخطوتين. تحقق من كلمة مرورك وأعد المحاولة.",
     "disabling": "جارٍ التعطيل...",
     "disableConfirmBtn": "تعطيل التحقق بخطوتين",

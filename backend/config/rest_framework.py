@@ -104,6 +104,8 @@ REST_FRAMEWORK = {
         # OPS-5c item 7: analytics ingestion keyed per (tenant, ip) — see AnalyticsEventThrottle
         "analytics_events_tenant": "600/hour",
         # R7b: TOTP MFA endpoints
+        # mfa_setup: (re)generating the TOTP secret + password re-auth check.
+        "mfa_setup": "10/hour",
         # mfa_confirm: verifying a TOTP code during enrollment — brute-force sensitive.
         "mfa_confirm": "10/hour",
         # mfa_verify: second-factor login step — same attack surface as login itself.

@@ -369,6 +369,7 @@ mfa: {
   disablePasswordLabel: "Current password",
   disablePasswordPlaceholder: "Your current password",
   disableCredentialRequired: "Password is required to disable 2FA.",
+  setupPasswordRequired: "Enter your current password to start 2FA setup.",
   disableFailed: "Could not disable 2FA. Please check your password and try again.",
   disabling: "Disabling...",
   disableConfirmBtn: "Disable 2FA",
