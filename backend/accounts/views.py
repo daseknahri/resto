@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -35,7 +36,14 @@ from django.core.management import call_command
 from .authentication import CustomerSessionAuthentication
 from .messaging import send_password_reset_email
 from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
-from .cache_fail_closed import CacheUnavailable, cache_counter
+from .cache_fail_closed import (
+    CacheUnavailable,
+    cache_counter,
+    cache_delete_best_effort,
+    cache_incr_fixed_window,
+    cache_read,
+    cache_store,
+)
 from .permissions import IsCustomer, IsOrderOwner, customer_or_none
 from .throttles import (
     ActivationThrottle,
@@ -414,16 +422,8 @@ class PasswordResetRequestView(APIView):
             reset_url = f"{base_url}/reset-password?token={reset.token}"
             send_password_reset_email(reset.user.email, reset_url, reset.token)
 
-            # Helpful for local/dev testing; avoid in production responses.
-            if settings.DEBUG:
-                return Response(
-                    {
-                        "detail": "If the account exists, a reset link has been sent.",
-                        "debug_reset_url": reset_url,
-                    },
-                    status=status.HTTP_200_OK,
-                )
-
+        # M-19: the reset URL is NEVER returned in the response (not even in
+        # DEBUG) — it is a live credential-equivalent link.
         return Response({"detail": "If the account exists, a reset link has been sent."}, status=status.HTTP_200_OK)
 
 
@@ -621,7 +621,8 @@ def _send_otp(phone: str, code: str) -> None:
     with it into the task.
     """
     if getattr(settings, "DEBUG", False):
-        logger.info("Customer OTP for %s: %s", phone, code)
+        # M-19: never log the code — not even in DEBUG. (The fast-path stays:
+        # in DEBUG there is no Twilio send to enqueue.)
         return
 
     from accounts.tasks import enqueue, customer_otp_sms
@@ -631,6 +632,91 @@ def _send_otp(phone: str, code: str) -> None:
 _OTP_CACHE_KEY = "customer_otp:{phone}"
 _OTP_TTL = 300  # 5 minutes
 _OTP_MAX_ATTEMPTS = 5
+
+
+def _otp_code_hash(code: str) -> str:
+    """HMAC-SHA256 of a customer OTP code (M-14/M-19).
+
+    Keyed with SECRET_KEY and domain-separated ("customer-otp:") so a leaked
+    cache dump cannot be reversed into usable codes and the hash cannot be
+    reused as a hash for any other purpose.
+    """
+    return hmac.new(
+        settings.SECRET_KEY.encode(), f"customer-otp:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _store_customer_otp(cache_key: str, code: str) -> None:
+    """Store a customer OTP as a hash only (M-14/M-19) — never the plaintext.
+
+    Also resets the verify-attempt counter for this key (a re-request starts
+    fresh, as before). Raises CacheUnavailable when the cache is unreachable
+    (fail closed: the caller must refuse the request rather than pretend a
+    code was stored).
+    """
+    cache_store(
+        cache,
+        cache_key,
+        {"code_hash": _otp_code_hash(code), "expires_at": time.time() + _OTP_TTL},
+        _OTP_TTL,
+        where="otp_store",
+    )
+    cache_delete_best_effort(cache, f"{cache_key}:attempts")
+
+
+def _verify_customer_otp(cache_key: str, code: str, *, expired_detail: str,
+                         too_many_detail: str, invalid_detail: str = "Incorrect code."):
+    """Verify a customer OTP against its stored hash (M-14/M-19).
+
+    Returns (ok, response): ok True means the code matched and the entry was
+    consumed (deleted); otherwise response is the error Response to return
+    (400 expired / 429 too many attempts / 400 invalid code / 503 cache
+    outage). The detail strings are caller-supplied so the phone and email
+    endpoints keep their exact existing messages.
+
+    Attempts are counted atomically in a separate counter key, incremented
+    FIRST: a racing flood of guesses cannot slip extra attempts past the cap
+    the way the old read-modify-write could. Once attempts exceed
+    _OTP_MAX_ATTEMPTS the code entry is deleted and the caller must request
+    a new code. Entries without a code_hash (legacy plaintext rows) are
+    treated as expired — there is no legacy plaintext path.
+    """
+    _unavailable = Response(
+        {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+         "code": "service_unavailable"},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    attempts_key = f"{cache_key}:attempts"
+    try:
+        attempts = cache_incr_fixed_window(
+            cache, attempts_key, _OTP_TTL, where="otp_attempts"
+        )
+    except CacheUnavailable:
+        return False, _unavailable
+    if attempts > _OTP_MAX_ATTEMPTS:
+        cache_delete_best_effort(cache, cache_key)
+        cache_delete_best_effort(cache, attempts_key)
+        return False, Response(
+            {"detail": too_many_detail, "code": "too_many_attempts"},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    try:
+        found, data = cache_read(cache, cache_key, where="otp_verify")
+    except CacheUnavailable:
+        return False, _unavailable
+    if not found or not isinstance(data, dict) or not data.get("code_hash"):
+        return False, Response(
+            {"detail": expired_detail, "code": "otp_expired"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not hmac.compare_digest(data["code_hash"], _otp_code_hash(code)):
+        return False, Response(
+            {"detail": invalid_detail, "code": "invalid_code"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    cache_delete_best_effort(cache, cache_key)
+    cache_delete_best_effort(cache, attempts_key)
+    return True, None
 
 # OPS-5h: per-recipient SMS/email toll-fraud guards, independent of the IP throttle.
 # A re-request resets the verify attempt counter to 0, so an IP-only throttle leaves a
@@ -1116,15 +1202,19 @@ class CustomerPhoneRequestView(APIView):
 
         code = f"{secrets.randbelow(900000) + 100000}"
         cache_key = _OTP_CACHE_KEY.format(phone=phone)
-        cache.set(cache_key, {"code": code, "attempts": 0, "expires_at": time.time() + _OTP_TTL}, timeout=_OTP_TTL)
+        try:
+            _store_customer_otp(cache_key, code)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         _send_otp(phone, code)
         _otp_recipient_mark_sent(phone)
 
-        resp = {"ok": True, "detail": "OTP sent. Check your phone."}
-        # In DEBUG, include the code in the response so developers can test without SMS
-        if getattr(settings, "DEBUG", False):
-            resp["debug_code"] = code
-        return Response(resp)
+        # M-19: the code is NEVER returned in the response (not even in DEBUG).
+        return Response({"ok": True, "detail": "OTP sent. Check your phone."})
 
 
 class CustomerPhoneVerifyView(APIView):
@@ -1149,28 +1239,13 @@ class CustomerPhoneVerifyView(APIView):
             return conflict
 
         cache_key = _OTP_CACHE_KEY.format(phone=phone)
-        data = cache.get(cache_key)
-        if data is None:
-            return Response(
-                {"detail": "OTP expired or not requested. Please request a new code.", "code": "otp_expired"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if data["attempts"] >= _OTP_MAX_ATTEMPTS:
-            cache.delete(cache_key)
-            return Response(
-                {"detail": "Too many incorrect attempts. Please request a new code.", "code": "too_many_attempts"},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-            )
-        if data["code"] != code:
-            data["attempts"] += 1
-            remaining = max(1, int(data.get("expires_at", time.time() + _OTP_TTL) - time.time()))
-            cache.set(cache_key, data, timeout=remaining)
-            return Response(
-                {"detail": "Incorrect code.", "code": "invalid_code"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        cache.delete(cache_key)
+        ok, err = _verify_customer_otp(
+            cache_key, code,
+            expired_detail="OTP expired or not requested. Please request a new code.",
+            too_many_detail="Too many incorrect attempts. Please request a new code.",
+        )
+        if not ok:
+            return err
 
         # If the customer is already signed in (e.g. via Google or email), add
         # the verified phone to their existing account rather than creating a new one.
@@ -1791,14 +1866,19 @@ class CustomerEmailRequestView(APIView):
 
         code = f"{secrets.randbelow(900000) + 100000}"
         cache_key = f"customer_email_otp:{email}"
-        cache.set(cache_key, {"code": code, "attempts": 0, "expires_at": time.time() + _OTP_TTL}, timeout=_OTP_TTL)
+        try:
+            _store_customer_otp(cache_key, code)
+        except CacheUnavailable:
+            return Response(
+                {"detail": "Verification service is temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         send_otp_email(email, code)
         _otp_recipient_mark_sent(email)
 
-        resp = {"ok": True, "detail": "OTP sent. Check your email."}
-        if getattr(settings, "DEBUG", False):
-            resp["debug_code"] = code
-        return Response(resp)
+        # M-19: the code is NEVER returned in the response (not even in DEBUG).
+        return Response({"ok": True, "detail": "OTP sent. Check your email."})
 
 
 class CustomerEmailVerifyView(APIView):
@@ -1819,19 +1899,13 @@ class CustomerEmailVerifyView(APIView):
             return conflict
 
         cache_key = f"customer_email_otp:{email}"
-        data = cache.get(cache_key)
-        if data is None:
-            return Response({"detail": "OTP expired or not requested.", "code": "otp_expired"}, status=status.HTTP_400_BAD_REQUEST)
-        if data["attempts"] >= _OTP_MAX_ATTEMPTS:
-            cache.delete(cache_key)
-            return Response({"detail": "Too many incorrect attempts.", "code": "too_many_attempts"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
-        if data["code"] != code:
-            data["attempts"] += 1
-            remaining = max(1, int(data.get("expires_at", time.time() + _OTP_TTL) - time.time()))
-            cache.set(cache_key, data, timeout=remaining)
-            return Response({"detail": "Incorrect code.", "code": "invalid_code"}, status=status.HTTP_400_BAD_REQUEST)
-
-        cache.delete(cache_key)
+        ok, err = _verify_customer_otp(
+            cache_key, code,
+            expired_detail="OTP expired or not requested.",
+            too_many_detail="Too many incorrect attempts.",
+        )
+        if not ok:
+            return err
 
         # Find by email, or create. Do NOT match google_sub rows (those are already linked).
         customer = Customer.objects.filter(email=email).first()

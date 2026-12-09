@@ -28,6 +28,7 @@ from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 import _dbprobe
 from accounts.authentication import CustomerSessionAuthentication
 from accounts.models import Customer, User
+from accounts.views import _otp_code_hash
 from menu.views import CustomerOrderCancelView, PlaceOrderView
 
 _DB_AVAILABLE = _dbprobe.db_available()
@@ -166,17 +167,19 @@ class TestSuspendedCustomerCannotVerify(TestCase):
         Customer.objects.create(
             phone=phone, phone_verified=False, is_suspended=True
         )
-        # debug_code is only returned when settings.DEBUG is True
-        # (CustomerPhoneRequestView) — the test runner runs with DEBUG False.
-        with self.settings(DEBUG=True):
+        # M-19: the code is never returned in the response — pin the
+        # generated code via randbelow instead of reading debug_code.
+        with self.settings(DEBUG=True), patch(
+            "accounts.views.secrets.randbelow", return_value=23456
+        ):
             req = self.client.post(
                 "/api/customer/auth/phone/request/", {"phone": phone}, format="json"
             )
         self.assertEqual(req.status_code, status.HTTP_200_OK, req.content[:400])
-        code = req.data["debug_code"]
+        self.assertNotIn("debug_code", req.data)
         resp = self.client.post(
             "/api/customer/auth/phone/verify/",
-            {"phone": phone, "code": code}, format="json",
+            {"phone": phone, "code": "123456"}, format="json",
         )
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(resp.data["code"], "account_suspended")
@@ -189,7 +192,7 @@ class TestSuspendedCustomerCannotVerify(TestCase):
         )
         cache.set(
             f"customer_email_otp:{email}",
-            {"code": "123456", "attempts": 0, "expires_at": time.time() + 300},
+            {"code_hash": _otp_code_hash("123456"), "expires_at": time.time() + 300},
         )
         resp = self.client.post(
             "/api/customer/auth/email/verify/",

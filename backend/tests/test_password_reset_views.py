@@ -99,8 +99,8 @@ class PasswordResetRequestViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("detail", resp.data)
 
-    def test_debug_mode_includes_reset_url(self):
-        """In DEBUG mode, response includes debug_reset_url."""
+    def test_debug_mode_omits_reset_url(self):
+        """M-19: the reset URL is NEVER returned, not even in DEBUG mode."""
         req = self._post({"email": "user@example.com"})
         reset_obj = MagicMock()
         reset_obj.token = "tok123"
@@ -120,7 +120,7 @@ class PasswordResetRequestViewTests(SimpleTestCase):
                         resp = self.view(req)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertIn("debug_reset_url", resp.data)
+        self.assertNotIn("debug_reset_url", resp.data)
 
 
 # ── PasswordResetConfirmView ──────────────────────────────────────────────────
