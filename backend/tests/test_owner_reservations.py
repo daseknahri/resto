@@ -307,6 +307,27 @@ class OwnerReservationDetailViewTests(SimpleTestCase):
             archived_at__isnull=True,
         )
 
+    @patch("sales.views._log_reservation_timeline_event")
+    @patch("sales.views.schema_context")
+    @patch("sales.views.get_object_or_404")
+    def test_rejects_resurrection_transition(
+        self, get_object_or_404_mock, schema_context_mock, timeline_log_mock
+    ):
+        # R13-G4 M-22: a LOST (cancelled) reservation can never be confirmed again.
+        schema_context_mock.return_value = _passthrough_cm()
+        lead = _lead_row(status_value="lost")
+        lead.save = Mock()
+        get_object_or_404_mock.return_value = lead
+
+        request = self.factory.put("/api/owner/reservations/7/", {"status": "won"}, format="json")
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request, lead_id=7)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["code"], "invalid_transition")
+        lead.save.assert_not_called()
+        timeline_log_mock.assert_not_called()
+
     @patch("sales.views.get_object_or_404")
     def test_rejects_invalid_status(self, get_object_or_404_mock):
         request = self.factory.put("/api/owner/reservations/7/", {"status": "live"}, format="json")
@@ -502,6 +523,61 @@ class OwnerReservationBulkStatusViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         from accounts.tasks import reservation_confirmed_email
         enqueue_mock.assert_called_once_with(reservation_confirmed_email, 1, 10)
+
+    @patch("sales.views.schema_context")
+    @patch("sales.views.ReservationTimelineEvent.objects")
+    @patch("sales.views.Lead.objects")
+    def test_bulk_status_rejects_resurrection_whole_batch(
+        self, lead_objects, timeline_objects, schema_context_mock
+    ):
+        # R13-G4 M-22: one illegal transition rejects the WHOLE batch; nothing updates.
+        schema_context_mock.return_value = _passthrough_cm()
+        lead_lost = Mock(id=7, status="lost")
+        lead_new = Mock(id=9, status="new")
+        queryset = Mock()
+        queryset.only.return_value = [lead_lost, lead_new]
+        queryset.filter.return_value = queryset
+        lead_objects.filter.return_value = queryset
+
+        request = self.factory.post(
+            "/api/owner/reservations/bulk-status/",
+            {"ids": [7, 9], "status": "won"},
+            format="json",
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["code"], "invalid_transition")
+        self.assertEqual(response.data["invalid_ids"], [7])
+        queryset.update.assert_not_called()
+        timeline_objects.bulk_create.assert_not_called()
+
+    @patch("sales.views.schema_context")
+    @patch("sales.views.ReservationTimelineEvent.objects")
+    @patch("sales.views.Lead.objects")
+    def test_bulk_status_allows_won_to_no_show(
+        self, lead_objects, timeline_objects, schema_context_mock
+    ):
+        # R13-G4 M-22: won -> no_show is a legal terminal transition.
+        schema_context_mock.return_value = _passthrough_cm()
+        lead_won = Mock(id=7, status="won", email="", cancel_token="")
+        queryset = Mock()
+        queryset.only.return_value = [lead_won]
+        queryset.filter.return_value = queryset
+        queryset.update.return_value = 1
+        lead_objects.filter.return_value = queryset
+
+        request = self.factory.post(
+            "/api/owner/reservations/bulk-status/",
+            {"ids": [7], "status": "no_show"},
+            format="json",
+        )
+        request.tenant = Mock(id=10)
+        force_authenticate(request, user=_owner_user(tenant_id=10))
+        response = self.view(request)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["updated_count"], 1)
 
     @patch("sales.views.Lead.objects")
     def test_bulk_status_rejects_invalid_payload(self, lead_objects):
