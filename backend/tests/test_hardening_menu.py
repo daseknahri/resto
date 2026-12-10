@@ -307,6 +307,12 @@ class CustomerSelfCancelRaceTests(SimpleTestCase):
             "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
             "loyalty": patch("menu.views._reverse_loyalty_for_cancelled_order"),
             "restock": patch("menu.views._restock_cancelled_order"),
+            # R13-G3 (C-3a): the cancel now runs the commission reversal
+            # inside the cancel atomic block, un-swallowed — the real
+            # helper enters a DB transaction (forbidden in SimpleTestCase),
+            # so stub it at the seam; its own behaviour is covered by the
+            # DB tests in test_platform_balance.py.
+            "reverse_comm": patch("accounts.wallet_service.reverse_marketplace_commission"),
             "broadcast": patch("menu.views._broadcast_order_change"),
             # PERF: the cancel email now goes through the async queue, not an inline send.
             "enqueue": patch("accounts.tasks.enqueue"),
@@ -338,11 +344,16 @@ class CustomerSelfCancelRaceTests(SimpleTestCase):
         order.fulfillment_type = "pickup"
         order.payment_status = "paid"
         order.save = MagicMock()
+        # R13-G3 (C-3a): the cancel reads commission_captured strictly
+        # (Decimal) before the reversal — a bare MagicMock raises
+        # InvalidOperation. A real Order row always carries a Decimal here.
+        order.commission_captured = Decimal("0.00")
         # First (unlocked) lookup.
         self.m["orders"].filter.return_value.first.return_value = order
         # Row read UNDER select_for_update inside the atomic block.
         locked = MagicMock()
         locked.status = locked_status
+        locked.commission_captured = Decimal("0.00")
         self.m["orders"].select_for_update.return_value.filter.return_value.first.return_value = locked
         return order
 
@@ -366,6 +377,8 @@ class CustomerSelfCancelRaceTests(SimpleTestCase):
         self.m["refund"].assert_called_once()
         self.m["loyalty"].assert_called_once()
         self.m["restock"].assert_called_once()
+        # C-3a: the winning cancel runs the full reversal, commission included.
+        self.m["reverse_comm"].assert_called_once()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

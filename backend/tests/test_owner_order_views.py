@@ -541,6 +541,15 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._restock_mock = _restock_patcher.start()
         self.addCleanup(_restock_patcher.stop)
 
+        # R13-G3 (C-3a): the owner cancel now runs the commission reversal
+        # inside the cancel atomic block, un-swallowed — the real helper
+        # enters a DB transaction (forbidden in SimpleTestCase), so stub it
+        # at the seam; its own behaviour is covered by the DB tests in
+        # test_platform_balance.py.
+        _reverse_comm_patcher = _patch("accounts.wallet_service.reverse_marketplace_commission")
+        self._reverse_comm_mock = _reverse_comm_patcher.start()
+        self.addCleanup(_reverse_comm_patcher.stop)
+
         # R8-07: the CANCELLED branch now re-checks under the job lock via
         # is_job_picked_up_locked — pin it False here so cancel-success
         # tests never hit the real DeliveryJob table.
@@ -807,6 +816,8 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
             objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
             resp = self._patch(data={"status": "cancelled"})
             self.assertEqual(resp.status_code, status.HTTP_200_OK, f"Cancel from '{current}' failed")
+        # C-3a: every cancel runs the commission reversal once.
+        self.assertEqual(self._reverse_comm_mock.call_count, 4)
 
     # ── K-8: canned cancel-reason codes ───────────────────────────────────────
 

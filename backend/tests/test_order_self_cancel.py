@@ -31,6 +31,10 @@ def _order(customer_id=42, status="pending", fulfillment_type="pickup"):
     o.fulfillment_type = fulfillment_type
     o.payment_status = "paid"
     o.wallet_amount_paid = Decimal("45.00")
+    # R13-G3 (C-3a): the cancel now reads commission_captured strictly
+    # (Decimal) before the reversal — a bare MagicMock raises
+    # InvalidOperation. A real Order row always carries a Decimal here.
+    o.commission_captured = Decimal("0.00")
     # R7-04/R7-27: the reversal now reads these; a bare MagicMock's int() is 1,
     # so leaving them unset would fake a bonus/referral delta and hit the real DB.
     o.first_order_bonus_points_granted = 0
@@ -47,6 +51,12 @@ class CancelOrderTests(SimpleTestCase):
             "orders": patch("menu.views.Order.objects"),
             "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
             "restock": patch("menu.views._restock_cancelled_order"),
+            # R13-G3 (C-3a): the cancel now runs the commission reversal
+            # inside the cancel atomic block, un-swallowed — the real
+            # helper enters a DB transaction (forbidden in SimpleTestCase),
+            # so stub it at the seam; its own behaviour is covered by the
+            # DB tests in test_platform_balance.py.
+            "reverse_comm": patch("accounts.wallet_service.reverse_marketplace_commission"),
             "broadcast": patch("menu.views._broadcast_order_change"),
             # PERF: the cancel email now goes through the async queue, not an inline send.
             "enqueue": patch("accounts.tasks.enqueue"),
@@ -180,6 +190,11 @@ class CancelOrderTests(SimpleTestCase):
         # ensures the cancel-refund WalletTransaction row is tagged to this tenant.
         self.m["refund"].assert_called_once_with(order, tenant_id=7)
         self.m["restock"].assert_called_once_with(order)
+        # C-3a: the cancel runs the commission reversal once, same "cancel" key.
+        self.m["reverse_comm"].assert_called_once_with(
+            order, tenant_id=7, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
         self.m["broadcast"].assert_called_once_with(order)
         # PERF: the cancel email is enqueued (off the request thread), not sent inline.
         from accounts.tasks import order_status_email
@@ -204,6 +219,7 @@ class CancelOrderTests(SimpleTestCase):
         resp = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
         self.assertEqual(resp.status_code, 200)
         self.m["refund"].assert_called_once()
+        self.m["reverse_comm"].assert_called_once()
         refunded_order = self.m["refund"].call_args.args[0]
         # Synced to the LOCKED 70, not the stale 100 — no over-refund.
         self.assertEqual(refunded_order.wallet_amount_paid, Decimal("70.00"))
@@ -214,6 +230,7 @@ class CancelOrderTests(SimpleTestCase):
         resp = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
         self.assertEqual(resp.status_code, 200)
         self.m["refund"].assert_called_once_with(order, tenant_id=7)
+        self.m["reverse_comm"].assert_called_once()
 class RefundWalletForCancelledOrderTests(SimpleTestCase):
     """P2-3 (Wave D): cancelling a wallet-paid order refunds the wallet AND
     zeroes wallet_amount_paid — the field must not keep reporting refunded money."""
@@ -266,6 +283,12 @@ class CancelResetsPaymentStateTests(SimpleTestCase):
             "orders": patch("menu.views.Order.objects"),
             "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
             "restock": patch("menu.views._restock_cancelled_order"),
+            # R13-G3 (C-3a): the cancel now runs the commission reversal
+            # inside the cancel atomic block, un-swallowed — the real
+            # helper enters a DB transaction (forbidden in SimpleTestCase),
+            # so stub it at the seam; its own behaviour is covered by the
+            # DB tests in test_platform_balance.py.
+            "reverse_comm": patch("accounts.wallet_service.reverse_marketplace_commission"),
             "broadcast": patch("menu.views._broadcast_order_change"),
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
@@ -298,6 +321,7 @@ class CancelResetsPaymentStateTests(SimpleTestCase):
             resp = self.view(req, order_number="ORD-1")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+        self.m["reverse_comm"].assert_called_once()
         self.assertIsNone(order.paid_at)
         # The reset rides on the same save as the status flip.
         order.save.assert_called_once_with(
@@ -314,6 +338,12 @@ class CancelOrderPickedUpTests(SimpleTestCase):
             "orders": patch("menu.views.Order.objects"),
             "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
             "restock": patch("menu.views._restock_cancelled_order"),
+            # R13-G3 (C-3a): the cancel now runs the commission reversal
+            # inside the cancel atomic block, un-swallowed — the real
+            # helper enters a DB transaction (forbidden in SimpleTestCase),
+            # so stub it at the seam; its own behaviour is covered by the
+            # DB tests in test_platform_balance.py.
+            "reverse_comm": patch("accounts.wallet_service.reverse_marketplace_commission"),
             "broadcast": patch("menu.views._broadcast_order_change"),
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),

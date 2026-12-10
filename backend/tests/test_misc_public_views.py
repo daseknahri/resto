@@ -35,6 +35,12 @@ class CustomerOrdersByPhoneViewTests(SimpleTestCase):
         with patch("menu.views.cache") as mock_cache:
             mock_cache.get.return_value = cache_hits
             mock_cache.set = MagicMock()
+            # R13-G2 (M-12): the limiter now counts via
+            # cache_incr_fixed_window (add + incr), not cache.get — drive
+            # the counter through add/incr so cache_hits prior hits make
+            # this request hit #(cache_hits + 1).
+            mock_cache.add.return_value = True
+            mock_cache.incr.return_value = cache_hits + 1
             return self.view(req), mock_cache
 
     # ── Rate limiting ─────────────────────────────────────────────────────────
