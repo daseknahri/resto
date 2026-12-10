@@ -752,7 +752,7 @@ from tenancy.models import Tenant as _TenantM3
 
 _DB_AVAILABLE_M3 = _dbprobe_m3.db_available()
 
-_phone_seq_m3 = _itertools_m3.count(600910010)
+_phone_seq_m3 = _itertools_m3.count(601040010)
 
 
 def _uphone_m3():

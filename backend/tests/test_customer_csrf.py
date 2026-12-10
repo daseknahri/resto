@@ -130,14 +130,16 @@ class TestCustomerCsrf(TestCase):
     @override_settings(PSP_TOPUP_ENABLED=False)
     def test_psp_webhook_still_accepts_post_without_csrf(self):
         # authentication_classes=[] — the webhook must NOT 403 on CSRF.
-        # With PSP disabled the view answers 200 "PSP disabled." (a
-        # signature failure would be 400 — either way, not a CSRF 403).
+        # R13 M-24 (gate fixup): with PSP disabled the view answers 503
+        # "PSP disabled." (retryable, so Stripe redelivers) instead of the
+        # old implicit 200; a signature failure would be 400 — either way,
+        # not a CSRF 403.
         resp = self.client.post(
             "/api/customer/topup/webhook/", {}, format="json"
         )
         self.assertNotEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
         self.assertNotIn("CSRF", resp.content.decode())
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     def test_staff_session_auth_still_enforces_csrf(self):
         # No regression on the staff path: a staff session POST without a

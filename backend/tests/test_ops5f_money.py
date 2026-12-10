@@ -29,6 +29,106 @@ from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
 
+class _RecordingAtomic:
+    """Stand-in for transaction.atomic() that records whether the block ran.
+
+    Same pattern as test_owner_wallet_charge.py (R13 M-3): SimpleTestCase
+    forbids real DB access, so the instant-charge velocity reservation must
+    never open a real transaction.
+    """
+
+    def __init__(self):
+        self.entered = 0
+        self.exit_exceptions = []
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __enter__(self):
+        self.entered += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.exit_exceptions.append(exc_type)
+        return False
+
+
+class _FakeVelocityRow:
+    """In-memory stand-in for one InstantChargeVelocity row (R13 M-3)."""
+
+    def __init__(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        self.count = 0
+        self.total = Decimal("0")
+        self.expires_at = timezone.now() + timedelta(seconds=300)
+
+    def save(self, *args, **kwargs):
+        return None
+
+
+class _FakeVelocityQuerySet:
+    """Minimal QuerySet stand-in: .first() for the release lookup, .delete()
+    for the expired-bucket prune."""
+
+    def __init__(self, row=None):
+        self._row = row
+
+    def first(self):
+        return self._row
+
+    def delete(self):
+        return (0, {})
+
+
+class _FakeVelocityManager:
+    """Per-(customer, token-digest) bucket store standing in for
+    InstantChargeVelocity.objects (R13 M-3). Buckets are keyed so a fresh QR
+    scan gets an independent bucket, exactly like the DB-backed cap: the
+    independent-buckets test depends on this."""
+
+    def __init__(self):
+        self._buckets = {}
+
+    def filter(self, customer_id=None, token_digest=None, **kwargs):
+        if token_digest is not None:
+            return _FakeVelocityQuerySet(
+                self._buckets.get((customer_id, token_digest))
+            )
+        return _FakeVelocityQuerySet()
+
+    def select_for_update(self):
+        return self
+
+    def get_or_create(self, customer_id=None, token_digest=None, defaults=None, **kwargs):
+        key = (customer_id, token_digest)
+        row = self._buckets.get(key)
+        if row is None:
+            row = _FakeVelocityRow()
+            self._buckets[key] = row
+            return row, True
+        return row, False
+
+    def get(self, customer_id=None, token_digest=None, **kwargs):
+        return self._buckets[(customer_id, token_digest)]
+
+
+def _patch_velocity_cap(testcase):
+    """R13 M-3 (gate fixup): the instant-charge velocity cap is DB-backed
+    now, so mock InstantChargeVelocity + transaction.atomic in setUp and the
+    SimpleTestCase tests never touch the DB. Same pattern as
+    test_owner_wallet_charge.py, but with per-token buckets."""
+    atomic = patch("django.db.transaction.atomic", _RecordingAtomic())
+    atomic.start()
+    testcase.addCleanup(atomic.stop)
+    vel = patch("accounts.models.InstantChargeVelocity")
+    mock_vel = vel.start()
+    mock_vel.objects = _FakeVelocityManager()
+    testcase.addCleanup(vel.stop)
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # A. OwnerWalletChargeView — instant-charge velocity / amount cap + throttle
 # ═════════════════════════════════════════════════════════════════════════════
@@ -63,6 +163,10 @@ class OwnerWalletChargeInstantCapTests(SimpleTestCase):
         mock_cust = self._cust_patcher.start()
         mock_cust.objects.filter.return_value.exists.return_value = False
         self.addCleanup(self._cust_patcher.stop)
+        # R13 M-3 (gate fixup): the instant-charge velocity cap is
+        # DB-backed now - mock it (per-token buckets) + transaction.atomic
+        # so these SimpleTestCase tests never touch the DB.
+        _patch_velocity_cap(self)
 
     def _owner(self, tenant_id=1):
         from accounts.models import User
@@ -274,6 +378,10 @@ class OwnerWalletChargeInstantRecheckTests(SimpleTestCase):
         mock_cust = self._cust_patcher.start()
         mock_cust.objects.filter.return_value.exists.return_value = False
         self.addCleanup(self._cust_patcher.stop)
+        # R13 M-3 (gate fixup): the instant-charge velocity cap is
+        # DB-backed now - mock it (per-token buckets) + transaction.atomic
+        # so these SimpleTestCase tests never touch the DB.
+        _patch_velocity_cap(self)
 
     def _owner(self, tenant_id=1):
         from accounts.models import User
