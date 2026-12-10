@@ -24,6 +24,17 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+# Pre-import (gate fixup, order-independence): AdminWalletBonusView
+# lazily imports accounts.wallet_service inside post(), and that module
+# has bare @transaction.atomic decorators. Importing it while
+# django.db.transaction.atomic is patched with the 0-arg _fake_atomic
+# contextmanager raises TypeError (the decorator call passes the
+# function as 1 positional arg); under a bare-MagicMock atomic patch
+# it would silently bind the decorated functions to MagicMocks for the
+# rest of the process. The full suite masks this because another file
+# imports the module first; a standalone/targeted run hits it.
+import accounts.wallet_service  # noqa: F401
+
 from accounts.views import (
     MarketplacePlaceOrderView,
     AdminWalletBonusView,
@@ -532,7 +543,12 @@ class AdminWalletBonusSelfDefendingIdempotencyTests(SimpleTestCase):
             # Second identical call, no key → deduped, no second credit.
             self.assertTrue(second.data.get("duplicate"))
             self.assertEqual(second.data["issued_to"], 0)
-            self.assertEqual(mock_cust_objs.filter.return_value.update.call_count, 1)
+            # R13 M-5 (gate fixup): the bulk F() update is gone - balances
+            # are now written by a per-customer save under the row lock
+            # (two targets, so two saves on the first call; the deduped
+            # second call writes none).
+            locked = mock_cust_objs.select_for_update.return_value.get.return_value
+            self.assertEqual(locked.save.call_count, 2)
             self.assertEqual(mock_tx_objs.bulk_create.call_count, 1)
         finally:
             cache.clear()

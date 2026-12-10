@@ -18,8 +18,8 @@ Covers every item in the OPS-5b specification:
      (TRUSTED_PROXY_COUNT=1 default; spoofed leading entries are ignored)
   7. PLAN-LIMIT CREATE RACE: select_for_update() lock used for dish + staff
      creates; 0=unlimited sentinel preserved
-  8. BONUS LEDGER: AdminWalletBonusView populates balance_after via post-update
-     balance query
+  8. BONUS LEDGER: AdminWalletBonusView populates balance_after from the
+     per-customer locked-row increment (R13 M-5: exact by construction)
   9. SECRETS: ensure_platform_admin reads password from PLATFORM_ADMIN_PASSWORD
      env var first; --password CLI arg is optional (deprecated fallback)
 
@@ -29,12 +29,24 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
+
+# Pre-import (gate fixup, order-independence): AdminWalletBonusView
+# lazily imports accounts.wallet_service inside post(), and that module
+# has bare @transaction.atomic decorators. Importing it while
+# django.db.transaction.atomic is patched with the 0-arg _fake_atomic
+# contextmanager raises TypeError (the decorator call passes the
+# function as 1 positional arg); under a bare-MagicMock atomic patch
+# it would silently bind the decorated functions to MagicMocks for the
+# rest of the process. The full suite masks this because another file
+# imports the module first; a standalone/targeted run hits it.
+import accounts.wallet_service  # noqa: F401
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -809,6 +821,12 @@ class TestBonusLedgerBalanceAfter(SimpleTestCase):
         mock_cust_objs.filter.return_value.update.return_value = 1
         mock_tx_objs.bulk_create.return_value = []
         mock_tx_objs.filter.return_value.exists.return_value = False
+        # R13 M-5 (gate fixup): the view no longer bulk-updates + reads
+        # balances back; it locks each target row (select_for_update().get)
+        # and increments the balance under the row lock, so balance_after
+        # is computed from the locked row's wallet_balance. Seed it at
+        # 32.50 so the +10.00 bonus lands exactly on the pinned 42.50.
+        mock_cust_objs.select_for_update.return_value.get.return_value.wallet_balance = Decimal("32.50")
 
         factory = APIRequestFactory()
         req = factory.post(
@@ -825,7 +843,11 @@ class TestBonusLedgerBalanceAfter(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         txs = mock_tx_objs.bulk_create.call_args[0][0]
         self.assertEqual(len(txs), 1)
-        self.assertEqual(txs[0].balance_after, "42.50")
+        # R13 M-5 (gate fixup): balance_after is now the exact Decimal
+        # computed under the row lock (per-customer increment), not the
+        # read-back string the old bulk update returned. The pinned value
+        # is unchanged: 32.50 + 10.00 = 42.50.
+        self.assertEqual(txs[0].balance_after, Decimal("42.50"))
 
 
 # ═════════════════════════════════════════════════════════════════════════════

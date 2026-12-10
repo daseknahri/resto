@@ -37,6 +37,17 @@ from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+# Pre-import (gate fixup, order-independence): AdminWalletBonusView
+# lazily imports accounts.wallet_service inside post(), and that module
+# has bare @transaction.atomic decorators. Importing it while
+# django.db.transaction.atomic is patched with the 0-arg _fake_atomic
+# contextmanager raises TypeError (the decorator call passes the
+# function as 1 positional arg); under a bare-MagicMock atomic patch
+# it would silently bind the decorated functions to MagicMocks for the
+# rest of the process. The full suite masks this because another file
+# imports the module first; a standalone/targeted run hits it.
+import accounts.wallet_service  # noqa: F401
+
 
 @contextmanager
 def _fake_atomic():
@@ -195,8 +206,13 @@ class TestWalletBonusMutex(SimpleTestCase):
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertTrue(resp2.data.get("duplicate"))
         self.assertEqual(resp2.data["issued_to"], 0)
-        # The balance UPDATE must have run exactly once (only the first caller).
-        self.assertEqual(mock_cust.filter.return_value.update.call_count, 1)
+        # R13 M-5 (gate fixup): the bulk F() update is gone - the balance is
+        # now written by a per-customer save under the row lock. The write
+        # must still have run exactly once (only the first caller); the
+        # blocked second caller returns duplicate before any lock or write.
+        locked = mock_cust.select_for_update.return_value.get.return_value
+        locked.save.assert_called_once_with(update_fields=["wallet_balance"])
+        self.assertEqual(mock_tx.bulk_create.call_count, 1)
 
     @patch("accounts.views.cache")
     @patch("accounts.models.WalletTransaction.objects")
