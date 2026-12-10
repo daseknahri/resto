@@ -334,15 +334,23 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         # OPS-5f: invalidate the user's OTHER sessions on reset so a stolen/active
         # session dies the moment the password is reset (account-recovery hardening).
         # set_password rotates the password hash; Django's SessionAuthenticationMiddleware
-        # already invalidates sessions whose stored auth-hash no longer matches — but we
-        # ALSO delete the user's persisted sessions outright so nothing lingers in the
-        # store (defence in depth; covers backends that don't re-check on every request).
+        # already invalidates sessions whose stored auth-hash no longer matches — that
+        # is the REAL invalidation (see _invalidate_user_sessions: the explicit
+        # Session-table sweep below is a no-op under the cache session backend).
         _invalidate_user_sessions(user)
         return user
 
 
 def _invalidate_user_sessions(user) -> None:
     """Delete every active Django session that belongs to ``user``.
+
+    NOTE (R13-G4, L-8): this is a NO-OP under the cache session backend
+    (SESSION_ENGINE = "django.contrib.sessions.backends.cache") — the
+    ``Session`` table is empty, so the sweep below finds nothing. Real
+    invalidation on password reset is Django's auth-hash check in
+    ``get_user()``: set_password rotates the hash, so every other session
+    fails the check on its next request. Kept (not removed) so the reset flow
+    still sweeps the table if the backend ever becomes database-backed.
 
     Best-effort: a failure here must never block the password reset itself."""
     try:

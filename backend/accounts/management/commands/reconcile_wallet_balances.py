@@ -36,7 +36,7 @@ Money-safety: this never logs a wallet ``reference`` (a driver cash-out referenc
 full figures go to stdout for the operator running the command.
 """
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
@@ -53,7 +53,7 @@ FAIL_COUNTER_TTL = 14 * 24 * 3600
 def _money(value) -> Decimal:
     """Coerce to a 2dp Decimal; treat anything unparseable/None as 0 (never raises)."""
     try:
-        return Decimal(str(value if value is not None else 0)).quantize(_CENT)
+        return Decimal(str(value if value is not None else 0)).quantize(_CENT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError):
         return Decimal("0.00")
 

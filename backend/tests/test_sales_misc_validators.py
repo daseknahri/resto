@@ -162,6 +162,12 @@ class TierUpgradeRequestValidatePaymentMethodTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             self._s().validate_payment_method("paypal")
 
+    def test_overlong_payment_method_rejected_by_max_length(self):
+        # R13-G4 (L-15): model max_length=24 is enforced at the serializer.
+        field = TierUpgradeRequestCreateSerializer().fields["payment_method"]
+        with self.assertRaises(ValidationError):
+            field.run_validation("x" * 25)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # LeadSerializer.validate — no-DB parts (honeypot + contact check)
@@ -212,6 +218,12 @@ class LeadSerializerValidateTests(SimpleTestCase):
         result = s.validate({"name": "Alice", "email": "alice@example.com", "plan_code": None})
         self.assertIn("email", result)
         self.assertNotIn("plan_code", result)
+
+    def test_plan_code_overlong_rejected_by_max_length(self):
+        # R13-G4 (L-15): matches Plan.code (SlugField, max_length 50).
+        field = LeadSerializer().fields["plan_code"]
+        with self.assertRaises(ValidationError):
+            field.run_validation("x" * 51)
 
     def test_plan_code_empty_string_does_not_trigger_db(self):
         s = LeadSerializer()

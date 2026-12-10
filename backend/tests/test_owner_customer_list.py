@@ -85,6 +85,10 @@ def _make_qs(rows):
     qs.filter.return_value = qs
     qs.values.return_value = qs
     qs.annotate.return_value = qs
+    # R13-G4 (L-16): the view now chains .order_by(...)[ :cap+1 ] — the mock
+    # models that by returning itself for both (list() then iterates rows).
+    qs.order_by.return_value = qs
+    qs.__getitem__ = lambda s, key: qs
     qs.__iter__ = lambda s: iter(rows)
     return qs
 
@@ -130,6 +134,21 @@ class OwnerCustomerListViewTests(SimpleTestCase):
                 mock_rating.objects.filter.return_value.values.return_value.annotate.return_value = []
                 with patch("django.utils.timezone.now", return_value=_now()):
                     return self._get(user=user, tenant=tenant, params=params)
+
+    def test_aggregation_cap_truncates_and_flags(self):
+        # R13-G4 (L-16): >5000 linked rows → capped at 5000 + truncated flag.
+        rows = [_linked_row(customer_id=i) for i in range(1, 5002)]
+        resp = self._patched_get(linked=rows)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["truncated"])
+        self.assertEqual(resp.data["summary"]["total"], 5000)
+
+    def test_no_truncation_flag_when_small(self):
+        rows = [_linked_row(customer_id=i) for i in range(1, 4)]
+        resp = self._patched_get(linked=rows)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data["truncated"])
+        self.assertEqual(resp.data["summary"]["total"], 3)
 
     def test_outsider_returns_403(self):
         resp = self._get(user=_outsider())

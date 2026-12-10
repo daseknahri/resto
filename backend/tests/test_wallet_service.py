@@ -5,7 +5,10 @@ as DB-backed TransactionTestCases in CI. The amount-normalization helper is pure
 and covered by a SimpleTestCase that runs anywhere.
 """
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+from django.db import IntegrityError
 from django.test import SimpleTestCase, TransactionTestCase
 
 from accounts.wallet_service import (
@@ -14,6 +17,8 @@ from accounts.wallet_service import (
     UnverifiedWallet,
     WalletError,
     _money,
+    _platform_balance_locked,
+    _warn_idempotency_amount_mismatch,
     credit_tenant_float,
     credit_wallet,
     debit_wallet,
@@ -49,6 +54,74 @@ class MoneyHelperTests(SimpleTestCase):
     def test_invalid_amount_raises(self):
         with self.assertRaises(WalletError):
             _money("not-a-number")
+
+    def test_half_cent_rounds_up(self):
+        # R13-G4 (L-1): HALF_UP, not the Decimal default HALF_EVEN — a half
+        # cent rounds UP to the merchant's cent, never down to zero.
+        self.assertEqual(_money(Decimal("0.005")), Decimal("0.01"))
+        self.assertEqual(_money("1.005"), Decimal("1.01"))
+        self.assertEqual(_money("2.675"), Decimal("2.68"))
+
+
+class WalletIdCoercionTests(TransactionTestCase):
+    """R13-G4 (L-3): a malformed id is a WalletError (400), never a raw
+    ValueError (500). The coercion runs before any DB access, so these are
+    pure checks (TransactionTestCase only because @transaction.atomic enters a DB connection before the body runs; the coercion itself raises before any query)."""
+
+    def test_credit_wallet_malformed_customer_id(self):
+        with self.assertRaises(WalletError):
+            credit_wallet("abc", Decimal("10"))
+
+    def test_debit_wallet_malformed_customer_id(self):
+        with self.assertRaises(WalletError):
+            debit_wallet("abc", Decimal("10"))
+
+    def test_credit_tenant_float_malformed_tenant_id(self):
+        with self.assertRaises(WalletError):
+            credit_tenant_float("abc", Decimal("10"))
+
+    def test_transfer_between_customers_malformed_sender_id(self):
+        with self.assertRaises(WalletError):
+            transfer_between_customers("abc", 1, Decimal("10"))
+
+    def test_transfer_to_customer_malformed_ids(self):
+        with self.assertRaises(WalletError):
+            transfer_to_customer("abc", 1, Decimal("10"))
+
+
+class IdempotencyMismatchWarningTests(SimpleTestCase):
+    """R13-G4 (L-4): a same-key replay with a different amount warns on the
+    payments channel; an exact-amount replay stays silent."""
+
+    def test_mismatch_warns(self):
+        existing = SimpleNamespace(amount=Decimal("10.00"), idempotency_key="k1")
+        with self.assertLogs("payments", level="WARNING") as logs:
+            _warn_idempotency_amount_mismatch(existing, Decimal("25.00"), "wallet credit")
+        self.assertTrue(
+            any("amount mismatch" in line for line in logs.output), logs.output
+        )
+
+    def test_match_stays_silent(self):
+        existing = SimpleNamespace(amount=Decimal("10.00"), idempotency_key="k1")
+        with self.assertNoLogs("payments", level="WARNING"):
+            _warn_idempotency_amount_mismatch(existing, Decimal("10.00"), "wallet credit")
+
+
+class PlatformBalanceLockedRaceTests(SimpleTestCase):
+    """R13-G4 (L-6): a get_or_create insert race retries with a locked get."""
+
+    def test_insert_collision_retries_with_locked_get(self):
+        from accounts.models import PlatformBalance
+
+        mock_row = MagicMock()
+        mock_qs = MagicMock()
+        mock_qs.get_or_create.side_effect = IntegrityError("duplicate key")
+        mock_qs.get.return_value = mock_row
+        with patch.object(
+            PlatformBalance.objects, "select_for_update", return_value=mock_qs
+        ):
+            self.assertIs(_platform_balance_locked(), mock_row)
+        mock_qs.get.assert_called_once_with(pk=1)
 
 
 class WalletServiceTests(TransactionTestCase):

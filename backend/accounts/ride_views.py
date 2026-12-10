@@ -30,6 +30,10 @@ Dispatch rules by kind:
 
 Fare model for packages is shared with rides (MVP decision: same base/km/min rates).
 """
+import logging
+
+logger = logging.getLogger(__name__)
+
 from django.db import transaction as _tx
 from django.utils import timezone as _tz
 from rest_framework import status
@@ -1236,9 +1240,11 @@ class RecipientTrackView(APIView):
 
 # ── Car-document upload ───────────────────────────────────────────────────────────
 
-# Storage constants mirrored from tenancy.api.ImageUploadView
-_MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
-_BLOCKED_CT = {"image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"}
+# R13-G4 (M-21/C-2): the upload size cap + blocked content-types live in ONE
+# place — tenancy.api (ImageUploadView). This module used to mirror the cap and
+# a SHORTER blocklist (missing image/svg), so the two lists had already
+# drifted. _save_driver_doc_image imports them from tenancy.api (function-
+# local, like its _optimize_image import) instead of redefining them.
 
 
 def _save_driver_doc_image(upload, request) -> str:
@@ -1255,6 +1261,8 @@ def _save_driver_doc_image(upload, request) -> str:
 
     if upload is None:
         raise ValueError("Image file is required.")
+    from tenancy.api import MAX_UPLOAD_BYTES as _MAX_UPLOAD_BYTES
+    from tenancy.api import _BLOCKED_IMAGE_CONTENT_TYPES as _BLOCKED_CT
     if upload.size > _MAX_UPLOAD_BYTES:
         raise ValueError("Image too large. Max size is 8MB.")
     ct = (upload.content_type or "").strip().lower()
@@ -1372,7 +1380,7 @@ def _notify_admins_car_docs(driver):
 
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True) | Q(is_staff=True)
+                Q(is_platform_admin=True) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)
@@ -1403,7 +1411,11 @@ def _notify_admins_car_docs(driver):
             reference=f"car_docs:{driver.id}",
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the admin notify used to fail silently after a doc
+        # upload — nobody knew a driver was waiting for review. Log it.
+        logger.warning(
+            "admin car-docs notify failed driver_id=%s", getattr(driver, "id", None), exc_info=True
+        )
 
 
 # ── Driver rates rider ────────────────────────────────────────────────────────────

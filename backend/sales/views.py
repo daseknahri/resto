@@ -2056,7 +2056,16 @@ class OwnerReservationDetailView(APIView):
                 archived_at__isnull=True,
             )
             previous_status = lead.status
-            lead.status = serializer.validated_data["status"]
+            target_status = serializer.validated_data["status"]
+            if not Lead.allows_reservation_transition(previous_status, target_status):
+                return Response(
+                    {
+                        "detail": f"Cannot change reservation status from {previous_status} to {target_status}.",
+                        "code": "invalid_transition",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            lead.status = target_status
             lead.save(update_fields=["status", "updated_at"])
             if previous_status != lead.status:
                 _log_reservation_timeline_event(
@@ -2188,6 +2197,20 @@ class OwnerReservationBulkStatusView(APIView):
                 archived_at__isnull=True,
             )
             leads = list(queryset.only("id", "status", "email", "cancel_token"))
+            invalid_ids = sorted(
+                lead.id
+                for lead in leads
+                if not Lead.allows_reservation_transition(lead.status, status_value)
+            )
+            if invalid_ids:
+                return Response(
+                    {
+                        "detail": f"Cannot change {len(invalid_ids)} reservation(s) to {status_value} from their current status.",
+                        "code": "invalid_transition",
+                        "invalid_ids": invalid_ids,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             found_ids = [lead.id for lead in leads]
             found_set = set(found_ids)
             missing_ids = sorted([item for item in ids if item not in found_set])

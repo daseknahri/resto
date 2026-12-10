@@ -2,6 +2,7 @@ import re
 import time
 import uuid
 import logging
+from datetime import datetime
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
@@ -337,6 +338,55 @@ class RequestLoggingMiddleware:
 
             if response is not None:
                 response["X-Request-ID"] = request_id
+
+class AbsoluteSessionLifetimeMiddleware:
+    """R13-G4 (L-8): absolute session lifetime on top of the 90-day sliding window.
+
+    SESSION_COOKIE_AGE (90 days) + SESSION_SAVE_EVERY_REQUEST means a session
+    never expires while it is used — a stolen cookie stays valid forever. This
+    middleware stamps the first-seen time on an authenticated session and
+    flushes it (logging the user out) once it is older than
+    SESSION_ABSOLUTE_TIMEOUT_SECONDS (default 30 days, env-overridable via
+    DJANGO_SESSION_ABSOLUTE_TIMEOUT_SECONDS). Covers staff AND customer
+    sessions — both ride the same Django session.
+    """
+
+    SESSION_KEY = "_session_started_at"
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        session = getattr(request, "session", None)
+        user = getattr(request, "user", None)
+        if session is not None and user is not None and user.is_authenticated:
+            from django.utils import timezone
+
+            now = timezone.now()
+            started_at = session.get(self.SESSION_KEY)
+            if started_at is None:
+                session[self.SESSION_KEY] = now.isoformat()
+            else:
+                if isinstance(started_at, datetime):
+                    started = started_at
+                else:
+                    try:
+                        started = datetime.fromisoformat(started_at)
+                    except (TypeError, ValueError):
+                        started = None
+                if started is not None:
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=timezone.utc)
+                    timeout = getattr(
+                        settings, "SESSION_ABSOLUTE_TIMEOUT_SECONDS", 30 * 24 * 3600
+                    )
+                    if (now - started).total_seconds() > timeout:
+                        session.flush()
+                        from django.contrib.auth.models import AnonymousUser
+
+                        request.user = AnonymousUser()
+        return self.get_response(request)
+
 
 class MFAAdminMiddleware:
     """H-7: /admin/ requires an MFA-verified session.

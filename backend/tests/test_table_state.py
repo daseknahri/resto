@@ -37,6 +37,7 @@ from menu.views import (
     StaffTransferItemsView,
     StaffMergeOrdersView,
     _loyalty_points_for_moved_subtotal,
+    _proportional_points,
 )
 from menu.models import Order, TableLink
 from accounts.models import User
@@ -1222,3 +1223,11 @@ class LoyaltyPartialMoveRatioTests(SimpleTestCase):
         self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("50"), Decimal("0")), 0)
         self.assertEqual(_loyalty_points_for_moved_subtotal(0, Decimal("50"), Decimal("100")), 0)
         self.assertEqual(_loyalty_points_for_moved_subtotal(10, Decimal("0"), Decimal("100")), 0)
+
+    def test_half_point_rounds_up(self):
+        # R13-G4 (L-2): Decimal ROUND_HALF_UP — 0.5 points rounds UP to 1.
+        # The old float() round() banker's-rounded it to 0.
+        self.assertEqual(_loyalty_points_for_moved_subtotal(1, Decimal("50"), Decimal("100")), 1)
+        self.assertEqual(_proportional_points(1, Decimal("50"), Decimal("100")), 1)
+        self.assertEqual(_proportional_points(3, Decimal("50"), Decimal("100")), 2)
+        self.assertEqual(_proportional_points(10, Decimal("33"), Decimal("100")), 3)

@@ -365,6 +365,15 @@ class ProfileViewWriteGuardTests(SimpleTestCase):
         resp = self._put(user=user, tenant=_tenant(tenant_id=1))
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_null_tenant_get_returns_404(self):
+        # R13-G4 (L-13): no get_or_create of a null-tenant profile on the
+        # public host.
+        req = self.factory.get("/api/profile/")
+        req.user = _owner()
+        req.tenant = None
+        resp = self.view(req)
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_same_tenant_owner_passes_guard_to_update(self):
         # Same-tenant owner: the guard lets the write through to the DRF update path unchanged.
         from rest_framework.response import Response as DRFResponse

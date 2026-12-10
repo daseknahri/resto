@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase
@@ -33,6 +34,13 @@ class ImageVariantUtilsTests(SimpleTestCase):
         self.assertLessEqual(optimized.size[1], 1012)
         ratio = optimized.size[0] / optimized.size[1]
         self.assertAlmostEqual(ratio, 16 / 9, delta=0.05)
+
+    def test_optimize_image_raises_when_pillow_absent(self):
+        """R13-G4 (L-14): Pillow absent → fail closed, never raw client bytes."""
+        upload = SimpleUploadedFile("hero.png", b"fake-bytes", content_type="image/png")
+        with patch("tenancy.api.Image", None):
+            with self.assertRaises(ValueError):
+                _optimize_image(upload, variant="hero")
 
     def test_optimize_image_raises_for_invalid_bytes(self):
         """OPS-5c item 1: _optimize_image now re-raises on corrupt/undecodable

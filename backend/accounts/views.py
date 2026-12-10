@@ -61,9 +61,11 @@ from .throttles import (
     CustomerReservationsThrottle,
     CustomerTopUpIntentThrottle,
     CustomerTopUpStatusThrottle,
+    CustomerPushSubscribeThrottle,
     DeliveryRatingThrottle,
     DeliveryTrackingThrottle,
     EmailUnsubscribeThrottle,
+    EmailSuppressionThrottle,
     DriverJobAcceptThrottle,
     DriverPositionThrottle,
     DriverStatusUpdateThrottle,
@@ -2564,6 +2566,13 @@ def _validate_charge_request_order(cr):
         from decimal import Decimal as _Dec
         tenant = Tenant.objects.get(pk=cr.tenant_id)
     except Exception:
+        # R13-G4 (L-6): fail-open is deliberate (docstring) — the bill-sync
+        # guard re-checks before applying. Log it so a silent pass-through is
+        # visible instead of invisible.
+        logger.warning(
+            "charge-request order guard fail-open tenant_id=%s order_number=%s",
+            getattr(cr, "tenant_id", None), getattr(cr, "order_number", None), exc_info=True,
+        )
         return None
     try:
         with _tc(tenant):
@@ -2740,6 +2749,8 @@ class CustomerPushSubscribeView(APIView):
     # IDENTITY-1 sweep: single-role customer write; no staff/owner branch, no money.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    # R13-G4 (L-16): throttle subscription churn per customer.
+    throttle_classes = [CustomerPushSubscribeThrottle]
 
     def post(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -2755,12 +2766,21 @@ class CustomerPushSubscribeView(APIView):
         # customer to this session — a push hijack (this customer would then
         # receive the other customer's notifications). Including customer_id in
         # the lookup means a foreign-owned endpoint row is never matched/stolen;
-        # the only row this session can update is its own.
-        CustomerPushSubscription.objects.update_or_create(
-            customer_id=customer_id,
-            endpoint=endpoint,
-            defaults={"customer_id": customer_id, "p256dh": p256dh, "auth": auth},
-        )
+        # the only row this session can update is its own. The unique endpoint
+        # constraint then rejects the insert for a foreign-owned endpoint —
+        # surface that as a 409 (parity with the owner side), not a 500.
+        from django.db import IntegrityError as _IntegrityError
+        try:
+            CustomerPushSubscription.objects.update_or_create(
+                customer_id=customer_id,
+                endpoint=endpoint,
+                defaults={"customer_id": customer_id, "p256dh": p256dh, "auth": auth},
+            )
+        except _IntegrityError:
+            return Response(
+                {"detail": "This push endpoint is already registered to another customer.", "code": "endpoint_conflict"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response({"subscribed": True}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
@@ -5400,7 +5420,8 @@ def _bust_marketplace_menu_cache(slug: str) -> None:
     try:
         cache.delete(_mkt_menu_cache_key(slug))
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve a stale menu silently.
+        logger.warning("marketplace menu cache bust failed slug=%s", slug, exc_info=True)
 
 
 class MarketplaceMenuView(APIView):
@@ -8022,7 +8043,7 @@ def _notify_admins_new_driver(customer):
 
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True) | Q(is_staff=True)
+                Q(is_platform_admin=True) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)
@@ -8057,7 +8078,12 @@ def _notify_admins_new_driver(customer):
             reference=f"driver_apply:{customer.id}",
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the admin notify used to fail silently after a rider
+        # application — nobody knew an application was waiting. Log it.
+        logger.warning(
+            "admin new-driver notify failed customer_id=%s",
+            getattr(customer, "id", None), exc_info=True,
+        )
 
 
 class DriverRegisterView(APIView):
@@ -8733,7 +8759,12 @@ def _mark_order_out_for_delivery(job) -> None:
                 from menu.views import _broadcast_order_change
                 _broadcast_order_change(order)
     except Exception:
-        pass
+        # R13-G4 (M-20): the order-status mirror used to fail silently — the
+        # job moved but the order row never flipped to OUT_FOR_DELIVERY.
+        logger.warning(
+            "mark order out-for-delivery failed job_id=%s order_number=%s",
+            getattr(job, "id", None), getattr(job, "order_number", None), exc_info=True,
+        )
 
 
 # Wave M M-13: the delivery-code feature landed with menu migration 0041
@@ -9041,7 +9072,12 @@ def _notify_customer_milestone(job, event) -> None:
         from accounts.tasks import enqueue, customer_order_milestone
         enqueue(customer_order_milestone, job.order_number, job.tenant_id, event)
     except Exception:
-        pass
+        # R13-G4 (M-20): the milestone nudge used to fail silently — the
+        # customer never learned the delivery moved. Log it.
+        logger.warning(
+            "customer milestone enqueue failed order_number=%s event=%s",
+            getattr(job, "order_number", None), event, exc_info=True,
+        )
 
 
 def _on_job_failed(job) -> None:
@@ -9064,7 +9100,13 @@ def _on_job_failed(job) -> None:
                 "/owner/orders",
             )
     except Exception:
-        pass
+        # R13-G4 (M-20): the owner alert for a FAILED job used to fail
+        # silently — the restaurant never learned the delivery needed a
+        # decision. Log it.
+        logger.warning(
+            "job-failed owner alert failed order_number=%s",
+            getattr(job, "order_number", None), exc_info=True,
+        )
     _notify_customer_milestone(job, "failed")
     try:
         from .notifications import record_notification
@@ -9074,7 +9116,11 @@ def _on_job_failed(job) -> None:
             detail=(job.failure_reason or ""),
         )
     except Exception:
-        pass
+        # R13-G4 (M-20): the delivery-failed audit row used to vanish silently.
+        logger.warning(
+            "delivery-failed notification record failed order_number=%s",
+            getattr(job, "order_number", None), exc_info=True,
+        )
 
 
 class DriverJobStatusUpdateView(APIView):
@@ -9082,6 +9128,13 @@ class DriverJobStatusUpdateView(APIView):
 
     Body: { "status": "at_restaurant" | "picked_up" | "delivered" | "failed",
             "code"?: str (delivered), "failure_reason"?: str (failed), "failure_note"?: str }
+
+    Photo bypass (accepted residual risk, R13-G4 L-10): completing a delivery
+    with a photo instead of the 4-digit code skips the code check — the photo
+    is the leave-at-door proof, and the code already has a 5-attempt /
+    5-minute lockout. A 6-digit code was considered and deferred: the lockout
+    already bounds guessing, the photo path exists anyway, and changing the
+    length changes the driver/customer read-aloud UX (product call).
     """
 
     VALID_TRANSITIONS = {
@@ -10339,15 +10392,14 @@ class DriverCashoutView(APIView):
         cust, err = self._driver(request)
         if err:
             return err
-        from .driver_service import create_cashout_request, CashoutError
+        from .driver_service import cashout_error_payload, create_cashout_request, CashoutError
         from .wallet_service import WalletError
         try:
             req = create_cashout_request(cust.id, request.data.get("amount"))
         except CashoutError as e:
-            return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         except WalletError as e:
-            return Response({"detail": str(e), "code": "cashout_error"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         return Response(self._serialize(req), status=status.HTTP_201_CREATED)
 
 
@@ -11558,7 +11610,6 @@ class AdminDeliveryJobActionView(APIView):
         from django.utils import timezone as _tz
         from sales.audit import log_admin_action
         from .models import DeliveryJob as _DJob
-        from .models import WalletTransaction as _WTx
 
         action = (request.data.get("action") or "").strip()
         if action not in ("redispatch", "cancel"):
@@ -11604,8 +11655,8 @@ class AdminDeliveryJobActionView(APIView):
                                      "code": "redispatch_limit"}, status=status.HTTP_409_CONFLICT)
                 # A no-show that was already PAID must NOT re-enter dispatch (same
                 # guard as the owner action: paying driver_payout twice for one fee).
-                if (job.resolution == _DJob.Resolution.NOSHOW_PAID
-                        or _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()):
+                from accounts.delivery_service import job_noshow_paid as _job_noshow_paid
+                if _job_noshow_paid(job):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},
@@ -11927,6 +11978,12 @@ class CustomerTopUpIntentView(APIView):
             )
 
         site_url = settings.PSP_SITE_URL or "/"
+        # R13-G4 (L-6): minute-bucketed idempotency key dedups double-clicks /
+        # retries; a fresh UUID per call would dedup nothing, and a bare
+        # customer+amount key would wrongly dedup a legitimate second top-up
+        # later the same day.
+        from django.utils import timezone as _tz
+        _minute_bucket = _tz.now().strftime("%Y%m%d%H%M")
         try:
             session = _stripe.checkout.Session.create(
                 payment_method_types=["card"],
@@ -11947,6 +12004,7 @@ class CustomerTopUpIntentView(APIView):
                 cancel_url=f"{site_url}/account?topup=cancelled",
                 metadata={"customer_id": str(customer.pk), "amount": str(amount)},
                 client_reference_id=str(customer.pk),
+                idempotency_key=f"topup-intent:{customer.pk}:{amount}:{_minute_bucket}",
             )
         except Exception:
             return Response(
@@ -12539,6 +12597,9 @@ class EmailSuppressionWebhookView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    # R13-G4 (L-7): the endpoint is public + secret-authenticated; throttle
+    # wrong-secret floods at the IP level like the unsubscribe endpoint.
+    throttle_classes = [EmailSuppressionThrottle]
 
     _EVENT_TO_REASON = {
         "bounce": "bounce",
@@ -12555,9 +12616,12 @@ class EmailSuppressionWebhookView(APIView):
             return Response({"ok": False, "detail": "Webhook not configured."},
                             status=status.HTTP_403_FORBIDDEN)
 
-        # Simple Bearer token authentication.
+        # Simple Bearer token authentication — constant-time compare so a
+        # wrong-secret flood cannot learn the secret byte by byte (R13-G4 L-7).
         auth = request.META.get("HTTP_AUTHORIZATION", "")
-        if not auth.startswith("Bearer ") or auth[len("Bearer "):] != secret:
+        if not auth.startswith("Bearer ") or not hmac.compare_digest(
+            auth[len("Bearer "):], secret
+        ):
             return Response({"ok": False}, status=status.HTTP_403_FORBIDDEN)
 
         try:

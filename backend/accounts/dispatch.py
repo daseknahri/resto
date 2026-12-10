@@ -21,10 +21,13 @@ State lives on ``DeliveryJob``:
 
 All mutations are row-locked; pushes happen after commit and never raise.
 """
+import logging
 from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 # How long a single exclusive offer stays with one driver before it lapses.
 OFFER_TTL_SECONDS = 60
@@ -41,6 +44,9 @@ def _tenant_name(tenant_id) -> str:
         t = Tenant.objects.filter(id=tenant_id).first()
         return (t.name if t else "") or ""
     except Exception:
+        # R13-G4 (M-20): best-effort name lookup, but a failure is no longer
+        # silent — debug-level so a broken tenant read is visible in logs.
+        logger.debug("dispatch tenant name unreadable tenant_id=%s", tenant_id, exc_info=True)
         return ""
 
 
@@ -127,7 +133,13 @@ def _do_push(action, tenant_id):
             from .push import push_job_offer_to_driver
             push_job_offer_to_driver(action[1], name)
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed dispatch push used to vanish silently — the
+        # driver was never offered and nothing recorded it. Log it (action
+        # kind + tenant only) so a dead push is visible; never raises.
+        logger.exception(
+            "dispatch push failed action=%s tenant_id=%s",
+            action[0] if action else None, tenant_id,
+        )
 
 
 def _order_is_scheduled(tenant_id, order_number) -> bool:
@@ -151,6 +163,12 @@ def _order_is_scheduled(tenant_id, order_number) -> bool:
             return _Order.objects.filter(order_number=order_number).values_list(
                 "status", flat=True).first() == _Order.Status.SCHEDULED
     except Exception:
+        # R13-G4 (M-20): fail-OPEN by design (docstring) — a lookup hiccup must
+        # never strand a live job. Debug-log it so the fail-open is visible.
+        logger.debug(
+            "dispatch scheduled-check unreadable tenant_id=%s order_number=%s",
+            tenant_id, order_number, exc_info=True,
+        )
         return False
 
 
@@ -177,6 +195,12 @@ def _order_is_terminal(tenant_id, order_number) -> bool:
                 "status", flat=True).first() in (
                     _Order.Status.COMPLETED, _Order.Status.CANCELLED)
     except Exception:
+        # R13-G4 (M-20): fail-OPEN by design (docstring) — same as the
+        # scheduled check above. Debug-log it so the fail-open is visible.
+        logger.debug(
+            "dispatch terminal-check unreadable tenant_id=%s order_number=%s",
+            tenant_id, order_number, exc_info=True,
+        )
         return False
 
 

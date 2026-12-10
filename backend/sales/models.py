@@ -19,6 +19,30 @@ class Lead(models.Model):
         PROVISIONING = "provisioning", "Provisioning"
         LIVE = "live", "Live"
 
+    # R13-G4 (M-22/C-5): allowed reservation status transitions, enforced by
+    # both the single-item PUT (OwnerReservationDetailView) and the bulk
+    # endpoint (OwnerReservationBulkStatusView). LOST and NO_SHOW are
+    # terminal: a cancelled / no-show reservation can never be resurrected
+    # back to confirmed (WON) or re-opened. Same-status is always allowed
+    # (a no-op re-save, not a transition).
+    RESERVATION_ALLOWED_TRANSITIONS = {
+        Status.NEW: {Status.CONTACTED, Status.WON, Status.LOST},
+        Status.CONTACTED: {Status.NEW, Status.WON, Status.LOST},
+        Status.WON: {Status.LOST, Status.NO_SHOW},
+        Status.LOST: set(),
+        Status.NO_SHOW: {Status.LOST},
+    }
+
+    @classmethod
+    def allows_reservation_transition(cls, from_status, to_status) -> bool:
+        """True when a reservation may move from ``from_status`` to ``to_status``."""
+        if from_status == to_status:
+            return True
+        allowed = cls.RESERVATION_ALLOWED_TRANSITIONS.get(from_status)
+        if allowed is None:
+            return False
+        return to_status in allowed
+
     name = models.CharField(max_length=150)
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=50, blank=True)

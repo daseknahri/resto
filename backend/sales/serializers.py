@@ -88,7 +88,7 @@ class ReservationReminderStatsSerializerMixin:
 
 
 class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
-    plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=50)
     # R10-06: read-only -- the table is resolved in LeadViewSet.create (the
     # tenant-schema TableLink lookup cannot run inside serializer validation,
     # which also serves platform-admin contexts in the public schema).
@@ -638,7 +638,7 @@ class TierUpgradeRequestSerializer(serializers.ModelSerializer):
 
 class TierUpgradeRequestCreateSerializer(serializers.Serializer):
     target_plan_code = serializers.CharField()
-    payment_method = serializers.CharField(required=False, allow_blank=True, default="cash")
+    payment_method = serializers.CharField(required=False, allow_blank=True, default="cash", max_length=24)
     payment_reference = serializers.CharField(required=False, allow_blank=True, max_length=120)
     customer_note = serializers.CharField(required=False, allow_blank=True, max_length=1500)
 

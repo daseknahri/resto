@@ -238,6 +238,13 @@ class CustomerTopUpIntentThrottle(_CustomerThrottle):
     scope = "customer_topup_intent"
 
 
+class CustomerPushSubscribeThrottle(_CustomerThrottle):
+    """R13-G4 (L-16): rate-limit customer push-subscribe, per customer
+    (fallback: IP). An uncapped caller could churn push subscriptions at
+    will. 30/hour matches the owner side."""
+    scope = "push_subscribe"
+
+
 class CustomerTopUpStatusThrottle(_CustomerThrottle):
     """Rate-limit PSP wallet top-up status polls, per customer (fallback: IP).
 
@@ -479,6 +486,16 @@ class EmailUnsubscribeThrottle(_IPThrottle):
     token already resists forgery; this throttle blunts sequential scanning of the
     endpoint. Keyed on the trusted-proxy-aware client IP (via _IPThrottle)."""
     scope = "email_unsubscribe"
+
+
+class EmailSuppressionThrottle(_IPThrottle):
+    """R13-G4 (L-7): rate-limit the public email-suppression webhook.
+
+    The endpoint is AllowAny + Bearer-secret auth; the secret check is cheap
+    but a wrong-secret flood should not be able to hammer it (or the
+    suppression upsert) at line rate. Keyed on the trusted-proxy-aware
+    client IP (via _IPThrottle), mirroring EmailUnsubscribeThrottle."""
+    scope = "email_suppression"
 
 
 # ── R7b: TOTP MFA throttles ───────────────────────────────────────────────────

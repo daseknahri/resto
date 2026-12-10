@@ -74,6 +74,8 @@ REST_FRAMEWORK = {
         # P2-2: PSP wallet top-up intent — each call mints a Stripe Checkout
         # Session; cap per customer like wallet_transfer.
         "customer_topup_intent": "20/hour",
+        # R13-G4 (L-16): push-subscribe endpoints (owner + customer share one scope).
+        "push_subscribe": "30/hour",
         # WALLET-2 follow-up: status polls retrieve a Stripe Checkout Session
         # while unconfirmed; 120/hour covers the banner poll loop (~12/return).
         "customer_topup_status": "120/hour",
@@ -109,6 +111,8 @@ REST_FRAMEWORK = {
         # B1-followup: public one-click email-unsubscribe — auth-less, signed-token
         # gated; throttle blunts sequential scanning. Keyed per client IP.
         "email_unsubscribe": "60/hour",
+        # R13-G4 (L-7): public suppression webhook — same budget as unsubscribe.
+        "email_suppression": "60/hour",
         # OPS-5c item 7: driver doc uploads — 8 MB per submit + admin email each time
         "driver_doc_upload": "10/hour",
         # OPS-5c item 7: analytics ingestion keyed per (tenant, ip) — see AnalyticsEventThrottle

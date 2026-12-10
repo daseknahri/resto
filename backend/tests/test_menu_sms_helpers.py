@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from menu.sms import _credentials, _normalize_phone
+from menu.sms import _credentials, _mask_phone, _normalize_phone
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -159,6 +159,33 @@ class SendSmsTests(SimpleTestCase):
         ok = send_sms("123", "hi", event="recipient.track.dispatched")
         self.assertFalse(ok)
         self.assertEqual(mock_rec.call_args.kwargs["status"], "skipped")
+
+    @patch("accounts.notifications.record_notification")
+    @patch("menu.sms._credentials", return_value=("AC", "tok", "+1555"))
+    def test_invalid_phone_log_is_masked(self, _creds, mock_rec):
+        # R13-G4 (L-18): the log line must carry the masked phone, never the
+        # raw digits.
+        from menu.sms import send_sms
+
+        with self.assertLogs("menu.sms", level="WARNING") as logs:
+            send_sms("123", "hi", event="recipient.track.dispatched")
+        joined = "\n".join(logs.output)
+        self.assertIn("***", joined)
+        self.assertNotIn("123", joined)
+
+
+class MaskPhoneTests(SimpleTestCase):
+    """R13-G4 (L-18): _mask_phone keeps only the last 4 digits."""
+
+    def test_full_phone_masked_to_last_four(self):
+        self.assertEqual(_mask_phone("+212665671263"), "********1263")
+
+    def test_short_phone_fully_masked(self):
+        self.assertEqual(_mask_phone("123"), "***")
+
+    def test_empty_phone_is_question_mark(self):
+        self.assertEqual(_mask_phone(""), "?")
+        self.assertEqual(_mask_phone(None), "?")
 
     @patch("accounts.notifications.record_notification")
     @patch("menu.sms._credentials", return_value=("AC", "tok", "+1555"))

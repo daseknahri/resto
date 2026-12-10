@@ -13,7 +13,6 @@ from django.db.models import Sum
 from .cache_fail_closed import (
     CacheUnavailable,
     cache_counter,
-    cache_delete_best_effort,
     cache_incr_fixed_window,
 )
 from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + error semantics + safe ref kind
@@ -63,7 +62,10 @@ def _tenant_timezone(tenant_id) -> str:
             ZoneInfo(name)  # raises on an unknown IANA name -> UTC fallback
             return name
     except Exception:
-        pass
+        # R13-G4 (M-20): tz fallback to UTC is by design, but no longer silent.
+        payments_logger.debug(
+            "driver tenant timezone unreadable tenant_id=%s", tenant_id, exc_info=True
+        )
     try:
         from django.conf import settings as _settings
 
@@ -357,6 +359,17 @@ class CashoutError(WalletError):
         self.code = code
 
 
+def cashout_error_payload(exc) -> dict:
+    """R13-G4 (M-21/C-2): single source of truth for the cash-out error body.
+
+    CashoutError/WalletError messages are curated user-facing strings (never raw
+    tracebacks), so the driver create view and the owner confirm view return the
+    same {"detail", "code"} shape. Status codes stay per-view: the confirm view
+    maps expired -> 410 and other CashoutErrors -> 404, the create view 400s.
+    """
+    return {"detail": str(exc), "code": getattr(exc, "code", "cashout_error")}
+
+
 def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS):
     """Driver requests a cash-out: validates wallet ≥ CASHOUT_MIN and amount ≤ balance,
     then creates a PENDING request with a short code. Returns the DriverCashoutRequest."""
@@ -537,5 +550,12 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
         # here, AFTER the block, so signalling the caller doesn't roll that write back.
         raise CashoutError("That cash-out code has expired", code="expired")
     # A successful confirm clears the actor's failed-attempt counter.
-    cache_delete_best_effort(cache, fail_key)
+    try:
+        cache.delete(fail_key)
+    except Exception:
+        # R13-G4 (M-20): best-effort counter clear; log at debug so a stale
+        # counter (stuck lockout) is diagnosable instead of invisible.
+        payments_logger.debug(
+            "cashout failure-counter clear failed driver_id=%s", req.driver_id, exc_info=True
+        )
     return req

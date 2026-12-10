@@ -618,13 +618,15 @@ class TenantFloatTransaction(models.Model):
     class Type(models.TextChoices):
         FUND = "fund", "Platform funding"          # platform -> restaurant float (in)
         DISTRIBUTION = "distribution", "Client top-up"  # restaurant float -> client (out)
-        REVERSAL = "reversal", "Reversal"          # undo a distribution (in)
+        # R13-G4 (L-5): REVERSAL deleted — it never had a writer (no code path
+        # ever created a float reversal) and no serializer/test referenced it.
+        # A reversal would be a new product surface, not a silent enum member.
 
     tenant_id = models.IntegerField(db_index=True)
     type = models.CharField(max_length=20, choices=Type.choices)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     balance_after = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
-    # For DISTRIBUTION/REVERSAL: the customer who received/returned the funds.
+    # For DISTRIBUTION: the customer who received the funds.
     customer = models.ForeignKey(
         Customer,
         on_delete=models.SET_NULL,

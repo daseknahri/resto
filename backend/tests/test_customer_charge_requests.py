@@ -39,6 +39,18 @@ def _pending_cr():
     return cr
 
 
+class ValidateChargeRequestOrderFailOpenTests(SimpleTestCase):
+    """R13-G4 (L-6): the fail-open path logs a warning instead of passing silently."""
+
+    def test_unreadable_tenant_returns_none_and_logs(self):
+        cr = SimpleNamespace(order_number="ORD-1", tenant_id=999999)
+        with self.assertLogs("app.customer", level="WARNING") as logs:
+            self.assertIsNone(_validate_charge_request_order(cr))
+        self.assertTrue(
+            any("fail-open" in line for line in logs.output), logs.output
+        )
+
+
 class ListChargeRequestsTests(SimpleTestCase):
     """GET /api/customer/wallet/charge-requests/ — pending charges awaiting approval.
 

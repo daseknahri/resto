@@ -93,7 +93,7 @@ from .serializers import (
     SuperCategorySerializer,
     TableLinkSerializer,
 )
-from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, PlaceOrderThrottle, StaffOrderListThrottle
+from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, OwnerPushSubscribeThrottle, PlaceOrderThrottle, StaffOrderListThrottle
 from accounts.throttles import (
     AdminPIIThrottle,
     ReservationAvailabilityThrottle,
@@ -135,7 +135,12 @@ def _bust_menu_cache(tenant_slug: str) -> None:
         from accounts.views import _bust_marketplace_menu_cache
         _bust_marketplace_menu_cache(tenant_slug)
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve a stale menu silently.
+        # Log it — the 60s TTL is the backstop, not an excuse for invisibility.
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "menu cache bust failed tenant_slug=%s", tenant_slug, exc_info=True
+        )
 
 
 # ── Business hours helpers ────────────────────────────────────────────────────
@@ -3008,6 +3013,17 @@ def _validate_option_group_selections(dish, option_ids):
     ({"code": "option_selection_invalid", "group": ..., "reason": ...}) to reject with.
     Options with group=None (ungrouped/legacy) are not subject to group bounds.
     """
+    # R13-G4 (M-23/C-9): prefetch once when the dish is a real model
+    # instance. The order paths already fetch dishes via
+    # resolve_available_dishes (which prefetches option_groups__options), so
+    # this is a no-op there — but any other caller passing a bare dish paid
+    # 1 query per option group + 1 per group for its options, on the hot
+    # order path. Guarded on Model so the mock-dish unit tests keep working
+    # (a MagicMock is not a Model instance and skips the prefetch).
+    from django.db.models import Model as _Model
+    from django.db.models import prefetch_related_objects as _prefetch
+    if isinstance(dish, _Model):
+        _prefetch([dish], "option_groups__options")
     selected = set(option_ids)
     for group in dish.option_groups.all():
         group_option_ids = {o.id for o in group.options.all()}
@@ -3130,7 +3146,12 @@ def _maybe_award_referral_on_paid(order, profile=None) -> None:
             return
         _award_referral_reward(profile, _linked, order=order)
     except Exception:
-        pass
+        # R13-G4 (M-20): the referral grant used to fail silently — a first
+        # PAID order earned nothing with no trace. Log on payments.
+        import logging as _logging
+        _logging.getLogger("payments").warning(
+            "referral award failed order=%s", getattr(order, "order_number", "?"), exc_info=True
+        )
 
 
 class PlaceOrderView(APIView):
@@ -4272,8 +4293,8 @@ class CustomerOrderStatusView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Ownership gate. This endpoint is AllowAny and order numbers are ~16M-guessable
-        # (ORD-XXXXXX), so the full order body — items, prices, customer name, delivery
+        # Ownership gate. This endpoint is AllowAny and order numbers are 48-bit
+        # random (token_hex(6), ~2.8×10^14 space), so the full order body — items, prices, customer name, delivery
         # address, financials, rating text — is exposed ONLY to the order's own signed-in
         # customer, or when the order has no linked customer at all (anonymous dine-in /
         # cash tab: no account PII to protect, and the table-QR viewer needs their bill).
@@ -4455,7 +4476,7 @@ class CustomerOrderStatusView(APIView):
             "customer_name": order.customer_name,
             # NOTE: customer_phone is intentionally omitted — this endpoint is
             # AllowAny so exposing phone numbers would let anyone enumerate PII
-            # by guessing order numbers (ORD-XXXXXX ≈ 16M space).
+            # by guessing order numbers (48-bit token_hex(6) space).
             "delivery_address": order.delivery_address,
             "total": str(order.total),
             "delivery_fee": str(order.delivery_fee),
@@ -6538,10 +6559,11 @@ class StaffVoidOrderItemView(APIView):
                     _pre_subtotal = _non_voided_subtotal + _voided_item_subtotal
                     if _pre_subtotal > Decimal("0"):
                         # Proportional clawback: fraction of subtotal being removed
-                        _raw_clawback = int(
-                            round(float(_orig_earned) * float(_voided_item_subtotal) / float(_pre_subtotal))
+                        # R13-G4 (L-2): Decimal-exact via _proportional_points
+                        # (the old float() round() banker's-rounded the half-point edge).
+                        _loyalty_clawback_pts = _proportional_points(
+                            _orig_earned, _voided_item_subtotal, _pre_subtotal
                         )
-                        _loyalty_clawback_pts = max(0, min(_raw_clawback, _orig_earned))
                     if _loyalty_clawback_pts > 0:
                         from accounts.models import Customer as _CustC
                         _cust_locked = _CustC.objects.select_for_update().get(pk=order.customer_id)
@@ -8548,7 +8570,7 @@ class OwnerDriverCashoutConfirmView(APIView):
         if not code:
             return Response({"detail": "code is required.", "code": "missing_code"}, status=status.HTTP_400_BAD_REQUEST)
 
-        from accounts.driver_service import confirm_cashout, CashoutError
+        from accounts.driver_service import cashout_error_payload, confirm_cashout, CashoutError
         from accounts.wallet_service import InsufficientFunds, WalletError
         try:
             req = confirm_cashout(code, tenant_id=tenant.id, actor_user_id=getattr(request.user, "id", None))
@@ -8562,9 +8584,9 @@ class OwnerDriverCashoutConfirmView(APIView):
                 return Response({"detail": str(e), "code": "service_unavailable"},
                                 status=status.HTTP_503_SERVICE_UNAVAILABLE)
             _http = status.HTTP_410_GONE if getattr(e, "code", "") == "expired" else status.HTTP_404_NOT_FOUND
-            return Response({"detail": str(e), "code": getattr(e, "code", "cashout_error")}, status=_http)
+            return Response(cashout_error_payload(e), status=_http)
         except WalletError as e:
-            return Response({"detail": str(e), "code": "cashout_error"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         return Response({"paid": True, "amount": str(req.amount)})
 
 
@@ -8711,9 +8733,8 @@ class OwnerDeliveryJobActionView(APIView):
                 # earning:{job.id}, paying driver_payout twice for one delivery fee. resolution
                 # is the fast signal; the wallet ledger (noshow:{job.id}) is the durable backstop
                 # if resolution was ever overwritten. Owner must refund/cancel instead.
-                from accounts.models import WalletTransaction as _WTx
-                if (job.resolution == _DJob.Resolution.NOSHOW_PAID
-                        or _WTx.objects.filter(idempotency_key=f"noshow:{job.id}").exists()):
+                from accounts.delivery_service import job_noshow_paid as _job_noshow_paid
+                if _job_noshow_paid(job):
                     return Response(
                         {"detail": "This no-show was already paid out; refund/cancel instead.",
                          "code": "already_paid"},
@@ -10148,8 +10169,9 @@ def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transf
         return 0
     if _pre <= Decimal("0") or _moved <= Decimal("0"):
         return 0
-    _raw = int(round(float(_earned) * float(_moved) / float(_pre)))
-    return max(0, min(_raw, _earned))
+    # R13-G4 (L-2): Decimal-exact via _proportional_points (same half-point
+    # fix as the void clawback above).
+    return _proportional_points(_earned, _moved, _pre)
 
 
 def _move_loyalty_points_to_destination(src, dest) -> bool:
@@ -10194,6 +10216,26 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
         setattr(src, "loyalty_discount", Decimal("0"))
         _moved_any = True
     return _moved_any
+
+
+def _proportional_points(earned, part, whole) -> int:
+    """R13-G4 (L-2): proportional loyalty points, Decimal-exact.
+
+    The old float() + round() path banker's-rounded the half-point edge
+    (round-half-even) and lost precision on large subtotals. Decimal with
+    ROUND_HALF_UP matches the money rule in accounts.wallet_service._money.
+    Returns an int in [0, earned].
+    """
+    try:
+        _earned = int(earned or 0)
+        _part = Decimal(str(part or "0"))
+        _whole = Decimal(str(whole or "0"))
+    except Exception:
+        return 0
+    if _earned <= 0 or _whole <= 0 or _part <= 0:
+        return 0
+    _raw = (_part * _earned / _whole).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return max(0, min(int(_raw), _earned))
 
 
 def _reverse_loyalty_for_cancelled_order(order) -> None:
@@ -10243,7 +10285,14 @@ def _reverse_loyalty_for_cancelled_order(order) -> None:
                     _referrer.loyalty_points = _ref_new
                     _referrer.save(update_fields=["loyalty_points", "updated_at"])
                 except Exception:
-                    pass
+                    # R13-G4 (M-20): the referrer's clawback leg used to fail
+                    # silently — loyalty points that should have been clawed
+                    # back stayed spendable. Log on the payments channel.
+                    import logging as _logging
+                    _logging.getLogger("payments").exception(
+                        "loyalty referrer clawback failed order=%s referrer_id=%s",
+                        getattr(order, "order_number", "?"), _ref_id,
+                    )
 
 
 def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
@@ -13627,7 +13676,12 @@ def _bust_meta_cache_for_request(request) -> None:
         from tenancy.api import _bust_tenant_meta_cache
         _bust_tenant_meta_cache(getattr(getattr(request, "tenant", None), "slug", ""))
     except Exception:
-        pass
+        # R13-G4 (M-20): a failed bust used to serve stale meta silently.
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "meta cache bust failed tenant_slug=%s",
+            getattr(getattr(request, "tenant", None), "slug", ""), exc_info=True,
+        )
 
 
 class OwnerClosureDateListCreateView(APIView):
@@ -14535,6 +14589,8 @@ class OwnerPushSubscribeView(APIView):
     """
     # RISK AUTHZ-1: owner-only, all methods (was per-method inline _is_tenant_owner → 403 "Access denied.").
     permission_classes = [IsTenantOwnerAccessDenied]
+    # R13-G4 (L-16): throttle subscription churn per owner user.
+    throttle_classes = [OwnerPushSubscribeThrottle]
 
     def post(self, request, *args, **kwargs):
         endpoint = (request.data.get("endpoint") or "").strip()
@@ -14548,17 +14604,35 @@ class OwnerPushSubscribeView(APIView):
             )
 
         from .models import PushSubscription
-        PushSubscription.objects.update_or_create(
-            endpoint=endpoint,
-            defaults={"user_id": request.user.id, "p256dh": p256dh, "auth": auth_key},
-        )
+        # R13-G4 (M-21/C-2): scope the upsert lookup on (user_id, endpoint) —
+        # the customer side already does this (accounts.views). With endpoint=
+        # ALONE, update_or_create would silently REASSIGN a row owned by
+        # another staff member to this session (push hijack: this user would
+        # then receive the other user's "new order" pushes). Including user_id
+        # means a foreign-owned endpoint row is never matched/stolen; the
+        # unique endpoint constraint then rejects the insert instead, which
+        # surfaces here as a 409 (not a 500).
+        try:
+            PushSubscription.objects.update_or_create(
+                user_id=request.user.id,
+                endpoint=endpoint,
+                defaults={"p256dh": p256dh, "auth": auth_key},
+            )
+        except IntegrityError:
+            return Response(
+                {"detail": "This push endpoint is already registered to another user.", "code": "endpoint_conflict"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response({"subscribed": True}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
         endpoint = (request.data.get("endpoint") or "").strip()
         if endpoint:
             from .models import PushSubscription
-            PushSubscription.objects.filter(endpoint=endpoint).delete()
+            # R13-G4 (M-21/C-2): delete only this user's own row — an
+            # endpoint-only filter let one staff member delete another's
+            # subscription (same hijack shape as the upsert above).
+            PushSubscription.objects.filter(endpoint=endpoint, user_id=request.user.id).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -14594,6 +14668,12 @@ class OwnerCustomerListView(APIView):
     # Default page size for the paginated JSON response (CSV is always full).
     _DEFAULT_LIMIT = 100
     _MAX_LIMIT = 500
+
+    # R13-G4 (L-16): hard cap on each GROUP BY aggregation — the two querysets
+    # below are materialised in full in Python, so an unbounded search match
+    # could pull the whole customer base into memory. The slice bounds the DB
+    # fetch; the truncated flag tells the client the data is incomplete.
+    _AGGREGATION_CAP = 5000
 
     def get(self, request, *args, **kwargs):
         from django.db.models import Count, Sum, Max, Avg, FloatField, Q
@@ -14665,7 +14745,14 @@ class OwnerCustomerListView(APIView):
                 last_phone=Max("customer_phone"),
                 currency=Max("currency"),
             )
+            .order_by("customer_id")[: self._AGGREGATION_CAP + 1]
         )
+        # R13-G4 (L-16): the +1 row above is the truncation probe — if it is
+        # present the set was capped; drop it so exactly _AGGREGATION_CAP rows
+        # flow into the summary and results.
+        linked_truncated = len(linked_rows) > self._AGGREGATION_CAP
+        if linked_truncated:
+            linked_rows = linked_rows[: self._AGGREGATION_CAP]
 
         # ── 2. Aggregate anonymous orders (no customer_id, phone only) ───────
         anon_rows = list(
@@ -14680,7 +14767,11 @@ class OwnerCustomerListView(APIView):
                 last_name=Max("customer_name"),
                 currency=Max("currency"),
             )
+            .order_by("customer_phone")[: self._AGGREGATION_CAP + 1]
         )
+        anon_truncated = len(anon_rows) > self._AGGREGATION_CAP
+        if anon_truncated:
+            anon_rows = anon_rows[: self._AGGREGATION_CAP]
 
         # ── 3. Fetch CustomerRating for linked customers (public schema) ──────
         linked_customer_ids = [r["customer_id"] for r in linked_rows]
@@ -14892,6 +14983,7 @@ class OwnerCustomerListView(APIView):
         return Response({
             "results": _page,
             "has_more": _has_more,
+            "truncated": linked_truncated or anon_truncated,
             "limit": _c_limit,
             "offset": _c_offset,
             "summary": {
@@ -15725,8 +15817,12 @@ class OwnerMenuImportView(APIView):
         # Fetch the default super-category (position=0 / first) or create one for imports
         try:
             default_super_cat = get_or_create_default_super_category()
-        except Exception as _e:
-            return Response({"detail": f"Could not access menu structure: {_e}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception:
+            # R13-G4 (L-14): never echo exception text to clients — log it
+            # server-side and return a generic message.
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu CSV import: menu structure unreadable")
+            return Response({"detail": "Could not access the menu. Please try again later."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         # R6-29: the whole row loop runs in one transaction (see
         # _import_menu_rows) — any unexpected exception rolls the import
@@ -15738,9 +15834,13 @@ class OwnerMenuImportView(APIView):
                 created_categories, created_dishes, skipped, errors = _import_menu_rows(
                     reader, default_super_cat
                 )
-        except Exception as exc:
+        except Exception:
+            # R13-G4 (L-14): never echo exception text to clients — log it
+            # server-side and return a generic message.
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu CSV import failed; nothing saved")
             return Response(
-                {"detail": f"Import failed — nothing was saved: {exc}", "code": "failed"},
+                {"detail": "Import failed — nothing was saved. Please try again later.", "code": "failed"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -16262,7 +16362,12 @@ def _settle_order_if_wallet_covers(order_number, tenant_id=None):
             # the referral reward (best-effort; never fails the settle).
             _maybe_award_referral_on_paid(o)
     except Exception:
-        pass
+        # R13-G4 (M-20): fail-CLOSED by design (R11-M7) — a failed read simply
+        # does not flip the bill. Log it so a stuck bill is diagnosable.
+        import logging as _logging
+        _logging.getLogger("payments").warning(
+            "settle-if-wallet-covers failed order_number=%s", order_number, exc_info=True
+        )
 
 
 class CustomerOrderPayWalletView(APIView):
