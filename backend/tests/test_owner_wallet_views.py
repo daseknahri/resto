@@ -588,6 +588,13 @@ class TestOwnerTopupNoKeyIdempotency(_TransactionTestCaseH1o):
             # reference customers, so they go first.
             cur.execute("DELETE FROM accounts_tenantcustomerlink")
             cur.execute("DELETE FROM accounts_wallettransaction")
+            # R13 M-3 (gate fixup): the DB-backed instant-charge velocity
+            # cap (migration 0087) adds a second customer FK of this kind
+            # - velocity rows must go before the customer DELETE, same
+            # pattern as the audit rows above (raw SQL bypasses the ORM
+            # collector, and the live FK carries NO ACTION at the DB level
+            # despite on_delete=CASCADE in the migration).
+            cur.execute("DELETE FROM accounts_instantchargevelocity")
             cur.execute("DELETE FROM accounts_customer")
         with _schema_context_h1o(self.SCHEMA):
             from menu.models import Order
