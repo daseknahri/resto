@@ -24,6 +24,28 @@ def _patched_order(order):
     return T, SC, O
 
 
+class _NoOpAtomic:
+    """Pass-through stand-in for transaction.atomic() in SimpleTestCase.
+
+    R13-G3 (M-7) wrapped the completion unit in one atomic block; entering
+    the real atomic raises DatabaseOperationForbidden under SimpleTestCase
+    (no DB), so the helper aborts before flipping anything. The block is
+    a pass-through here — the atomicity itself is pinned by the with-PG
+    R10 dead-end test, not by these unit tests.
+    """
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _noop_atomic(*args, **kwargs):
+    return _NoOpAtomic()
+
+
+
 class CompleteDeliveredOrderTests(SimpleTestCase):
     def test_marks_ready_order_completed_and_paid(self):
         # R12-M1: the helper reads the net strictly now — the unmocked real
@@ -34,6 +56,7 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
         order.save = MagicMock()
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=Decimal("0")):
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
@@ -53,6 +76,7 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
         order.save = MagicMock()
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=Decimal("0")):
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
@@ -76,11 +100,17 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=collected), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
+            # R13-G3 (M-7): the ledger insert is guarded by an existence
+            # pre-check on the drivercash: key — a bare MagicMock's
+            # .exists() is truthy, which would skip the insert. No row
+            # exists in these fresh-completion harnesses.
+            mock_op.objects.filter.return_value.exists.return_value = False
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -171,6 +201,7 @@ class CompleteDeliveredOrderTests(SimpleTestCase):
     def test_missing_tenant_is_safe(self):
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O:
             T.objects.filter.return_value.first.return_value = None
             _complete_delivered_order(_job())
@@ -186,11 +217,17 @@ class DriverCashLedgerRowTests(SimpleTestCase):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=collected), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
+            # R13-G3 (M-7): the ledger insert is guarded by an existence
+            # pre-check on the drivercash: key — a bare MagicMock's
+            # .exists() is truthy, which would skip the insert. No row
+            # exists in these fresh-completion harnesses.
+            mock_op.objects.filter.return_value.exists.return_value = False
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -270,6 +307,7 @@ class DriverCashLedgerRowTests(SimpleTestCase):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=Decimal("0")), \
              patch("menu.models.OrderPayment") as mock_op, \
@@ -279,6 +317,9 @@ class DriverCashLedgerRowTests(SimpleTestCase):
             O.Status = Order.Status
             O.PaymentStatus = Order.PaymentStatus
             mock_op.objects.create.side_effect = IntegrityError("dup key")
+            # R13-G3 (M-7): the pre-check must NOT skip the insert here —
+            # the point of this test is the swallowed duplicate-key error.
+            mock_op.objects.filter.return_value.exists.return_value = False
             _complete_delivered_order(job, cash_collected=Decimal("150.00"))
         self.assertEqual(job.cash_collected, Decimal("150.00"))
         self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
@@ -310,6 +351,7 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
         _counter = _Dec(str(order.wallet_amount_paid or "0"))
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_breakdown",
                    return_value=(gross, ledger_wallet, _counter)), \
@@ -317,6 +359,11 @@ class CompleteDeliveredOrderNetTests(SimpleTestCase):
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
+            # R13-G3 (M-7): the ledger insert is guarded by an existence
+            # pre-check on the drivercash: key — a bare MagicMock's
+            # .exists() is truthy, which would skip the insert. No row
+            # exists in these fresh-completion harnesses.
+            mock_op.objects.filter.return_value.exists.return_value = False
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
@@ -416,6 +463,7 @@ class R12M1StrictReadTests(SimpleTestCase):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net",
                    side_effect=Exception("ledger down")), \
@@ -437,11 +485,17 @@ class R12M1StrictReadTests(SimpleTestCase):
         job = _job(order_number=order.order_number)
         with patch("tenancy.models.Tenant") as T, \
              patch("django_tenants.utils.schema_context"), \
+             patch("django.db.transaction.atomic", _noop_atomic), \
              patch("menu.models.Order") as O, \
              patch("menu.views._order_collected_net", return_value=collected), \
              patch("menu.models.OrderPayment") as mock_op, \
              patch("accounts.views._credit_driver_earnings") as credit:
             self._mock_op = mock_op
+            # R13-G3 (M-7): the ledger insert is guarded by an existence
+            # pre-check on the drivercash: key — a bare MagicMock's
+            # .exists() is truthy, which would skip the insert. No row
+            # exists in these fresh-completion harnesses.
+            mock_op.objects.filter.return_value.exists.return_value = False
             T.objects.filter.return_value.first.return_value = MagicMock(schema_name="t1")
             O.objects.filter.return_value.first.return_value = order
             O.Status = Order.Status
