@@ -228,9 +228,11 @@ class AdminWalletVoucherViewTests(SimpleTestCase):
         v.created_at.isoformat.return_value = "2026-01-01T00:00:00+00:00"
         mock_voucher_objs.select_related.return_value.__getitem__.return_value = [v]
 
-        # The view does: WalletVoucher.objects.select_related("used_by")[:100]
-        # Patch the slicing
-        mock_voucher_objs.select_related.return_value.__getitem__ = lambda s, k: [v]
+        # The view does: WalletVoucher.objects.select_related("used_by")
+        #   .order_by("-created_at", "-id")[:100] (R13-G3 M-8 pins the
+        #   ordering) — patch the slicing on the order_by() return,
+        #   which is what the view iterates.
+        mock_voucher_objs.select_related.return_value.order_by.return_value.__getitem__ = lambda s, k: [v]
 
         resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)

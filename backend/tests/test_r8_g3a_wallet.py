@@ -129,7 +129,10 @@ class AdminWalletVoucherListRevokedTests(SimpleTestCase):
     @patch("accounts.models.WalletVoucher.objects")
     def test_get_includes_is_revoked(self, mock_voucher_objs):
         v = _voucher(is_revoked=True)
-        mock_voucher_objs.select_related.return_value.__getitem__ = lambda s, k: [v]
+        # R13-G3 (M-8): the view now pins .order_by("-created_at", "-id")
+        # after select_related — the slicing stub must sit on the
+        # order_by() return, which is what the view iterates.
+        mock_voucher_objs.select_related.return_value.order_by.return_value.__getitem__ = lambda s, k: [v]
         req = self.factory.get("/api/admin/wallet/vouchers/")
         req.user = _admin()
         resp = self.view(req)

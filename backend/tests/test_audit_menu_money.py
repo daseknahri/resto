@@ -474,6 +474,11 @@ class RefundReadsLockedWalletTests(SimpleTestCase):
         locked = MagicMock()
         locked.status = locked_status
         locked.wallet_amount_paid = locked_wallet
+        # R13-G3 (C-3a): the helper now computes the reversal amount from
+        # the locked row with a strict Decimal read — a bare MagicMock
+        # raises InvalidOperation. Mirror test_delivery_lifecycle, which
+        # sets the same real Decimal on its mock orders.
+        locked.commission_captured = Decimal("0.00")
         (order_m.objects.select_for_update.return_value
             .filter.return_value.first.return_value) = locked
         return locked
@@ -484,6 +489,10 @@ class RefundReadsLockedWalletTests(SimpleTestCase):
         o.order_number = "ORD-1"
         o.payment_status = "unpaid"
         o.wallet_amount_paid = wallet
+        # R13-G3 (C-3a): see _wire_lock — the reversal amount is read
+        # strictly from the locked row, but the passed row must carry a
+        # real Decimal too (fallback when locked is None).
+        o.commission_captured = Decimal("0.00")
         return o
 
     def test_refund_uses_post_lock_wallet_amount_not_stale_snapshot(
@@ -505,13 +514,25 @@ class RefundReadsLockedWalletTests(SimpleTestCase):
 
         refund_m.side_effect = _capture
 
-        result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        # R13-G3 (C-3a): the reversal now runs inside the cancel atomic
+        # unit, un-swallowed — stub it at the seam; the real helper enters
+        # a DB transaction (forbidden in SimpleTestCase). Its own behaviour
+        # is covered by the DB tests in test_platform_balance.py.
+        with patch("accounts.wallet_service.reverse_marketplace_commission") as reverse_m:
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
 
         self.assertTrue(result)
         # The amount the refund saw is the POST-lock value, not the pre-lock 60.
         self.assertEqual(seen["wallet_amount_paid"], Decimal("30.00"))
         self.assertEqual(order.wallet_amount_paid, Decimal("30.00"))
         refund_m.assert_called_once_with(order, tenant_id=1)
+        # C-3a: the reversal ran inside the cancel, for the locked row's
+        # captured amount (0.00 here — a PENDING order cancelled before
+        # confirm captured nothing).
+        reverse_m.assert_called_once_with(
+            order, tenant_id=1, amount=Decimal("0.00"),
+            reason="cancel", reference_suffix="cancel",
+        )
 
 
 # ── M4: _staff_order_payload `outstanding` folds in wallet/legacy settles ──────
