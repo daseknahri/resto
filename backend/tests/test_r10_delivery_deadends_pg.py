@@ -258,7 +258,8 @@ class DeliveryDeadendsPgTests(TransactionTestCase):
     def test_stranded_delivered_job_is_reconciled_to_paid(self):
         """D3 (PG): force the throw — Order.save raises inside
         _complete_delivered_order, so the order strands OUT_FOR_DELIVERY
-        while the job is DELIVERED, the job cash is stamped, and the earning
+        while the job is DELIVERED, the job cash is NOT stamped on the
+        failed attempt (R13-G3 M-7 atomic rollback), and the earning
         is still credited. The rule-(i) reconciler then finalises the order
         to COMPLETED + PAID, the driver-cash ledger row lands exactly once,
         and the earning is credited exactly once across throw + retry. A
@@ -283,7 +284,15 @@ class DeliveryDeadendsPgTests(TransactionTestCase):
         self.assertEqual(stranded.status, "out_for_delivery")
         job.refresh_from_db()
         self.assertEqual(job.status, DeliveryJob.Status.DELIVERED)
-        self.assertEqual(job.cash_collected, Decimal("100.00"))
+        # R13-G3 (M-7): the order save, the driver-cash ledger row and
+        # the job.cash_collected stamp are ONE atomic unit now, so the
+        # throw rolls the stamp back too - the job field stays 0.00
+        # after the failed attempt. The old 'stamp survives the
+        # throw' split is the defect M-7 removes (R12-M1 names the
+        # ledger-row/job-field split as a defect to heal); the
+        # reconciler's retry re-passes None (nothing recorded) and
+        # recomputes, so the cash still lands exactly once below.
+        self.assertEqual(job.cash_collected, Decimal("0.00"))
         # Earnings were still credited by the failed attempt.
         self.assertEqual(
             WalletTransaction.objects.filter(
