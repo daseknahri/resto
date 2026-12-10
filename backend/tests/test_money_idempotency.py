@@ -75,6 +75,10 @@ class VoucherRedeemIdempotencyTests(SimpleTestCase):
     @patch("accounts.models.WalletVoucher.objects")
     def test_same_customer_replay_returns_success(self, mock_voucher, _mock_atomic):
         customer = Customer(id=7, phone_verified=True, wallet_balance=Decimal("60.00"))
+        # R13-G3 (M-8): the redeem replay now calls customer.refresh_from_db()
+        # before returning the new balance — stub it: the customer row is
+        # unchanged by the replay, so a refresh is a no-op here.
+        customer.refresh_from_db = MagicMock()
 
         # Run 8 G3a A-20: redeem rejects revoked vouchers — set is_revoked
         # explicitly; a bare MagicMock makes it truthy and 400s the redeem.

@@ -482,7 +482,14 @@ class OwnerDashboardWalletCashFieldsTests(SimpleTestCase):
 
         from decimal import Decimal as _D
         _split_rv = {"wallet": _D("30.00"), "cash": _D("70.00")}
-        with patch("menu.revenue.split_revenue_for_orders", return_value=_split_rv):
+        with patch("menu.revenue.split_revenue_for_orders", return_value=_split_rv), \
+             patch("accounts.models.PlatformBalanceTransaction") as mock_pbt:
+            # R13-G3 (M-1): the dashboard now reads the settled-commission
+            # PBT aggregate (commission_settled) — stub it to no settlements
+            # so the no-DB harness never touches the table.
+            mock_pbt.objects.filter.return_value.aggregate.return_value = {
+                "settled": None, "settled_reversed": None,
+            }
             resp = self.view(self._get())
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -529,7 +536,14 @@ class OwnerDashboardWalletCashFieldsTests(SimpleTestCase):
 
         from decimal import Decimal as _D
         _split_rv = {"wallet": _D("45.50"), "cash": _D("154.50")}
-        with patch("menu.revenue.split_revenue_for_orders", return_value=_split_rv):
+        with patch("menu.revenue.split_revenue_for_orders", return_value=_split_rv), \
+             patch("accounts.models.PlatformBalanceTransaction") as mock_pbt:
+            # R13-G3 (M-1): the dashboard now reads the settled-commission
+            # PBT aggregate (commission_settled) — stub it to no settlements
+            # so the no-DB harness never touches the table.
+            mock_pbt.objects.filter.return_value.aggregate.return_value = {
+                "settled": None, "settled_reversed": None,
+            }
             resp = self.view(self._get())
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)

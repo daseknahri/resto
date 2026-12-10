@@ -501,6 +501,10 @@ def _mock_order(customer_id=42, status="pending", fulfillment_type="pickup"):
     o.fulfillment_type = fulfillment_type
     o.payment_status = "paid"
     o.wallet_amount_paid = Decimal("45.00")
+    # R13-G3 (C-3a): the cancel now reads commission_captured strictly
+    # (Decimal) before the reversal — a bare MagicMock raises
+    # InvalidOperation. A real Order row always carries a Decimal here.
+    o.commission_captured = Decimal("0.00")
     o.first_order_bonus_points_granted = 0
     o.birthday_bonus_points_granted = 0
     o.referral_reward_points_granted = 0
@@ -518,6 +522,12 @@ class TestCancelRefundToSuspendedCustomer(SimpleTestCase):
             "orders": patch("menu.views.Order.objects"),
             "refund": patch("menu.views._refund_wallet_for_cancelled_order"),
             "restock": patch("menu.views._restock_cancelled_order"),
+            # R13-G3 (C-3a): the cancel now runs the commission reversal
+            # inside the cancel atomic block, un-swallowed — the real
+            # helper enters a DB transaction (forbidden in SimpleTestCase),
+            # so stub it at the seam; its own behaviour is covered by the
+            # DB tests in test_platform_balance.py.
+            "reverse_comm": patch("accounts.wallet_service.reverse_marketplace_commission"),
             "broadcast": patch("menu.views._broadcast_order_change"),
             "enqueue": patch("accounts.tasks.enqueue"),
             "atomic": patch("django.db.transaction.atomic", return_value=_noop_atomic()),
@@ -548,3 +558,4 @@ class TestCancelRefundToSuspendedCustomer(SimpleTestCase):
         resp = self.view(req, order_number="ORD-1")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.m["refund"].assert_called_once()
+        self.m["reverse_comm"].assert_called_once()
