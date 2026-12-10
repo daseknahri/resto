@@ -143,12 +143,14 @@ class SendOtpTests(SimpleTestCase):
         mock_sms.assert_not_called()
 
     @override_settings(DEBUG=True)
-    def test_debug_mode_logs_code(self):
+    def test_debug_mode_never_logs_code(self):
+        # M-19 (r13): the DEBUG OTP log line was removed by design — the code
+        # must never appear in logs, not even in DEBUG. The DEBUG fast-path
+        # now returns without logging anything, so pin the absence.
         with patch("accounts.views.logger") as mock_logger:
             _send_otp("+212600000000", "999888")
-        mock_logger.info.assert_called_once()
-        call_args = mock_logger.info.call_args
-        self.assertIn("999888", str(call_args))
+        mock_logger.info.assert_not_called()
+        self.assertNotIn("999888", str(mock_logger.mock_calls))
 
     # ── production mode (now async) ────────────────────────────────────────────
     # PERF: in production _send_otp no longer calls Twilio inline — it enqueues the

@@ -117,7 +117,13 @@ class TestAdminMfaGate(TestCase):
             role=User.Roles.TENANT_OWNER,
         )
         self.client.force_login(user)
-        resp = self.client.post("/api/mfa/setup/", content_type="application/json")
+        # M-11 (r13): the authenticated setup path requires the current
+        # password (re-auth) before a device secret is issued.
+        resp = self.client.post(
+            "/api/mfa/setup/",
+            data=json.dumps({"password": "testpass123"}),
+            content_type="application/json",
+        )
         self.assertEqual(resp.status_code, 200, resp.content[:400])
         device = UserTOTPDevice.objects.get(user=user)
         code = pyotp.TOTP(device.secret).now()
