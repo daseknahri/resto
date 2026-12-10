@@ -20,6 +20,7 @@ from accounts.views import (
     CustomerEmailVerifyView,
     CustomerOrdersView,
     CustomerProfileUpdateView,
+    _otp_code_hash,
 )
 
 
@@ -52,6 +53,18 @@ def _make_customer(customer_id=1, name="Alice", email="alice@example.com",
     c.phone_verified = phone_verified
     c.is_suspended = False
     return c
+
+
+def _otp_cache_mock(cache_mock, code="123456", attempts=1, present=True):
+    """Configure a mocked cache so the M-14/M-19 OTP helpers see a stored
+    hashed code: add -> True (first in window), incr -> attempts,
+    has_key -> present, get -> {"code_hash": ...}. Same shape as the helper
+    in test_customer_auth.py."""
+    cache_mock.add.return_value = True
+    cache_mock.incr.return_value = attempts
+    cache_mock.has_key.return_value = present
+    cache_mock.get.return_value = {"code_hash": _otp_code_hash(code), "expires_at": 9999999999}
+    return cache_mock
 
 
 def _real_customer(customer_id=1, **kwargs):
@@ -284,7 +297,10 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = CustomerEmailVerifyView.as_view()
 
-    def _post(self, data, cache_data=None):
+    def _post(self, data, code="123456", attempts=1, present=True):
+        # M-14/M-19 (r13): the view verifies a HMAC code_hash via
+        # _verify_customer_otp, so the mocked cache must carry the hashed
+        # shape — a plaintext {"code": ...} entry is treated as expired.
         req = self.factory.post("/api/customer/email-otp/verify/", data, format="json")
         req.user = MagicMock(is_authenticated=False)
         sess_data = {}
@@ -292,7 +308,7 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         req.session.__setitem__ = lambda self_, k, v: sess_data.__setitem__(k, v)
         req.session.get = lambda k, d=None: sess_data.get(k, d)
         with patch("accounts.views.cache") as mock_cache:
-            mock_cache.get.return_value = cache_data
+            _otp_cache_mock(mock_cache, code=code, attempts=attempts, present=present)
             mock_cache.delete = MagicMock()
             mock_cache.set = MagicMock()
             return self.view(req), mock_cache
@@ -306,36 +322,31 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_expired_otp_returns_400(self):
-        """cache.get returns None → OTP never requested or expired."""
-        resp, _ = self._post({"email": "user@example.com", "code": "123456"}, cache_data=None)
+        """cache miss (no entry) → OTP never requested or expired."""
+        resp, _ = self._post({"email": "user@example.com", "code": "123456"}, present=False)
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "otp_expired")
 
     def test_too_many_attempts_returns_429(self):
-        import time
-        cache_data = {"code": "111111", "attempts": 5, "expires_at": time.time() + 300}
+        # M-14/M-19 (r13): attempts are counted atomically in a separate
+        # counter key — incr returning 6 (> 5) trips the lockout.
         resp, _ = self._post(
             {"email": "user@example.com", "code": "999999"},
-            cache_data=cache_data,
+            code="111111", attempts=6,
         )
         self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(resp.data["code"], "too_many_attempts")
 
     def test_wrong_code_returns_400(self):
-        import time
-        cache_data = {"code": "111111", "attempts": 0, "expires_at": time.time() + 300}
         resp, _ = self._post(
             {"email": "user@example.com", "code": "999999"},
-            cache_data=cache_data,
+            code="111111",
         )
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "invalid_code")
 
     @patch("accounts.models.Customer.objects")
     def test_correct_code_new_customer_returns_200(self, mock_cust_objs):
-        import time
-        cache_data = {"code": "123456", "attempts": 0, "expires_at": time.time() + 300}
-
         new_customer = _make_customer(customer_id=10, name="", email="new@example.com")
         mock_cust_objs.filter.return_value.first.return_value = None  # no existing customer
         mock_cust_objs.create.return_value = new_customer
@@ -351,7 +362,9 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         req.session.__setitem__ = lambda self_, k, v: sess_data.__setitem__(k, v)
 
         with patch("accounts.views.cache") as mock_cache:
-            mock_cache.get.return_value = cache_data
+            # M-14/M-19 (r13): hashed cache shape — the stored entry holds
+            # code_hash, not the plaintext code.
+            _otp_cache_mock(mock_cache, code="123456")
             mock_cache.delete = MagicMock()
             resp = self.view(req)
 
@@ -361,11 +374,10 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
 
     @patch("accounts.models.Customer.objects")
     def test_correct_code_existing_customer_returns_200(self, mock_cust_objs):
-        import time
-        cache_data = {"code": "654321", "attempts": 0, "expires_at": time.time() + 300}
-
         existing = _make_customer(customer_id=7, email="existing@example.com", email_verified=False)
-        mock_cust_objs.filter.return_value.first.return_value = existing
+        # M-17 (r13): the view looks the row up with list(filter(...)[:2]),
+        # not .first() — stub the __getitem__ slice so the row is found.
+        mock_cust_objs.filter.return_value.__getitem__.return_value = [existing]
 
         req = self.factory.post(
             "/api/customer/email-otp/verify/",
@@ -378,7 +390,9 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         req.session.__setitem__ = lambda self_, k, v: sess_data.__setitem__(k, v)
 
         with patch("accounts.views.cache") as mock_cache:
-            mock_cache.get.return_value = cache_data
+            # M-14/M-19 (r13): hashed cache shape — the stored entry holds
+            # code_hash, not the plaintext code.
+            _otp_cache_mock(mock_cache, code="654321")
             mock_cache.delete = MagicMock()
             resp = self.view(req)
 
