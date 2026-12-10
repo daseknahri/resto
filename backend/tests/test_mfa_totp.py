@@ -623,11 +623,16 @@ class B8_PendingEnrollmentTests(TestCase):
     def test_pending_enrollment_flow_completes_login(self):
         self._login_202()
         # Not logged in yet: setup works from the pending challenge (no auth).
-        resp = self.client.post("/api/mfa/setup/", format="json")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        device = UserTOTPDevice.objects.get(user=self.user)
-        code = pyotp.TOTP(device.secret).now()
-        resp = self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
+        # M-10/M-11 (r13 fixup): _resolve_mfa_actor re-checks
+        # MFA_REQUIRED_ROLES on EVERY setup/confirm call, so the role flag
+        # must stay on for the whole flow — in production it is a
+        # deployment-time constant, not a per-request setting.
+        with override_settings(MFA_REQUIRED_ROLES=["tenant_owner"]):
+            resp = self.client.post("/api/mfa/setup/", format="json")
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            device = UserTOTPDevice.objects.get(user=self.user)
+            code = pyotp.TOTP(device.secret).now()
+            resp = self.client.post("/api/mfa/confirm/", {"code": code}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("backup_codes", resp.data)
         self.assertIn("user", resp.data)
@@ -650,7 +655,10 @@ class B8_PendingEnrollmentTests(TestCase):
         session = self.client.session
         session["_mfa_pending_ts"] = timezone.now().timestamp() - 3600
         session.save()
-        resp = self.client.post("/api/mfa/setup/", format="json")
+        # Keep the role flag on so the 401 below is caused by the stale
+        # timestamp (M-10), not by the role check in _resolve_mfa_actor.
+        with override_settings(MFA_REQUIRED_ROLES=["tenant_owner"]):
+            resp = self.client.post("/api/mfa/setup/", format="json")
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
