@@ -703,4 +703,34 @@ describe("useWaiterStore", () => {
     expect(data.completed).toBe(true);
     expect(store.orders).toHaveLength(0);
   });
+
+  // ── R8-27: postPayment syncs table_slug from the payload ──────────────
+
+  it("R8-27: postPayment syncs table_slug so slug-keyed auto-dirty survives a payload swap", async () => {
+    api.post.mockResolvedValueOnce({
+      data: { payment_status: "paid", amount_paid: "20.00", outstanding: "0.00", completed: false, status: "ready", table_slug: "t1-a" },
+    });
+    api.patch.mockResolvedValueOnce({ data: {} });
+    const store = useWaiterStore();
+    // The in-memory order lost its slug (e.g. swapped in from an older
+    // payload shape); the other section's "T1" order stays active.
+    store.orders = [
+      { ...makeOrder(1, "ready"), table_label: "T1", table_slug: "" },
+      { ...makeOrder(2, "preparing"), table_label: "T1", table_slug: "t1-b" },
+    ];
+
+    const { data } = await store.postPayment(1, "cash", null);
+
+    expect(data.completed).toBe(false);
+    expect(store.orders).toHaveLength(2);
+    // The payload slug landed on the in-memory order.
+    expect(store.orders[0].table_slug).toBe("t1-a");
+    // And slug-keyed auto-dirty now sees only the OTHER table's order as
+    // still busy, so this table dirties.
+    const settled = store.orders[0];
+    store.orders = [store.orders[1]];
+    const dirtied = await store.autoDirtyTableIfEmpty(settled, { tableId: 7, enabled: true });
+    expect(dirtied).toBe(true);
+    expect(api.patch).toHaveBeenCalledWith("/staff/tables/7/status/", { status: "dirty" });
+  });
 });

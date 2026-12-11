@@ -1,7 +1,7 @@
 """
 Management command: send_daily_summary
 
-Designed to run once per day (e.g. 23:30 UTC). For each ACTIVE tenant, computes
+Designed to run once per day (e.g. 00:30 UTC). For each ACTIVE tenant, computes
 YESTERDAY's order totals in the tenant's local timezone and delivers a brief digest
 to the owner via:
   - Owner web push (via accounts.tasks.web_push_tenant)
@@ -17,8 +17,8 @@ the claim could double-send one digest; a duplicate digest is far less
 harmful than a silently missing one. cache.add is deliberately NOT moved to
 after delivery: claim-before-send is what makes overlapping runs safe.
 
-Cron (Coolify / crontab) — once per day at 23:30 UTC:
-    30 23 * * * cd /app && python manage.py send_daily_summary >> /var/log/daily_summary.log 2>&1
+Cron (Coolify / crontab) — once per day at 00:30 UTC:
+    30 0 * * * cd /app && python manage.py send_daily_summary >> /var/log/daily_summary.log 2>&1
 
 Usage:
     python manage.py send_daily_summary

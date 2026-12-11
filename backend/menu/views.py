@@ -1383,7 +1383,11 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         tenant_name = getattr(tenant, "name", "Restaurant")
 
         if export_format == "pdf":
-            pdf_bytes = self._qr_pdf_bytes(rows=rows, base_url=base_url, tenant_name=tenant_name)
+            # R8-30: inactive tables get no printable card — the row is
+            # inventory (manifest only in the zip), not a code a guest
+            # can scan. An all-inactive export yields an empty PDF;
+            # the zip still carries the manifest.
+            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active], base_url=base_url, tenant_name=tenant_name)
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -1399,6 +1403,10 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             for table in rows:
                 short_url = self._table_short_url(table, base_url)
                 csv_writer.writerow([_csv_safe(table.label), table.slug, short_url, "true" if table.is_active else "false"])
+                if not table.is_active:
+                    # R8-30: manifest only — no QR PNG for an inactive
+                    # table (its code would 404 at the table).
+                    continue
                 qr_name = f"qr/{self._safe_filename_token(table.slug, fallback='table')}.png"
                 archive.writestr(qr_name, self._qr_png_bytes(short_url))
 
@@ -4473,11 +4481,15 @@ class CustomerOrderCancelView(APIView):
                      "code": "not_cancellable"},
                     status=status.HTTP_409_CONFLICT,
                 )
-            # R7-06: food already picked up — the customer can't cancel +
-            # refund an order the driver is carrying. The owner must decide.
+            # R7-06 / R8-07: food already picked up — the customer can't
+            # cancel + refund an order the driver is carrying. Locked
+            # re-check: the order row is already locked in this atomic
+            # block, so lock the job row here too (an unlocked read would
+            # miss a pickup landing between the guard and the save, and
+            # an unreadable job row fails CLOSED instead of refunding).
             if _current.status != Order.Status.CANCELLED and _cancel_tenant_id is not None:
-                from accounts.delivery_service import is_job_picked_up as _picked_up
-                if _picked_up(_cancel_tenant_id, order.order_number):
+                from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                if _picked_up_locked(_cancel_tenant_id, order.order_number):
                     _tx.set_rollback(True)
                     return Response(
                         {"detail": "This order was already picked up — please contact the restaurant.",
@@ -5280,19 +5292,19 @@ def _staff_order_payload(order):
         "order_number": order.order_number,
         "status": order.status,
         "payment_status": order.payment_status,
-        # R7-17: "completed" means settled AND closed — PAID and (COMPLETED,
-        # or READY: food ready + tab settled = the meal is over). A merely
-        # paid PREPARING order must NOT drop off the waiter board, mark its
-        # table dirty, or prompt a customer rating while the guests are
-        # still eating. (The MarkPaid view's "completed" is narrower — True
-        # only when the flip to COMPLETED happened in that call.)
-        "completed": order.status == Order.Status.COMPLETED
-        or (
-            order.payment_status == Order.PaymentStatus.PAID
-            and order.status == Order.Status.READY
-        ),
+        # R8-11: one `completed` definition across every settle path:
+        # completed := status == COMPLETED. The R7-17 widening (READY+PAID
+        # counts as completed) is dropped — a READY tab paid in full stays
+        # on the waiter board until it is actually completed (MarkPaid
+        # complete: true, or the status PATCH), matching MarkPaid exactly.
+        # The alternative (READY+PAID = completed) needs the owner's call.
+        "completed": order.status == Order.Status.COMPLETED,
         "fulfillment_type": order.fulfillment_type,
         "table_label": order.table_label,
+        # R8-27: the slug travels with the payload so any consumer that
+        # replaces an order from a payload response keeps slug-keyed
+        # auto-dirty working (R7-20) instead of degrading to the label.
+        "table_slug": order.table_slug,
         "customer_name": order.customer_name,
         "customer_id": order.customer_id,
         "customer_note": order.customer_note,
@@ -6883,11 +6895,15 @@ class StaffTransferItemsView(APIView):
 
             remaining_active = [i for i in src.items.all() if not i.is_voided]
             if not remaining_active:
+                # R8-29: the source is cancelled with a bare save — move
+                # its loyalty figures onto the destination so a later
+                # destination cancel claws them back in one place.
+                _move_loyalty_points_to_destination(src, dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at"])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_MOVE_FIELDS])
             else:
                 src.save(update_fields=["total", "updated_at"])
-            dest.save(update_fields=["total", "updated_at"])
+            dest.save(update_fields=["total", "updated_at"] + (list(_LOYALTY_MOVE_FIELDS) if not remaining_active else []))
 
         # OWNER-DECISION #7: transfer stays section-agnostic (managers legitimately
         # consolidate items across floor sections — no _can_access_order gate), but the
@@ -7008,15 +7024,18 @@ class StaffMergeOrdersView(APIView):
             if active_src_item_ids:
                 _OI.objects.filter(pk__in=active_src_item_ids).update(order_id=dest.pk)
 
-            # Cancel src (zero its total)
+            # Cancel src (zero its total). R8-29: move its loyalty
+            # figures onto the destination first, so a later
+            # destination cancel claws them back in one place.
+            _move_loyalty_points_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at"])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_MOVE_FIELDS])
 
             # Recalculate dest
             dest.refresh_from_db()
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at"])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_MOVE_FIELDS])
 
         # OWNER-DECISION #7: merge stays section-agnostic (managers legitimately
         # consolidate tabs across floor sections — no _can_access_order gate), but the
@@ -7296,7 +7315,11 @@ class StaffOrderPaymentView(APIView):
                 # twice). _order_collected is the helper the payload, Mark
                 # Paid, pay-wallet and void paths already use.
                 order_total = Decimal(str(order.total or "0")).quantize(self._CENT)
-                existing_paid = _order_collected(order).quantize(self._CENT)
+                # R8-03: net figure -- a void/comp wallet refund must not count
+                # as still collected, or the guard 409s an overstated overpay_cash.
+                existing_paid = _order_collected_net(
+                    order, getattr(getattr(request, "tenant", None), "id", None)
+                ).quantize(self._CENT)
                 outstanding = max(Decimal("0"), order_total - existing_paid).quantize(self._CENT)
 
                 # ── Reconcile guard ───────────────────────────────────────────
@@ -7789,6 +7812,19 @@ class OwnerDeliveryJobActionView(APIView):
                          "code": "already_paid"},
                         status=status.HTTP_409_CONFLICT,
                     )
+                # R8-02: the food already left with the first driver — a fresh
+                # dispatch would send a second driver for food that is gone
+                # (R7-06 principle, violated here by the manual redispatch
+                # path). Refuse 409; do NOT clear picked_up_at on this refusal
+                # (the stamp is the evidence no later rule can reconstruct).
+                # The correct actions are confirm_noshow (pay driver A for the
+                # wasted trip) or refund_cancel (after the food is recovered).
+                if job.picked_up_at is not None:
+                    return Response(
+                        {"detail": "This order was already picked up — the food left with the first driver, so it can't be re-dispatched.",
+                         "code": "already_picked_up"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 job.driver = None
                 job.status = _DJob.Status.SEARCHING
                 job.assigned_at = None
@@ -8265,6 +8301,7 @@ class OwnerOrderListView(APIView):
                         "driver_payout": str(_dj.driver_payout),
                         "assigned_at": _dj.assigned_at.isoformat() if _dj.assigned_at else None,
                         "picked_up_at": _dj.picked_up_at.isoformat() if _dj.picked_up_at else None,
+                        "food_picked_up": _dj.picked_up_at is not None,
                         "delivered_at": _dj.delivered_at.isoformat() if _dj.delivered_at else None,
                         "failure_reason": _dj.failure_reason,
                         "failure_note": _dj.failure_note,
@@ -8327,6 +8364,9 @@ class OwnerOrderListView(APIView):
                 "payment_status": order.payment_status,
                 "fulfillment_type": order.fulfillment_type,
                 "table_label": order.table_label,
+                # R8-27: same slug as _staff_order_payload, for symmetry —
+                # any auto-dirty consumer of the owner list keys on it too.
+                "table_slug": order.table_slug,
                 # Floor section + the waiter(s) responsible for this table.
                 "section_name": section_by_slug.get(order.table_slug, {}).get("name", "") if order.table_slug else "",
                 "responsible_waiters": section_by_slug.get(order.table_slug, {}).get("waiters", []) if order.table_slug else [],
@@ -8465,6 +8505,7 @@ class OwnerOrderDetailView(APIView):
                     "driver_payout": str(_dj.driver_payout),
                     "assigned_at": _dj.assigned_at.isoformat() if _dj.assigned_at else None,
                     "picked_up_at": _dj.picked_up_at.isoformat() if _dj.picked_up_at else None,
+                    "food_picked_up": _dj.picked_up_at is not None,
                     "delivered_at": _dj.delivered_at.isoformat() if _dj.delivered_at else None,
                     "failure_reason": _dj.failure_reason,
                     "failure_note": _dj.failure_note,
@@ -8924,6 +8965,58 @@ def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
     order.save(update_fields=["wallet_amount_paid"])
 
 
+_LOYALTY_MOVE_FIELDS = (
+    "points_earned",
+    "first_order_bonus_points_granted",
+    "birthday_bonus_points_granted",
+    "referral_reward_points_granted",
+)
+
+
+def _loyalty_points_int(value) -> int:
+    """Strict int coercion for loyalty point figures (R8-29).
+
+    Real rows carry ints (or None); a mocked order attribute is a MagicMock
+    whose int() is 1 — that must never move phantom points. Only real
+    int/Decimal/numeric-str values count; anything else is 0.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, Decimal):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(Decimal(value))
+        except Exception:
+            return 0
+    return 0
+
+
+def _move_loyalty_points_to_destination(src, dest) -> bool:
+    """R8-29: move a cancelled source order's loyalty figures onto the
+    destination order, so a later cancel of the destination claws them back
+    in one place (via _reverse_loyalty_for_cancelled_order).
+
+    Transfer/merge cancel the emptied source with a bare save — no cancel
+    path runs, so without this the source's granted points stay on the
+    customer's balance forever, and a later destination cancel reverses
+    only the destination's own points. The figures move, not the balance:
+    the customer already holds the points from placement; moving the
+    figure keeps the audit trail on the order that still serves the food.
+    Returns True when any figure moved.
+    """
+    _moved_any = False
+    for _field in _LOYALTY_MOVE_FIELDS:
+        _moved = _loyalty_points_int(getattr(src, _field, 0))
+        if _moved:
+            setattr(dest, _field, _loyalty_points_int(getattr(dest, _field, 0)) + _moved)
+            setattr(src, _field, 0)
+            _moved_any = True
+    return _moved_any
+
+
 def _reverse_loyalty_for_cancelled_order(order) -> None:
     """Undo this order's loyalty effects on cancellation: claw back the points EARNED at
     placement and restore the points SPENT as a checkout discount. The net change is
@@ -9098,6 +9191,15 @@ def refund_and_cancel_delivery_order(order, tenant_id) -> bool:
         # and skips them. (The wallet credit is separately idempotent via its namespaced key,
         # so it safely replays either way.) Falls back to the passed copy if the row vanished.
         locked = Order.objects.select_for_update().filter(pk=order.pk).first()
+        # R8-07: the pre-check above ran UNLOCKED, so a driver pickup commit
+        # landing between it and this lock would still refund an order whose
+        # food is already with the driver. Re-check under the job lock in
+        # this same atomic block; on a hit return False before ANY mutation,
+        # so the cancel rolls back (no refund, no loyalty reversal, no
+        # restock). Fail-closed: an unreadable job row also refuses.
+        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+        if _picked_up_locked(tenant_id, order.order_number):
+            return False
         # R6-04: a COMPLETED order was fulfilled — return False without mutating
         # anything (no cancel, no wallet refund, no loyalty reversal, no restock).
         # The stuck-job sweep re-verifies this too, but the shared helper is the
@@ -9380,8 +9482,13 @@ class OwnerOrderStatusUpdateView(APIView):
                 if new_status == Order.Status.CANCELLED:
                     _ct_pu = getattr(request, "tenant", None)
                     if _ct_pu is not None:
-                        from accounts.delivery_service import is_job_picked_up as _picked_up
-                        if _picked_up(_ct_pu.id, order.order_number):
+                        # R8-07: locked re-check — the order row is already
+                        # locked in this atomic block, so lock the job row
+                        # here too; a pickup landing between the guard read
+                        # and the save is caught, and an unreadable job row
+                        # fails CLOSED (409) instead of silently refunding.
+                        from accounts.delivery_service import is_job_picked_up_locked as _picked_up_locked
+                        if _picked_up_locked(_ct_pu.id, order.order_number):
                             return Response(
                                 {"detail": "This order was already picked up — complete it, or fail the delivery job first. It can't be cancelled with a refund while the driver holds the food.",
                                  "code": "already_picked_up"},
@@ -9468,6 +9575,16 @@ class OwnerOrderStatusUpdateView(APIView):
                     complete_delivery_job_for_order(_ct.id, order.order_number)
             except Exception:
                 pass
+
+        # R8-13: a TABLE order completed via the status PATCH dirties its
+        # table the same way MarkPaid does (R7-21) — the owner Complete
+        # button is a normal close path, not a settle, so the helper must
+        # fire here too. Best-effort (the helper never raises), so a dirty
+        # failure never breaks the status change. The already_at_target
+        # early return above skips this on purpose: the original completion
+        # already dirtied, and this must not dirty twice.
+        if new_status == Order.Status.COMPLETED:
+            _maybe_dirty_table_for_completed_order(order)
 
         # Real-time ping so other connected owner/kitchen screens refresh immediately
         # (no-op if WS not configured). Low-sensitivity signal only.
@@ -9723,8 +9840,10 @@ def _maybe_dirty_table_for_completed_order(order):
         # Active = the non-terminal set the owner Tables page counts as open
         # (TableLinkViewSet._OPEN_STATUSES). Any other live order for the
         # slug keeps the table occupied.
+        # R8-28: SCHEDULED is NOT occupying — a future booking for tonight
+        # must not block auto-dirty after lunch. When it is released to
+        # PENDING it occupies the table through the normal live-order check.
         _OPEN = (
-            Order.Status.SCHEDULED,
             Order.Status.PENDING,
             Order.Status.CONFIRMED,
             Order.Status.PREPARING,
@@ -9784,6 +9903,9 @@ class OwnerOrderMarkPaidView(APIView):
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # R8-12: parsed up here (was only parsed on the slow path) so the
+        # already-paid fast paths below can honour `complete` too.
+        _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
         if idempotency_key:
             from django.db import connection as _mark_paid_conn
             _idem_cache_key = f"mark_paid_idem:{_mark_paid_conn.schema_name}:{order_id}:{idempotency_key}"
@@ -9799,22 +9921,33 @@ class OwnerOrderMarkPaidView(APIView):
                             {"detail": "This order was cancelled.", "code": "order_cancelled"},
                             status=status.HTTP_409_CONFLICT,
                         )
-                    return Response({
-                        "id": _cached_order.id,
-                        "order_number": _cached_order.order_number,
-                        "payment_status": _cached_order.payment_status,
-                        "paid_at": _cached_order.paid_at.isoformat() if _cached_order.paid_at else None,
-                        "status": _cached_order.status,
-                        "already_paid": True,
-                        # R7-17: derive from the re-fetched order's status,
-                        # as the slow path does — a retried settle-&-close
-                        # must replay completed == true.
-                        "completed": _cached_order.status == Order.Status.COMPLETED,
-                        # R7-21: the table was already dirtied by the
-                        # original call — the page must not PATCH twice.
-                        "table_dirtied": _table_is_dirty(_cached_order),
-                        "idempotent_replay": True,
-                    })
+                    # R8-12: a retry that now asks to close a READY
+                    # non-delivery order must NOT replay early — fall through
+                    # to the locked path below, which honours `complete` on
+                    # the already-paid order (same rule as the slow path).
+                    # Any other cache hit replays as before.
+                    _cache_wants_close = (
+                        _want_complete
+                        and _cached_order.status == Order.Status.READY
+                        and _cached_order.fulfillment_type != Order.FulfillmentType.DELIVERY
+                    )
+                    if not _cache_wants_close:
+                        return Response({
+                            "id": _cached_order.id,
+                            "order_number": _cached_order.order_number,
+                            "payment_status": _cached_order.payment_status,
+                            "paid_at": _cached_order.paid_at.isoformat() if _cached_order.paid_at else None,
+                            "status": _cached_order.status,
+                            "already_paid": True,
+                            # R7-17: derive from the re-fetched order's status,
+                            # as the slow path does — a retried settle-&-close
+                            # must replay completed == true.
+                            "completed": _cached_order.status == Order.Status.COMPLETED,
+                            # R7-21: the table was already dirtied by the
+                            # original call — the page must not PATCH twice.
+                            "table_dirtied": _table_is_dirty(_cached_order),
+                            "idempotent_replay": True,
+                        })
 
         with transaction.atomic():
             order = Order.objects.select_for_update().filter(id=order_id).first()
@@ -9837,6 +9970,25 @@ class OwnerOrderMarkPaidView(APIView):
             if was_paid:
                 if idempotency_key:
                     cache.set(_idem_cache_key, True, timeout=300)
+                # R8-12: honour `complete` on the already-paid fast path the
+                # same way the slow path does — a settle sent with a stale
+                # client status (PREPARING) that later retries with
+                # complete: true must be able to close a READY order, not
+                # go silent with completed == false forever. Same guard as
+                # the slow path: READY + not DELIVERY only.
+                _fast_completed = order.status == Order.Status.COMPLETED
+                _fast_dirtied = _table_is_dirty(order)
+                if (
+                    _want_complete
+                    and order.status == Order.Status.READY
+                    and order.fulfillment_type != Order.FulfillmentType.DELIVERY
+                ):
+                    order.status = Order.Status.COMPLETED
+                    order.status_updated_at = timezone.now()
+                    order.save(update_fields=["status", "status_updated_at", "updated_at"])
+                    _fast_completed = True
+                    # R7-21: server-side auto-dirty, same as the slow path.
+                    _fast_dirtied = _maybe_dirty_table_for_completed_order(order)
                 return Response({
                     "id": order.id,
                     "order_number": order.order_number,
@@ -9846,9 +9998,9 @@ class OwnerOrderMarkPaidView(APIView):
                     "already_paid": True,
                     # R7-17: the locked order's real status — a replay of
                     # a completed settle reports completed == true.
-                    "completed": order.status == Order.Status.COMPLETED,
+                    "completed": _fast_completed,
                     # R7-21: see the cache-hit fast path above.
-                    "table_dirtied": _table_is_dirty(order),
+                    "table_dirtied": _fast_dirtied,
                 })
 
             # ── S1 reconciliation guard ────────────────────────────────────────
@@ -9882,7 +10034,17 @@ class OwnerOrderMarkPaidView(APIView):
             ).quantize(_CENT)
             _wallet_amount_paid = Decimal(str(order.wallet_amount_paid or "0")).quantize(_CENT)
             _non_ledger_wallet = max(Decimal("0"), _wallet_amount_paid - _ledger_wallet_paid)
-            _collected = (_ledger_paid + _non_ledger_wallet).quantize(_CENT)
+            # R8-03: net off corrected prior void/comp refunds -- the ledger
+            # rows are never reversed, so the gross figure double-counts refunded
+            # wallet money and the guard 409s an overstated overpay_cash.
+            _collected = (
+                _ledger_paid
+                + _non_ledger_wallet
+                - _prior_wallet_refunds(
+                    order.order_number,
+                    getattr(getattr(request, "tenant", None), "id", None),
+                )
+            ).quantize(_CENT)
             _has_tracked_payment = _ledger_paid > Decimal("0") or _wallet_amount_paid > Decimal("0")
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
             # void-created cash overpay) sailed through Mark Paid and silently
@@ -9971,7 +10133,6 @@ class OwnerOrderMarkPaidView(APIView):
             # food never left. Settling still records payment; only the auto-complete is gated.
             completed = False
             table_dirtied = False
-            _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
             if (
                 _want_complete
                 and order.status == Order.Status.READY
@@ -10757,6 +10918,12 @@ class StaffPaymentMethodCorrectionView(APIView):
         correction only), corrected_at, corrected_by_name.
       * The Z-report reads the (possibly corrected) method field, so the
         drawer split will reflect the correction immediately.
+      * R8-18: the flipped amount is capped at the reversal (the row's live
+        wallet money). When the reversal was capped below the row amount
+        because the money was already refunded (e.g. a void), the row amount
+        is reduced to the reversal — 0 when the whole row was already
+        refunded — instead of flipping the full row to cash and booking
+        phantom cash on the ledger and the Z-report.
 
     Auth: _can_access_order (same gate used by StaffOrderPaymentView, StaffVoidOrderItemView).
 
@@ -10769,6 +10936,16 @@ class StaffPaymentMethodCorrectionView(APIView):
     def post(self, request, order_id, payment_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # R8-14: the last unguarded staff money mutation — mirror the
+        # StaffOrderPaymentView clock-in gate. Owners are exempt inside
+        # _staff_clocked_in itself, so the owner correction flow is
+        # unaffected.
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         new_method = str(request.data.get("method") or "").strip().lower()
         if new_method not in {"cash", "wallet"}:
@@ -10874,7 +11051,15 @@ class StaffPaymentMethodCorrectionView(APIView):
                 locked_order.wallet_amount_paid = (_counter - _reversal).quantize(Decimal("0.01"))
                 locked_order.save(update_fields=["wallet_amount_paid", "updated_at"])
 
+            # R8-18: the reversal is capped at the counter, so the row's live
+            # wallet money is exactly `_reversal`. Flip only that much to
+            # cash: reduce the row amount to the reversal (0 when the whole
+            # row was already refunded) instead of flipping the full row and
+            # booking already-refunded money as till cash.
             update_fields = ["method", "corrected_at", "corrected_by_name"]
+            if _reversal < Decimal(str(locked_payment.amount)):
+                locked_payment.amount = _reversal
+                update_fields.append("amount")
             if not locked_payment.original_method:
                 # First correction — snapshot the original method.
                 locked_payment.original_method = locked_payment.method
@@ -14020,7 +14205,7 @@ class OwnerWalletResolveTokenView(APIView):
 
 
 def _prior_wallet_refunds(order_number, tenant_id):
-    """R7-09: wallet money already refunded for this order (prior void/comp refunds).
+    """R7-09 + R8-04: wallet money already refunded for this order (prior void/comp refunds).
 
     The OrderPayment ledger rows are never reversed by a void/comp refund — the
     refund is a separate WalletTransaction — so a gross "collected" figure
@@ -14035,11 +14220,24 @@ def _prior_wallet_refunds(order_number, tenant_id):
         return Decimal("0")
     try:
         from accounts.models import WalletTransaction as _WTx
+        from django.db.models import Q as _Q
         from django.db.models import Sum as _Sum
         _f = {"type": _WTx.Type.REFUND, "reference": order_number}
         if tenant_id is not None:
             _f["tenant_id"] = tenant_id
-        _total = _WTx.objects.filter(**_f).aggregate(_s=_Sum("amount"))["_s"]
+        # R8-04: only refunds of money that entered "collected" net off here --
+        # void/comp refunds, keyed voiditem:/compitem: (verified against the
+        # void/comp credit_wallet calls). Other REFUND rows for the order refund
+        # money that never entered collected -- R7-10 instant-charge reversals
+        # (ownercharge:...:reversal:), R7-03 orphan refunds (chargeorphan:),
+        # payment-correction reversals (correct:...:wallet-reversal) -- so
+        # netting them understated void/comp overpay_cash and shorted Case B
+        # wallet refunds by exactly their amount.
+        _total = _WTx.objects.filter(
+            _Q(idempotency_key__startswith="voiditem:")
+            | _Q(idempotency_key__startswith="compitem:"),
+            **_f,
+        ).aggregate(_s=_Sum("amount"))["_s"]
         return Decimal(str(_total or "0"))
     except Exception:
         return Decimal("0")
@@ -14066,6 +14264,24 @@ def _order_collected(order):
     )
     non_ledger_wallet = max(Decimal("0"), (order.wallet_amount_paid or Decimal("0")) - ledger_wallet)
     return ledger_paid + non_ledger_wallet
+
+
+def _order_collected_net(order, tenant_id=None):
+    """R8-03: net collected -- gross _order_collected() minus the CORRECTED
+    _prior_wallet_refunds() (R8-04: void/comp refunds only).
+
+    The OrderPayment ledger rows are never reversed by a void/comp refund, so
+    the gross figure double-counts refunded wallet money: after a ledger-wallet
+    void refund the settle guards read the refunded amount as still collected
+    and 409 overpay_cash overstated by exactly that amount, blocking every
+    further payment. Every settle door (Mark Paid S1 guard, staff reconcile
+    guard, pay-wallet, wallet-charge validation, charge sync) must read this
+    net figure. Net with the corrected function only -- netting with the old
+    over-subtracting function inverted the error.
+    """
+    return _order_collected(order) - _prior_wallet_refunds(
+        getattr(order, "order_number", None), tenant_id
+    )
 
 
 def _settle_order_if_wallet_covers(order_number):
@@ -14166,8 +14382,30 @@ class CustomerOrderPayWalletView(APIView):
             # just wallet_amount_paid. Before this, a tab with a 60 cash split-bill row
             # (wallet_amount_paid still 0) charged the customer the FULL total from their wallet,
             # over-collecting by the 60 already taken in cash.
-            collected = _order_collected(locked)
-            outstanding = max(Decimal("0"), (locked.total or Decimal("0")) - collected)
+            # R8-03: read the NET collected figure -- a void/comp wallet refund
+            # must not count as still collected, or the excess is overstated.
+            collected = _order_collected_net(locked, tenant.id if tenant else None)
+            _pay_total = locked.total or Decimal("0")
+            outstanding = max(Decimal("0"), _pay_total - collected)
+            # R8-01: mirror the staff reconcile guard (R7-02): an over-collected
+            # order must 409 overpay_cash with the excess figure instead of
+            # flipping PAID with no money moving. Flip silently only on exact
+            # cover. Under the order row lock already, so the check is race-free.
+            if collected > _pay_total:
+                return Response(
+                    {
+                        "detail": (
+                            f"Collected amount {collected} exceeds the order total "
+                            f"{_pay_total} by {(collected - _pay_total).quantize(Decimal('0.01'))}. "
+                            "Resolve the cash overpay before settling."
+                        ),
+                        "code": "overpay_cash",
+                        "overpay_cash": str((collected - _pay_total).quantize(Decimal("0.01"))),
+                        "collected": str(collected),
+                        "total": str(_pay_total),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             if outstanding <= Decimal("0"):
                 locked.mark_paid()
                 return Response({"status": "paid", "payment_status": locked.payment_status})
@@ -14215,7 +14453,7 @@ class CustomerOrderPayWalletView(APIView):
         })
 
 
-def _validate_wallet_charge_order(order_number, amount, order=None):
+def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=None):
     """R6-03: resolve the order behind a wallet charge BEFORE any debit.
 
     Returns a 4xx Response when the charge must not proceed, else None.
@@ -14259,7 +14497,9 @@ def _validate_wallet_charge_order(order_number, amount, order=None):
             status=status.HTTP_409_CONFLICT,
         )
     try:
-        _outstanding = Decimal(str(order.total or "0")) - _order_collected(order)
+        # R8-03: net outstanding -- a void/comp wallet refund must not shrink
+        # the room for a legitimate charge.
+        _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id)
     except Exception:
         return None
     if amount > _outstanding:
@@ -14343,7 +14583,9 @@ class OwnerWalletChargeView(APIView):
         # order up — the debit landed, the bill never did. No order_number keeps
         # today's behaviour (general charge, no bill to settle).
         if order_number:
-            _charge_order_err = _validate_wallet_charge_order(order_number, amount)
+            _charge_order_err = _validate_wallet_charge_order(
+                order_number, amount, tenant_id=(tenant.id if tenant else None)
+            )
             if _charge_order_err is not None:
                 return _charge_order_err
         _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
@@ -14520,7 +14762,10 @@ class OwnerWalletChargeView(APIView):
                         order_number=order_number
                     ).only("id", "total", "wallet_amount_paid", "payment_status", "status").first()
                     if _locked is not None:
-                        _recheck_err = _validate_wallet_charge_order(order_number, amount, order=_locked)
+                        _recheck_err = _validate_wallet_charge_order(
+                            order_number, amount, order=_locked,
+                            tenant_id=(tenant.id if tenant else None),
+                        )
                     if _recheck_err is not None:
                         try:
                             from accounts.wallet_service import credit_wallet as _credit_wallet
@@ -14648,7 +14893,8 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
             _skip_reason = "already_paid"
         else:
             try:
-                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected(_sync_order)
+                # R8-03: net figure, same as _validate_wallet_charge_order.
+                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id)
             except Exception:
                 _sync_outstanding = None
             if _sync_outstanding is not None and amount > _sync_outstanding:
@@ -15556,28 +15802,58 @@ def _drawer_transaction_dict(tx):
     }
 
 
+def _driver_held_cash_checked(tenant_id, order_numbers):
+    """R8-16: un-remitted COD cash held by drivers, with a trust flag.
+
+    Returns (amount, unverified). Sums DeliveryJob.cash_collected (public
+    schema) for the tenant's jobs whose order is in `order_numbers`. There is
+    no remit flow yet (D5, still open), so every recorded amount is
+    un-remitted by definition. The aggregate is retried once; if it still
+    cannot be read, the failure is logged on the `payments` channel and
+    unverified=True — the caller must surface the flag instead of silently
+    treating the driver-held figure as 0 (a silent 0 restores the R7-05
+    phantom shortfall at close).
+    """
+    if not tenant_id or not order_numbers:
+        return Decimal("0"), False
+    _last_exc = None
+    for _attempt in (0, 1):
+        try:
+            from django.db.models import Sum as _Sum
+            from accounts.models import DeliveryJob as _DJ
+
+            _agg = _DJ.objects.filter(
+                tenant_id=tenant_id,
+                order_number__in=list(order_numbers),
+                cash_collected__gt=0,
+            ).aggregate(_s=_Sum("cash_collected"))["_s"]
+            return Decimal(str(_agg or 0)), False
+        except Exception as _exc:  # noqa: BLE001 — retried once, then flagged
+            _last_exc = _exc
+    import logging as _logging
+
+    _logging.getLogger("payments").warning(
+        "driver-held cash unreadable for tenant %s (%d orders); "
+        "drawer close proceeds with driver_cash_unverified=True: %s",
+        tenant_id,
+        len(list(order_numbers)),
+        _last_exc,
+    )
+    return Decimal("0"), True
+
+
 def _driver_held_cash(tenant_id, order_numbers):
     """Un-remitted COD cash held by drivers for the given orders (R7-05).
 
     Sums DeliveryJob.cash_collected (public schema) for the tenant's jobs whose
     order is in `order_numbers`. There is no remit flow yet (D5, still open), so
     every recorded amount is un-remitted by definition. Best-effort: any read
-    failure returns 0 rather than blocking a drawer close.
+    failure returns 0 rather than blocking a drawer close. R8-16: callers
+    that reconcile (drawer close / history) must use
+    `_driver_held_cash_checked` and surface `driver_cash_unverified` instead
+    of silently treating the figure as 0.
     """
-    if not tenant_id or not order_numbers:
-        return Decimal("0")
-    try:
-        from django.db.models import Sum as _Sum
-        from accounts.models import DeliveryJob as _DJ
-
-        _agg = _DJ.objects.filter(
-            tenant_id=tenant_id,
-            order_number__in=list(order_numbers),
-            cash_collected__gt=0,
-        ).aggregate(_s=_Sum("cash_collected"))["_s"]
-        return Decimal(str(_agg or 0))
-    except Exception:
-        return Decimal("0")
+    return _driver_held_cash_checked(tenant_id, order_numbers)[0]
 
 
 def _compute_expected_total(session, cash_collected):
@@ -15601,6 +15877,34 @@ def _compute_expected_total(session, cash_collected):
         + pay_in
         - pay_out
     ).quantize(Decimal("0.01"))
+
+
+def _drawer_window_start(session):
+    """R8-06: the start of a session's cash window.
+
+    Returns (start, from_previous_close). The window starts at the previous
+    CLOSED session's closed_at — not at this session's opened_at — so a cash
+    payment landing in the lock-to-commit instant (after the previous close's
+    `now`, before its commit) belongs to exactly one session: the next one.
+    The previous close counted paid_at <= its `now` (= its stored closed_at);
+    this session counts paid_at > that instant, so no payment is counted
+    twice and none falls between sessions. With no previous closed session
+    the window starts at this session's opened_at (unchanged behaviour). A
+    read failure falls back to opened_at — the window is never widened
+    silently past the previous close.
+    """
+    try:
+        prev = (
+            DrawerSession.objects.filter(status=DrawerSession.Status.CLOSED)
+            .exclude(pk=session.pk)
+            .order_by("-closed_at")
+            .first()
+        )
+    except Exception:
+        return session.opened_at, False
+    if prev is not None and isinstance(getattr(prev, "closed_at", None), datetime):
+        return prev.closed_at, True
+    return session.opened_at, False
 
 
 class DrawerCurrentView(APIView):
@@ -15825,9 +16129,12 @@ class DrawerCloseView(APIView):
             # R6-01: capture `now` AFTER the session lock, not before the block —
             # a cash payment landing between the pre-block capture and the close
             # commit used to be excluded from this close yet predate the next
-            # session, so it was never counted anywhere. (A payment landing in
-            # the remaining lock-to-commit instant is a known micro-gap; the
-            # window below is paid_at-based, so the next session bounds it.)
+            # session, so it was never counted anywhere.
+            # R8-06: the remaining lock-to-commit instant (after this `now`,
+            # before the close commit) is bounded by the NEXT session: its
+            # window starts at this close's stored `closed_at` (see
+            # `_drawer_window_start`), so the straggler belongs to exactly
+            # one session — the next one — never zero, never two.
             now = timezone.now()
 
             # Cash collected = cash payments on PAID orders paid since the drawer was opened.
@@ -15842,11 +16149,21 @@ class DrawerCloseView(APIView):
             # keeps its PAID + paid_at (legacy rows) and must never count as
             # till cash. (The payment state is also reset on cancel; the
             # predicate stops the leak even for legacy cancelled rows.)
-            collected_qs = Order.objects.filter(
-                payment_status=Order.PaymentStatus.PAID,
-                paid_at__gte=session.opened_at,
-                paid_at__lte=now,
-            ).exclude(status=Order.Status.CANCELLED)
+            # R8-06: window start is the previous closed session's closed_at
+            # (or this session's opened_at when there is none) — see
+            # `_drawer_window_start`. The lower bound is exclusive when it
+            # comes from a previous close (that close already counted
+            # paid_at <= its `now`), inclusive otherwise.
+            _window_start, _window_from_prev = _drawer_window_start(session)
+            _collected_kwargs = {
+                "payment_status": Order.PaymentStatus.PAID,
+                "paid_at__lte": now,
+            }
+            if _window_from_prev:
+                _collected_kwargs["paid_at__gt"] = _window_start
+            else:
+                _collected_kwargs["paid_at__gte"] = session.opened_at
+            collected_qs = Order.objects.filter(**_collected_kwargs).exclude(status=Order.Status.CANCELLED)
             split = split_revenue_for_orders(collected_qs)
             # R7-05 × R7-16: the driver-cash ledger row (R7-16) makes
             # split["cash"] include COD cash the driver collected — but that
@@ -15854,7 +16171,7 @@ class DrawerCloseView(APIView):
             # un-remitted driver-held cash (clamped at 0) so the drawer counts
             # till cash only; the Z-report keeps the revenue figure unchanged.
             _close_tenant = getattr(request, "tenant", None)
-            _driver_held = _driver_held_cash(
+            _driver_held, _driver_unverified = _driver_held_cash_checked(
                 getattr(_close_tenant, "id", None),
                 list(collected_qs.values_list("order_number", flat=True)),
             )
@@ -15881,6 +16198,7 @@ class DrawerCloseView(APIView):
         # sees the 150 and why the till does not hold it.
         _close_data = _drawer_session_dict(session)
         _close_data["cash_with_drivers"] = str(_driver_held.quantize(Decimal("0.01")))
+        _close_data["driver_cash_unverified"] = _driver_unverified
         return Response(_close_data)
 
 
@@ -15931,14 +16249,20 @@ class DrawerHistoryView(APIView):
                 # R6-01: same paid_at-only rule as DrawerCloseView — a PAID order
                 # still in the kitchen counts toward the live expected total.
                 # R7-01: CANCELLED orders excluded, as in DrawerCloseView.
-                _collected_qs = Order.objects.filter(
-                    payment_status=Order.PaymentStatus.PAID,
-                    paid_at__gte=sess.opened_at,
-                    paid_at__lte=_now,
-                ).exclude(status=Order.Status.CANCELLED)
+                # R8-06: same previous-closed_at window start as DrawerCloseView.
+                _hist_start, _hist_from_prev = _drawer_window_start(sess)
+                _hist_kwargs = {
+                    "payment_status": Order.PaymentStatus.PAID,
+                    "paid_at__lte": _now,
+                }
+                if _hist_from_prev:
+                    _hist_kwargs["paid_at__gt"] = _hist_start
+                else:
+                    _hist_kwargs["paid_at__gte"] = sess.opened_at
+                _collected_qs = Order.objects.filter(**_hist_kwargs).exclude(status=Order.Status.CANCELLED)
                 # R7-05: same till-only adjustment as DrawerCloseView.
                 _hist_tenant = getattr(request, "tenant", None)
-                _hist_held = _driver_held_cash(
+                _hist_held, _hist_unverified = _driver_held_cash_checked(
                     getattr(_hist_tenant, "id", None),
                     list(_collected_qs.values_list("order_number", flat=True)),
                 )
@@ -15948,6 +16272,7 @@ class DrawerHistoryView(APIView):
                 )
                 sess_dict["expected_total"] = str(_compute_expected_total(sess, _cash))
                 sess_dict["cash_with_drivers"] = str(_hist_held.quantize(Decimal("0.01")))
+                sess_dict["driver_cash_unverified"] = _hist_unverified
             result.append({
                 **sess_dict,
                 "transactions": [_drawer_transaction_dict(t) for t in txs],

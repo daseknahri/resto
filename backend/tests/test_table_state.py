@@ -313,6 +313,46 @@ class StaffTransferItemsViewTests(SimpleTestCase):
         # If no 4xx was returned the guards all passed.
         self.assertNotIn(resp.status_code, [400, 403, 409])
 
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
+    @patch("menu.views._recompute_order_totals")
+    def test_transfer_emptying_source_moves_points_to_destination(self, recompute_mock, payload_mock, broadcast_mock):
+        """R8-29: transferring the source's last item empties it → source
+        CANCELLED, its points_earned 10 move onto the destination (5 → 15)
+        instead of being dropped with the bare cancel."""
+        item1 = _make_item(pk=10, order_id=1)
+        src = _make_order(pk=1, items=[item1])
+        src.points_earned = 10
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 5
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        # items.all: first call validates the requested ids, second call
+        # (remaining-active check after the move) sees the emptied source.
+        src.items.all = MagicMock(side_effect=[[item1], []])
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [src, dest]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(1, {"item_ids": [10], "dest_order_id": 2})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(src.points_earned, 0)
+        self.assertEqual(dest.points_earned, 15)
+        self.assertIn("points_earned", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("points_earned", dest.save.call_args.kwargs["update_fields"])
+
     @patch("menu.views._recompute_order_totals")
     def test_source_with_wallet_payment_is_rejected(self, recompute_mock):
         """A source with a collected split-bill payment (wallet_amount_paid > 0) must be refused
@@ -698,6 +738,44 @@ class StaffMergeOrdersViewTests(SimpleTestCase):
         self.assertIn(1, call.args)            # source order id
         self.assertIn(2, call.args)            # destination order id
         self.assertIn(2, call.args)            # item count (2 items merged)
+
+    @patch("menu.views._broadcast_order_change")
+    @patch("menu.views._staff_order_payload", return_value={"id": 2})
+    @patch("menu.views._recompute_order_totals")
+    def test_merge_moves_source_points_to_destination(self, recompute_mock, payload_mock, broadcast_mock):
+        """R8-29: source order 100 (points_earned 10) merged into a
+        destination (points_earned 5) → source CANCELLED with points_earned
+        0, destination carries 15, so a later destination cancel claws the
+        transferred 10 back in one place."""
+        item1 = _make_item(pk=10, order_id=1)
+        src = _make_order(pk=1, items=[item1])
+        src.points_earned = 10
+        src.customer_id = 7
+        src.first_order_bonus_points_granted = 0
+        src.birthday_bonus_points_granted = 0
+        src.referral_reward_points_granted = 0
+        dest = _make_order(pk=2, order_number="ORD-002")
+        dest.points_earned = 5
+        dest.customer_id = 7
+        dest.first_order_bonus_points_granted = 0
+        dest.birthday_bonus_points_granted = 0
+        dest.referral_reward_points_granted = 0
+        with patch("django.db.transaction.atomic") as tx_mock, \
+             patch("menu.views.Order.objects") as om, \
+             patch("menu.models.OrderItem") as oi_model:
+            tx_mock.return_value.__enter__ = MagicMock(return_value=None)
+            tx_mock.return_value.__exit__ = MagicMock(return_value=False)
+            locked = MagicMock()
+            locked.prefetch_related.return_value.filter.return_value.order_by.return_value = [dest, src]
+            om.select_for_update.return_value = locked
+            oi_model.objects.filter.return_value.update = MagicMock()
+            resp = self._post(2, {"src_order_id": 1})
+        self.assertNotIn(resp.status_code, [400, 403, 409])
+        self.assertEqual(src.status, Order.Status.CANCELLED)
+        self.assertEqual(src.points_earned, 0)
+        self.assertEqual(dest.points_earned, 15)
+        self.assertIn("points_earned", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("points_earned", dest.save.call_args.kwargs["update_fields"])
 
     def test_no_section_gate_on_merge(self):
         """OWNER-DECISION #7 guardrail: no floor-section ownership gate on merge — managers

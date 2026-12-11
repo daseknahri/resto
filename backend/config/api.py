@@ -24,15 +24,21 @@ Response schema (authenticated callers — see A-49 note below)
               "tzdata_package": str | null, "detail": str}
   }
 
-R7-11 tzdata probe
-  A tenant timezone whose IANA rules have no UTC-offset transition in the next
-  12 months is flagged in "tzdata" (stale_zones). The bundled tzdata is stale
-  for such zones — e.g. Morocco's 2027 Ramadan dates were still unpublished
-  upstream as of 2026-11-28, so Africa/Casablanca currently reads UTC+0 in
-  Nov 2026 while real Morocco is UTC+1, shifting every money surface bucketed
-  by tenant-local day by one hour at the boundary. This is a WARNING only: it
-  never changes the overall status, never returns 503, and never blocks boot.
-  The check is cached for one hour (the data only changes on a rebuild).
+R7-11 tzdata probe (corrected R8-15 — see the R7-11 overturn note in the
+round-8 hunt file)
+  Morocco is permanent UTC+0 since 2026-09-20 (Decree 2.26.530, IANA tzdata
+  2026c) — ZoneInfo("Africa/Casablanca") reading UTC+0 in Nov 2026 is
+  CORRECT, not stale, and no money bucket is one hour off. A tenant timezone
+  is flagged in "tzdata" (stale_zones) only when its rules look exhausted
+  while it is still rule-driven: no offset transition in the next 12 months
+  but one in the preceding 12 (see _zone_is_stale). Zones with no transition
+  in either direction for 24 months are permanent by decree, not stale, and
+  known-permanent zones (Africa/Casablanca, Africa/El_Aaiun) are allow-listed
+  outright. An empty zone list fails LOUD (ok False, "no tenant timezones
+  configured") — the old code reported "tzdata current" while evaluating
+  zero zones. This is a WARNING only: it never changes the overall status,
+  never returns 503, and never blocks boot. The check is cached for one hour
+  (the data only changes on a rebuild).
 
 
 A-49 (RUN8 G3b): the endpoint stays public (uptime monitors / Coolify health
@@ -85,6 +91,7 @@ Media probe
   MEDIA_ROOT is not where files live under S3.
 """
 
+import logging
 import time
 
 from django.core.cache import cache
@@ -114,6 +121,8 @@ _WORKER_HEARTBEAT_STALE_SECONDS = 120
 _CELERY_HEARTBEAT_START_GRACE_SECONDS = 240
 
 
+logger = logging.getLogger(__name__)
+
 # R7-11: tzdata staleness probe — cached 1h (the data only changes on a rebuild).
 _TZDATA_CACHE_TTL_SECONDS = 3600
 _tzdata_cache = {"at": None, "result": None}
@@ -123,8 +132,9 @@ def _zone_has_transition_within(tz_name, days=365):
     """True when the zone's UTC offset changes at least once in the next `days` days.
 
     Daily sampling: DST/Ramadan transitions are weeks apart, so a day step cannot
-    miss one; the failure this guards is "no transition at all" (a stale tzdata
-    that ends the zone's rule table). Raises ZoneInfoNotFoundError for an unknown
+    miss one. This is the forward half of the staleness criterion (see
+    _zone_is_stale) — on its own it cannot tell a stale rule table from a zone
+    that went permanent by decree. Raises ZoneInfoNotFoundError for an unknown
     zone name.
     """
     from datetime import datetime, timedelta, timezone as _dt_timezone
@@ -143,32 +153,104 @@ def _zone_has_transition_within(tz_name, days=365):
     return False
 
 
+# R8-15: zones whose IANA rules ended by decree, not by stale data. Morocco
+# moved to permanent UTC+0 on 2026-09-20 (Decree 2.26.530, IANA tzdata
+# 2026c): Africa/Casablanca and Africa/El_Aaiun will never transition again,
+# so "no transition in 12 months" is their steady state, not staleness.
+# Reviewed on each tzdata bump — add a zone here only with a cited
+# decree/IANA entry behind it.
+_PERMANENT_ZONES = frozenset({"Africa/Casablanca", "Africa/El_Aaiun"})
+
+
+def _zone_has_transition_in_past(tz_name, days=365):
+    """True when the zone's UTC offset changed at least once in the preceding
+    `days` days. Mirror of _zone_has_transition_within, sampling backwards.
+    Raises ZoneInfoNotFoundError for an unknown zone name.
+    """
+    from datetime import datetime, timedelta, timezone as _dt_timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(tz_name)
+    end = datetime.now(_dt_timezone.utc)
+    prev = end.astimezone(tz).utcoffset()
+    probe = end
+    for _ in range(days):
+        probe = probe - timedelta(days=1)
+        cur = probe.astimezone(tz).utcoffset()
+        if cur != prev:
+            return True
+        prev = cur
+    return False
+
+
+def _zone_is_stale(tz_name):
+    """True when a zone's IANA rules look exhausted while it is still
+    rule-driven: no offset transition in the next 12 months, but one in the
+    preceding 12 — its rules just ran out. A zone with no transition in
+    either direction for 24 months is permanent by decree, not stale.
+    Known-permanent zones (see _PERMANENT_ZONES) never flag.
+    Raises ZoneInfoNotFoundError for an unknown zone name.
+    """
+    if tz_name in _PERMANENT_ZONES:
+        return False
+    return (not _zone_has_transition_within(tz_name)) and _zone_has_transition_in_past(tz_name)
+
+
+# R8-15: enumeration failures from the last _tenant_timezones() call, surfaced
+# in _check_tzdata's detail. Reset by _check_tzdata before each enumeration.
+_tenant_timezone_errors = []
+
+
 def _tenant_timezones():
-    """Distinct IANA timezones configured on tenant profiles (best-effort)."""
+    """Distinct IANA timezones configured on tenant profiles."""
     zones = set()
     try:
-        from django_tenants.utils import schema_context
-        from tenancy.models import Profile, Tenant
+        from tenancy.models import Profile
 
-        for schema in Tenant.objects.values_list("schema_name", flat=True):
-            try:
-                with schema_context(schema):
-                    z = Profile.objects.values_list("timezone", flat=True).first()
-                if z:
-                    zones.add(str(z).strip())
-            except Exception:
-                continue
+        # R8-15: Profile lives in SHARED_APPS, so public.tenancy_profile is ONE
+        # shared table — there is no per-tenant profile table to enumerate.
+        # The old code looped over tenant schemas and read Profile inside each
+        # schema_context, which re-read the same first public row once per
+        # tenant (public stays in the search_path) and swallowed every
+        # failure, so the check evaluated zero zones in production while
+        # reporting "current". Read the shared table directly, once,
+        # distinct. A read failure is logged (never swallowed) and recorded
+        # in _tenant_timezone_errors so _check_tzdata can say so instead of
+        # reporting an empty list as clean.
+        for z in Profile.objects.values_list("timezone", flat=True).distinct():
+            if z and str(z).strip():
+                zones.add(str(z).strip())
     except Exception:
-        pass
-    return sorted(z for z in zones if z)
+        logger.exception("tzdata check: could not read tenant timezones")
+        _tenant_timezone_errors.append("profile-read")
+    return sorted(zones)
 
 
 def _check_tzdata() -> dict:
-    """R7-11: warn (never fail) when a tenant timezone has no offset transition
-    in the next 12 months. A stale tzdata shifts every money surface bucketed by
-    tenant-local day. Best-effort and cached: any failure returns ok=True with a
-    "check unavailable" detail so a broken probe can never 500 /api/health/ or
-    flip the overall status.
+    """R8-15: warn (never fail the overall status) when a tenant timezone's
+    IANA rules look exhausted, and fail LOUD when the check evaluated
+    nothing at all.
+
+    An empty zone list means the check ran on zero zones — the old code
+    returned ok=True / "tzdata current" for that case, so the monitor
+    reported health while evaluating nothing (live production proved it:
+    tzdata 2026.6, Casablanca provably transition-free for 365 days, yet
+    stale_zones == []). Empty now returns ok=False with detail "no tenant
+    timezones configured — check unevaluated". This is the tzdata sub-check
+    only: like a stale zone, it never changes the overall /api/health/
+    status and never returns 503 (see health_view).
+
+    Staleness (see _zone_is_stale): a zone is stale only when its rules ran
+    out while it is still rule-driven — a transition in the preceding 12
+    months but none in the next 12. Zones with no transition in either
+    direction for 24 months are permanent by decree, not stale, and
+    known-permanent zones (Morocco, Decree 2.26.530 / IANA 2026c) are
+    allow-listed outright, so Casablanca never false-positives.
+
+    Best-effort and cached: any failure inside the evaluation returns a
+    "check unavailable" detail so a broken probe can never 500
+    /api/health/ — but an EMPTY zone list is not a failure of the probe,
+    it is a failure of the input, and that fails loud (ok=False above).
     """
     now_mono = time.monotonic()
     cached = _tzdata_cache
@@ -188,10 +270,25 @@ def _check_tzdata() -> dict:
             result["tzdata_package"] = _md.version("tzdata")
         except Exception:
             result["tzdata_package"] = None
+        # Reset the enumeration-error record before the (possibly patched)
+        # _tenant_timezones() runs, so a stale record from an earlier call
+        # can never leak into this verdict.
+        _tenant_timezone_errors.clear()
+        zones = _tenant_timezones()
+        if not zones:
+            # R8-15: fail loud — zero zones evaluated is not "current".
+            result["ok"] = False
+            detail = "no tenant timezones configured — check unevaluated"
+            if _tenant_timezone_errors:
+                detail += "; enumeration failed: " + ", ".join(_tenant_timezone_errors)
+            result["detail"] = detail
+            cached["at"] = now_mono
+            cached["result"] = result
+            return result
         stale, unknown = [], []
-        for z in _tenant_timezones():
+        for z in zones:
             try:
-                if not _zone_has_transition_within(z):
+                if _zone_is_stale(z):
                     stale.append(z)
             except Exception:
                 unknown.append(z)

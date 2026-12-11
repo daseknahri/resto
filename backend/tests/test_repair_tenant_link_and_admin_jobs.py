@@ -9,6 +9,8 @@ All tests are unit-level (SimpleTestCase + mocks — no real DB).
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.db import IntegrityError
+
 from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
@@ -329,6 +331,47 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
             mock_dj.objects.filter.return_value.exists.return_value = True
             resp = self._post({"tenant_id": 1, "order_number": "ORD-001"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+
+    def test_create_race_returns_409_not_500(self):
+        """R8-26: the second create in a double-submit race hits the unique
+        (tenant_id, order_number) constraint — the endpoint must answer
+        409 with the same "already exists" body, never a 500."""
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.side_effect = IntegrityError("duplicate key")
+            resp = self._post({
+                "tenant_id": 1,
+                "order_number": "ORD-NEW",
+                "delivery_address": "123 Main St",
+                "pickup_address": "456 Kitchen Ave",
+            })
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data["detail"], "A delivery job already exists for this order.")
+
+    def test_double_submit_one_201_one_409(self):
+        """R8-26: two concurrent POSTs for the same order → one 201, one
+        409 (never a 500); exactly one DeliveryJob is created."""
+        job = _make_job()
+        with patch("accounts.models.DeliveryJob") as mock_dj:
+            mock_dj.objects.filter.return_value.exists.return_value = False
+            mock_dj.objects.create.side_effect = [job, IntegrityError("duplicate key")]
+            with patch("accounts.views._serialize_delivery_job", return_value={"id": 1}):
+                first = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+                second = self._post({
+                    "tenant_id": 1,
+                    "order_number": "ORD-NEW",
+                    "delivery_address": "123 Main St",
+                    "pickup_address": "456 Kitchen Ave",
+                })
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_409_CONFLICT)
+        # Two attempts, one successful create: exactly one job exists.
+        self.assertEqual(mock_dj.objects.create.call_count, 2)
 
     def test_creates_job_returns_201(self):
         job = _make_job()

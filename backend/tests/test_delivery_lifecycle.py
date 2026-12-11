@@ -140,6 +140,49 @@ class CompleteDeliveryJobTests(SimpleTestCase):
     @patch("accounts.views._credit_driver_earnings")
     @patch("django.db.transaction.atomic", return_value=_noop_atomic())
     @patch("accounts.models.DeliveryJob")
+    def test_assigned_job_cancelled_with_fulfilled_by_owner_resolution(self, mock_dj, _atomic, mock_credit):
+        """R8-25: ASSIGNED job, order COMPLETED by owner → job CANCELLED with
+        resolution == FULFILLED_BY_OWNER (was blank before this wave)."""
+        from accounts.delivery_service import complete_delivery_job_for_order
+        mock_dj.Status.CANCELLED = "cancelled"
+        mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.Status.FAILED = "failed"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
+        job = SimpleNamespace(is_terminal=False, driver_id=5, status="assigned",
+                              cancelled_at=None, platform_commission=None, save=MagicMock())
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        with patch("accounts.tasks.enqueue"):
+            complete_delivery_job_for_order(1, "ORD-1")
+        self.assertEqual(job.status, "cancelled")
+        self.assertIsNotNone(job.cancelled_at)
+        self.assertEqual(job.resolution, "fulfilled_by_owner")
+        job.save.assert_called_once_with(
+            update_fields=["status", "cancelled_at", "platform_commission", "resolution"])
+        mock_credit.assert_not_called()
+
+    @patch("accounts.views._credit_driver_earnings")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_at_restaurant_job_cancelled_with_fulfilled_by_owner_resolution(self, mock_dj, _atomic, mock_credit):
+        """R8-25: same stamp for AT_RESTAURANT — every pre-pickup status, not
+        just driverless SEARCHING."""
+        from accounts.delivery_service import complete_delivery_job_for_order
+        mock_dj.Status.CANCELLED = "cancelled"
+        mock_dj.Status.PICKED_UP = "picked_up"
+        mock_dj.Status.FAILED = "failed"
+        mock_dj.Resolution.FULFILLED_BY_OWNER = "fulfilled_by_owner"
+        job = SimpleNamespace(is_terminal=False, driver_id=5, status="at_restaurant",
+                              cancelled_at=None, platform_commission=None, save=MagicMock())
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        with patch("accounts.tasks.enqueue"):
+            complete_delivery_job_for_order(1, "ORD-1")
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(job.resolution, "fulfilled_by_owner")
+        mock_credit.assert_not_called()
+
+    @patch("accounts.views._credit_driver_earnings")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
     def test_no_job_is_noop(self, mock_dj, _atomic, mock_credit):
         from accounts.delivery_service import complete_delivery_job_for_order
         mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = None
@@ -442,7 +485,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
 
     def _redispatch(self, *, job_resolution, ledger_exists, redispatch_count=0,
                     order_status="ready", fresh_status=None,
-                    pickup_arrival_notified=False, return_job=False):
+                    pickup_arrival_notified=False, return_job=False,
+                    picked_up_at=None):
         """Drive a `redispatch` action on a FAILED job with the DB collaborators mocked.
         fresh_status: what the R7-28 under-lock re-read returns (defaults to the
         same order — pass a different status to model the race)."""
@@ -456,6 +500,10 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         job.redispatch_count = redispatch_count
         job.resolution = job_resolution
         job.pickup_arrival_notified = pickup_arrival_notified
+        # R8-02: the picked-up stamp must be an explicit value — a bare
+        # MagicMock's auto-stamp is truthy, so an unpinned job would read as
+        # picked up and every existing redispatch test would 409.
+        job.picked_up_at = picked_up_at
         req = self.factory.post("/api/owner/orders/1/delivery-action/", {"action": "redispatch"}, format="json")
         force_authenticate(req, user=MagicMock(is_authenticated=True))
         req.tenant = SimpleNamespace(id=1, name="R")
@@ -468,6 +516,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             # R7-28: the under-lock re-read chain must resolve to the fresh row.
             om.select_for_update.return_value.filter.return_value.first.return_value = fresh_order
             DJ.Status.FAILED = "failed"
+            DJ.Status.SEARCHING = "searching"
             DJ.Resolution.NOSHOW_PAID = "noshow_paid"
             DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job
             WT.objects.filter.return_value.exists.return_value = ledger_exists
@@ -711,6 +760,36 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
                                 fresh_status=Order.Status.COMPLETED)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "order_completed")
+
+    # ── R8-02: post-pickup redispatch ─────────────────────────────────────
+
+    def test_redispatch_picked_up_job_returns_409(self):
+        """R8-02: PICKED_UP job → driver fails (no-show) → owner POST redispatch
+        → 409 already_picked_up, job still FAILED, picked_up_at intact, no
+        cascade push, no new offer."""
+        from datetime import timedelta
+        from django.utils import timezone as _tz
+        picked = _tz.now() - timedelta(minutes=25)
+        with patch("accounts.dispatch.offer_to_next_driver") as mock_offer:
+            resp, job = self._redispatch(job_resolution="", ledger_exists=False,
+                                         picked_up_at=picked, return_job=True)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "already_picked_up")
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.picked_up_at, picked)  # evidence NOT cleared
+        job.save.assert_not_called()
+        mock_offer.assert_not_called()
+
+    def test_redispatch_pre_pickup_failed_job_still_works(self):
+        """R8-02 control: pre-pickup FAILED job (picked_up_at None) → redispatch
+        → 200, job SEARCHING (existing behaviour preserved)."""
+        with patch("accounts.dispatch.offer_to_next_driver") as mock_offer:
+            resp, job = self._redispatch(job_resolution="", ledger_exists=False,
+                                         picked_up_at=None, return_job=True)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(job.status, "searching")
+        self.assertIsNone(job.picked_up_at)
+        mock_offer.assert_called_once_with(55)
 
 
 class CancelDeliveryJobPickedUpTests(SimpleTestCase):

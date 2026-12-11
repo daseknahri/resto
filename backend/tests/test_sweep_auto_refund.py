@@ -153,6 +153,45 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         broadcast_m.assert_not_called()
         cancel_job_m.assert_not_called()
 
+    def test_picked_up_between_guard_and_lock_is_refused(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R8-07: the driver pickup commits BETWEEN the helper's unlocked
+        guard read and its order lock — the guard saw ASSIGNED (False), the
+        locked re-check sees PICKED_UP (True). The cancel must roll back:
+        False, order untouched, no refund, no loyalty claw-back, no restock,
+        no broadcast, no job cancel. (Mocked two-read race: the real
+        two-thread version is the same two reads under the same locks.)"""
+        with patch("accounts.delivery_service.is_job_picked_up",
+                   return_value=False), \
+             patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=True):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertFalse(result)
+        self.assertEqual(order.status, "pending")  # untouched
+        refund_m.assert_not_called()
+        loyalty_m.assert_not_called()
+        restock_m.assert_not_called()
+        broadcast_m.assert_not_called()
+        cancel_job_m.assert_not_called()
+
+    def test_pre_pickup_order_cancels_when_locked_check_passes(
+        self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
+    ):
+        """R8-07 control: pre-pickup order, locked re-check False → the cancel
+        still works exactly as today (the new lock must not block legitimate
+        cancels)."""
+        with patch("accounts.delivery_service.is_job_picked_up_locked",
+                   return_value=False):
+            self._wire_lock(order_m, locked_status="pending")
+            order = self._order("pending")
+            result = refund_and_cancel_delivery_order(order, tenant_id=1)
+        self.assertTrue(result)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        refund_m.assert_called_once_with(order, tenant_id=1)
+
     def test_refund_cancel_never_overwrites_noshow_paid_resolution(
         self, refund_m, loyalty_m, restock_m, broadcast_m, cancel_job_m, dj_m, order_m
     ):
@@ -197,7 +236,7 @@ def _job(*, job_id=1, tenant_id=1, order="ORD-1", age_min=40,
 
 class AutoRefundSweepPassTests(SimpleTestCase):
     def _run(self, *, candidate, locked_job, deadline=30, order="present", refund_result=True,
-             order_status=None):
+             order_status=None, wallet_amount=None):
         """Drive Command._auto_refund_stuck_jobs with the DB collaborators mocked.
 
         candidate     : the job the (mocked) candidate scan yields (or None for none).
@@ -212,6 +251,8 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         order_obj = MagicMock() if order == "present" else None
         if order_obj is not None and order_status is not None:
             order_obj.status = order_status
+        if order_obj is not None and wallet_amount is not None:
+            order_obj.wallet_amount_paid = wallet_amount
         alert_owner = MagicMock()
         tenant_info = lambda tid: ("Resto", "schema1")  # noqa: E731
 
@@ -230,6 +271,7 @@ class AutoRefundSweepPassTests(SimpleTestCase):
                 setattr(DJ.Status, name, val)
             OrderM.Status.COMPLETED = "completed"
             OrderM.Status.CANCELLED = "cancelled"
+            OrderM.Status.SCHEDULED = "scheduled"
             DJ.objects.filter.return_value.filter.return_value = [candidate] if candidate else []
             (DJ.objects.select_for_update.return_value
                 .filter.return_value.exclude.return_value.first.return_value) = locked_job
@@ -351,6 +393,31 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         refund.assert_not_called()
         alert_owner.assert_not_called()
 
+    # ── R8-24: rule (d) never auto-refunds a SCHEDULED order ───────────────
+
+    def test_scheduled_order_is_never_auto_refunded(self):
+        """R8-24: SCHEDULED order with an admin-created SEARCHING job, past the
+        auto-refund deadline → sweep leaves the order SCHEDULED, no refund,
+        job untouched, no owner alert."""
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, _ = self._run(
+            candidate=job, locked_job=job, deadline=30, order_status="scheduled"
+        )
+        self.assertEqual(count, 0)
+        refund.assert_not_called()
+        alert_owner.assert_not_called()
+
+    def test_live_pending_order_is_refunded_as_before(self):
+        """R8-24 control: the same setup on a live PENDING order → refunded as
+        today (the SCHEDULED skip is status-specific, not a blanket skip)."""
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30, order_status="pending"
+        )
+        self.assertEqual(count, 1)
+        refund.assert_called_once_with(order_obj, 1)
+        alert_owner.assert_called_once()
+
     def test_no_candidates_is_noop(self):
         count, refund, alert_owner, _ = self._run(candidate=None, locked_job=None, deadline=30)
         self.assertEqual(count, 0)
@@ -368,3 +435,41 @@ class AutoRefundSweepPassTests(SimpleTestCase):
         self.assertEqual(count, 0)
         refund.assert_called_once_with(order_obj, 1)  # the helper WAS invoked...
         alert_owner.assert_not_called()               # ...but reported a replay → no alert
+
+    # ── R8-09: rule (d) auto-refund alert names the order AND the amount ────
+
+    def test_auto_refund_alert_names_order_and_amount(self):
+        """R8-09: SEARCHING job past deadline, prepaid 150 → sweep refunds AND
+        the single owner alert is titled 'Order auto-refunded — no driver
+        found' and names the order and the 150.00 refunded amount."""
+        from decimal import Decimal
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30,
+            wallet_amount=Decimal("150.00"),
+        )
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[0], 1)  # tenant_id
+        self.assertEqual(_args[1], "ORD-1")
+        self.assertEqual(_args[2], "Order auto-refunded — no driver found")
+        self.assertIn("ORD-1", _args[3])
+        self.assertIn("150.00", _args[3])
+
+    def test_auto_refund_alert_without_prepayment_still_alerts(self):
+        """R8-09: same refund with no wallet prepayment (0.00) → the alert
+        still fires exactly once, with the no-prepayment wording and no
+        bogus amount."""
+        from decimal import Decimal
+        job = _job(age_min=40, status="searching", driver_id=None)
+        count, refund, alert_owner, order_obj = self._run(
+            candidate=job, locked_job=job, deadline=30,
+            wallet_amount=Decimal("0.00"),
+        )
+        self.assertEqual(count, 1)
+        alert_owner.assert_called_once()
+        _args, _kwargs = alert_owner.call_args
+        self.assertEqual(_args[2], "Order auto-refunded — no driver found")
+        self.assertIn("any wallet prepayment", _args[3])
+        self.assertNotIn("MAD refunded", _args[3])

@@ -103,6 +103,45 @@ class OfferToNextDriverTests(SimpleTestCase):
         mock_push.assert_not_called()
         job.save.assert_not_called()
 
+    # ── R8-24: the cascade never offers a SCHEDULED order's job ───────────
+
+    @patch("accounts.dispatch._order_is_scheduled", return_value=True)
+    @patch("accounts.dispatch._do_push")
+    @patch("accounts.dispatch.pick_nearest_driver")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_scheduled_order_job_is_never_offered(self, mock_dj, _atomic, mock_pick, mock_push, mock_sched):
+        """R8-24: a SEARCHING job whose order is still SCHEDULED → offer returns
+        None, no driver is ranked, no push fires, the job is NOT opened to the
+        pool — it is offered for real at release time."""
+        mock_dj.Status.SEARCHING = "searching"
+        job = _job(order_number="ORD-1")
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        from accounts.dispatch import offer_to_next_driver
+        out = offer_to_next_driver(1)
+        self.assertIsNone(out)
+        mock_sched.assert_called_once_with(1, "ORD-1")
+        mock_pick.assert_not_called()
+        mock_push.assert_not_called()
+        job.save.assert_not_called()
+        self.assertFalse(job.is_open_pool)
+
+    @patch("accounts.dispatch._order_is_scheduled", return_value=False)
+    @patch("accounts.dispatch._do_push")
+    @patch("accounts.dispatch.pick_nearest_driver")
+    @patch("django.db.transaction.atomic", return_value=_noop_atomic())
+    @patch("accounts.models.DeliveryJob")
+    def test_live_order_job_is_offered_as_before(self, mock_dj, _atomic, mock_pick, mock_push, mock_sched):
+        """R8-24 control: a live order's job → the cascade offers as today."""
+        mock_dj.Status.SEARCHING = "searching"
+        job = _job(order_number="ORD-1")
+        mock_dj.objects.select_for_update.return_value.filter.return_value.first.return_value = job
+        mock_pick.return_value = SimpleNamespace(id=7)
+        from accounts.dispatch import offer_to_next_driver
+        out = offer_to_next_driver(1)
+        self.assertEqual(out.id, 7)
+        self.assertEqual(job.offered_to.id, 7)
+
     @patch("accounts.dispatch._do_push")
     @patch("django.db.transaction.atomic", return_value=_noop_atomic())
     @patch("accounts.models.DeliveryJob")
