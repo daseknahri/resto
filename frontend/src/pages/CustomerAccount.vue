@@ -1301,7 +1301,7 @@
       </div>
     </template>
 
-    <CustomerAuthModal v-if="showAuthModal" @close="showAuthModal = false" @authenticated="onAuthenticated" />
+    <CustomerAuthModal v-if="showAuthModal" :initial-tab="route.query.auth === 'phone' ? 'phone' : undefined" @close="showAuthModal = false" @authenticated="onAuthenticated" />
     <CustomerAuthModal v-if="showAddPhone" :initial-tab="'phone'" @close="showAddPhone = false" @authenticated="onPhoneAdded" />
 
     <!-- Receipt modal -->
@@ -2919,6 +2919,14 @@ const requestErasure = async () => {
 
 const onAuthenticated = (customer) => {
   customerStore.setCustomer(customer);
+  // Wave D-B: session-expiry return (e.g. driver phone-OTP re-auth) — go
+  // back to the preserved in-app path instead of stranding on /account.
+  const _next = route.query.next;
+  if (typeof _next === 'string' && _next.startsWith('/') && !_next.startsWith('//')) {
+    showAuthModal.value = false;
+    router.push(_next);
+    return;
+  }
   editableName.value = customer?.name || '';
   selectedLocale.value = customer?.locale || 'en';
   localeConfigured.value = !!(customer?.id && localStorage.getItem(`locale_set_${customer.id}`));
@@ -2960,6 +2968,10 @@ watch(activeTab, (tab) => {
 
 onMounted(async () => {
   await customerStore.fetchCustomer();
+  // Wave D-B: expired-session return (driver phone OTP) opens sign-in at once.
+  if (!customerStore.isAuthenticated && (route.query.expired || route.query.auth === 'phone')) {
+    showAuthModal.value = true;
+  }
   if (customerStore.isAuthenticated) {
     fetchOrders();
     fetchMarketplaceOrders();

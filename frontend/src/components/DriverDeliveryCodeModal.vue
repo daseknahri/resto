@@ -37,7 +37,29 @@
         <!-- R6-10: cash collected on handover (COD only) — prefilled with the order
              total; the driver lowers it when the customer short-pays. The backend
              flips the order to PAID only when the collection covers the total. -->
-        <div v-if="collectCash" class="space-y-1">
+        <div v-if="collectCash" class="space-y-2">
+          <!-- Wave D-B: amount due explicit (after partials), tendered/change
+               helper, and an explicit full/partial/refused state — an empty
+               cash field no longer silently means "collected in full". -->
+          <div class="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+            <span class="text-xs font-semibold text-amber-200">{{ t('driver.amountDueLabel') }}</span>
+            <span class="text-lg font-bold tabular-nums text-amber-200">{{ fmtMoney(due) }}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2" role="radiogroup" :aria-label="t('driver.cashStateLabel')">
+            <button
+              v-for="st in CASH_STATES"
+              :key="st"
+              type="button"
+              role="radio"
+              :aria-checked="cashState === st"
+              class="min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold"
+              :class="cashState === st
+                ? 'border-emerald-500/60 bg-emerald-900/25 text-emerald-100'
+                : 'border-slate-700 bg-slate-800/50 text-slate-300'"
+              :disabled="submitting"
+              @click="pickCashState(st)"
+            >{{ t(`driver.cashState_${st}`) }}</button>
+          </div>
           <label class="text-xs font-semibold text-slate-300" for="cash-collected-input">{{ t('driver.cashCollectedLabel') }}</label>
           <input
             id="cash-collected-input"
@@ -45,11 +67,43 @@
             type="text"
             inputmode="decimal"
             class="ui-input text-lg font-bold tabular-nums"
-            :placeholder="String(orderTotal)"
+            :placeholder="String(due)"
             :aria-label="t('driver.cashCollectedLabel')"
             :disabled="submitting"
+            @input="onCashCollectedInput"
           />
           <p class="text-[11px] text-slate-400">{{ t('driver.cashCollectedHint') }}</p>
+          <label class="text-xs font-semibold text-slate-300" for="cash-tendered-input">{{ t('driver.tenderedLabel') }}</label>
+          <div class="flex gap-2">
+            <button
+              v-for="chip in [50, 100, 200]"
+              :key="chip"
+              type="button"
+              class="min-h-[44px] flex-1 rounded-xl border border-slate-600 px-2 py-2 text-sm font-bold text-slate-200"
+              :disabled="submitting"
+              @click="tendered = String(chip)"
+            >{{ chip }}</button>
+            <button
+              type="button"
+              class="min-h-[44px] flex-1 rounded-xl border border-slate-600 px-2 py-2 text-sm font-bold text-slate-200"
+              :disabled="submitting"
+              @click="tendered = String(due)"
+            >{{ t('driver.tenderedExact') }}</button>
+          </div>
+          <input
+            id="cash-tendered-input"
+            v-model="tendered"
+            type="text"
+            inputmode="decimal"
+            class="ui-input text-lg font-bold tabular-nums"
+            :aria-label="t('driver.tenderedLabel')"
+            :disabled="submitting"
+          />
+          <p v-if="change !== null" class="text-sm font-bold" :class="change >= 0 ? 'text-emerald-300' : 'text-red-300'" role="status">
+            {{ change >= 0
+              ? t('driver.changeDue', { amount: fmtMoney(change) })
+              : t('driver.changeShort', { amount: fmtMoney(-change) }) }}
+          </p>
         </div>
 
         <!-- Photo fallback: driver can't get the code → take a photo instead -->
@@ -123,10 +177,11 @@
 //
 // The focus trap replaces the parent's old explicit `codeFirstRef.focus()` on open —
 // the code input is the dialog's first focusable, so useFocusTrap focuses it anyway.
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
 import AppIcon from './AppIcon.vue';
+import { changeDue } from '../lib/deliveryWaveDb';
 
 const { t } = useI18n();
 
@@ -139,6 +194,10 @@ const props = defineProps({
   collectCash: { type: Boolean, default: false },
   /** R6-10: the order total, used as the cash field's placeholder / default. */
   orderTotal: { type: [String, Number], default: '' },
+  /** Wave D-B: explicit amount due (after partials); falls back to orderTotal. */
+  amountDue: { type: [String, Number], default: '' },
+  /** Money formatter; identity-ish fallback keeps unit mounts simple. */
+  fmtMoney: { type: Function, default: (v) => String(v ?? '') },
 });
 
 /** The typed delivery PIN (codeInput), two-way — the parent's submit reads it. */
@@ -151,6 +210,34 @@ const proofPhotoFile = defineModel('proofPhotoFile', { type: Object, default: nu
     the parent's submit reads it. Prefilled with the order total; the driver lowers
     it when the customer short-pays. */
 const cashCollected = defineModel('cashCollected', { type: String, default: '' });
+/** Wave D-B explicit cash state: full | partial | refused. */
+const cashState = defineModel('cashState', { type: String, default: 'full' });
+/** Wave D-B tendered amount for the change helper. */
+const tendered = defineModel('tendered', { type: String, default: '' });
+
+const CASH_STATES = ['full', 'partial', 'refused'];
+const due = computed(() => {
+  const explicit = Number(String(props.amountDue).replace(',', '.'));
+  if (props.amountDue !== '' && Number.isFinite(explicit)) return explicit;
+  const total = Number(String(props.orderTotal).replace(',', '.'));
+  return Number.isFinite(total) ? total : 0;
+});
+const change = computed(() => changeDue(tendered.value, due.value));
+const pickCashState = (st) => {
+  cashState.value = st;
+  if (st === 'full') cashCollected.value = String(due.value);
+  else if (st === 'refused') cashCollected.value = '0';
+  else if (cashCollected.value === String(due.value) || cashCollected.value === '0') cashCollected.value = '';
+};
+// Typing a different collected amount is a partial collection, explicitly.
+const onCashCollectedInput = () => {
+  const c = Number(String(cashCollected.value).replace(',', '.'));
+  if (Number.isFinite(c) && c !== due.value && cashState.value === 'full') cashState.value = 'partial';
+};
+// Keep the collected amount pinned to the explicit state while open.
+watch(() => props.open, (open) => {
+  if (open && props.collectCash) pickCashState(cashState.value || 'full');
+});
 
 const emit = defineEmits(['close', 'submit']);
 
@@ -162,6 +249,10 @@ const emit = defineEmits(['close', 'submit']);
 const onSubmit = () => {
   if (props.submitting) return;
   if (!codeInput.value.trim() && !proofPhotoFile.value) return;
+  if (props.collectCash && cashState.value === 'partial') {
+    const c = Number(String(cashCollected.value).replace(',', '.'));
+    if (!Number.isFinite(c) || c < 0) return;
+  }
   emit('submit');
 };
 

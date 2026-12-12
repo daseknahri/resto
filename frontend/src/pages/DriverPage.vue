@@ -220,6 +220,25 @@
            below. The single dominant next-action button is here; all
            earnings/settings chrome is collapsed below the fold.
            ═══════════════════════════════════════════════════════════ -->
+      <!-- Wave D-B: today earned + cash-held summary chip, always at the top
+           (red when cash is held); the D-A panel below carries the detail. -->
+      <div
+        v-if="earnings || cashStore.known"
+        class="flex flex-wrap items-center gap-2 ui-reveal"
+        data-testid="driver-money-strip"
+      >
+        <span class="rounded-full border border-emerald-600/40 bg-emerald-900/15 px-3 py-1.5 text-xs font-bold tabular-nums text-emerald-300">
+          {{ t('driver.todayEarnedChip', { amount: fmtMoney(earnings?.earned_today ?? 0) }) }}
+        </span>
+        <span
+          v-if="cashStore.known"
+          class="rounded-full border px-3 py-1.5 text-xs font-bold tabular-nums"
+          :class="cashStore.hasCash
+            ? 'border-red-500/60 bg-red-500/15 text-red-200'
+            : 'border-slate-600/50 bg-slate-800/40 text-slate-300'"
+        >{{ t('driver.cashHeldChip', { amount: fmtMoney(cashStore.cashHeld) }) }}</span>
+      </div>
+
       <!-- ── ACTIVE JOB HERO (sticky) — RISK FE-2 ── -->
       <DriverPageActiveJob
         v-if="activeJob"
@@ -233,8 +252,19 @@
         :status-label="statusLabel"
         :fmt-money="fmtMoney"
         :maps-link="mapsLink"
+        :local-contact-attempts="localContactAttempts[activeJob.id] || 0"
+        :handover-forced="handoverForced"
+        :handover-needs-override="handoverNeedsOverride"
+        :handover-error="handoverError"
         @advance="advance"
         @fail="onActiveJobFail"
+        @contact="onJobContact"
+        @release="onJobRelease"
+        @arrived="onJobArrived"
+        @no-show="onJobNoShow"
+        @return-job="onJobReturn"
+        @return-confirm="onJobReturnConfirm"
+        @handover="onJobHandover"
         @toggle-detail="showActiveJobDetail = !showActiveJobDetail"
       />
 
@@ -1095,8 +1125,12 @@
     v-model:code-error="codeError"
     v-model:proof-photo-file="proofPhotoFile"
     v-model:cash-collected="cashCollectedInput"
-    :collect-cash="Boolean(activeJob?.collect_cash)"
+    v-model:cash-state="cashStateInput"
+    v-model:tendered="tenderedInput"
+    :collect-cash="Boolean(activeJob?.collect_cash) || activeAmountDue > 0"
     :order-total="activeJob?.order_total || ''"
+    :amount-due="activeAmountDue"
+    :fmt-money="fmtMoney"
     :open="codeModalOpen"
     :submitting="codeSubmitting"
     @close="closeCodeModal"
@@ -1142,6 +1176,13 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
+import {
+  amountDue as jobAmountDue,
+  HANDOVER_ERROR_CODES,
+  handoverRequired,
+  isFeatureUnavailable,
+  nextPollMs,
+} from '../lib/deliveryWaveDb';
 
 const { t, currentLocale } = useI18n();
 const customerStore = useCustomerStore();
@@ -1183,6 +1224,14 @@ const pendingJobs = ref([]);
 // the door) cannot lose the delivery code, cash amount, or proof photo.
 const queueStore = useDriverQueueStore();
 const cashStore = useDriverCashStore();
+// Wave D-B: optimistic contact-attempt counts per job (no-show evidence),
+// handover-code retry state, explicit cash-close state.
+const localContactAttempts = ref({});
+const handoverForced = ref(false);
+const handoverNeedsOverride = ref(false);
+const handoverError = ref('');
+const cashStateInput = ref('full');
+const tenderedInput = ref('');
 
 // Push subscribe failure is surfaced (banner + re-subscribe), never silently
 // swallowed: screen-off offer delivery depends on it.
@@ -1490,6 +1539,9 @@ const STATUS_LABELS = {
   assigned: 'driver.statusAssigned',
   at_restaurant: 'driver.statusAtRestaurant',
   picked_up: 'driver.statusPickedUp',
+  arrived: 'driver.statusArrived',
+  returning: 'driver.statusReturning',
+  returned: 'driver.statusReturned',
   delivered: 'driver.statusDelivered',
   failed: 'driver.statusFailed',
 };
@@ -1509,6 +1561,7 @@ const nextAction = computed(() => {
     assigned: { to: 'at_restaurant', label: pickupLabelKey(bt, 'collect') },
     at_restaurant: { to: 'picked_up', label: 'driver.actionPickedUp' },
     picked_up: { to: 'delivered', label: 'driver.actionDelivered' },
+    arrived: { to: 'delivered', label: 'driver.actionDelivered' },
   };
   const n = NEXT[job.status];
   return n ? { to: n.to, label: t(n.label) } : null;
@@ -1529,7 +1582,7 @@ const mapsLink = (lat, lng, address) => {
 const activeJobNavigateHref = computed(() => {
   const job = activeJob.value;
   if (!job) return null;
-  const beforePickup = job.status === 'assigned' || job.status === 'at_restaurant';
+  const beforePickup = ['assigned', 'at_restaurant', 'returning', 'returned'].includes(job.status);
   if (beforePickup) {
     if (job.pickup_lat != null && job.pickup_lng != null) return mapsLink(job.pickup_lat, job.pickup_lng, null);
     if (job.pickup_address) return mapsLink(null, null, job.pickup_address);
@@ -1541,6 +1594,7 @@ const activeJobNavigateHref = computed(() => {
 });
 
 const earnings = ref(null);
+const activeAmountDue = computed(() => jobAmountDue(activeJob.value));
 const fetchEarnings = async () => {
   try {
     const { data } = await api.get('/driver/earnings/');
@@ -1590,10 +1644,12 @@ const _syncOnlineAfterTerminal = async () => {
 const _afterDelivered = async (data, job) => {
   closeCodeModal();
   if (data.is_terminal) {
-    if (job?.collect_cash && job?.order_total) {
-      // R6-10: show what the driver actually collected, not the order total —
-      // a short payment must stay visible (the order stays UNPAID).
-      lastCollectedCash.value = cashCollectedInput.value.trim() || job.order_total;
+    if ((job?.collect_cash || jobAmountDue(job) > 0) && cashStateInput.value !== 'refused') {
+      // Show what the driver actually collected, not the amount due — a
+      // short payment must stay visible (the order stays UNPAID).
+      lastCollectedCash.value = cashStateInput.value === 'full'
+        ? String(jobAmountDue(job))
+        : cashCollectedInput.value.trim();
     }
     activeJob.value = null;
     await _syncOnlineAfterTerminal();
@@ -1623,25 +1679,39 @@ const submitDeliveryCode = async () => {
   codeError.value = '';
   codeSubmitting.value = true;
   const job = activeJob.value;
-  // R6-10: the cash actually collected (empty = the backend defaults to the full
-  // outstanding, today's behaviour — a cleared field is more likely accidental
-  // than a deliberate 0, which the driver types explicitly).
-  const _cash = cashCollectedInput.value.trim();
+  // Wave D-B: cash state is explicit (full/partial/refused) and the collected
+  // amount is always sent for a COD close — an omitted field no longer means
+  // "collected in full" on the backend.
+  const _due = jobAmountDue(job);
+  const _isCod = Boolean(job?.collect_cash) || _due > 0;
+  const _cash = !_isCod
+    ? ''
+    : cashStateInput.value === 'full'
+      ? String(_due)
+      : cashStateInput.value === 'refused'
+        ? '0'
+        : cashCollectedInput.value.trim();
+  if (_isCod && cashStateInput.value === 'partial' && !_cash) {
+    codeError.value = t('driver.cashPartialAmountRequired');
+    return;
+  }
   try {
     // Through the offline queue: a dead-zone close (code + cash, or proof
     // photo + cash) is persisted and replayed idempotently on reconnect.
     // A wrong code is a permanent error and still surfaces immediately.
     const payload = { status: 'delivered' };
     if (code) payload.code = code;
-    if (_cash) payload.cash_collected = _cash;
+    if (_isCod) {
+      payload.cash_collected = _cash;
+      payload.cash_state = cashStateInput.value;
+      if (tenderedInput.value.trim()) payload.tendered_amount = tenderedInput.value.trim();
+    }
     const result = await queueStore.submit(
       { kind: 'delivered', jobId: job.id, payload },
       { photoFile: proofPhotoFile.value },
     );
     if (result.queued) {
-      if (job?.collect_cash && job?.order_total) {
-        lastCollectedCash.value = _cash || job.order_total;
-      }
+      if (_isCod && Number(_cash) > 0) lastCollectedCash.value = _cash;
       proofPhotoFile.value = null;
       codeInput.value = '';
       closeCodeModal();
@@ -1856,6 +1926,12 @@ const _applyQueuedOptimistic = () => {
       pendingJobs.value = pendingJobs.value.filter((j) => String(j.id) !== jobId);
     } else if (entry.kind === 'delivered') {
       if (activeJob.value && String(activeJob.value.id) === jobId) activeJob.value = null;
+    } else if (entry.kind === 'release') {
+      if (activeJob.value && String(activeJob.value.id) === jobId) activeJob.value = null;
+    } else if (entry.kind === 'arrived' && activeJob.value && String(activeJob.value.id) === jobId) {
+      activeJob.value = { ...activeJob.value, status: 'arrived', arrived_at: activeJob.value.arrived_at || new Date(entry.queuedAt).toISOString() };
+    } else if (entry.kind === 'return' && activeJob.value && String(activeJob.value.id) === jobId) {
+      activeJob.value = { ...activeJob.value, status: 'returning' };
     } else if (entry.kind === 'status' && activeJob.value && String(activeJob.value.id) === jobId) {
       activeJob.value = entry.payload?.status === 'failed'
         ? null
@@ -1885,10 +1961,13 @@ const fetchJobs = async () => {
 // Keep the job list fresh while the page is open (idempotent — never double-starts).
 // Adaptive interval: 5 s when there's an active job or ride (driver is mid-run and
 // needs low-latency status echoes), 15 s otherwise (idle browsing — saves battery).
-const POLL_ACTIVE_MS = 5000;
-const POLL_IDLE_MS = 15000;
+// Cadence lives in nextPollMs(): 5s active / 15s idle / 60s idle-with-WS.
 
 const pollTick = () => {
+  // Wave D-B: hidden tab pauses idle polling (WS/push carry offers; the
+  // visibility handler re-ticks on return). Active work keeps a slow beat.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      && !activeJob.value && !activeRide.value) return;
   fetchJobs();
   // Earnings can change with no driver action now that the owner completing a delivery
   // order credits the driver (fix/owner-complete-driver-reconcile) — poll so the balance
@@ -1909,17 +1988,19 @@ const pollTick = () => {
 // in <3s, so the idle poll relaxes to a 60s safety net (earnings/cash-out
 // echoes). Socket down (or auth-rejected) -> back to the 15s idle poll.
 // Active work keeps 5s: status echoes/rides are not on the socket yet.
-const POLL_IDLE_WS_MS = 60000;
+const POLL_IDLE_WS_MS = 60000; // nextPollMs() encodes 5s/15s/60s + backoff
 const driverRealtime = useDriverRealtime((event) => {
   if (event === 'driver.connected') return; // hello/auth proof only
   // offer_new / offer_cancelled / job_cancelled / hand_in_confirmed: refetch
   // from the authenticated API — the frame is a ping, never rendered as-is.
   pollTick();
 });
-const _currentPollMs = () => {
-  if (activeJob.value || activeRide.value) return POLL_ACTIVE_MS;
-  return driverRealtime.connected.value ? POLL_IDLE_WS_MS : POLL_IDLE_MS;
-};
+const _currentPollMs = () => nextPollMs({
+  active: Boolean(activeJob.value || activeRide.value),
+  wsConnected: driverRealtime.connected.value,
+  hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
+  failCount: _pollFailCount.value,
+}) ?? POLL_IDLE_WS_MS;
 
 const restartPoll = (intervalMs) => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1931,7 +2012,7 @@ const ensurePoll = () => {
 };
 
 // Whenever the active-job / active-ride state changes, re-tune the poll interval.
-watch([activeJob, activeRide, driverRealtime.connected], () => {
+watch([activeJob, activeRide, driverRealtime.connected, _pollFailCount], () => {
   if (pollTimer) restartPoll(_currentPollMs());
 });
 
@@ -2227,12 +2308,19 @@ const advance = async (toStatus, extra = {}) => {
     _codeReturnFocus = document.activeElement;
     codeInput.value = '';
     codeError.value = '';
-    // R6-10: prefill the cash field with the order total (COD only); the driver
-    // lowers it when the customer short-pays.
-    cashCollectedInput.value = activeJob.value?.collect_cash && activeJob.value?.order_total
-      ? String(activeJob.value.order_total)
-      : '';
+    // Prefill with the explicit amount due; state starts at "full" and the
+    // driver switches to partial/refused when reality differs.
+    cashCollectedInput.value = activeAmountDue.value > 0 ? String(activeAmountDue.value) : '';
+    cashStateInput.value = 'full';
+    tenderedInput.value = '';
     codeModalOpen.value = true;
+    return;
+  }
+  // Wave D-B handover: pickup needs the staff 4-digit code when the payload
+  // asks for it — open the entry instead of firing a doomed transition.
+  if (toStatus === 'picked_up' && handoverRequired(activeJob.value) && !extra.handover_code) {
+    handoverForced.value = true;
+    handoverError.value = t('driver.handoverCodePrompt');
     return;
   }
   const payload = { status: toStatus, ...extra };
@@ -2243,7 +2331,7 @@ const advance = async (toStatus, extra = {}) => {
     if (result.queued) {
       // Optimistic: the driver keeps moving; sync replays in order and a
       // permanent refusal surfaces in the queue panel, never silently.
-      activeJob.value = toStatus === 'failed' ? null : { ...job, status: toStatus };
+      activeJob.value = ['failed', 'returned'].includes(toStatus) ? null : { ...job, status: toStatus };
       toast.show(t('driver.queuedToast'), 'info', 4000);
       return;
     }
@@ -2272,10 +2360,91 @@ const advance = async (toStatus, extra = {}) => {
       activeJob.value = data;
     }
   } catch (err) {
-    errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
+    const errCode = err?.response?.data?.code;
+    if (toStatus === 'picked_up' && HANDOVER_ERROR_CODES.has(errCode)) {
+      // Backend asks for the handover code (or an override reason): surface
+      // the entry inline and let the driver retry — never a dead end.
+      handoverForced.value = true;
+      handoverNeedsOverride.value = errCode === 'handover_override_required';
+      handoverError.value = t('driver.handoverCodeError');
+    } else if (isFeatureUnavailable(err) && toStatus === 'returned') {
+      toast.show(t('driver.featureUnavailable'), 'error', 5000);
+    } else {
+      errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
+    }
   } finally {
     busy.value = false;
   }
+};
+
+// ── Wave D-B job actions (release / arrived / return / contact / no-show) ──
+// All go through the offline queue; a 404/409 from a not-yet-live backend is
+// a feature-unavailable toast, never a crash or a stuck hero.
+const _runJobAction = async (kind, payload, optimistic) => {
+  const job = activeJob.value;
+  if (!job || busy.value) return;
+  errorMsg.value = '';
+  busy.value = true;
+  try {
+    const result = await queueStore.submit({ kind, jobId: job.id, payload });
+    if (result.queued) {
+      if (optimistic) activeJob.value = optimistic(job);
+      toast.show(t('driver.queuedToast'), 'info', 4000);
+      return;
+    }
+    const data = result.data;
+    if (data && data.id && !data.is_terminal) {
+      activeJob.value = data;
+    } else {
+      activeJob.value = null;
+      await _syncOnlineAfterTerminal();
+      await fetchJobs();
+      fetchEarnings();
+    }
+  } catch (err) {
+    if (isFeatureUnavailable(err)) {
+      toast.show(t('driver.featureUnavailable'), 'error', 5000);
+      await fetchJobs();
+    } else {
+      errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
+    }
+  } finally {
+    busy.value = false;
+  }
+};
+
+const onJobRelease = ({ reason } = {}) =>
+  _runJobAction('release', reason ? { reason } : {}, () => null);
+const onJobArrived = () =>
+  _runJobAction('arrived', {}, (job) => ({ ...job, status: 'arrived', arrived_at: new Date().toISOString() }));
+const onJobReturn = ({ reason } = {}) =>
+  _runJobAction('return', { reason }, (job) => ({ ...job, status: 'returning' }));
+const onJobReturnConfirm = () => advance('returned');
+const onJobNoShow = () =>
+  advance('failed', { failure_reason: 'customer_no_show', failure_note: '' });
+const onJobHandover = ({ code, overrideReason } = {}) => {
+  handoverError.value = '';
+  const extra = { handover_code: code };
+  if (overrideReason) extra.handover_override_reason = overrideReason;
+  advance('picked_up', extra).then(() => {
+    if (activeJob.value?.status === 'picked_up') {
+      handoverForced.value = false;
+      handoverNeedsOverride.value = false;
+    }
+  });
+};
+// Contact taps: log fire-and-forget (queued offline), count locally at once
+// so the no-show evidence checklist reacts without waiting for a poll.
+const onJobContact = ({ channel, target } = {}) => {
+  const job = activeJob.value;
+  if (!job) return;
+  localContactAttempts.value = {
+    ...localContactAttempts.value,
+    [job.id]: (localContactAttempts.value[job.id] || 0) + 1,
+  };
+  queueStore
+    .submit({ kind: 'contact', jobId: job.id, payload: { channel, target } })
+    .catch(() => { /* pre-BE 404 etc: the call/WhatsApp tap itself still worked */ });
 };
 
 // Failure handling — the fail-reason picker UI lives in DriverPageActiveJob, which

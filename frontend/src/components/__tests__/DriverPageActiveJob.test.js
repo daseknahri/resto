@@ -108,7 +108,7 @@ describe("DriverPageActiveJob", () => {
   });
 
   it("shows collect-cash for COD and prepaid otherwise", () => {
-    expect(mountHero({ job: job({ collect_cash: true }) }).text()).toContain("driver.collectCash");
+    expect(mountHero({ job: job({ collect_cash: true }) }).text()).toContain("driver.amountDueLabel");
     expect(mountHero({ job: job({ collect_cash: false, order_total: "50.00" }) }).text()).toContain("driver.prepaid:{\"amount\":\"$50.00\"}");
   });
 
@@ -143,7 +143,8 @@ describe("DriverPageActiveJob", () => {
   });
 
   it("renders the navigate link only when a navigateHref is provided", () => {
-    expect(mountHero({ navigateHref: "" }).find('a[target="_blank"]').exists()).toBe(false);
+    // WhatsApp links are always visible now (Wave D-B); scope to the navigate link.
+    expect(mountHero({ navigateHref: "" }).find('a[aria-label="driver.navigateTo"]').exists()).toBe(false);
     const w = mountHero({ navigateHref: "https://maps/x" });
     expect(w.find('a[href="https://maps/x"]').exists()).toBe(true);
   });
