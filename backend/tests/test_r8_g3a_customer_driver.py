@@ -102,6 +102,6 @@ class AdminDriverRejectCascadeRegressionTests(SimpleTestCase):
             mock_reopen.return_value = [21]
             resp = self.view(req, driver_id=5)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        mock_reopen.assert_called_once_with(driver)
+        mock_reopen.assert_called_once_with(driver, frozen_ids_out=[])  # Wave D-A freeze out-param
         self.assertEqual(resp.data["reopened_deliveries"], 1)
         self.assertFalse(resp.data["is_driver"])

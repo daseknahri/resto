@@ -19,10 +19,18 @@ class CustomerPushVapidKeyTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = CustomerPushVapidKeyView.as_view()
 
-    @override_settings(VAPID_PUBLIC_KEY="abc123")
+    @override_settings(VAPID_PUBLIC_KEY="abc123", VAPID_PRIVATE_KEY="priv")
     def test_enabled_when_key_present(self):
         resp = self.view(self.factory.get("/api/customer/push-vapid-key/"))
         self.assertTrue(resp.data["enabled"])
+        self.assertEqual(resp.data["public_key"], "abc123")
+
+    @override_settings(VAPID_PUBLIC_KEY="abc123", VAPID_PRIVATE_KEY="")
+    def test_disabled_when_private_key_missing(self):
+        # Wave D-A: _send_one needs both keys, so enabled must mean a push
+        # can actually be sent — public-only is not enabled.
+        resp = self.view(self.factory.get("/api/customer/push-vapid-key/"))
+        self.assertFalse(resp.data["enabled"])
         self.assertEqual(resp.data["public_key"], "abc123")
 
     @override_settings(VAPID_PUBLIC_KEY="")
