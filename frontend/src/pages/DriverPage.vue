@@ -262,6 +262,35 @@
         @submit="submitCustomerRating"
       />
 
+      <!-- Wave D-D stacked jobs: one hero, tap to switch between held jobs -->
+      <div
+        v-if="activeJobs.length > 1"
+        class="flex gap-2 ui-reveal"
+        role="tablist"
+        :aria-label="t('driver.stackedJobsTitle')"
+        data-testid="driver-stacked-selector"
+      >
+        <button
+          v-for="(job, index) in activeJobs"
+          :key="job.id"
+          type="button"
+          role="tab"
+          :aria-selected="activeJob && String(activeJob.id) === String(job.id)"
+          class="ui-press min-h-[56px] flex-1 rounded-2xl border px-3 py-2 text-start"
+          :class="activeJob && String(activeJob.id) === String(job.id)
+            ? 'border-sky-500/60 bg-sky-900/25 text-white'
+            : 'border-slate-700 bg-slate-900/40 text-slate-300'"
+          @click="selectActiveJob(job)"
+        >
+          <span class="block text-[11px] font-bold uppercase tracking-wider text-sky-300">
+            {{ t('driver.stackedJobN', { n: index + 1, max: activeJobs.length }) }}
+          </span>
+          <span class="block truncate text-sm font-semibold">
+            {{ job.restaurant_name || ('#' + job.order_number) }} · {{ fmtMoney(job.driver_payout) }}
+          </span>
+        </button>
+      </div>
+
       <!-- ── ACTIVE JOB HERO (sticky) — RISK FE-2 ── -->
       <DriverPageActiveJob
         v-if="activeJob"
@@ -340,8 +369,8 @@
           {{ online ? t('driver.goOffline') : t('driver.goOnline') }}
         </button>
       </div>
-      <!-- Pending jobs (only when online and free) -->
-      <div v-if="!activeJob && online" class="ui-panel p-4 space-y-3 ui-reveal">
+      <!-- Pending jobs (online with stack capacity — Wave D-D) -->
+      <div v-if="online && stackState.hasCapacity" class="ui-panel p-4 space-y-3 ui-reveal">
         <div class="flex items-center justify-between gap-2">
           <p class="text-sm font-semibold text-slate-200">{{ t('driver.pendingTitle') }}</p>
           <button
@@ -379,6 +408,12 @@
             <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-400">
               <span v-if="job.offered_to_me" class="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
                 {{ t('driver.offeredToYou') }}
+              </span>
+              <span v-if="job.stacked" class="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
+                {{ job.stack_same_restaurant ? t('driver.stackedSameRestaurant') : t('driver.stackedOfferTitle') }}
+              </span>
+              <span v-if="job.toward_destination" class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-300">
+                {{ t('driver.towardDestination') }}
               </span>
               <!-- Offer countdown — amber when time is low, red when near zero -->
               <span
@@ -468,6 +503,12 @@
       <!-- Offline queue visibility + cash-in-hand (Wave D-A) -->
       <DriverQueueStatus :fmt-money="fmtMoney" />
       <DriverCashHeldPanel :fmt-money="fmtMoney" />
+      <DriverScalePanel
+        :scale="driverScale"
+        :active-jobs="activeJobs"
+        :active-job-id="activeJob ? activeJob.id : null"
+        @updated="onScaleUpdated"
+      />
 
       <!-- ── Wallet accordion — today strip is the collapsed header ──
            Always collapsed while active job is running; driver can expand
@@ -1084,6 +1125,7 @@
     :error="errorMsg"
     :fmt-money="fmtMoney"
     :low-bandwidth="lowBandwidth"
+    :active-jobs="activeJobs"
     @accept="accept"
     @pass="decline"
   />
@@ -1218,6 +1260,7 @@ import DriverRateCustomerModal from '../components/DriverRateCustomerModal.vue';
 import DriverDeliveryCodeModal from '../components/DriverDeliveryCodeModal.vue';
 import DriverCashoutModal from '../components/DriverCashoutModal.vue';
 import DriverCashHeldPanel from '../components/DriverCashHeldPanel.vue';
+import DriverScalePanel from '../components/DriverScalePanel.vue';
 import DriverQueueStatus from '../components/DriverQueueStatus.vue';
 import { useI18n } from '../composables/useI18n';
 import { useCustomerStore } from '../stores/customer';
@@ -1239,6 +1282,7 @@ import {
   getDriverLang, setDriverLang,
 } from '../lib/driverPrefs';
 import { offerPaymentType } from '../lib/deliveryWaveDc';
+import { stackCapacity } from '../lib/deliveryWaveDd';
 import {
   amountDue as jobAmountDue,
   HANDOVER_ERROR_CODES,
@@ -1308,6 +1352,30 @@ const dismissDriverWelcome = () => {
 const vehicle = ref('');
 const online = ref(false);
 const activeJob = ref(null);
+// Wave D-D: all held jobs (stack) + scale payload (destination/shift/
+// support/capacity). activeJob stays the selected hero job.
+const activeJobs = ref([]);
+const driverScale = ref({});
+const stackState = computed(() => stackCapacity(activeJobs.value, driverScale.value));
+const selectActiveJob = (job) => { activeJob.value = job; };
+const applyScalePayload = (data) => {
+  if (!data || typeof data !== 'object') return;
+  const keys = [
+    'destination_lat', 'destination_lng', 'destination_label',
+    'destination_radius_km', 'destination_filter_enabled',
+    'support_phone', 'support_whatsapp', 'support_whatsapp_url',
+    'support_configured', 'shift_has_schedule', 'shift_in_shift',
+    'shift_enforcement_enabled', 'shift_next_start', 'shift_timezone',
+    'active_count', 'max_active_jobs', 'has_capacity', 'active_job_ids',
+  ];
+  const picked = {};
+  keys.forEach((k) => { if (k in data) picked[k] = data[k]; });
+  if (Object.keys(picked).length) driverScale.value = { ...driverScale.value, ...picked };
+};
+const onScaleUpdated = (data) => {
+  applyScalePayload(data);
+  fetchJobs();
+};
 const pendingJobs = ref([]);
 
 // Wave D-A: persisted offline action queue + cash-in-hand. The queue store
@@ -1493,7 +1561,9 @@ const offerSecondsLeft = (isoExpiry) => {
 // sizes the countdown ring's "full" state at the start.
 const OFFER_WINDOW_SECONDS = 60; // Gap-hunt 2026-11-22 (D G14): match server offer TTL (dispatch.py:36)
 const exclusiveOffer = computed(() => {
-  if (activeJob.value) return null; // never take over while a job is in progress
+  // Wave D-D: a stacked offer still takes over while capacity remains;
+  // at capacity it never interrupts the held jobs.
+  if (!stackState.value.hasCapacity) return null;
   return (
     pendingJobs.value.find(
       (j) => j.offered_to_me && j.offer_expires_at && offerSecondsLeft(j.offer_expires_at) > 0,
@@ -1685,6 +1755,7 @@ const fetchEarnings = async () => {
     const { data } = await api.get('/driver/earnings/');
     earnings.value = data;
     cashStore.applyCashPayload(data);
+    applyScalePayload(data);
   } catch {
     // Keep the last-known earnings on a transient blip. Nulling it collapses the whole
     // wallet + cash-out + stats block (rendered under v-if="earnings"), locking the driver
@@ -1969,6 +2040,8 @@ const fetchStatus = async () => {
     driverRejected.value = Boolean(data.driver_rejected);
     driverRejectionReason.value = data.driver_rejection_reason || '';
     cashStore.applyCashPayload(data);
+    applyScalePayload(data);
+    if (customerStore.customer?.id) queueStore.setDriverId(customerStore.customer.id);
   } catch {
     isDriver.value = Boolean(customerStore.customer?.is_driver);
   }
@@ -2042,7 +2115,12 @@ const fetchJobs = async () => {
     _jobsEtag = res.headers?.etag || _jobsEtag;
     const { data } = res;
     cashStore.applyCashPayload(data);
-    activeJob.value = (data.active && data.active[0]) || null;
+    applyScalePayload(data);
+    activeJobs.value = data.active || [];
+    // Keep the selected hero if still held; otherwise first held job.
+    activeJob.value = activeJobs.value.find(
+      (j) => activeJob.value && String(j.id) === String(activeJob.value.id),
+    ) || activeJobs.value[0] || null;
     pendingJobs.value = data.pending || [];
     _applyQueuedOptimistic();
     _pollFailCount.value = 0;
@@ -2199,12 +2277,23 @@ const accept = async (jobId) => {
     const result = await queueStore.submit({ kind: 'accept', jobId });
     if (result.queued) {
       const offered = pendingJobs.value.find((j) => String(j.id) === String(jobId));
-      if (offered) activeJob.value = { ...offered, status: 'assigned' };
-      pendingJobs.value = [];
+      if (offered) {
+        const optimistic = { ...offered, status: 'assigned' };
+        activeJobs.value = [...activeJobs.value.filter(
+          (j) => String(j.id) !== String(jobId)), optimistic];
+        activeJob.value = optimistic;
+      }
+      pendingJobs.value = pendingJobs.value.filter(
+        (j) => String(j.id) !== String(jobId));
       toast.show(t('driver.queuedToast'), 'info', 4000);
     } else {
+      activeJobs.value = [...activeJobs.value.filter(
+        (j) => String(j.id) !== String(result.data.id)), result.data];
       activeJob.value = result.data;
-      pendingJobs.value = [];
+      pendingJobs.value = pendingJobs.value.filter(
+        (j) => String(j.id) !== String(jobId));
+      // Refresh so a remaining stack slot shows compatible offers.
+      fetchJobs();
     }
   } catch (err) {
     errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
@@ -2529,10 +2618,22 @@ const _runJobAction = async (kind, payload, optimistic) => {
 const onJobRelease = ({ reason } = {}) =>
   _runJobAction('release', reason ? { reason } : {}, () => null);
 const onJobArrived = () =>
-  _runJobAction('arrived', {}, (job) => ({ ...job, status: 'arrived_at_customer', arrived_at_customer_at: new Date().toISOString() }));
+  _runJobAction(
+    'arrived',
+    lastKnownPos ? { lat: lastKnownPos.lat, lng: lastKnownPos.lng } : {},
+    (job) => ({ ...job, status: 'arrived_at_customer', arrived_at_customer_at: new Date().toISOString() }),
+  );
 const onJobReturn = ({ reason } = {}) =>
   _runJobAction('return', { reason }, (job) => ({ ...job, status: 'returning' }));
-const onJobReturnConfirm = () => advance('returned');
+const onJobReturnConfirm = () => {
+  // P1-4: staff return code confirms the food is back and releases
+  // return pay immediately; without it pay waits for owner confirm.
+  let code;
+  try {
+    code = window.prompt(t('driver.returnCodePrompt')) || '';
+  } catch { code = ''; }
+  advance('returned', code.trim() ? { return_code: code.trim() } : {});
+};
 const onJobNoShow = () =>
   advance('failed', { failure_reason: 'customer_no_show', failure_note: '' });
 const onJobHandover = ({ code, overrideReason } = {}) => {

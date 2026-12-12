@@ -283,6 +283,12 @@ class DriverJobListViewTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = DriverJobListView.as_view()
+        # P1-9: the cash payload fails closed (at-cap) when the cash
+        # read is unavailable — mock it readable/not-at-cap here.
+        _cash = patch("accounts.views._driver_cash_payload",
+                      return_value={"cash_at_cap": False})
+        _cash.start()
+        self.addCleanup(_cash.stop)
 
     def _get(self, customer=None):
         return _authed(self.factory.get("/api/driver/jobs/"), customer)
@@ -736,6 +742,12 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         self.MockRR = _rr.start()
         self.addCleanup(_rr.stop)
         self.MockRR.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        # P1-9: accept cash-cap gate fails closed (503) when the cap
+        # read is unavailable — mock it readable/not-at-cap here.
+        _cap = patch("accounts.cash_service.driver_at_cash_cap",
+                     return_value=False)
+        _cap.start()
+        self.addCleanup(_cap.stop)
 
     def _post(self, job_id, customer=None):
         req = self.factory.post(f"/api/driver/jobs/{job_id}/accept/")
@@ -759,16 +771,20 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         resp = self._post(1, customer=_make_customer(is_driver=False))
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
+    @patch("accounts.delivery_scale.active_jobs_for",
+           return_value=[MagicMock(), MagicMock()])
     @patch("accounts.models.DeliveryJob")
-    def test_already_has_active_job_returns_409(self, mock_dj):
+    def test_already_has_active_job_returns_409(self, mock_dj, _active):
+        # Wave D-D: capacity is 2 active jobs (stacking) — at capacity
+        # the accept is refused 409 before the job lookup.
         customer = _make_customer(is_driver_online=True)
         mock_dj.Status.ASSIGNED = "assigned"
         mock_dj.Status.AT_RESTAURANT = "at_restaurant"
         mock_dj.Status.PICKED_UP = "picked_up"
         mock_dj.Status.SEARCHING = "searching"
-        mock_dj.objects.filter.return_value.exists.return_value = True
         resp = self._post(1, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "at_capacity")
 
     @patch("accounts.views._serialize_driver_active_job", return_value={})
     @patch("accounts.views._notify_customer_milestone")
@@ -947,13 +963,18 @@ class DriverJobAcceptViewTests(SimpleTestCase):
     @patch("accounts.dispatch.offer_to_next_driver")
     @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
     @patch("accounts.views._notify_customer_milestone")
+    @patch("accounts.delivery_scale.active_jobs_for",
+           return_value=[MagicMock()])
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
-    def test_accept_clears_other_live_offers_and_advances_them(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_offer):
-        """R6-12: the driver holds a live exclusive offer on another SEARCHING
-        job (id 42) and accepts this one → the other offer is cleared
-        (offered_to/offer_expires_at → None) and its cascade re-rolls at once,
-        without waiting out the 60-s TTL."""
+    def test_accept_clears_other_live_offers_and_advances_them(self, mock_cust_objs, mock_dj, _active, _mock_notify, _mock_ser, mock_offer):
+        """R6-12 + Wave D-D: the driver already holds one active job,
+        accepts a second (stack capacity now full) while holding a
+        live exclusive offer on another SEARCHING job (id 42) → the
+        other offer is cleared (offered_to/offer_expires_at → None)
+        and its cascade re-rolls at once, without waiting out the
+        60-s TTL. (With capacity left the offer is kept as a possible
+        stacked job.)"""
         customer = self._fresh_customer()
         job = self._pool_job()
         job.id = 9
@@ -1865,6 +1886,10 @@ class BusinessTypeInJobPayloadsTests(SimpleTestCase):
         from django.core.cache import cache
         cache.clear()  # isolate the tracking-path driver-rating cache between tests
         self.factory = APIRequestFactory()
+        _cash = patch("accounts.views._driver_cash_payload",
+                      return_value={"cash_at_cap": False})
+        _cash.start()
+        self.addCleanup(_cash.stop)
 
     def test_driver_job_list_includes_business_type(self):
         """DriverJobListView: active and pending job cards must include business_type."""
@@ -1966,7 +1991,10 @@ class BusinessTypeInJobPayloadsTests(SimpleTestCase):
         self.assertIn(99, called_tenant_ids)
         # Each job's batched phone is threaded into the serializer.
         self.assertEqual(resp.data["active"][0]["restaurant_phone"], "0611111111")
-        self.assertEqual(resp.data["pending"][0]["restaurant_phone"], "0622222222")
+        # P1-1: the open-pool pending payload is minimized — the
+        # restaurant phone is not exposed before accept.
+        self.assertNotIn("restaurant_phone", resp.data["pending"][0])
+        self.assertTrue(resp.data["pending"][0]["pool_minimized"])
 
     def test_batch_business_types_single_db_query(self):
         """_batch_business_types must call Profile.objects.filter exactly once."""

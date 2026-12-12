@@ -54,7 +54,8 @@ def pick_nearest_driver(job, exclude_ids):
     """The closest free, approved, online driver with a fresh GPS fix to the
     pickup point — or None when nobody is rankable (→ caller opens the pool).
 
-    "Free" = no active (assigned/at_restaurant/picked_up) job AND no live
+    "Free" = capacity for another job (Wave D-D stacking: under the
+    max-active cap and stack-compatible) AND no live
     exclusive offer on another SEARCHING job (R6-12: a live offer reserves the
     driver — two cascades must never offer the same driver at once, or the
     second accept 409s and the losing job's cascade stalls for the 60-s TTL).
@@ -81,7 +82,13 @@ def pick_nearest_driver(job, exclude_ids):
         # function — they all discard the returned driver or use only .id), but this
         # queryset hydrates every online-approved driver platform-wide on every
         # dispatch/cascade/sweep. Defer the other ~50 Customer columns.
-        .only("id", "driver_lat", "driver_lng")
+        .only(
+            "id", "driver_lat", "driver_lng",
+            # Wave D-D destination filter fields (ranking/filter).
+            "driver_destination_lat", "driver_destination_lng",
+            "driver_destination_radius_km",
+            "driver_destination_filter_enabled",
+        )
     )
     if not candidates:
         return None
@@ -120,14 +127,26 @@ def pick_nearest_driver(job, exclude_ids):
         cap = driver_cash_cap()
         if cap > 0:
             held = cash_held_map([c.id for c in candidates])
-            at_cap = {cid for cid, amount in held.items() if amount >= cap}
+            # P1-9 amount-aware: held + this job's expected COD.
+            _expected = getattr(job, "expected_cash_due", 0) or 0
+            at_cap = {
+                cid for cid, amount in held.items()
+                if amount + _expected > cap or amount >= cap
+            }
             if at_cap and _order_collects_cash(
                 getattr(job, "tenant_id", None), getattr(job, "order_number", None)
             ) is False:
                 at_cap = set()  # prepaid job — cap does not apply
     except Exception:
+        # P1-9 fail closed for COD/unknown jobs.
         logger.debug("dispatch cash-cap gate unreadable", exc_info=True)
-        at_cap = set()
+        try:
+            _prepaid = _order_collects_cash(
+                getattr(job, "tenant_id", None),
+                getattr(job, "order_number", None)) is False
+        except Exception:
+            _prepaid = False
+        at_cap = set() if _prepaid else {c.id for c in candidates}
 
     # Wave D-B: a driver who just released this job is not re-offered it
     # during their exclusion window.
@@ -137,13 +156,65 @@ def pick_nearest_driver(job, exclude_ids):
     if _rel_by is not None and _rel_until is not None and _rel_until > timezone.now():
         _excluded.add(_rel_by)
 
-    best, best_km = None, None
+    # Wave D-D scale gates: stacking capacity/compatibility, cash-cap
+    # on the stack sum, destination filter/boost, shift enforcement,
+    # rating/radius/zone quality gates with widening after the job has
+    # waited. Batched reads (active jobs, ratings, shifts) over the
+    # candidate set. Any failure falls back to the pre-D-D behaviour
+    # (busy = excluded, nearest wins) so dispatch never breaks.
+    dd_active = {}
+    dd_ratings = {}
+    dd_shifts = {}
+    dd_cfg = None
+    dd_ok = False
+    try:
+        from accounts.delivery_config import load_config as _load_cfg
+        from accounts.delivery_scale import driver_rating_map
+        from .models import DriverShift as _Shift
+
+        dd_cfg = _load_cfg()
+        cand_ids = [c.id for c in candidates]
+        for row in DeliveryJob.objects.filter(
+            driver_id__in=cand_ids, status__in=DeliveryJob.ACTIVE_STATUSES,
+        ).exclude(pk=getattr(job, "id", None) or 0):
+            dd_active.setdefault(row.driver_id, []).append(row)
+        dd_ratings = driver_rating_map(cand_ids)
+        for row in _Shift.objects.filter(driver_id__in=cand_ids, is_active=True):
+            dd_shifts.setdefault(row.driver_id, []).append(row)
+        dd_ok = True
+    except Exception:
+        logger.debug("dispatch Wave D-D gates unreadable", exc_info=True)
+        dd_ok = False
+
+    best, best_score = None, None
     for c in candidates:
-        if c.id in busy or c.id in reserved or c.id in at_cap or c.id in _excluded or not valid_coord(c.driver_lat, c.driver_lng):
+        if c.id in reserved or c.id in at_cap or c.id in _excluded or not valid_coord(c.driver_lat, c.driver_lng):
             continue
         km = haversine_km(job.pickup_lat, job.pickup_lng, c.driver_lat, c.driver_lng)
-        if best is None or km < best_km:
-            best, best_km = c, km
+        if not dd_ok:
+            if c.id in busy:
+                continue
+            score = km
+        else:
+            from accounts.delivery_scale import dispatch_eligibility, dispatch_score
+
+            eligible, _reason, _info = dispatch_eligibility(
+                c, job, dd_cfg,
+                active_jobs=dd_active.get(c.id, []),
+                rating=dd_ratings.get(c.id, (None, 0)),
+                shifts=dd_shifts.get(c.id, []),
+                distance_to_pickup_km=km,
+            )
+            if not eligible:
+                continue
+            score = dispatch_score(c, job, km, dd_cfg)
+            # A stackable second job from the same restaurant is one
+            # pickup for two drops — pull it ahead of an equally near
+            # solo driver.
+            if _info.get("same_restaurant"):
+                score -= 1.0
+        if best is None or score < best_score:
+            best, best_score = c, score
     return best
 
 

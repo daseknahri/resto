@@ -322,6 +322,10 @@ class Command(BaseCommand):
                                     delivery_commission_rate_applied=_dsplit["commission_pct"],
                                     business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
                                     pickup_handover_code=_gen_pickup_code(),
+                                    expected_cash_due=__import__(
+                                        "accounts.delivery_scale", fromlist=["expected_cash_due_for_order"]
+                                    ).expected_cash_due_for_order(order),
+                                    zone_id=getattr(profile, "delivery_zone_id", None),
                                     )
                                 except IntegrityError:
                                     # R7-14: a job already exists for this order

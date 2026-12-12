@@ -47,6 +47,16 @@ def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, deli
     pricing = compute_delivery_fee(profile, distance_km=distance_km, food_subtotal=food_subtotal)
     if pricing["out_of_range"]:
         return Decimal("0"), distance_km, "delivery_out_of_range"
+    # Wave D-D zone polygons: an assigned active zone rejects drop-offs
+    # outside its drawn shape (radius rule above still applies).
+    # Fail-open on missing zone/coords — never a false reject.
+    try:
+        from accounts.delivery_scale import checkout_zone_out_of_range
+
+        if checkout_zone_out_of_range(profile, delivery_lat, delivery_lng):
+            return Decimal("0"), distance_km, "delivery_out_of_range"
+    except Exception:
+        pass
     return pricing["fee"], distance_km, None
 
 

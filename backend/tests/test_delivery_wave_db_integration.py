@@ -179,9 +179,12 @@ class ArrivedNoShowContractTests(_Base):
         self.assertEqual(resp.data["code"], "noshow_evidence_incomplete")
         self.assertIn("wait_not_elapsed", resp.data["noshow"]["reasons"])
 
-        # Contact attempts, FE shape (customer + restaurant targets).
+        # Contact attempts, FE shape. P1-3: only customer attempts
+        # after arrival count as no-show evidence; a restaurant tap
+        # is logged but never inflates the counter.
         cview = DriverJobContactAttemptView.as_view()
-        for i, target in enumerate(("customer", "restaurant")):
+        for i, (target, expected_count) in enumerate(
+                (("customer", 1), ("customer", 2), ("restaurant", 2))):
             resp = cview(
                 self._req("post", f"/x/{job.id}/contact-attempt/", driver, {
                     "channel": "whatsapp", "target": target,
@@ -189,7 +192,8 @@ class ArrivedNoShowContractTests(_Base):
                 job_id=job.id)
             self.assertEqual(resp.status_code, 201)
             self.assertEqual(resp.data["attempt"]["target"], target)
-            self.assertEqual(resp.data["contact_attempts_count"], i + 1)
+            self.assertEqual(resp.data["contact_attempts_count"],
+                             expected_count)
             self.assertIn("noshow", resp.data)
 
         DeliveryJob.objects.filter(pk=job.pk).update(
@@ -210,6 +214,7 @@ class ReturnContractTests(_Base):
         driver = _mk_driver()
         job = _mk_job(driver, status=DeliveryJob.Status.PICKED_UP,
                       picked_up_at=timezone.now(),
+                      pickup_handover_code="1234",
                       driver_payout=Decimal("0.00"), delivery_fee=Decimal("0"))
         resp = self._status(driver, job, {
             "status": "returning", "return_reason": "customer refused",
@@ -219,7 +224,9 @@ class ReturnContractTests(_Base):
         self.assertEqual(resp.data["return_reason"], "customer refused")
         self.assertEqual(resp.data["return_payout_amount"], "5.00")
 
-        body = {"status": "returned", "idempotency_key": "ret-2"}
+        # P1-4: return pay credits only with the staff return code.
+        body = {"status": "returned", "return_code": "1234",
+                "idempotency_key": "ret-2"}
         resp = self._status(driver, job, body)
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.data["is_terminal"])

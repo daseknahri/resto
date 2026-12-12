@@ -95,6 +95,16 @@ class Customer(models.Model):
     driver_lat = models.FloatField(null=True, blank=True)
     driver_lng = models.FloatField(null=True, blank=True)
     driver_position_updated_at = models.DateTimeField(null=True, blank=True)
+    # Wave D-D destination filter ("heading home"): the driver pins a
+    # destination + radius; when enabled, offers whose drop-off falls
+    # outside the radius are filtered out, and drop-offs inside it are
+    # boosted in dispatch ranking even when the filter is off.
+    # Persisted server-side so it survives app kill / device change.
+    driver_destination_lat = models.FloatField(null=True, blank=True)
+    driver_destination_lng = models.FloatField(null=True, blank=True)
+    driver_destination_label = models.CharField(max_length=160, blank=True, default="")
+    driver_destination_radius_km = models.FloatField(default=3.0)
+    driver_destination_filter_enabled = models.BooleanField(default=False)
     # Notification preferences — customer-controlled opt-outs (default opted-in).
     notify_order_updates = models.BooleanField(
         default=True,
@@ -695,6 +705,49 @@ class PlatformConfig(models.Model):
     # legacy blank-code jobs are grandfathered so in-flight work is
     # never stranded).
     delivery_pickup_code_required = models.BooleanField(default=True)
+    # ── Wave D-D (scale) ─────────────────────────────────────────────
+    # Batching: max simultaneous active jobs per driver. Default 2 —
+    # FLAGGED reversible default; 1 restores single-job behaviour.
+    delivery_max_active_jobs = models.PositiveSmallIntegerField(default=2)
+    # A stacked (2nd+) job must share the restaurant OR drop off within
+    # this radius of an active drop-off, with food-ready/creation times
+    # inside the window. Defaults 2 km / 30 min — FLAGGED.
+    delivery_stack_dropoff_radius_km = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("2.00"))
+    delivery_stack_window_minutes = models.PositiveSmallIntegerField(default=30)
+    # Dispatch quality gates. Rating gate only bites once a driver has
+    # at least this many customer ratings (new drivers are never
+    # starved). Defaults 3.5 / 5 ratings — FLAGGED; 0 disables.
+    delivery_min_driver_rating = models.DecimalField(
+        max_digits=3, decimal_places=2, default=Decimal("3.50"))
+    delivery_min_rating_count = models.PositiveSmallIntegerField(default=5)
+    # Max driver->pickup distance for an exclusive offer / pool claim.
+    # Default 10 km — FLAGGED; 0 disables. Gates widen (rating +
+    # radius + zone) once a job has waited this long, so a job is
+    # never silently stranded by the gates. Default 5 min — FLAGGED.
+    delivery_dispatch_radius_km = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("10.00"))
+    delivery_dispatch_widen_after_minutes = models.PositiveSmallIntegerField(default=5)
+    # Ranking boost (km subtracted from the dispatch score) when the
+    # drop-off heads toward the driver's pinned destination.
+    delivery_destination_boost_km = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("3.00"))
+    # Shifts: when enabled, a driver WITH a schedule may only go/stay
+    # online inside a shift. Default OFF — FLAGGED. Reminder lead time
+    # for the pre-shift push/WS nudge.
+    delivery_shift_enforcement_enabled = models.BooleanField(default=False)
+    delivery_shift_reminder_minutes = models.PositiveSmallIntegerField(default=30)
+    # Support / SOS contacts shown in the driver app (call + WhatsApp).
+    # Empty = not configured yet (SOS still logs + alerts); the owner
+    # must set real numbers before launch — FLAGGED.
+    delivery_support_phone = models.CharField(max_length=40, blank=True, default="")
+    delivery_support_whatsapp = models.CharField(max_length=40, blank=True, default="")
+    # Zone polygons: when a restaurant is assigned an active polygon
+    # zone, checkout drop-offs outside it are rejected and dispatch
+    # prefers drivers inside it (widening applies). Radius zones and
+    # unassigned restaurants keep the radius rule. Default ON for
+    # assigned zones only — FLAGGED.
+    delivery_zone_polygon_enforced = models.BooleanField(default=True)
     # Per-minute surcharge (0 = disabled — fully backward compatible).
     ride_per_minute = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     updated_at = models.DateTimeField(auto_now=True)
@@ -1240,8 +1293,17 @@ class DeliveryZone(models.Model):
     The polygon is stored as a JSON list of {lat, lng} objects forming a closed shape.
     """
 
+    class ShapeType(models.TextChoices):
+        POLYGON = "polygon", "Drawn polygon"
+        RADIUS = "radius", "Centre + radius"
+
     name = models.CharField(max_length=100, help_text="e.g. 'Paris 1–4 Arrondissements'")
     city = models.CharField(max_length=100, db_index=True)
+    # Wave D-D: admin-drawn polygon zones vs classic centre+radius
+    # zones. Existing rows are polygon (they all carry a polygon);
+    # radius zones may leave the polygon empty.
+    shape_type = models.CharField(
+        max_length=10, choices=ShapeType.choices, default=ShapeType.POLYGON)
     # Polygon: [{lat: 48.86, lng: 2.34}, ...]  — must have ≥ 3 points, last = first to close
     polygon = models.JSONField(
         default=list,
@@ -1267,6 +1329,58 @@ class DeliveryZone(models.Model):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.city})"
+
+    def contains_point(self, lat, lng) -> bool:
+        """Wave D-D point-in-zone check.
+
+        Polygon zones: ray-casting point-in-polygon (boundary counts
+        as inside). Radius zones: haversine from the centre within
+        approx_radius_km. Unusable coordinates / a polygon with <3
+        usable points return False — callers that must not false-reject
+        (checkout) check usability first and fail open.
+        """
+        try:
+            lat = float(lat)
+            lng = float(lng)
+        except (TypeError, ValueError):
+            return False
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            return False
+        if self.shape_type == self.ShapeType.RADIUS:
+            if self.center_lat is None or self.center_lng is None:
+                return False
+            from tenancy.delivery_pricing import haversine_km
+
+            return haversine_km(self.center_lat, self.center_lng, lat, lng) <= float(
+                self.approx_radius_km or 0)
+        pts = []
+        for pt in self.polygon or []:
+            if not isinstance(pt, dict):
+                continue
+            try:
+                pts.append((float(pt["lat"]), float(pt["lng"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if len(pts) < 3:
+            return False
+        # Boundary counts as inside (a drop-off exactly on the drawn
+        # edge must not be rejected).
+        for i in range(len(pts)):
+            y1, x1 = pts[i]
+            y2, x2 = pts[(i + 1) % len(pts)]
+            cross = (lng - x1) * (y2 - y1) - (lat - y1) * (x2 - x1)
+            if abs(cross) < 1e-12 and min(x1, x2) - 1e-12 <= lng <= max(x1, x2) + 1e-12 \
+                    and min(y1, y2) - 1e-12 <= lat <= max(y1, y2) + 1e-12:
+                return True
+        inside = False
+        for i in range(len(pts)):
+            y1, x1 = pts[i]
+            y2, x2 = pts[(i + 1) % len(pts)]
+            if (y1 > lat) != (y2 > lat):
+                x_at = x1 + (lat - y1) * (x2 - x1) / (y2 - y1)
+                if lng < x_at:
+                    inside = not inside
+        return inside
 
     def compute_fee(self, distance_km: float) -> float:
         """Return the delivery fee for a given distance using this zone's fee_tiers."""
@@ -1496,6 +1610,16 @@ class DeliveryJob(models.Model):
         related_name="jobs",
     )
 
+    # Wave D-D batching: jobs stacked on one driver share a batch id
+    # (set when the 2nd job is accepted/assigned; blank = solo).
+    # Payout/cash stay per job — the batch is grouping, not merging.
+    batch_id = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    # Wave D-D: COD cash expected on this job, snapshotted at creation
+    # (order total - already paid; 0 = prepaid/unknown legacy). The
+    # cash cap applies to held + expected across the whole stack.
+    expected_cash_due = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0)
+
     # Timestamps
     assigned_at = models.DateTimeField(null=True, blank=True)
     # R6-06: when the driver arrived at the restaurant (ASSIGNED → AT_RESTAURANT).
@@ -1637,6 +1761,104 @@ class DeliveryContactAttempt(models.Model):
 
     def __str__(self) -> str:
         return f"ContactAttempt {self.channel}->{self.target} job {self.job_id}"
+
+
+class DriverShift(models.Model):
+    """Wave D-D driver shift schedule (public schema).
+
+    One row per weekly shift window. weekday is Python's convention
+    (0=Monday .. 6=Sunday) in the delivery timezone
+    (settings.DELIVERY_SHIFT_TIMEZONE, default Africa/Casablanca).
+    end_time <= start_time means the shift runs past midnight into
+    the next weekday. Enforcement is config-gated (default off);
+    reminders fire once per shift occurrence via push + driver WS.
+    """
+
+    driver = models.ForeignKey(
+        Customer, on_delete=models.CASCADE, related_name="driver_shifts",
+        limit_choices_to={"is_driver": True})
+    weekday = models.PositiveSmallIntegerField()  # 0=Mon .. 6=Sun
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    is_active = models.BooleanField(default=True)
+    # Last local date a reminder was sent for this shift (dedupe).
+    reminder_sent_on = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("weekday", "start_time")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["driver", "weekday", "start_time", "end_time"],
+                name="drivershift_unique_window"),
+            models.CheckConstraint(
+                condition=models.Q(weekday__lte=6),
+                name="drivershift_weekday_range"),
+        ]
+        indexes = [
+            models.Index(fields=["driver", "is_active"],
+                         name="drivershift_driver_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Shift driver {self.driver_id} wd{self.weekday} {self.start_time}-{self.end_time}"
+
+
+class DriverIncident(models.Model):
+    """Wave D-D support / SOS incident log (public schema).
+
+    The driver's SOS button (and support reports) land here with
+    location + job context; admin/owner alerts fire from the create
+    path and the row is the durable record admins acknowledge/resolve.
+    idempotency_key dedupes offline-queue / double-tap replays.
+    """
+
+    class Kind(models.TextChoices):
+        SOS = "sos", "SOS / emergency"
+        ACCIDENT = "accident", "Accident"
+        BREAKDOWN = "breakdown", "Vehicle breakdown"
+        SUPPORT = "support", "Support request"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        ACKNOWLEDGED = "acknowledged", "Acknowledged"
+        RESOLVED = "resolved", "Resolved"
+
+    driver = models.ForeignKey(
+        Customer, on_delete=models.CASCADE, related_name="driver_incidents")
+    job = models.ForeignKey(
+        DeliveryJob, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="driver_incidents")
+    kind = models.CharField(
+        max_length=12, choices=Kind.choices, default=Kind.SOS, db_index=True)
+    status = models.CharField(
+        max_length=14, choices=Status.choices, default=Status.OPEN, db_index=True)
+    message = models.CharField(max_length=500, blank=True, default="")
+    lat = models.FloatField(null=True, blank=True)
+    lng = models.FloatField(null=True, blank=True)
+    idempotency_key = models.CharField(
+        max_length=120, null=True, blank=True, unique=True)
+    alerted_owner = models.BooleanField(default=False)
+    alerted_admin = models.BooleanField(default=False)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    acknowledged_by_user_id = models.IntegerField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=["status", "-created_at"],
+                         name="driverincident_status_idx"),
+            models.Index(fields=["driver", "-created_at"],
+                         name="driverincident_driver_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Incident {self.kind} driver {self.driver_id} ({self.status})"
 
 
 class RideRequest(models.Model):

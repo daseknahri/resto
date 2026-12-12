@@ -97,6 +97,35 @@
           </div>
         </dl>
 
+        <!-- Wave D-D stacked offer: both jobs + combined payout,
+             per-job payout preserved -->
+        <div
+          v-if="stacked"
+          class="w-full max-w-md space-y-1 rounded-2xl border border-sky-500/40 bg-sky-900/20 px-4 py-3"
+          data-testid="offer-stacked"
+        >
+          <p class="text-xs font-bold uppercase tracking-wider text-sky-300">
+            {{ t('driver.stackedOfferTitle') }}
+          </p>
+          <div
+            v-for="row in stacked.rows"
+            :key="row.id"
+            class="flex items-center justify-between text-sm"
+            :class="row.isCandidate ? 'font-bold text-white' : 'text-slate-300'"
+          >
+            <span>
+              {{ row.restaurantName || ('#' + row.orderNumber) }}
+              <span v-if="row.isCandidate" class="text-sky-300">· {{ t('driver.stackedNewJob') }}</span>
+              <span v-if="row.sameRestaurant" class="text-emerald-300">· {{ t('driver.stackedSameRestaurant') }}</span>
+            </span>
+            <span class="tabular-nums">{{ fmtMoney(row.payout) }}</span>
+          </div>
+          <div class="flex items-center justify-between border-t border-sky-500/30 pt-1 text-sm font-bold text-emerald-300">
+            <span>{{ t('driver.stackedTotalPayout') }}</span>
+            <span class="tabular-nums">{{ fmtMoney(stacked.totalPayout) }}</span>
+          </div>
+        </div>
+
         <!-- COD vs prepaid -->
         <span
           v-if="paymentType === 'cash'"
@@ -147,6 +176,7 @@ import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { offerFeeRows, offerPaymentType } from '../lib/deliveryWaveDc';
+import { stackedOfferSummary } from '../lib/deliveryWaveDd';
 
 const props = defineProps({
   // The exclusively-offered delivery job, or null when there's nothing to show.
@@ -165,10 +195,13 @@ const props = defineProps({
   fmtMoney: { type: Function, default: (v) => String(v ?? '') },
   // Wave D-C low-bandwidth: skip the tile map entirely.
   lowBandwidth: { type: Boolean, default: false },
+  // Wave D-D: jobs already held — a stacked offer shows both.
+  activeJobs: { type: Array, default: () => [] },
 });
 
 const feeRows = computed(() => offerFeeRows(props.offer));
 const paymentType = computed(() => offerPaymentType(props.offer));
+const stacked = computed(() => stackedOfferSummary(props.activeJobs, props.offer));
 
 const { t } = useI18n();
 // Emits are consumed via $emit in the template; no local `emit` binding needed

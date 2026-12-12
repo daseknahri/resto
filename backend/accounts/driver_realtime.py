@@ -197,3 +197,26 @@ def emit_hand_in_confirmed(driver_id, amount, currency="MAD"):
     except Exception:  # pragma: no cover
         logger.debug("emit_hand_in_confirmed skipped", exc_info=True)
         return False
+
+
+def emit_shift_reminder(driver_id, start_time="", minutes_until=None):
+    """WS shift_reminder (Wave D-D): pre-shift nudge to one driver.
+    Push fallback is enqueued by the caller (delivery_scale). Never
+    raises."""
+    if not driver_id:
+        return False
+    try:
+        from realtime.broadcast import broadcast_driver_event
+
+        return broadcast_driver_event(
+            driver_id,
+            "shift_reminder",
+            {
+                "start_time": start_time or "",
+                "minutes_until": minutes_until,
+                "deep_link": DRIVER_DEEP_LINK,
+            },
+        )
+    except Exception:
+        logger.debug("emit_shift_reminder skipped", exc_info=True)
+        return False

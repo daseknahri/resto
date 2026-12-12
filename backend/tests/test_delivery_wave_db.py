@@ -211,8 +211,12 @@ class ReleaseArrivedReturnTests(_Base):
                                    "return_reason": "customer refused"}),
                         job_id=job.id)
             self.assertEqual(resp.status_code, 200)
+            # P1-4 legacy no-code job: GPS at restaurant + reason
+            # confirms the return and releases pay.
             resp = view(self._req("patch", f"/x/{job.id}/", driver,
-                                  {"status": "returned"}), job_id=job.id)
+                                  {"status": "returned",
+                                   "lat": job.pickup_lat, "lng": job.pickup_lng}),
+                        job_id=job.id)
             self.assertEqual(resp.status_code, 200)
         job.refresh_from_db()
         self.assertEqual(job.status, "returned")
@@ -252,17 +256,22 @@ class ManualAssignTests(_Base):
         again, prev2 = manual_assign_delivery_job(job.id, offline.id)
         self.assertEqual(prev2, offline.id)
 
-        # Busy driver refused for a second job.
+        # Wave D-D: a second same-restaurant job stacks (capacity 2);
+        # a third job is refused at capacity.
         job2 = _mk_job(None)
+        stacked, _prev = manual_assign_delivery_job(
+            job2.id, offline.id, override_reason="x")
+        self.assertEqual(stacked.status, "assigned")
+        job3 = _mk_job(None)
         with self.assertRaises(DeliveryActionError) as ctx:
-            manual_assign_delivery_job(job2.id, offline.id,
+            manual_assign_delivery_job(job3.id, offline.id,
                                        override_reason="x")
         self.assertEqual(ctx.exception.code, "driver_busy")
 
         # Unapproved refused; picked-up job refused.
         unapproved = _mk_driver(driver_approved=False)
         with self.assertRaises(DeliveryActionError) as ctx:
-            manual_assign_delivery_job(job2.id, unapproved.id)
+            manual_assign_delivery_job(job3.id, unapproved.id)
         self.assertEqual(ctx.exception.code, "driver_not_approved")
         picked = _mk_job(_mk_driver(), status=DeliveryJob.Status.PICKED_UP,
                          picked_up_at=timezone.now())

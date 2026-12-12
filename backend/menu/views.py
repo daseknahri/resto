@@ -4209,6 +4209,11 @@ class PlaceOrderView(APIView):
                     delivery_commission_rate_applied=_dsplit["commission_pct"],
                     business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
                     pickup_handover_code=_gen_pickup_code(),
+                    # Wave D-D snapshots: expected COD + assigned zone.
+                    expected_cash_due=__import__(
+                        "accounts.delivery_scale", fromlist=["expected_cash_due_for_order"]
+                    ).expected_cash_due_for_order(order),
+                    zone_id=getattr(profile, "delivery_zone_id", None),
                 )
                 # Ranked dispatch: offer to the nearest free driver first, cascading
                 # to the next on decline/timeout, falling back to the open pool.
@@ -8638,8 +8643,8 @@ class OwnerDriverCashoutConfirmView(APIView):
 class OwnerDriverCashHandInView(APIView):
     """GET  /api/owner/driver-cash-handin/ — pending COD cash hand-ins
        attributed to THIS restaurant (driver, amount, code state).
-       POST /api/owner/driver-cash-handin/confirm/ body {code} or
-       {handin_id} — owner confirms physical receipt of the cash;
+       POST /api/owner/driver-cash-handin/confirm/ body {code}
+       (handin_id alone is refused — P1-7) — owner confirms receipt;
        partner wallet topped up per the decided model (Wave D-A).
        An owner can only confirm hand-ins attributed to their own tenant.
     """
@@ -8696,9 +8701,12 @@ class OwnerDriverCashHandInView(APIView):
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
         code = (request.data.get("code") or "").strip()
         handin_id = request.data.get("handin_id")
-        if not code and not handin_id:
+        # P1-7: the code is the physical-presence proof. ID-only confirm
+        # from the list is refused; if both are sent they must match.
+        if not code:
             return Response(
-                {"detail": "code or handin_id is required.", "code": "missing_code"},
+                {"detail": "code is required — the driver must present it.",
+                 "code": "missing_code"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         from accounts.cash_service import (
@@ -8710,11 +8718,17 @@ class OwnerDriverCashHandInView(APIView):
 
         # Tenant scope is the authority: resolve the hand-in inside this
         # tenant first (by id or code), then confirm by id.
-        qs = DriverCashHandIn.objects.filter(tenant_id=tenant.id)
-        target = (
-            qs.filter(pk=handin_id).first() if handin_id
-            else qs.filter(code=code).order_by("created_at").first()
+        qs = DriverCashHandIn.objects.filter(
+            tenant_id=tenant.id,
+            status=DriverCashHandIn.Status.PENDING,
         )
+        target = qs.filter(code=code).order_by("created_at").first()
+        if target is not None and handin_id and str(target.id) != str(handin_id):
+            return Response(
+                {"detail": "Code does not match that hand-in.",
+                 "code": "code_mismatch"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if target is None:
             return Response(
                 {"detail": "No hand-in found for that code.", "code": "not_found"},
@@ -8771,7 +8785,7 @@ class OwnerDeliveryJobActionView(APIView):
 
         action = (request.data.get("action") or "").strip()
         if action not in ("redispatch", "refund_cancel", "confirm_noshow", "unassign",
-                          "assign_driver",
+                          "assign_driver", "confirm_return",
                           "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -8926,17 +8940,41 @@ class OwnerDeliveryJobActionView(APIView):
                 job.declined_by = []
                 job.offer_round = 0
                 job.is_open_pool = False
+                job.arrived_at_customer_at = None
+                job.contact_attempts_count = 0
+                job.last_contact_attempt_at = None
+                job.pickup_code_attempts = 0
+                job.pickup_code_locked_until = None
+                job.batch_id = ""
                 job.save(update_fields=[
                     "driver", "status", "assigned_at", "picked_up_at", "failed_at",
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
-                    "pickup_arrival_notified",
+                    "pickup_arrival_notified", "arrived_at_customer_at",
+                    "contact_attempts_count", "last_contact_attempt_at",
+                    "pickup_code_attempts", "pickup_code_locked_until", "batch_id",
                 ])
 
             elif action == "confirm_noshow":
                 if job.status != _DJob.Status.FAILED or job.failure_reason != _DJob.FailureReason.CUSTOMER_NO_SHOW:
                     return Response({"detail": "Only a no-show failure can be paid.", "code": "not_noshow"}, status=status.HTTP_409_CONFLICT)
+                # P1-3: owner confirm rechecks evidence (arrived + wait +
+                # >=2 qualifying customer attempts by this driver).
+                from accounts.delivery_service import noshow_state as _ns_recheck
+                _ns_job = job
+                _orig_status = _ns_job.status
+                _ns_job.status = _DJob.Status.ARRIVED_AT_CUSTOMER
+                try:
+                    _ns_state = _ns_recheck(_ns_job)
+                finally:
+                    _ns_job.status = _orig_status
+                if not _ns_state["eligible"]:
+                    return Response(
+                        {"detail": "No-show evidence is incomplete.",
+                         "code": "noshow_evidence_incomplete",
+                         "reasons": _ns_state["reasons"]},
+                        status=status.HTTP_409_CONFLICT)
                 # Wave D-B: payout per configured no-show rule (stamped
                 # amount at declaration wins). A zero rule amount (e.g.
                 # fee_only on a free-delivery job) still closes the order
@@ -9015,6 +9053,14 @@ class OwnerDeliveryJobActionView(APIView):
                         order.order_number, _close_target.status,
                     )
 
+            elif action == "confirm_return":
+                # P1-4: restaurant confirms the food came back; only
+                # then does return pay credit (idempotent on job id).
+                if job.status != _DJob.Status.RETURNED:
+                    return Response({"detail": "This job was not returned.", "code": "not_returned"}, status=status.HTTP_409_CONFLICT)
+                from accounts.views import _credit_driver_return as _credit_ret
+                _credit_ret(job)
+
             elif action == "unassign":
                 # D G5: the owner stands down an assigned-but-idle driver by hand (the
                 # manual counterpart of the pickup-SLA sweep release). Pre-pickup only:
@@ -9057,12 +9103,21 @@ class OwnerDeliveryJobActionView(APIView):
                 job.declined_by = []
                 job.offer_round = 0
                 job.is_open_pool = False
+                # P1-3: next driver never inherits no-show evidence.
+                job.arrived_at_customer_at = None
+                job.contact_attempts_count = 0
+                job.last_contact_attempt_at = None
+                job.pickup_code_attempts = 0
+                job.pickup_code_locked_until = None
+                job.batch_id = ""
                 job.save(update_fields=[
                     "driver", "status", "assigned_at", "picked_up_at", "failed_at",
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
-                    "pickup_arrival_notified",
+                    "pickup_arrival_notified", "arrived_at_customer_at",
+                    "contact_attempts_count", "last_contact_attempt_at",
+                    "pickup_code_attempts", "pickup_code_locked_until", "batch_id",
                 ])
 
             elif action == "assign_driver":
@@ -11258,7 +11313,9 @@ class OwnerOrderStatusUpdateView(APIView):
                 from accounts.delivery_service import complete_delivery_job_for_order
                 _ct = getattr(request, "tenant", None)
                 if _ct:
-                    complete_delivery_job_for_order(_ct.id, order.order_number)
+                    complete_delivery_job_for_order(
+                        _ct.id, order.order_number,
+                        cash_collected=request.data.get("cash_collected"))
             except Exception:
                 pass
 
@@ -17950,15 +18007,23 @@ class OwnerDriverListView(APIView):
         from datetime import timedelta as _td_drivers
         _fresh_cutoff = _tz_drivers.now() - _td_drivers(seconds=300)
         _busy_ids = set()
+        _active_counts = {}
         _cash_held = {}
         if ids:
             from accounts.models import DeliveryJob as _DJDrivers
-            _busy_ids = set(
+            for _row in (
                 _DJDrivers.objects.filter(
                     driver_id__in=ids,
                     status__in=_DJDrivers.ACTIVE_STATUSES,
-                ).values_list("driver_id", flat=True)
-            )
+                ).values("driver_id").annotate(c=Count("id"))
+            ):
+                _active_counts[_row["driver_id"]] = _row["c"]
+            _busy_ids = set(_active_counts)
+        try:
+            from accounts.delivery_config import max_active_jobs as _max_active_owner
+            _max_active = _max_active_owner()
+        except Exception:
+            _max_active = 2
             try:
                 from accounts.cash_service import cash_held_map
                 _cash_held = cash_held_map(ids)
@@ -17985,6 +18050,9 @@ class OwnerDriverListView(APIView):
                         and getattr(d, "driver_position_updated_at", None) >= _fresh_cutoff
                     ),
                     "has_active_job": d.id in _busy_ids,
+                    "active_job_count": _active_counts.get(d.id, 0),
+                    "max_active_jobs": _max_active,
+                    "has_capacity": _active_counts.get(d.id, 0) < _max_active,
                     "cash_at_cap": bool(
                         _cash_cap is not None
                         and _cash_held.get(d.id) is not None
@@ -17994,7 +18062,7 @@ class OwnerDriverListView(APIView):
                         d.is_driver_online
                         and getattr(d, "driver_position_updated_at", None)
                         and getattr(d, "driver_position_updated_at", None) >= _fresh_cutoff
-                        and d.id not in _busy_ids
+                        and _active_counts.get(d.id, 0) < _max_active
                     ),
                 }
                 for d in drivers

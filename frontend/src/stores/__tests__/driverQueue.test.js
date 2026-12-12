@@ -298,4 +298,22 @@ describe("useDriverQueueStore", () => {
     });
     expect(store.entries).toHaveLength(0);
   });
+  it("P1-8: foreign-driver entries never flush under another driver", async () => {
+    const store = useDriverQueueStore();
+    store.setDriverId(11);
+    store.enqueue({ kind: "accept", jobId: 7, payload: {} });
+    expect(store.entries[0].driverId).toBe("11");
+    store.setDriverId(22);
+    expect(store.foreignEntries).toHaveLength(1);
+    api.post.mockResolvedValue({ data: {} });
+    const result = await store.flushQueue();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(result.foreign).toBe(1);
+    expect(store.entries).toHaveLength(1);
+    store.setDriverId(11);
+    await store.flushQueue();
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(store.entries).toHaveLength(0);
+  });
+
 });

@@ -210,17 +210,19 @@ class PickNearestDriverReservationTests(SimpleTestCase):
         mock_dj.objects.filter.return_value.values_list.side_effect = [busy_ids, offered_ids]
         return driver
 
+    @patch("accounts.cash_service.cash_held_map", return_value={})
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer")
-    def test_free_driver_is_picked(self, mock_cust, mock_dj):
+    def test_free_driver_is_picked(self, mock_cust, mock_dj, _held):
         driver = self._wire(mock_cust, mock_dj, [], [])
         from accounts.dispatch import pick_nearest_driver
         out = pick_nearest_driver(SimpleNamespace(pickup_lat=35.71, pickup_lng=-5.80), [])
         self.assertIs(out, driver)
 
+    @patch("accounts.cash_service.cash_held_map", return_value={})
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer")
-    def test_driver_with_live_offer_elsewhere_is_reserved(self, mock_cust, mock_dj):
+    def test_driver_with_live_offer_elsewhere_is_reserved(self, mock_cust, mock_dj, _held):
         self._wire(mock_cust, mock_dj, [], [7])
         from accounts.dispatch import pick_nearest_driver
         out = pick_nearest_driver(SimpleNamespace(pickup_lat=35.71, pickup_lng=-5.80), [])
@@ -232,11 +234,14 @@ class PickNearestDriverReservationTests(SimpleTestCase):
         self.assertEqual(_kwargs["offered_to_id__in"], [7])
         self.assertIn("offer_expires_at__gt", _kwargs)
 
+    @patch("accounts.cash_service.cash_held_map", return_value={})
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer")
-    def test_busy_driver_still_excluded(self, mock_cust, mock_dj):
-        # Control: the active-job exclusion is unchanged by the reservation.
+    def test_busy_driver_still_excluded(self, mock_cust, mock_dj, _held):
+        # Control: a driver at stacking capacity is still excluded.
         self._wire(mock_cust, mock_dj, [7], [])
+        mock_dj.objects.filter.return_value.exclude.return_value = [
+            SimpleNamespace(driver_id=7), SimpleNamespace(driver_id=7)]
         from accounts.dispatch import pick_nearest_driver
         out = pick_nearest_driver(SimpleNamespace(pickup_lat=35.71, pickup_lng=-5.80), [])
         self.assertIsNone(out)

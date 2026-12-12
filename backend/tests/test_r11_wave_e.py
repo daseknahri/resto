@@ -516,6 +516,10 @@ class AcceptTerminalOrderTests(SimpleTestCase):
         self.MockRR = _rr.start()
         self.addCleanup(_rr.stop)
         self.MockRR.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        _cap = patch("accounts.cash_service.driver_at_cash_cap",
+                     return_value=False)
+        _cap.start()
+        self.addCleanup(_cap.stop)
 
     def _post(self, job_id, customer=None):
         req = self.factory.post(f"/api/driver/jobs/{job_id}/accept/")

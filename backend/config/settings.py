@@ -672,6 +672,25 @@ DELIVERY_RETURN_PAYOUT_PCT = os.getenv("DELIVERY_RETURN_PAYOUT_PCT", "50").strip
 DELIVERY_RELEASE_EXCLUSION_MINUTES = parse_int_env("DELIVERY_RELEASE_EXCLUSION_MINUTES", 10)
 DELIVERY_PICKUP_GPS_RADIUS_KM = os.getenv("DELIVERY_PICKUP_GPS_RADIUS_KM", "0.5").strip() or "0.5"
 DELIVERY_PICKUP_CODE_REQUIRED = parse_bool_env("DELIVERY_PICKUP_CODE_REQUIRED", True)
+# Wave D-D (scale) env fallbacks — admin-editable live values live on
+# PlatformConfig; these apply until that row exists (delivery_config.py).
+# Defaults FLAGGED pending owner ruling: stack max 2 within 2 km/30 min,
+# rating gate 3.5 after 5 ratings, dispatch radius 10 km widening after
+# 5 min, shift enforcement OFF, support numbers unset (owner must set).
+DELIVERY_MAX_ACTIVE_JOBS = parse_int_env("DELIVERY_MAX_ACTIVE_JOBS", 2)
+DELIVERY_STACK_DROPOFF_RADIUS_KM = os.getenv("DELIVERY_STACK_DROPOFF_RADIUS_KM", "2").strip() or "2"
+DELIVERY_STACK_WINDOW_MINUTES = parse_int_env("DELIVERY_STACK_WINDOW_MINUTES", 30)
+DELIVERY_MIN_DRIVER_RATING = os.getenv("DELIVERY_MIN_DRIVER_RATING", "3.5").strip() or "3.5"
+DELIVERY_MIN_RATING_COUNT = parse_int_env("DELIVERY_MIN_RATING_COUNT", 5)
+DELIVERY_DISPATCH_RADIUS_KM = os.getenv("DELIVERY_DISPATCH_RADIUS_KM", "10").strip() or "10"
+DELIVERY_DISPATCH_WIDEN_AFTER_MINUTES = parse_int_env("DELIVERY_DISPATCH_WIDEN_AFTER_MINUTES", 5)
+DELIVERY_DESTINATION_BOOST_KM = os.getenv("DELIVERY_DESTINATION_BOOST_KM", "3").strip() or "3"
+DELIVERY_SHIFT_ENFORCEMENT_ENABLED = parse_bool_env("DELIVERY_SHIFT_ENFORCEMENT_ENABLED", False)
+DELIVERY_SHIFT_REMINDER_MINUTES = parse_int_env("DELIVERY_SHIFT_REMINDER_MINUTES", 30)
+DELIVERY_SHIFT_TIMEZONE = os.getenv("DELIVERY_SHIFT_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"
+DELIVERY_SUPPORT_PHONE = os.getenv("DELIVERY_SUPPORT_PHONE", "").strip()
+DELIVERY_SUPPORT_WHATSAPP = os.getenv("DELIVERY_SUPPORT_WHATSAPP", "").strip()
+DELIVERY_ZONE_POLYGON_ENFORCED = parse_bool_env("DELIVERY_ZONE_POLYGON_ENFORCED", True)
 PUBLIC_MENU_BASE_URL = os.getenv("PUBLIC_MENU_BASE_URL", "").strip()
 TENANT_DOMAIN_SUFFIX = hostname_from_url(os.getenv("TENANT_DOMAIN_SUFFIX", "")) or hostname_from_url(PUBLIC_MENU_BASE_URL)
 if TENANT_DOMAIN_SUFFIX:

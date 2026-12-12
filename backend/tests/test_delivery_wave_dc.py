@@ -188,7 +188,10 @@ class GuestTrackingDcTests(_Base):
         res = self._tracking(job, {"restaurant": "dc-test", "t": token})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["driver"]["name"], "Youssef")
-        self.assertIn("wa.me/", res.data["driver"]["whatsapp_url"])
+        # P1-2: guest payload minimized — no phone/WhatsApp/address.
+        self.assertNotIn("whatsapp_url", res.data["driver"])
+        self.assertNotIn("phone", res.data["driver"])
+        self.assertNotIn("delivery_address", res.data)
         # Guest response must not mint a fresh token.
         self.assertNotIn("guest_tracking_token", res.data)
 

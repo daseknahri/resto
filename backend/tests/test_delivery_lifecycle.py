@@ -720,10 +720,19 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         else:
             job = MagicMock()
         job.id = 55
+        job.pk = 55
         job.status = "failed"
         job.failure_reason = "customer_no_show"
         job.driver_id = driver_id
         job.driver_payout = driver_payout
+        # P1-3: owner confirm rechecks no-show evidence — arrived,
+        # wait elapsed, >=2 qualifying customer attempts (counter
+        # fallback; attempt rows mocked absent below).
+        from datetime import timedelta
+
+        from django.utils import timezone as _tz
+        job.arrived_at_customer_at = _tz.now() - timedelta(minutes=11)
+        job.contact_attempts_count = 2
         req = self.factory.post(
             "/api/owner/orders/1/delivery-action/", {"action": "confirm_noshow"}, format="json"
         )
@@ -733,6 +742,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
              patch("menu.views.Order.objects") as om, \
              patch("django.db.transaction.atomic", lambda *a, **k: contextlib.nullcontext()), \
              patch("accounts.models.DeliveryJob") as DJ, \
+             patch("accounts.models.DeliveryContactAttempt") as DCA, \
              patch("accounts.models.WalletTransaction"), \
              patch("accounts.models.Customer") as Cust, \
              patch("accounts.wallet_service.credit_wallet") as cw:
@@ -740,6 +750,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             # R7-28: the under-lock re-read chain must resolve to the same row.
             om.select_for_update.return_value.filter.return_value.first.return_value = order
             DJ.Status.FAILED = "failed"
+            DJ.Status.ARRIVED_AT_CUSTOMER = "arrived_at_customer"
+            DCA.objects.filter.return_value.exists.return_value = False
             DJ.FailureReason.CUSTOMER_NO_SHOW = "customer_no_show"
             DJ.Resolution.NOSHOW_PAID = "noshow_paid"
             DJ.objects.select_for_update.return_value.filter.return_value.first.return_value = job

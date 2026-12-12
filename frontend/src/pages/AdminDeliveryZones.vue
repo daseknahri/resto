@@ -320,8 +320,46 @@
                   role="alert"
                 >{{ radiusError }}</p>
               </div>
-              <!-- Polygon JSON -->
+              <!-- Wave D-D shape: polygon drawn on map, or radius zone -->
               <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1" for="az-shape">
+                  {{ t('adminZones.fieldShape') }}
+                </label>
+                <select id="az-shape" v-model="form.shape_type" class="ui-input">
+                  <option value="polygon">{{ t('adminZones.shapePolygon') }}</option>
+                  <option value="radius">{{ t('adminZones.shapeRadius') }}</option>
+                </select>
+                <p class="mt-1 text-[11px] text-slate-500">
+                  {{ form.shape_type === 'radius' ? t('adminZones.shapeRadiusHint') : t('adminZones.shapePolygonHint') }}
+                </p>
+              </div>
+              <div class="space-y-2">
+                <div class="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    class="ui-btn-outline ui-press px-3 py-2 text-xs font-semibold"
+                    data-testid="zone-draw-toggle"
+                    @click="toggleDrawMap"
+                  >{{ drawOpen ? t('adminZones.drawClose') : t('adminZones.drawOpen') }}</button>
+                  <template v-if="drawOpen">
+                    <button type="button" class="ui-btn-outline ui-press px-3 py-2 text-xs" @click="undoDrawPoint">
+                      {{ t('adminZones.drawUndo') }}
+                    </button>
+                    <button type="button" class="ui-btn-outline ui-press px-3 py-2 text-xs" @click="clearDrawPoints">
+                      {{ t('adminZones.drawClear') }}
+                    </button>
+                  </template>
+                </div>
+                <p v-if="drawOpen" class="text-[11px] text-slate-500">{{ t('adminZones.drawHint') }}</p>
+                <div
+                  v-if="drawOpen"
+                  ref="drawMapRef"
+                  class="h-64 w-full overflow-hidden rounded-xl border border-slate-700"
+                  data-testid="zone-draw-map"
+                />
+              </div>
+              <!-- Polygon JSON -->
+              <div v-if="form.shape_type !== 'radius'">
                 <label class="block text-xs font-medium text-slate-400 mb-1" for="az-polygon">
                   {{ t('adminZones.fieldPolygon') }}
                   <span class="ms-1 text-slate-600">{{ t('adminZones.polygonHint') }}</span>
@@ -457,6 +495,8 @@ import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { useToastStore } from '../stores/toast';
+import { addTileLayer } from '../lib/mapTiles';
+import { polygonFromLatLngs } from '../lib/deliveryWaveDd';
 
 const { t } = useI18n();
 const toast = useToastStore();
@@ -521,6 +561,7 @@ const defaultForm = () => ({
   center_lng: null,
   approx_radius_km: 5,
   is_active: true,
+  shape_type: 'polygon',
 });
 const form = ref(defaultForm());
 
@@ -635,6 +676,7 @@ const openEdit = (zone) => {
     center_lng: zone.center_lng,
     approx_radius_km: zone.approx_radius_km,
     is_active: zone.is_active,
+    shape_type: zone.shape_type || 'polygon',
   };
   polygonJson.value = JSON.stringify(zone.polygon, null, 2);
   polygonError.value = '';
@@ -656,7 +698,10 @@ const save = async () => {
   feeTiersError.value = '';
   // A2-35: polygon points must be numeric {lat, lng} (or [lat, lng] pairs)
   // in range; the payload sends normalised {lat, lng} objects.
-  const parsed = parsePolygon(polygonJson.value);
+  const parsed = form.value.shape_type === 'radius'
+    && (!polygonJson.value.trim() || polygonJson.value.trim() === '[]')
+    ? { points: [], error: null }
+    : parsePolygon(polygonJson.value);
   if (parsed.error) {
     polygonError.value = t(`adminZones.${parsed.error}`);
     return;
@@ -743,6 +788,120 @@ const deleteZone = async (zone) => {
     deletingId.value = null;
   }
 };
+
+// Wave D-D zone map drawing. Leaflet loads lazily, only when the admin
+// opens the drawing map — page mount stays map-free. Clicks add polygon
+// points (polygon shape) or set the centre (radius shape); markers are
+// draggable; every edit syncs back to the JSON textarea / centre fields,
+// which remain the save payload source of truth.
+const drawOpen = ref(false);
+const drawMapRef = ref(null);
+let _drawMap = null;
+let _drawLayer = null;
+let _drawMarkers = [];
+let _leaflet = null;
+
+const _drawPoints = () => {
+  const { points } = parsePolygon(polygonJson.value);
+  return points;
+};
+
+const _syncDrawLayer = () => {
+  if (!_drawMap || !_leaflet) return;
+  if (_drawLayer) { _drawMap.removeLayer(_drawLayer); _drawLayer = null; }
+  _drawMarkers.forEach((m) => _drawMap.removeLayer(m));
+  _drawMarkers = [];
+  if (form.value.shape_type === 'radius') {
+    const lat = Number(form.value.center_lat);
+    const lng = Number(form.value.center_lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      _drawLayer = _leaflet.circle([lat, lng], {
+        radius: Math.max(100, Number(form.value.approx_radius_km || 5) * 1000),
+        color: '#38bdf8', fillOpacity: 0.12,
+      }).addTo(_drawMap);
+      const marker = _leaflet.marker([lat, lng], { draggable: true }).addTo(_drawMap);
+      marker.on('dragend', () => {
+        const ll = marker.getLatLng();
+        form.value.center_lat = Math.round(ll.lat * 1e6) / 1e6;
+        form.value.center_lng = Math.round(ll.lng * 1e6) / 1e6;
+        _syncDrawLayer();
+      });
+      _drawMarkers.push(marker);
+    }
+    return;
+  }
+  const points = _drawPoints();
+  if (points.length >= 2) {
+    _drawLayer = _leaflet.polygon(points.map((pt) => [pt.lat, pt.lng]), {
+      color: '#38bdf8', fillOpacity: 0.15,
+    }).addTo(_drawMap);
+  }
+  points.forEach((pt, index) => {
+    const marker = _leaflet.marker([pt.lat, pt.lng], { draggable: true }).addTo(_drawMap);
+    marker.on('dragend', () => {
+      const ll = marker.getLatLng();
+      const next = _drawPoints();
+      next[index] = { lat: Math.round(ll.lat * 1e6) / 1e6, lng: Math.round(ll.lng * 1e6) / 1e6 };
+      polygonJson.value = JSON.stringify(next, null, 2);
+      _syncDrawLayer();
+    });
+    _drawMarkers.push(marker);
+  });
+};
+
+const toggleDrawMap = async () => {
+  drawOpen.value = !drawOpen.value;
+  if (!drawOpen.value) return;
+  await nextTick();
+  if (!drawMapRef.value) return;
+  if (!_leaflet) {
+    const mod = await import('leaflet');
+    await import('leaflet/dist/leaflet.css');
+    _leaflet = mod.default || mod;
+  }
+  const centre = [
+    Number(form.value.center_lat) || 33.5731,
+    Number(form.value.center_lng) || -7.5898,
+  ];
+  if (!_drawMap) {
+    _drawMap = _leaflet.map(drawMapRef.value);
+    addTileLayer(_leaflet, _drawMap);
+    _drawMap.on('click', (event) => {
+      const lat = Math.round(event.latlng.lat * 1e6) / 1e6;
+      const lng = Math.round(event.latlng.lng * 1e6) / 1e6;
+      if (form.value.shape_type === 'radius') {
+        form.value.center_lat = lat;
+        form.value.center_lng = lng;
+      } else {
+        const next = polygonFromLatLngs([..._drawPoints(), { lat, lng }]);
+        polygonJson.value = JSON.stringify(next, null, 2);
+      }
+      _syncDrawLayer();
+    });
+  }
+  _drawMap.setView(centre, 12);
+  _drawMap.invalidateSize();
+  _syncDrawLayer();
+};
+
+const undoDrawPoint = () => {
+  const next = _drawPoints().slice(0, -1);
+  polygonJson.value = JSON.stringify(next, null, 2);
+  _syncDrawLayer();
+};
+
+const clearDrawPoints = () => {
+  polygonJson.value = '[]';
+  _syncDrawLayer();
+};
+
+watch(() => form.value.shape_type, () => _syncDrawLayer());
+watch(() => form.value.approx_radius_km, () => {
+  if (form.value.shape_type === 'radius') _syncDrawLayer();
+});
+onBeforeUnmount(() => {
+  if (_drawMap) { _drawMap.remove(); _drawMap = null; }
+});
 
 onMounted(fetchZones);
 </script>

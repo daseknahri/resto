@@ -373,7 +373,12 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         if handin_id is not None:
             handin = qs.filter(pk=handin_id).first()
         else:
-            qs = qs.filter(code=(code or "").strip())
+            # P1-5: codes are unique only among pending hand-ins; an old
+            # resolved row with the same code must never shadow the new one.
+            qs = qs.filter(
+                code=(code or "").strip(),
+                status=DriverCashHandIn.Status.PENDING,
+            )
             if tenant_id is not None:
                 qs = qs.filter(tenant_id=tenant_id)
             handin = qs.order_by("created_at").first()

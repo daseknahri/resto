@@ -245,6 +245,10 @@ function _dedupeKey(input) {
 export const useDriverQueueStore = defineStore("driverQueue", {
   state: () => ({
     entries: loadDriverQueue(),
+    // P1-8: queue is bound to a driver identity. Entries stamped with
+    // another driver (shared phone / account switch) never flush under
+    // the signed-in driver; they stay visible as foreign entries.
+    driverId: null,
     isSyncing: false,
     isOnline: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
     lastSyncedAt: null,
@@ -262,11 +266,23 @@ export const useDriverQueueStore = defineStore("driverQueue", {
     queueLength: (state) => state.entries.length,
     hasPending: (state) => state.entries.length > 0,
     entriesForJob: (state) => (jobId) => state.entries.filter((e) => String(e.jobId) === String(jobId)),
+    foreignEntries: (state) => (state.driverId == null
+      ? []
+      : state.entries.filter((e) => String(e.driverId ?? "") !== String(state.driverId))),
   },
 
   actions: {
     setCallbacks(callbacks = {}) {
       this._callbacks = callbacks;
+    },
+
+    setDriverId(driverId) {
+      this.driverId = driverId == null ? null : String(driverId);
+    },
+
+    _isOwnEntry(entry) {
+      return this.driverId == null
+        || String(entry.driverId ?? "") === String(this.driverId);
     },
 
     setupConnectivityListeners() {
@@ -311,7 +327,10 @@ export const useDriverQueueStore = defineStore("driverQueue", {
      */
     enqueue(input) {
       const key = _dedupeKey(input);
-      const existing = this.entries.find((e) => _dedupeKey(e) === key);
+      const ownerId = input.driverId ?? this.driverId;
+      const existing = this.entries.find(
+        (e) => _dedupeKey(e) === key
+          && String(e.driverId ?? "") === String(ownerId ?? ""));
       if (existing) {
         existing.payload = { ...(input.payload || {}) };
         if (input.photo !== undefined) existing.photo = input.photo;
@@ -324,6 +343,7 @@ export const useDriverQueueStore = defineStore("driverQueue", {
       }
       const entry = {
         id: input.id || newIdempotencyKey(),
+        driverId: ownerId == null ? null : String(ownerId),
         kind: input.kind,
         jobId: input.jobId,
         payload: { ...(input.payload || {}) },
@@ -366,7 +386,8 @@ export const useDriverQueueStore = defineStore("driverQueue", {
 
     async retryFailed() {
       this.entries = this.entries.map((e) =>
-        e.state === "failed" ? { ...e, state: "queued", lastErrorCode: null, lastStatus: null } : e,
+        e.state === "failed" && this._isOwnEntry(e)
+          ? { ...e, state: "queued", lastErrorCode: null, lastStatus: null } : e,
       );
       this._persist();
       this._flushDelay = FLUSH_BASE_DELAY_MS;
@@ -429,6 +450,7 @@ export const useDriverQueueStore = defineStore("driverQueue", {
     async submit(input, { photoFile = null } = {}) {
       const draft = {
         id: input.id || newIdempotencyKey(),
+        driverId: input.driverId ?? this.driverId,
         kind: input.kind,
         jobId: input.jobId,
         payload: { ...(input.payload || {}) },
@@ -474,7 +496,9 @@ export const useDriverQueueStore = defineStore("driverQueue", {
      * (kept, visible) and skips later entries for the same job this round.
      */
     async flushQueue() {
-      if (this.isSyncing || !this.queuedEntries.length) return { synced: 0, failed: 0 };
+      if (this.isSyncing || !this.queuedEntries.some((e) => this._isOwnEntry(e))) {
+        return { synced: 0, failed: 0, foreign: this.foreignEntries.length };
+      }
       this.isSyncing = true;
       let synced = 0;
       let failed = 0;
@@ -484,6 +508,7 @@ export const useDriverQueueStore = defineStore("driverQueue", {
         for (const id of this.queuedEntries.map((e) => e.id)) {
           const entry = this.entries.find((e) => e.id === id);
           if (!entry || entry.state !== "queued") continue;
+          if (!this._isOwnEntry(entry)) continue; // P1-8 foreign entry
           if (blockedJobs.has(String(entry.jobId))) continue;
           entry.attempts += 1;
           try {

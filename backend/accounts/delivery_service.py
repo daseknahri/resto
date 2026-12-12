@@ -366,7 +366,14 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
         ])
         return job
 
-def complete_delivery_job_for_order(tenant_id, order_number):
+def reset_noshow_evidence(job) -> None:
+    """P1-3: a new driver/cycle never inherits arrival/contact evidence."""
+    job.arrived_at_customer_at = None
+    job.contact_attempts_count = 0
+    job.last_contact_attempt_at = None
+
+
+def complete_delivery_job_for_order(tenant_id, order_number, cash_collected=None):
     """Reconcile the delivery job when the OWNER completes the order (not the driver's own tap).
 
     The driver->job direction (their "delivered" tap) closes the job and credits earnings, but the
@@ -463,7 +470,19 @@ def complete_delivery_job_for_order(tenant_id, order_number):
             return job
         job.status = DeliveryJob.Status.DELIVERED
         job.delivered_at = timezone.now()
-        job.save(update_fields=["status", "delivered_at"])
+        _fields = ["status", "delivered_at"]
+        # P1-10: owner-complete books COD cash when the amount is known;
+        # never lowers an already-recorded amount.
+        if cash_collected is not None:
+            try:
+                from decimal import Decimal as _DecCash
+                _cash = max(_DecCash("0"), _DecCash(str(cash_collected)))
+            except Exception:
+                _cash = None
+            if _cash is not None and _cash > (job.cash_collected or 0):
+                job.cash_collected = _cash
+                _fields.append("cash_collected")
+        job.save(update_fields=_fields)
 
     # Credit the driver's payout (public schema; idempotent). Lazy import avoids the
     # views<->service cycle, matching this module's convention; best-effort like the driver path.
@@ -625,12 +644,19 @@ def release_delivery_job(job_id, driver_id, *, reason=""):
         job.release_exclusion_until = now + timedelta(
             minutes=release_exclusion_minutes())
         job.resolution = ""
+        job.batch_id = ""
+        reset_noshow_evidence(job)
+        job.pickup_code_attempts = 0
+        job.pickup_code_locked_until = None
         job.save(update_fields=[
-            "driver", "status", "assigned_at", "at_restaurant_at",
+            "driver", "status", "assigned_at", "at_restaurant_at", "batch_id",
             "owner_alerted_at", "pickup_arrival_notified", "offered_to",
             "offer_expires_at", "offer_round", "is_open_pool", "declined_by",
             "released_at", "released_by_driver_id", "release_reason",
             "release_exclusion_until", "resolution",
+            "arrived_at_customer_at", "contact_attempts_count",
+            "last_contact_attempt_at", "pickup_code_attempts",
+            "pickup_code_locked_until",
         ])
         return job
 
@@ -712,11 +738,27 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
                 "That driver is offline or has no fresh GPS. Provide an "
                 "override_reason to assign anyway.",
                 code="driver_offline_or_stale_gps")
-        if DeliveryJob.objects.filter(
-            driver_id=driver_id, status__in=DeliveryJob.ACTIVE_STATUSES,
-        ).exclude(pk=job.pk).exists():
+        # Wave D-D batching: manual assign may stack up to the cap when
+        # stack-compatible; an override_reason (recorded) may force an
+        # incompatible stack, never beyond capacity.
+        from accounts.delivery_config import load_config as _load_dd_manual
+        from accounts.delivery_scale import (
+            active_jobs_for as _active_manual,
+            stack_compatibility as _stack_manual,
+        )
+
+        _dd_cfg_manual = _load_dd_manual()
+        _active_manual_jobs = _active_manual(driver_id, exclude_job_id=job.pk)
+        if len(_active_manual_jobs) >= _dd_cfg_manual.get("max_active_jobs", 2):
             raise DeliveryActionError(
                 "That driver already has an active job.", code="driver_busy")
+        _stack_ok, _stack_reason, _stack_info = _stack_manual(
+            _active_manual_jobs, job, _dd_cfg_manual)
+        if not _stack_ok and not override_reason:
+            raise DeliveryActionError(
+                "That job cannot be stacked with the driver's current "
+                "delivery. Provide an override_reason to assign anyway.",
+                code=_stack_reason or "not_stackable")
         if RideRequest.objects.filter(driver_id=driver_id).exclude(
             status__in=RideRequest.TERMINAL_STATUSES,
         ).exists():
@@ -726,17 +768,29 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
         # as COD, mirroring dispatch/accept).
         try:
             from accounts.cash_service import driver_at_cash_cap
+            from accounts.delivery_scale import projected_cash as _projected_manual
 
-            if driver_at_cash_cap(driver_id) and _order_collects_cash(
-                job.tenant_id, job.order_number,
-            ) is not False:
-                raise DeliveryActionError(
-                    "That driver is holding the maximum COD cash.",
-                    code="cash_cap_reached")
+            if _order_collects_cash(job.tenant_id, job.order_number) is not False:
+                _candidate_cash = getattr(job, "expected_cash_due", 0) or 0
+                if _candidate_cash > 0:
+                    _projected, _cap = _projected_manual(
+                        driver_id, _active_manual_jobs, _candidate_cash,
+                        _dd_cfg_manual)
+                    _cash_blocked = _cap > 0 and _projected > _cap
+                else:
+                    _cash_blocked = driver_at_cash_cap(driver_id)
+                if _cash_blocked:
+                    raise DeliveryActionError(
+                        "That driver is holding the maximum COD cash.",
+                        code="cash_cap_reached")
         except DeliveryActionError:
             raise
         except Exception:
+            # P1-9 fail closed: an unreadable cap must not assign COD work.
             logger.exception("manual assign cash-cap check failed job_id=%s", job_id)
+            raise DeliveryActionError(
+                "Cash-cap check unavailable — try again shortly.",
+                code="cash_cap_unavailable", http_status=503)
         previous_driver_id = job.driver_id
         declined = [d for d in (job.declined_by or []) if d != driver_id]
         job.driver = driver
@@ -760,6 +814,9 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
         job.manual_assign_override_reason = override_reason
         job.manual_assign_previous_driver_id = previous_driver_id
         job.resolution = ""
+        reset_noshow_evidence(job)
+        job.pickup_code_attempts = 0
+        job.pickup_code_locked_until = None
         job.save(update_fields=[
             "driver", "status", "assigned_at", "at_restaurant_at",
             "failed_at", "failure_reason", "failure_note", "owner_alerted_at",
@@ -768,6 +825,9 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
             "manually_assigned_by_user_id", "manually_assigned_by_role",
             "manually_assigned_at", "manual_assign_override_reason",
             "manual_assign_previous_driver_id", "resolution",
+            "arrived_at_customer_at", "contact_attempts_count",
+            "last_contact_attempt_at", "pickup_code_attempts",
+            "pickup_code_locked_until",
         ])
         return job, previous_driver_id
 
@@ -828,9 +888,16 @@ def log_contact_attempt(job_id, driver_id, *, channel, target="customer",
             if existing is not None and existing.job_id == job.id:
                 return existing, True
             raise
-        job.contact_attempts_count = (job.contact_attempts_count or 0) + 1
-        job.last_contact_attempt_at = timezone.now()
-        job.save(update_fields=["contact_attempts_count", "last_contact_attempt_at"])
+        # P1-3: only customer attempts after arrival are no-show evidence.
+        # Other taps are logged for audit but never inflate the counter.
+        if (
+            target == DeliveryContactAttempt.Target.CUSTOMER
+            and job.status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER
+            and job.arrived_at_customer_at is not None
+        ):
+            job.contact_attempts_count = (job.contact_attempts_count or 0) + 1
+            job.last_contact_attempt_at = timezone.now()
+            job.save(update_fields=["contact_attempts_count", "last_contact_attempt_at"])
         return attempt, False
 
 
@@ -855,6 +922,22 @@ def noshow_state(job, *, now=None) -> dict:
         max(0, int((now - arrived_at).total_seconds())) if arrived_at else 0
     )
     attempts = int(getattr(job, "contact_attempts_count", 0) or 0)
+    # P1-3: when attempt rows exist they are the authority — only this
+    # driver's customer-target attempts at/after arrival count. The
+    # counter is a legacy fallback for jobs with no rows at all.
+    try:
+        from .models import DeliveryContactAttempt as _Attempt
+        if getattr(job, "pk", None) and _Attempt.objects.filter(job_id=job.pk).exists():
+            attempts = 0
+            if arrived_at is not None and getattr(job, "driver_id", None):
+                attempts = _Attempt.objects.filter(
+                    job_id=job.pk,
+                    driver_id=job.driver_id,
+                    target=_Attempt.Target.CUSTOMER,
+                    created_at__gte=arrived_at,
+                ).count()
+    except Exception:
+        attempts = 0
     reasons = []
     if getattr(job, "status", None) != DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
         reasons.append("not_arrived")

@@ -22,6 +22,7 @@
 
     <!-- Cash outstanding + hand-in confirm (Wave D-A D5) -->
     <AdminDriverCashBoard :fmt-money="fmtMoney" />
+    <AdminDriverScaleBoard />
 
     <!-- Active / Rejected toggle (A2-02): rejected drivers are no longer invisible -->
     <div class="flex gap-2" role="tablist" :aria-label="t('adminDrivers.title')">
@@ -543,6 +544,7 @@ import { formatCurrencyString } from '../lib/intlFormatters';
 import { useToastStore } from '../stores/toast';
 import { newIdempotencyKey } from '../lib/idempotency';
 import AdminDriverCashBoard from '../components/AdminDriverCashBoard.vue';
+import AdminDriverScaleBoard from '../components/AdminDriverScaleBoard.vue';
 
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();

@@ -6169,6 +6169,22 @@ class MarketplacePlaceOrderView(APIView):
                             },
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                    # Wave D-D zone polygons (assigned active zone only,
+                    # fail-open otherwise).
+                    try:
+                        from accounts.delivery_scale import (
+                            checkout_zone_out_of_range as _zone_oor)
+
+                        if _zone_oor(profile, delivery_lat, delivery_lng):
+                            return Response(
+                                {
+                                    "detail": "This address is outside the restaurant's delivery area.",
+                                    "code": "delivery_out_of_range",
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                    except Exception:
+                        pass
                     _delivery_fee = _pricing["fee"]
 
                 # Best restaurant promo — evaluate the window in the TENANT's local
@@ -6879,6 +6895,11 @@ class MarketplacePlaceOrderView(APIView):
                             delivery_commission_rate_applied=_dsplit["commission_pct"],
                             business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
                             pickup_handover_code=_gen_pickup_code(),
+                            # Wave D-D snapshots: expected COD + assigned zone.
+                            expected_cash_due=__import__(
+                                "accounts.delivery_scale", fromlist=["expected_cash_due_for_order"]
+                            ).expected_cash_due_for_order(order),
+                            zone_id=getattr(profile, "delivery_zone_id", None),
                         )
                         # Ranked dispatch: offer nearest free driver first, cascade,
                         # then fall back to the open pool.
@@ -8012,6 +8033,10 @@ def _serialize_delivery_job(
         # Wave D-A: COD cash recorded on this job + net delivery commission
         # captured + freeze state (admin/owner resolution UI reads these).
         "cash_collected": str(getattr(job, "cash_collected", 0) or 0),
+        # Wave D-D: stack grouping + expected COD snapshot + zone.
+        "batch_id": getattr(job, "batch_id", "") or "",
+        "expected_cash_due": str(getattr(job, "expected_cash_due", 0) or 0),
+        "zone_id": getattr(job, "zone_id", None),
         "delivery_commission_captured": str(
             getattr(job, "delivery_commission_captured", 0) or 0),
         # ── Wave D-B ─────────────────────────────────────────────────────
@@ -8287,6 +8312,8 @@ def _serialize_zone(zone) -> dict:
         "id": zone.id,
         "name": zone.name,
         "city": zone.city,
+        # Wave D-D: drawn polygon vs centre+radius shape.
+        "shape_type": getattr(zone, "shape_type", "polygon") or "polygon",
         "polygon": zone.polygon,
         "center_lat": zone.center_lat,
         "center_lng": zone.center_lng,
@@ -8390,7 +8417,10 @@ def _driver_cash_payload(driver_id) -> dict:
     except Exception:
         logger.exception("driver cash payload failed driver_id=%s", driver_id)
         return {
-            "cash_held": "0.00", "cash_cap": "0.00", "cash_at_cap": False,
+            # P1-9: unreadable cash state reads as at-cap (COD hidden),
+            # never as a clean zero.
+            "cash_held": "0.00", "cash_cap": "0.00", "cash_at_cap": True,
+            "cash_unavailable": True,
             "cash_overdue": False, "cash_deadline": "end_of_day",
             "cash_oldest_outstanding_at": None, "cash_oldest_age_hours": None,
             "cash_pending_handin_total": "0.00", "cash_by_tenant": [],
@@ -8441,6 +8471,46 @@ class DriverRegisterView(APIView):
         })
 
 
+def _driver_scale_payload(customer) -> dict:
+    """Wave D-D driver payload block: destination filter, shift state,
+    support contacts, stack capacity. Best-effort — a read failure
+    returns the empty shape rather than breaking the driver screen."""
+    try:
+        from accounts.delivery_config import load_config as _load_cfg_dd
+        from accounts.delivery_scale import (
+            capacity_state, destination_state, shift_state, support_state,
+        )
+
+        cfg = _load_cfg_dd()
+        shift = shift_state(customer.id, cfg)
+        return {
+            **destination_state(customer),
+            **support_state(cfg),
+            "shift_has_schedule": shift["has_schedule"],
+            "shift_in_shift": shift["in_shift"],
+            "shift_enforcement_enabled": shift["enforcement_enabled"],
+            "shift_next_start": (
+                shift["next_shift_start"].isoformat()
+                if shift["next_shift_start"] else None),
+            "shift_timezone": shift["timezone"],
+            **capacity_state(customer.id, cfg),
+        }
+    except Exception:
+        logger.exception("driver scale payload failed driver_id=%s", customer.id)
+        return {
+            "destination_lat": None, "destination_lng": None,
+            "destination_label": "", "destination_radius_km": 3.0,
+            "destination_filter_enabled": False,
+            "support_phone": "", "support_whatsapp": "",
+            "support_whatsapp_url": "", "support_configured": False,
+            "shift_has_schedule": False, "shift_in_shift": False,
+            "shift_enforcement_enabled": False, "shift_next_start": None,
+            "shift_timezone": "Africa/Casablanca",
+            "active_count": 0, "max_active_jobs": 2,
+            "has_capacity": True, "active_job_ids": [],
+        }
+
+
 class DriverStatusView(APIView):
     """GET   /api/driver/status/ — current driver state (is_driver, online).
        PATCH /api/driver/status/ — toggle driver online/offline. Body: { "online": bool }
@@ -8485,6 +8555,8 @@ class DriverStatusView(APIView):
             "driver_vehicle_type": customer.driver_vehicle_type or "",
             # Wave D-A: COD cash this driver still holds (cap + overdue).
             **_driver_cash_payload(customer.id),
+            # Wave D-D: destination filter, shift state, support, stack.
+            **_driver_scale_payload(customer),
         })
 
     def patch(self, request, *args, **kwargs):
@@ -8507,6 +8579,24 @@ class DriverStatusView(APIView):
                 {"detail": "Your driver application is pending approval.", "code": "pending_approval"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # Wave D-D shifts: enforcement (default off) binds only drivers
+        # WITH a schedule; going offline is always allowed.
+        if online:
+            try:
+                from accounts.delivery_scale import shift_blocks_online, shift_state
+
+                if shift_blocks_online(customer.id):
+                    _shift = shift_state(customer.id)
+                    return Response(
+                        {"detail": "You are outside your scheduled shift.",
+                         "code": "outside_shift",
+                         "shift_next_start": (
+                             _shift["next_shift_start"].isoformat()
+                             if _shift["next_shift_start"] else None)},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            except Exception:
+                logger.exception("shift online gate failed driver_id=%s", customer.id)
         update_fields = ["is_driver_online", "updated_at"]
         customer.is_driver_online = online
 
@@ -8527,6 +8617,7 @@ class DriverStatusView(APIView):
         return Response({
             "is_driver_online": customer.is_driver_online,
             "driver_vehicle_type": customer.driver_vehicle_type,
+            **_driver_scale_payload(customer),
         })
 
 
@@ -8702,6 +8793,48 @@ class DriverPositionUpdateView(APIView):
 # ── Delivery job management ────────────────────────────────────────────────────
 
 
+_POOL_PII_KEYS = (
+    "delivery_address", "delivery_lat", "delivery_lng",
+    "dropoff_landmark", "dropoff_floor", "dropoff_instructions",
+    "delivery_landmark", "delivery_floor", "delivery_instructions",
+    "customer_note", "customer_name", "customer_phone",
+    "customer_whatsapp_url", "pickup_address", "pickup_lat", "pickup_lng",
+    "restaurant_phone", "restaurant_whatsapp_url",
+    "platform_commission", "delivery_commission_rate_applied",
+    "delivery_commission_captured", "cash_collected",
+    "failure_note", "freeze_reason", "food_transfer_note",
+    "pickup_override_reason", "manual_assign_override_reason",
+    "release_reason", "return_reason", "items", "order_total",
+)
+
+
+def _minimize_pool_payload(data: dict) -> dict:
+    """P1-1: open-pool payload = coarse area/distance/payout/amount band.
+    Exact address/coords/floor/instructions release on accept (or to the
+    live exclusive offeree, who was ranked for this job)."""
+    out = dict(data)
+    for key in _POOL_PII_KEYS:
+        out.pop(key, None)
+    out["ratings"] = {}
+    fee = dict(out.get("fee_breakdown") or {})
+    fee.pop("platform_cut", None)
+    out["fee_breakdown"] = fee
+    try:
+        from decimal import Decimal as _DecBand
+        due = _DecBand(str(out.pop("amount_due", "0") or "0"))
+    except Exception:
+        due = None
+    if due is not None:
+        out["amount_due_band"] = (
+            "prepaid" if due <= 0 else "0-100" if due <= 100
+            else "100-300" if due <= 300 else "300+"
+        )
+        out["collect_cash"] = due > 0
+        out["payment_type"] = "cash" if due > 0 else "prepaid"
+    out["pool_minimized"] = True
+    return out
+
+
 class DriverJobListView(APIView):
     """GET /api/driver/jobs/ — list pending + active jobs available for the driver.
 
@@ -8756,6 +8889,31 @@ class DriverJobListView(APIView):
             customer.driver_approved and customer.is_driver_online
             and not getattr(customer, "is_suspended", False)
         )
+        # Wave D-D: stack capacity / destination / shift / quality
+        # gates shape the pending list. Best-effort: a read failure
+        # leaves the pre-D-D list untouched.
+        _dd_ctx = None
+        try:
+            from accounts.delivery_config import load_config as _load_dd_list
+            from accounts.delivery_scale import (
+                driver_rating_map as _rating_map_list,
+                shift_blocks_online as _shift_blocks_list,
+                shift_windows_for as _shifts_list,
+            )
+
+            _dd_cfg_list = _load_dd_list()
+            _dd_ctx = {
+                "cfg": _dd_cfg_list,
+                "rating": _rating_map_list([customer.id]).get(
+                    customer.id, (None, 0)),
+                "shifts": _shifts_list(customer.id),
+            }
+            if _can_see_pending and _shift_blocks_list(
+                    customer.id, _dd_cfg_list, shifts=_dd_ctx["shifts"]):
+                _can_see_pending = False
+        except Exception:
+            logger.exception("driver jobs D-D context failed driver_id=%s", customer.id)
+            _dd_ctx = None
         if not _can_see_pending:
             pending_jobs = []
         else:
@@ -8854,12 +9012,37 @@ class DriverJobListView(APIView):
                 and j.release_exclusion_until > _now
             ):
                 continue
+            # P1-1/P2-2: a driver who declined/released this job does not
+            # see it again in the pool (manual assign can still override).
+            if customer.id in (getattr(j, "declined_by", None) or []):
+                continue
             # Wave D-A cash cap: a driver at cap is not shown COD jobs
             # (collect_cash from the order summary; an unreadable summary
             # hides the job too — money safety over visibility, and the
             # accept gate is the authority either way). Prepaid still shows.
             if _cash_at_cap and _summ.get("collect_cash") is not False:
                 continue
+            # Wave D-D: hide jobs this driver cannot take (at stack
+            # capacity, not stackable, destination filter, rating /
+            # radius / zone gates before widening). The accept gate is
+            # the authority; this keeps the list honest.
+            _dd_info = {}
+            if _dd_ctx is not None:
+                try:
+                    from accounts.delivery_scale import (
+                        dispatch_eligibility as _elig_list)
+
+                    _eligible, _reason, _dd_info = _elig_list(
+                        customer, j, _dd_ctx["cfg"],
+                        active_jobs=active_jobs,
+                        rating=_dd_ctx["rating"],
+                        shifts=_dd_ctx["shifts"],
+                    )
+                    if not _eligible:
+                        continue
+                except Exception:
+                    logger.exception("driver jobs D-D filter failed job_id=%s", j.id)
+                    _dd_info = {}
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
@@ -8872,7 +9055,24 @@ class DriverJobListView(APIView):
                 j.offered_to_id == customer.id
                 and j.offer_expires_at and j.offer_expires_at > _now
             )
+            # Wave D-D stacked-offer context: this job would join the
+            # active stack; payout stays per job.
+            d["stacked"] = bool(active_jobs)
+            d["stack_active_count"] = len(active_jobs)
+            d["stack_same_restaurant"] = bool(_dd_info.get("same_restaurant"))
+            d["toward_destination"] = bool(_dd_info.get("toward_destination"))
+            d["destination_distance_km"] = _dd_info.get("destination_distance_km")
+            if not d["offered_to_me"]:
+                d = _minimize_pool_payload(d)
             pending_serialized.append(d)
+        # Wave D-D ranking: exclusive offers first, then jobs heading
+        # toward the pinned destination, then nearest pickup.
+        pending_serialized.sort(key=lambda d: (
+            0 if d.get("offered_to_me") else 1,
+            0 if d.get("toward_destination") else 1,
+            d.get("distance_to_pickup_km")
+            if d.get("distance_to_pickup_km") is not None else 9999,
+        ))
 
         from accounts.delivery_config import delivery_config_payload as _cfg_payload
         _body = {
@@ -8881,6 +9081,7 @@ class DriverJobListView(APIView):
             "pending_visible": _can_see_pending,
             "delivery_config": _cfg_payload(_db_cfg),
             **_cash_payload,
+            **_driver_scale_payload(customer),
         }
         # Wave D-B polling reduction: ETag over the payload (volatile
         # wait-timer seconds excluded so an unchanged poll 304s). The
@@ -8959,22 +9160,49 @@ class DriverJobAcceptView(APIView):
                     status=status.HTTP_200_OK,
                 )
 
-        # Check driver doesn't already have an active job
-        if DeliveryJob.objects.filter(
-            driver=customer,
-            status__in=DeliveryJob.ACTIVE_STATUSES,
-        ).exists():
-            return Response({"detail": "Complete your current delivery before accepting a new one."}, status=status.HTTP_409_CONFLICT)
+        # Re-accepting a job already mine (no idempotency key) keeps
+        # the pre-D-D 409 contract — with stacking capacity the job
+        # lookup below would otherwise answer 404 for my own job.
+        _already_mine = DeliveryJob.objects.filter(pk=job_id).first()
+        if (
+            _already_mine is not None
+            and getattr(_already_mine, "driver_id", None) == customer.id
+            and getattr(_already_mine, "status", None)
+            in DeliveryJob.ACTIVE_STATUSES
+        ):
+            return Response(
+                {"detail": "This delivery is already assigned to you.",
+                 "code": "already_assigned"},
+                status=status.HTTP_409_CONFLICT)
+
+        # Wave D-D batching: capacity is max_active_jobs (default 2),
+        # not one. Stack compatibility is checked under the lock.
+        from accounts.delivery_config import load_config as _load_dd_accept
+        from accounts.delivery_scale import active_jobs_for as _active_for_accept
+
+        _dd_cfg_accept = _load_dd_accept()
+        _active_pre = _active_for_accept(customer.id)
+        if len(_active_pre) >= _dd_cfg_accept.get("max_active_jobs", 2):
+            return Response(
+                {"detail": "Complete your current delivery before accepting a new one.",
+                 "code": "at_capacity",
+                 "active_count": len(_active_pre),
+                 "max_active_jobs": _dd_cfg_accept.get("max_active_jobs", 2)},
+                status=status.HTTP_409_CONFLICT)
 
         with _tx.atomic():
             # Serialize this driver's concurrent accepts (double-tap / two tabs) on the
             # driver row, then re-check capacity under the lock — the pre-check above is
             # racy on its own and could otherwise let one driver hold two jobs at once.
             Customer.objects.select_for_update().filter(pk=customer.id).first()
-            if DeliveryJob.objects.filter(
-                driver=customer, status__in=DeliveryJob.ACTIVE_STATUSES,
-            ).exists():
-                return Response({"detail": "Complete your current delivery before accepting a new one."}, status=status.HTTP_409_CONFLICT)
+            _active_locked = _active_for_accept(customer.id)
+            if len(_active_locked) >= _dd_cfg_accept.get("max_active_jobs", 2):
+                return Response(
+                    {"detail": "Complete your current delivery before accepting a new one.",
+                     "code": "at_capacity",
+                     "active_count": len(_active_locked),
+                     "max_active_jobs": _dd_cfg_accept.get("max_active_jobs", 2)},
+                    status=status.HTTP_409_CONFLICT)
             # Cross-vertical capacity: a driver mid-ride must not also take a delivery (they'd
             # physically owe two jobs at once — one customer gets a driver who is elsewhere).
             # Checked under the SAME Customer-row lock the ride-accept endpoint takes, so
@@ -9058,17 +9286,77 @@ class DriverJobAcceptView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-            # Wave D-A cash cap: at/over the cap a driver may not accept a
-            # COD job until they hand cash in (prepaid jobs still allowed).
-            # collect_cash comes from the order summary; unreadable counts
-            # as COD (money safety — the driver hands in and retries).
-            try:
-                from accounts.cash_service import driver_at_cash_cap as _at_cap
+            if customer.id in (getattr(job, "declined_by", None) or []):
+                return Response(
+                    {"detail": "You already passed on this job.",
+                     "code": "already_declined"},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
-                if _at_cap(customer.id):
-                    _summ_cap = _job_order_summary(
-                        job.tenant_id, job.order_number, include_contact=False)
-                    if _summ_cap.get("collect_cash") is not False:
+            # Wave D-D eligibility: stack compatibility, destination
+            # filter, shift, rating/radius/zone gates (widened after
+            # the job has waited). Cash is checked separately below
+            # with the live amount due.
+            try:
+                from accounts.delivery_scale import (
+                    dispatch_eligibility as _elig_accept)
+
+                _eligible, _reason, _dd_info = _elig_accept(
+                    customer, job, _dd_cfg_accept,
+                    active_jobs=_active_locked)
+                if not _eligible and _reason != "cash_cap":
+                    _details = {
+                        "at_capacity": "Complete your current delivery before accepting a new one.",
+                        "not_stackable": "This job cannot be stacked with your current delivery.",
+                        "frozen_job": "Your current delivery needs manual resolution first.",
+                        "destination_filter": "This job does not head toward your pinned destination.",
+                        "outside_shift": "You are outside your scheduled shift.",
+                        "rating_gate": "This job is reserved for higher-rated drivers right now.",
+                        "dispatch_radius": "This pickup is too far from your current location.",
+                        "outside_zone": "You are outside this delivery zone.",
+                    }
+                    return Response(
+                        {"detail": _details.get(_reason, "This job is not available to you right now."),
+                         "code": _reason,
+                         "active_count": len(_active_locked),
+                         "max_active_jobs": _dd_cfg_accept.get("max_active_jobs", 2)},
+                        status=status.HTTP_409_CONFLICT)
+            except Exception:
+                logger.exception("accept D-D eligibility failed job_id=%s", job_id)
+
+            # Wave D-A/D-D cash cap: held + expected COD across the
+            # stack + this job's live amount due must stay within the
+            # cap (prepaid jobs still allowed). Unreadable summary
+            # counts as COD (money safety).
+            try:
+                from decimal import Decimal as _DecCap
+
+                from accounts.cash_service import driver_at_cash_cap as _at_cap
+                from accounts.delivery_scale import projected_cash as _projected
+
+                _summ_cap = _job_order_summary(
+                    job.tenant_id, job.order_number, include_contact=False)
+                if _summ_cap.get("collect_cash") is not False:
+                    _due_raw = _summ_cap.get("amount_due")
+                    if _due_raw is None:
+                        _blocked = _at_cap(customer.id)
+                    else:
+                        # Active jobs' expected cash: snapshot, topped
+                        # up by live summaries where the snapshot is a
+                        # legacy 0 but cash is actually due.
+                        for _aj in _active_locked:
+                            if not (getattr(_aj, "expected_cash_due", 0) or 0) > 0:
+                                _aj_summ = _job_order_summary(
+                                    _aj.tenant_id, _aj.order_number,
+                                    include_contact=False)
+                                if _aj_summ.get("amount_due") is not None:
+                                    _aj.expected_cash_due = _DecCap(
+                                        str(_aj_summ["amount_due"]))
+                        _projected_cash, _cap = _projected(
+                            customer.id, _active_locked,
+                            _DecCap(str(_due_raw)), _dd_cfg_accept)
+                        _blocked = _cap > 0 and _projected_cash > _cap
+                    if _blocked:
                         return Response(
                             {"detail": "You are holding the maximum COD cash. "
                                        "Hand in cash before accepting another "
@@ -9078,7 +9366,15 @@ class DriverJobAcceptView(APIView):
                             status=status.HTTP_409_CONFLICT,
                         )
             except Exception:
+                # P1-9 fail closed for COD/unknown: a cap-read error must
+                # never silently disable the cap. Prepaid is already
+                # excluded inside the try (collect_cash is False).
                 logger.exception("accept cash-cap gate failed job_id=%s", job_id)
+                return Response(
+                    {"detail": "Cash-cap check unavailable — try again shortly.",
+                     "code": "cash_cap_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
             # DEL-7: open-pool claims require a fresh GPS fix — the same <=300s
             # rule the ranked exclusive offers use (dispatch.POSITION_FRESH_SECONDS).
@@ -9119,7 +9415,14 @@ class DriverJobAcceptView(APIView):
             # R7-29: a fresh accept starts a new approach — the next arrival
             # must notify the kitchen again.
             job.pickup_arrival_notified = False
-            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified"])
+            # Wave D-D: stamp the shared batch id when stacking.
+            try:
+                from accounts.delivery_scale import ensure_batch_id as _ensure_batch
+
+                _ensure_batch(_active_locked, job)
+            except Exception:
+                logger.exception("accept batch stamp failed job_id=%s", job_id)
+            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified", "batch_id"])
 
             # R6-12: clear any OTHER live exclusive offers held by this driver
             # (SEARCHING jobs offered to them, still inside their window) so
@@ -9127,7 +9430,13 @@ class DriverJobAcceptView(APIView):
             # 60-s TTL lapses. Collected under the same driver-row lock, so a
             # concurrent accept can't interleave; the re-roll itself happens
             # after commit, below.
-            _other_offer_ids = list(
+            # Wave D-D: with stack capacity left, another live offer
+            # may become the next stacked job — keep it. At capacity,
+            # clear + cascade as before.
+            _capacity_left = (
+                len(_active_locked) + 1
+                < _dd_cfg_accept.get("max_active_jobs", 2))
+            _other_offer_ids = [] if _capacity_left else list(
                 DeliveryJob.objects.filter(
                     driver__isnull=True,
                     status=DeliveryJob.Status.SEARCHING,
@@ -9156,7 +9465,12 @@ class DriverJobAcceptView(APIView):
         # Tell the customer a driver is on it (best-effort, after commit).
         _notify_customer_milestone(job, "assigned")
         _bt = job.business_type or "restaurant"
-        return Response(_serialize_driver_active_job(job, business_type=_bt), status=status.HTTP_200_OK)
+        return Response(
+            {**_serialize_driver_active_job(job, business_type=_bt),
+             "active_count": len(_active_locked) + 1,
+             "max_active_jobs": _dd_cfg_accept.get("max_active_jobs", 2),
+             "stacked": bool(_active_locked)},
+            status=status.HTTP_200_OK)
 
 
 class DriverJobDeclineView(APIView):
@@ -9286,6 +9600,416 @@ class DriverJobContactAttemptView(APIView):
                 "payout_rule": _ns.get("payout_rule", "fee_only"),
             },
         }, status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED)
+
+
+
+# ── Wave D-D: destination filter, shifts, support/SOS ────────────────
+
+
+def _require_driver(request):
+    customer = request.user
+    if not getattr(customer, "is_driver", False):
+        return None, Response(
+            {"detail": "Driver account not found."},
+            status=status.HTTP_404_NOT_FOUND)
+    return customer, None
+
+
+class DriverDestinationView(APIView):
+    """GET/PATCH /api/driver/destination/ — heading-home filter.
+
+    PATCH body (any subset): {lat, lng, label, radius_km,
+    filter_enabled} or {clear: true}. Persisted on the driver row.
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+
+    def get(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from accounts.delivery_scale import destination_state
+
+        return Response(destination_state(customer))
+
+    def patch(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from accounts.delivery_scale import destination_state
+
+        data = request.data
+        update_fields = ["updated_at"]
+        if data.get("clear"):
+            customer.driver_destination_lat = None
+            customer.driver_destination_lng = None
+            customer.driver_destination_label = ""
+            customer.driver_destination_filter_enabled = False
+            update_fields += [
+                "driver_destination_lat", "driver_destination_lng",
+                "driver_destination_label",
+                "driver_destination_filter_enabled"]
+        else:
+            if "lat" in data or "lng" in data:
+                lat = _parse_coord(data.get("lat"), -90, 90)
+                lng = _parse_coord(data.get("lng"), -180, 180)
+                if lat is None or lng is None:
+                    return Response(
+                        {"detail": "lat and lng must be valid coordinates.",
+                         "code": "bad_coordinates"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                customer.driver_destination_lat = lat
+                customer.driver_destination_lng = lng
+                update_fields += ["driver_destination_lat",
+                                  "driver_destination_lng"]
+            if "label" in data:
+                customer.driver_destination_label = str(
+                    data.get("label") or "")[:160]
+                update_fields.append("driver_destination_label")
+            if "radius_km" in data:
+                try:
+                    radius = float(data.get("radius_km"))
+                except (TypeError, ValueError):
+                    return Response(
+                        {"detail": "radius_km must be a number.",
+                         "code": "bad_radius"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                if not 0.1 <= radius <= 50:
+                    return Response(
+                        {"detail": "radius_km must be between 0.1 and 50.",
+                         "code": "bad_radius"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                customer.driver_destination_radius_km = radius
+                update_fields.append("driver_destination_radius_km")
+            if "filter_enabled" in data:
+                enabled = bool(data.get("filter_enabled"))
+                if enabled and customer.driver_destination_lat is None:
+                    return Response(
+                        {"detail": "Pin a destination before enabling the filter.",
+                         "code": "destination_required"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                customer.driver_destination_filter_enabled = enabled
+                update_fields.append("driver_destination_filter_enabled")
+        customer.save(update_fields=update_fields)
+        return Response(destination_state(customer))
+
+
+def _validate_shift_payload(data):
+    """Returns (cleaned dict, error Response|None)."""
+    from accounts.delivery_scale import parse_time_value
+
+    try:
+        weekday = int(data.get("weekday"))
+    except (TypeError, ValueError):
+        weekday = -1
+    if not 0 <= weekday <= 6:
+        return None, Response(
+            {"detail": "weekday must be 0 (Monday) to 6 (Sunday).",
+             "code": "bad_weekday"}, status=status.HTTP_400_BAD_REQUEST)
+    start = parse_time_value(data.get("start_time"))
+    end = parse_time_value(data.get("end_time"))
+    if start is None or end is None:
+        return None, Response(
+            {"detail": "start_time and end_time must be HH:MM.",
+             "code": "bad_time"}, status=status.HTTP_400_BAD_REQUEST)
+    if start == end:
+        return None, Response(
+            {"detail": "Shift start and end must differ.",
+             "code": "bad_time"}, status=status.HTTP_400_BAD_REQUEST)
+    return {"weekday": weekday, "start_time": start, "end_time": end,
+            "is_active": bool(data.get("is_active", True))}, None
+
+
+class DriverShiftsView(APIView):
+    """GET/POST /api/driver/shifts/ — own weekly schedule.
+    DELETE /api/driver/shifts/<id>/ removes one window."""
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+
+    def get(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from accounts.delivery_scale import (
+            serialize_shift, shift_state, shift_windows_for)
+
+        state = shift_state(customer.id)
+        return Response({
+            "shifts": [serialize_shift(x) for x in shift_windows_for(
+                customer.id, active_only=False)],
+            "has_schedule": state["has_schedule"],
+            "in_shift": state["in_shift"],
+            "enforcement_enabled": state["enforcement_enabled"],
+            "next_shift_start": (
+                state["next_shift_start"].isoformat()
+                if state["next_shift_start"] else None),
+            "timezone": state["timezone"],
+        })
+
+    def post(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from .models import DriverShift
+
+        cleaned, err = _validate_shift_payload(request.data)
+        if err:
+            return err
+        shift, created = DriverShift.objects.get_or_create(
+            driver=customer, weekday=cleaned["weekday"],
+            start_time=cleaned["start_time"], end_time=cleaned["end_time"],
+            defaults={"is_active": cleaned["is_active"]})
+        if not created and shift.is_active != cleaned["is_active"]:
+            shift.is_active = cleaned["is_active"]
+            shift.save(update_fields=["is_active", "updated_at"])
+        from accounts.delivery_scale import serialize_shift
+
+        return Response(serialize_shift(shift),
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    def delete(self, request, shift_id=None, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from .models import DriverShift
+
+        deleted, _ = DriverShift.objects.filter(
+            pk=shift_id, driver=customer).delete()
+        if not deleted:
+            return Response({"detail": "Shift not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class DriverSupportView(APIView):
+    """GET /api/driver/support/ — support contacts + own incidents.
+    POST /api/driver/support/ — SOS / incident report.
+    Body: {kind?, message?, lat?, lng?, job_id?, idempotency_key?}.
+    Replay with the same key returns the original incident."""
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
+
+    def get(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from accounts.delivery_scale import serialize_incident, support_state
+
+        from .models import DriverIncident
+
+        incidents = DriverIncident.objects.filter(driver=customer)[:20]
+        return Response({
+            **support_state(),
+            "incidents": [serialize_incident(i) for i in incidents],
+        })
+
+    def post(self, request, *args, **kwargs):
+        customer, err = _require_driver(request)
+        if err:
+            return err
+        from django.db import IntegrityError
+
+        from accounts.delivery_scale import (
+            alert_incident, serialize_incident, support_state)
+
+        from .models import DeliveryJob, DriverIncident
+
+        data = request.data
+        kind = str(data.get("kind") or "sos").strip().lower()
+        if kind not in DriverIncident.Kind.values:
+            return Response(
+                {"detail": "kind must be sos, accident, breakdown, support or other.",
+                 "code": "bad_kind"}, status=status.HTTP_400_BAD_REQUEST)
+        key = str(data.get("idempotency_key") or "").strip()[:120] or None
+        if key:
+            existing = DriverIncident.objects.filter(
+                idempotency_key=key).select_related("driver", "job").first()
+            if existing is not None:
+                if existing.driver_id != customer.id:
+                    return Response(
+                        {"detail": "Idempotency key already used.",
+                         "code": "idempotency_collision"},
+                        status=status.HTTP_409_CONFLICT)
+                return Response(
+                    {"incident": serialize_incident(existing),
+                     "duplicate": True, **support_state()},
+                    status=status.HTTP_200_OK)
+        lat = lng = None
+        if data.get("lat") is not None and data.get("lng") is not None:
+            lat = _parse_coord(data.get("lat"), -90, 90)
+            lng = _parse_coord(data.get("lng"), -180, 180)
+            if lat is None or lng is None:
+                return Response(
+                    {"detail": "lat and lng must be valid coordinates.",
+                     "code": "bad_coordinates"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        if lat is None and customer.driver_lat is not None:
+            lat, lng = customer.driver_lat, customer.driver_lng
+        job = None
+        job_id = data.get("job_id")
+        if job_id:
+            job = DeliveryJob.objects.filter(
+                pk=job_id, driver=customer).first()
+            if job is None:
+                return Response(
+                    {"detail": "Job not found for this driver.",
+                     "code": "job_not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+        else:
+            job = DeliveryJob.objects.filter(
+                driver=customer,
+                status__in=DeliveryJob.ACTIVE_STATUSES).order_by(
+                "assigned_at", "id").first()
+        try:
+            incident = DriverIncident.objects.create(
+                driver=customer, job=job, kind=kind,
+                message=str(data.get("message") or "")[:500],
+                lat=lat, lng=lng, idempotency_key=key)
+        except IntegrityError:
+            existing = DriverIncident.objects.filter(
+                idempotency_key=key).select_related("driver", "job").first()
+            if existing is not None and existing.driver_id == customer.id:
+                return Response(
+                    {"incident": serialize_incident(existing),
+                     "duplicate": True, **support_state()},
+                    status=status.HTTP_200_OK)
+            raise
+        incident.driver = customer
+        incident.job = job
+        alert_incident(incident)
+        return Response(
+            {"incident": serialize_incident(incident),
+             "duplicate": False, **support_state()},
+            status=status.HTTP_201_CREATED)
+
+
+class AdminDriverShiftsView(APIView):
+    """GET/POST /api/admin/driver-shifts/ — platform-admin schedule
+    board. POST {driver_id, weekday, start_time, end_time, is_active?}.
+    DELETE /api/admin/driver-shifts/<id>/."""
+
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request, *args, **kwargs):
+        from accounts.delivery_scale import serialize_shift
+
+        from .models import DriverShift
+
+        qs = DriverShift.objects.select_related("driver").order_by(
+            "driver_id", "weekday", "start_time")
+        driver_id = request.query_params.get("driver_id")
+        if driver_id:
+            qs = qs.filter(driver_id=driver_id)
+        rows = list(qs[:1000])
+        return Response({
+            "results": [
+                {**serialize_shift(r),
+                 "driver_name": r.driver.name or "",
+                 "driver_phone": r.driver.phone or ""}
+                for r in rows],
+            "total": len(rows),
+        })
+
+    def post(self, request, *args, **kwargs):
+        from .models import Customer, DriverShift
+
+        driver = Customer.objects.filter(
+            pk=request.data.get("driver_id"), is_driver=True).first()
+        if driver is None:
+            return Response({"detail": "Driver not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        cleaned, err = _validate_shift_payload(request.data)
+        if err:
+            return err
+        shift, created = DriverShift.objects.get_or_create(
+            driver=driver, weekday=cleaned["weekday"],
+            start_time=cleaned["start_time"], end_time=cleaned["end_time"],
+            defaults={"is_active": cleaned["is_active"]})
+        if not created and shift.is_active != cleaned["is_active"]:
+            shift.is_active = cleaned["is_active"]
+            shift.save(update_fields=["is_active", "updated_at"])
+        from accounts.delivery_scale import serialize_shift
+
+        return Response(
+            {**serialize_shift(shift), "driver_name": driver.name or ""},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    def delete(self, request, shift_id=None, *args, **kwargs):
+        from .models import DriverShift
+
+        deleted, _ = DriverShift.objects.filter(pk=shift_id).delete()
+        if not deleted:
+            return Response({"detail": "Shift not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminDriverIncidentsView(APIView):
+    """GET /api/admin/driver-incidents/ (?status=) — SOS board.
+    POST /api/admin/driver-incidents/<id>/action/
+    {action: acknowledge|resolve}."""
+
+    permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
+
+    def get(self, request, *args, **kwargs):
+        from accounts.delivery_scale import serialize_incident
+
+        from .models import DriverIncident
+
+        qs = DriverIncident.objects.select_related("driver", "job")
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        rows = list(qs[:200])
+        return Response({
+            "results": [serialize_incident(r) for r in rows],
+            "open_count": DriverIncident.objects.filter(
+                status=DriverIncident.Status.OPEN).count(),
+        })
+
+    def post(self, request, incident_id=None, *args, **kwargs):
+        from django.utils import timezone as _tz_inc
+
+        from accounts.delivery_scale import serialize_incident
+
+        from .models import DriverIncident
+
+        incident = DriverIncident.objects.select_related(
+            "driver", "job").filter(pk=incident_id).first()
+        if incident is None:
+            return Response({"detail": "Incident not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        action = str(request.data.get("action") or "").strip().lower()
+        now = _tz_inc.now()
+        if action == "acknowledge":
+            if incident.status == DriverIncident.Status.OPEN:
+                incident.status = DriverIncident.Status.ACKNOWLEDGED
+                incident.acknowledged_at = now
+                incident.acknowledged_by_user_id = getattr(request.user, "id", None)
+                incident.save(update_fields=[
+                    "status", "acknowledged_at",
+                    "acknowledged_by_user_id", "updated_at"])
+        elif action == "resolve":
+            if incident.status != DriverIncident.Status.RESOLVED:
+                incident.status = DriverIncident.Status.RESOLVED
+                incident.resolved_at = now
+                if incident.acknowledged_at is None:
+                    incident.acknowledged_at = now
+                    incident.acknowledged_by_user_id = getattr(
+                        request.user, "id", None)
+                incident.save(update_fields=[
+                    "status", "resolved_at", "acknowledged_at",
+                    "acknowledged_by_user_id", "updated_at"])
+        else:
+            return Response(
+                {"detail": "action must be acknowledge or resolve.",
+                 "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"incident": serialize_incident(incident)})
 
 
 def _mark_order_out_for_delivery(job) -> None:
@@ -9902,12 +10626,26 @@ class DriverJobStatusUpdateView(APIView):
                     )
                 )
                 if _already:
+                    # P1-10: a delivered replay carrying MORE cash than
+                    # recorded (owner completed first with cash=0) books
+                    # the difference instead of being swallowed.
+                    _reconciled = False
+                    if (
+                        new_status == DeliveryJob.Status.DELIVERED
+                        and job.status == DeliveryJob.Status.DELIVERED
+                        and _cash_collected_input is not None
+                        and _cash_collected_input > (job.cash_collected or 0)
+                    ):
+                        job.cash_collected = _cash_collected_input
+                        job.save(update_fields=["cash_collected"])
+                        _reconciled = True
                     _bt = job.business_type or "restaurant"
                     return Response(
                         {
                             **_serialize_driver_active_job(job, business_type=_bt),
                             "already_applied": True,
                             "assigned_to_me": True,
+                            "cash_reconciled": _reconciled,
                         },
                         status=status.HTTP_200_OK,
                     )
@@ -10045,6 +10783,73 @@ class DriverJobStatusUpdateView(APIView):
                          "distance_km": _pickup_gps_km, "radius_km": _radius},
                         status=status.HTTP_409_CONFLICT,
                     )
+
+            # P1-3: arrival GPS proximity (when a fix + dropoff coords
+            # exist); an override reason is recorded via failure_note
+            # only if the driver later fails — the gate is the control.
+            if new_status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
+                _alat = _parse_coord(request.data.get("lat"), -90, 90)
+                _alng = _parse_coord(request.data.get("lng"), -180, 180)
+                if _alat is not None and _alng is not None \
+                        and job.delivery_lat is not None and job.delivery_lng is not None:
+                    try:
+                        _adist = _haversine_km(
+                            _alat, _alng, job.delivery_lat, job.delivery_lng)
+                    except Exception:
+                        _adist = None
+                    _aoverride = str(
+                        request.data.get("gps_override_reason")
+                        or request.data.get("override_reason") or "").strip()
+                    if _adist is not None and _adist > 0.5 and not _aoverride:
+                        return Response(
+                            {"detail": "You don't appear to be at the customer. "
+                                       "Provide an override reason to mark arrived anyway.",
+                             "code": "arrived_gps_too_far",
+                             "distance_km": round(_adist, 3)},
+                            status=status.HTTP_409_CONFLICT,
+                        )
+
+            # P1-4: returning needs a reason; returned pay needs
+            # restaurant confirmation (staff return code) — without it
+            # the job closes as returned but pay waits for owner confirm.
+            _return_confirmed = False
+            if new_status == DeliveryJob.Status.RETURNING:
+                _rreason = str(
+                    request.data.get("return_reason")
+                    or request.data.get("failure_note")
+                    or request.data.get("reason") or "").strip()
+                if not _rreason:
+                    return Response(
+                        {"detail": "A return reason is required.",
+                         "code": "return_reason_required"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+            if new_status == DeliveryJob.Status.RETURNED:
+                _rcode = str(
+                    request.data.get("return_code")
+                    or request.data.get("pickup_code")
+                    or request.data.get("handover_code") or "").strip()
+                _expected_rcode = getattr(job, "pickup_handover_code", "") or ""
+                if _rcode and _expected_rcode and _rcode != _expected_rcode:
+                    return Response(
+                        {"detail": "Incorrect return code. Ask staff for the handover code.",
+                         "code": "bad_return_code"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                _return_confirmed = bool(_rcode and _expected_rcode and _rcode == _expected_rcode)
+                if not _expected_rcode:
+                    # Legacy no-code job: GPS at restaurant + reason is
+                    # the minimum proof (P1-4 fallback).
+                    _rlat = _parse_coord(request.data.get("lat"), -90, 90)
+                    _rlng = _parse_coord(request.data.get("lng"), -180, 180)
+                    if _rlat is not None and _rlng is not None \
+                            and job.pickup_lat is not None and job.pickup_lng is not None \
+                            and (job.return_reason or "").strip():
+                        try:
+                            _return_confirmed = _haversine_km(
+                                _rlat, _rlng, job.pickup_lat, job.pickup_lng) <= 0.5
+                        except Exception:
+                            _return_confirmed = False
 
             # ── Wave D-B: no-show evidence gate ──────────────────────────
             if new_status == DeliveryJob.Status.FAILED and str(
@@ -10333,7 +11138,8 @@ class DriverJobStatusUpdateView(APIView):
             except Exception:
                 logger.warning("returning owner alert failed job_id=%s", job.id)
         elif new_status == DeliveryJob.Status.RETURNED:
-            _credit_driver_return(job)
+            if locals().get("_return_confirmed"):
+                _credit_driver_return(job)
             _notify_customer_milestone(job, "returned")
             try:
                 from accounts.tasks import enqueue, web_push_tenant
@@ -10379,7 +11185,12 @@ class DriverJobStatusUpdateView(APIView):
                 pass  # Never fail the driver status update due to push errors
 
         _bt = job.business_type or "restaurant"
-        return Response(_serialize_driver_active_job(job, business_type=_bt))
+        _resp = _serialize_driver_active_job(job, business_type=_bt)
+        if new_status == DeliveryJob.Status.RETURNED:
+            _resp["return_confirmation_required"] = not bool(
+                locals().get("_return_confirmed"))
+            _resp["return_pay_credited"] = bool(locals().get("_return_confirmed"))
+        return Response(_resp)
 
 
 # ── Order tracking SSE ────────────────────────────────────────────────────────
@@ -10421,6 +11232,7 @@ def _tracking_request_owns_order(request, tenant, order_number) -> bool:
 # secret rotation (documented; per-order revocation is a later wave).
 _GUEST_TRACKING_SALT = "delivery-guest-tracking-v1"
 _GUEST_TRACKING_MAX_AGE = 7 * 24 * 3600
+_GUEST_TERMINAL_GRACE_SECONDS = 2 * 3600
 
 
 def make_guest_tracking_token(tenant_id, order_number) -> str:
@@ -10498,14 +11310,54 @@ class OrderTrackingView(APIView):
 
         _tracking_bt = job.business_type or "restaurant"
 
-        _payload = _serialize_delivery_job(
-            job, include_driver_position=True, business_type=_tracking_bt
-        )
         if _is_owner:
+            _payload = _serialize_delivery_job(
+                job, include_driver_position=True, business_type=_tracking_bt
+            )
             # Only the owner mints/shares the guest link.
             _payload["guest_tracking_token"] = make_guest_tracking_token(
                 tenant.id, order_number)
-        return Response(_payload)
+            return Response(_payload)
+
+        # P1-2: guest payload is minimized and dies shortly after the
+        # job reaches a terminal state — no phone/address/commission/
+        # cash/notes, driver first name + coarse position only.
+        from django.utils import timezone as _tz_guest
+        if job.is_terminal:
+            _ended = (
+                job.delivered_at or job.failed_at or job.returned_at
+            )
+            if _ended is not None and (
+                _tz_guest.now() - _ended
+            ).total_seconds() > _GUEST_TERMINAL_GRACE_SECONDS:
+                return Response(
+                    {"detail": "This tracking link has expired.",
+                     "code": "guest_link_expired"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        _driver = job.driver
+        _first = ""
+        _coarse = None
+        if _driver is not None:
+            _first = (getattr(_driver, "name", "") or "").strip().split(" ")[0]
+            if (
+                not job.is_terminal
+                and getattr(_driver, "driver_lat", None) is not None
+                and getattr(_driver, "driver_lng", None) is not None
+            ):
+                _coarse = {
+                    "lat": round(float(_driver.driver_lat), 3),
+                    "lng": round(float(_driver.driver_lng), 3),
+                }
+        return Response({
+            "order_number": job.order_number,
+            "restaurant_name": _tenant_slug_name(job.tenant_id)[1],
+            "status": job.status,
+            "is_terminal": job.is_terminal,
+            "estimated_duration_minutes": _estimated_duration_minutes(job),
+            "driver": {"name": _first, "position": _coarse} if _driver else None,
+            "guest": True,
+        })
 
 
 # ── Three-way delivery ratings ─────────────────────────────────────────────────
@@ -10947,6 +11799,32 @@ class AdminDriverListView(APIView):
                         .values("driver_id").annotate(p=Sum("amount"))):
                 paid_map[row["driver_id"]] = row["p"] or 0
 
+        # Wave D-D: stack load, shift state, open SOS per driver (batched).
+        _active_counts = {}
+        _shift_map = {}
+        _open_incidents = {}
+        if drivers:
+            try:
+                from django.db.models import Count as _CountDD
+
+                from .models import DriverIncident, DriverShift
+
+                for row in (DeliveryJob.objects.filter(
+                        driver_id__in=driver_ids,
+                        status__in=DeliveryJob.ACTIVE_STATUSES)
+                        .values("driver_id").annotate(c=_CountDD("id"))):
+                    _active_counts[row["driver_id"]] = row["c"]
+                for row in DriverShift.objects.filter(
+                        driver_id__in=driver_ids, is_active=True):
+                    _shift_map.setdefault(row.driver_id, []).append(row)
+                for row in (DriverIncident.objects.filter(
+                        driver_id__in=driver_ids,
+                        status=DriverIncident.Status.OPEN)
+                        .values("driver_id").annotate(c=_CountDD("id"))):
+                    _open_incidents[row["driver_id"]] = row["c"]
+            except Exception:
+                logger.exception("admin driver D-D batch failed")
+
         result = []
         for d in drivers:
             s = stats_map.get(d.id, {})
@@ -10979,6 +11857,12 @@ class AdminDriverListView(APIView):
                     d.driver_position_updated_at.isoformat()
                     if d.driver_position_updated_at else None
                 ),
+                "active_job_count": _active_counts.get(d.id, 0),
+                "has_schedule": bool(_shift_map.get(d.id)),
+                "open_incidents": _open_incidents.get(d.id, 0),
+                "destination_filter_enabled": bool(
+                    getattr(d, "driver_destination_filter_enabled", False)),
+                "destination_label": getattr(d, "driver_destination_label", "") or "",
                 "total_jobs": s.get("total_jobs", 0),
                 "completed_jobs": s.get("completed_jobs", 0),
                 "avg_rating": round(float(avg), 1) if avg is not None else None,
@@ -12236,10 +13120,18 @@ class AdminDeliveryZoneListCreateView(APIView):
         name = str(data.get("name") or "").strip()
         city = str(data.get("city") or "").strip()
         polygon = data.get("polygon") or []
+        # Wave D-D: radius zones carry centre+radius, polygon optional.
+        shape_type = str(data.get("shape_type") or "polygon").strip().lower()
+        if shape_type not in ("polygon", "radius"):
+            return Response(
+                {"detail": "shape_type must be polygon or radius.",
+                 "code": "bad_shape_type"}, status=400)
 
         if not name or not city:
             return Response({"detail": "name and city are required."}, status=400)
-        if not _valid_polygon(polygon):
+        if shape_type == "radius" and not polygon:
+            polygon = []
+        elif not _valid_polygon(polygon):
             return Response(
                 {
                     "detail": "polygon must be a list of ≥ 3 {lat, lng} points "
@@ -12272,6 +13164,10 @@ class AdminDeliveryZoneListCreateView(APIView):
         )
         if radius_error:
             return Response({"detail": radius_error}, status=400)
+        if shape_type == "radius" and (center_lat is None or center_lng is None):
+            return Response(
+                {"detail": "radius zones need center_lat and center_lng.",
+                 "code": "centre_required"}, status=400)
 
         fee_tiers, fee_error = _validate_fee_tiers(data.get("fee_tiers") or [])
         if fee_error:
@@ -12281,6 +13177,7 @@ class AdminDeliveryZoneListCreateView(APIView):
             zone = DeliveryZone.objects.create(
                 name=name,
                 city=city,
+                shape_type=shape_type,
                 polygon=polygon,
                 center_lat=center_lat,
                 center_lng=center_lng,
@@ -12341,8 +13238,20 @@ class AdminDeliveryZoneDetailView(APIView):
                 if field in data and data[field]:
                     setattr(zone, field, str(data[field]).strip())
                     update_fields.append(field)
+            if "shape_type" in data:
+                _shape = str(data["shape_type"] or "").strip().lower()
+                if _shape not in ("polygon", "radius"):
+                    return Response(
+                        {"detail": "shape_type must be polygon or radius.",
+                         "code": "bad_shape_type"}, status=400)
+                zone.shape_type = _shape
+                update_fields.append("shape_type")
             if "polygon" in data:
-                if not _valid_polygon(data["polygon"]):
+                if getattr(zone, "shape_type", "polygon") == "radius" \
+                        and not data["polygon"]:
+                    zone.polygon = []
+                    update_fields.append("polygon")
+                elif not _valid_polygon(data["polygon"]):
                     return Response(
                         {
                             "detail": "polygon must be a list of ≥ 3 {lat, lng} points "
@@ -12350,8 +13259,10 @@ class AdminDeliveryZoneDetailView(APIView):
                         },
                         status=400,
                     )
-                zone.polygon = data["polygon"]
-                update_fields.append("polygon")
+                elif data["polygon"]:
+                    zone.polygon = data["polygon"]
+                    if "polygon" not in update_fields:
+                        update_fields.append("polygon")
             # Parse the numeric fields into locals first so a rejected value
             # leaves the in-memory zone untouched; only fields present in the
             # payload are range-checked (a legacy out-of-range stored value
@@ -12440,6 +13351,46 @@ class AdminDeliveryZoneDetailView(APIView):
             metadata=zone_meta,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminDeliveryZoneCheckView(APIView):
+    """POST /api/admin/delivery-zones/check/ {lat, lng, zone_id?}
+
+    Wave D-D point-in-zone probe for the map-drawing UI: with zone_id
+    answers for that zone; without, lists every active zone containing
+    the point."""
+
+    permission_classes = [IsPlatformAdmin]
+
+    def post(self, request, *args, **kwargs):
+        from .models import DeliveryZone
+        from django_tenants.utils import schema_context
+
+        lat = _parse_coord(request.data.get("lat"), -90, 90)
+        lng = _parse_coord(request.data.get("lng"), -180, 180)
+        if lat is None or lng is None:
+            return Response(
+                {"detail": "lat and lng must be valid coordinates.",
+                 "code": "bad_coordinates"}, status=400)
+        with schema_context("public"):
+            zone_id = request.data.get("zone_id")
+            if zone_id:
+                zone = DeliveryZone.objects.filter(pk=zone_id).first()
+                if zone is None:
+                    return Response({"detail": "Not found."}, status=404)
+                return Response({
+                    "zone_id": zone.id,
+                    "contains": zone.contains_point(lat, lng),
+                    "shape_type": zone.shape_type,
+                })
+            zones = [
+                z for z in DeliveryZone.objects.filter(is_active=True)[:500]
+                if z.contains_point(lat, lng)
+            ]
+        return Response({
+            "contains": bool(zones),
+            "zones": [_serialize_zone(z) for z in zones],
+        })
 
 
 class OwnerDeliveryZoneView(APIView):

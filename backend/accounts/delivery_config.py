@@ -1,4 +1,4 @@
-"""Wave D-B delivery configuration + payout math + WhatsApp links.
+"""Wave D-B/D-D delivery configuration + payout math + WhatsApp links.
 
 Config pattern mirrors Wave D-A's cash cap: the admin-editable
 PlatformConfig row wins once it exists; until then the env-backed
@@ -64,6 +64,20 @@ def load_config() -> dict:
             "release_exclusion_minutes": row.delivery_release_exclusion_minutes,
             "pickup_gps_radius_km": float(row.delivery_pickup_gps_radius_km),
             "pickup_code_required": bool(row.delivery_pickup_code_required),
+            # Wave D-D (scale)
+            "max_active_jobs": row.delivery_max_active_jobs,
+            "stack_dropoff_radius_km": float(row.delivery_stack_dropoff_radius_km),
+            "stack_window_minutes": row.delivery_stack_window_minutes,
+            "min_driver_rating": float(row.delivery_min_driver_rating),
+            "min_rating_count": row.delivery_min_rating_count,
+            "dispatch_radius_km": float(row.delivery_dispatch_radius_km),
+            "dispatch_widen_after_minutes": row.delivery_dispatch_widen_after_minutes,
+            "destination_boost_km": float(row.delivery_destination_boost_km),
+            "shift_enforcement_enabled": bool(row.delivery_shift_enforcement_enabled),
+            "shift_reminder_minutes": row.delivery_shift_reminder_minutes,
+            "support_phone": row.delivery_support_phone or "",
+            "support_whatsapp": row.delivery_support_whatsapp or "",
+            "zone_polygon_enforced": bool(row.delivery_zone_polygon_enforced),
         }
     return {
         "driver_min_payout": driver_min_payout(),
@@ -74,6 +88,19 @@ def load_config() -> dict:
         "release_exclusion_minutes": release_exclusion_minutes(),
         "pickup_gps_radius_km": pickup_gps_radius_km(),
         "pickup_code_required": pickup_code_required(),
+        "max_active_jobs": max_active_jobs(),
+        "stack_dropoff_radius_km": stack_dropoff_radius_km(),
+        "stack_window_minutes": stack_window_minutes(),
+        "min_driver_rating": min_driver_rating(),
+        "min_rating_count": min_rating_count(),
+        "dispatch_radius_km": dispatch_radius_km(),
+        "dispatch_widen_after_minutes": dispatch_widen_after_minutes(),
+        "destination_boost_km": destination_boost_km(),
+        "shift_enforcement_enabled": shift_enforcement_enabled(),
+        "shift_reminder_minutes": shift_reminder_minutes(),
+        "support_phone": support_phone(),
+        "support_whatsapp": support_whatsapp(),
+        "zone_polygon_enforced": zone_polygon_enforced(),
     }
 
 
@@ -173,6 +200,117 @@ def pickup_code_required(cfg=None) -> bool:
     return bool(value)
 
 
+
+# ── Wave D-D (scale) accessors ──────────────────────────────────────
+# Same pattern: PlatformConfig row wins, env setting until it exists.
+# Every default is a FLAGGED reversible default (see models.py).
+
+def _cfg_value(cfg, key, row_attr, setting_name, default):
+    if cfg is not None and key in cfg:
+        return cfg[key]
+    row = _config_row()
+    if row is not None:
+        return getattr(row, row_attr)
+    return _setting(setting_name, default)
+
+
+def _as_int(value, default, minimum=0):
+    try:
+        return max(minimum, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value, default, minimum=0.0):
+    try:
+        return max(minimum, float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_bool(value, default):
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "no", "off", "")
+    return default if value is None else bool(value)
+
+
+def max_active_jobs(cfg=None) -> int:
+    """Stack capacity per driver (default 2; minimum 1)."""
+    return _as_int(_cfg_value(cfg, "max_active_jobs", "delivery_max_active_jobs",
+                              "DELIVERY_MAX_ACTIVE_JOBS", 2), 2, minimum=1)
+
+
+def stack_dropoff_radius_km(cfg=None) -> float:
+    return _as_float(_cfg_value(cfg, "stack_dropoff_radius_km",
+                                "delivery_stack_dropoff_radius_km",
+                                "DELIVERY_STACK_DROPOFF_RADIUS_KM", "2"), 2.0)
+
+
+def stack_window_minutes(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "stack_window_minutes",
+                              "delivery_stack_window_minutes",
+                              "DELIVERY_STACK_WINDOW_MINUTES", 30), 30)
+
+
+def min_driver_rating(cfg=None) -> float:
+    """Rating gate (default 3.5; 0 disables)."""
+    return min(5.0, _as_float(_cfg_value(cfg, "min_driver_rating",
+                                         "delivery_min_driver_rating",
+                                         "DELIVERY_MIN_DRIVER_RATING", "3.5"), 3.5))
+
+
+def min_rating_count(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "min_rating_count", "delivery_min_rating_count",
+                              "DELIVERY_MIN_RATING_COUNT", 5), 5)
+
+
+def dispatch_radius_km(cfg=None) -> float:
+    """Driver->pickup eligibility radius (default 10 km; 0 disables)."""
+    return _as_float(_cfg_value(cfg, "dispatch_radius_km",
+                                "delivery_dispatch_radius_km",
+                                "DELIVERY_DISPATCH_RADIUS_KM", "10"), 10.0)
+
+
+def dispatch_widen_after_minutes(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "dispatch_widen_after_minutes",
+                              "delivery_dispatch_widen_after_minutes",
+                              "DELIVERY_DISPATCH_WIDEN_AFTER_MINUTES", 5), 5)
+
+
+def destination_boost_km(cfg=None) -> float:
+    return _as_float(_cfg_value(cfg, "destination_boost_km",
+                                "delivery_destination_boost_km",
+                                "DELIVERY_DESTINATION_BOOST_KM", "3"), 3.0)
+
+
+def shift_enforcement_enabled(cfg=None) -> bool:
+    return _as_bool(_cfg_value(cfg, "shift_enforcement_enabled",
+                               "delivery_shift_enforcement_enabled",
+                               "DELIVERY_SHIFT_ENFORCEMENT_ENABLED", False), False)
+
+
+def shift_reminder_minutes(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "shift_reminder_minutes",
+                              "delivery_shift_reminder_minutes",
+                              "DELIVERY_SHIFT_REMINDER_MINUTES", 30), 30)
+
+
+def support_phone(cfg=None) -> str:
+    return str(_cfg_value(cfg, "support_phone", "delivery_support_phone",
+                          "DELIVERY_SUPPORT_PHONE", "") or "").strip()
+
+
+def support_whatsapp(cfg=None) -> str:
+    return str(_cfg_value(cfg, "support_whatsapp", "delivery_support_whatsapp",
+                          "DELIVERY_SUPPORT_WHATSAPP", "") or "").strip()
+
+
+def zone_polygon_enforced(cfg=None) -> bool:
+    return _as_bool(_cfg_value(cfg, "zone_polygon_enforced",
+                               "delivery_zone_polygon_enforced",
+                               "DELIVERY_ZONE_POLYGON_ENFORCED", True), True)
+
+
 def delivery_config_payload(cfg=None) -> dict:
     """Config block for driver/admin payloads (FE renders rules from this,
     never hard-codes them)."""
@@ -186,6 +324,19 @@ def delivery_config_payload(cfg=None) -> dict:
         "release_exclusion_minutes": release_exclusion_minutes(cfg),
         "pickup_gps_radius_km": pickup_gps_radius_km(cfg),
         "pickup_code_required": pickup_code_required(cfg),
+        # Wave D-D: FE renders stack/shift/support rules from these,
+        # never hard-codes them.
+        "max_active_jobs": max_active_jobs(cfg),
+        "stack_dropoff_radius_km": stack_dropoff_radius_km(cfg),
+        "stack_window_minutes": stack_window_minutes(cfg),
+        "min_driver_rating": min_driver_rating(cfg),
+        "dispatch_radius_km": dispatch_radius_km(cfg),
+        "dispatch_widen_after_minutes": dispatch_widen_after_minutes(cfg),
+        "shift_enforcement_enabled": shift_enforcement_enabled(cfg),
+        "shift_reminder_minutes": shift_reminder_minutes(cfg),
+        "support_phone": support_phone(cfg),
+        "support_whatsapp": support_whatsapp(cfg),
+        "support_whatsapp_url": whatsapp_url(support_whatsapp(cfg) or support_phone(cfg)),
     }
 
 

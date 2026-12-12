@@ -454,6 +454,43 @@ class Command(BaseCommand):
         # (g) Backfill jobs for delivery orders whose checkout job creation failed (D G3).
         jobs_backfilled = self._backfill_missing_jobs(now)
 
+        # Wave D-D: pre-shift reminders (push + driver WS, deduped per
+        # shift occurrence) and gate-widening re-offers — a SEARCHING
+        # job that waited past the widen window gets a fresh cascade
+        # with rating/radius/zone gates relaxed so quality gates never
+        # silently strand it. Cache-throttled per job.
+        shift_reminders = 0
+        widened_reoffers = 0
+        try:
+            from accounts.delivery_scale import send_due_shift_reminders
+
+            shift_reminders = send_due_shift_reminders(now)
+        except Exception:
+            pass
+        try:
+            from accounts.delivery_config import dispatch_widen_after_minutes
+            from django.db.models import Q as _QWiden
+
+            _widen_min = dispatch_widen_after_minutes()
+            if _widen_min > 0:
+                for _job in DeliveryJob.objects.filter(
+                    status=DeliveryJob.Status.SEARCHING,
+                    driver__isnull=True,
+                    created_at__lte=now - timedelta(minutes=_widen_min),
+                ).filter(
+                    _QWiden(is_open_pool=True)
+                    | _QWiden(offer_expires_at__isnull=True)
+                    | _QWiden(offer_expires_at__lte=now)
+                )[:50]:
+                    _ckey = f"dd_widen_reoffer:{_job.id}"
+                    if cache.get(_ckey):
+                        continue
+                    cache.set(_ckey, 1, max(60, _widen_min * 60))
+                    if offer_to_next_driver(_job.id) is not None:
+                        widened_reoffers += 1
+        except Exception:
+            pass
+
         # (e) Expire stale PENDING cash-out requests (lazily expired on confirm, but a code
         #     that's never shown would otherwise linger as 'pending').
         from accounts.models import DriverCashoutRequest
@@ -471,7 +508,8 @@ class Command(BaseCommand):
             f"capped_realerted={capped_realerted} "
             f"silent_alerted={silent_alerted} "
             f"delivered_reconciled={delivered_reconciled} refunded={refunded} "
-            f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts}"
+            f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts} "
+            f"shift_reminders={shift_reminders} widened_reoffers={widened_reoffers}"
         ))
 
     def _alert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
@@ -1200,6 +1238,8 @@ class Command(BaseCommand):
                                 "delivery_commission_rate_applied": _dsplit["commission_pct"],
                                 "business_type": getattr(profile, "business_type", "restaurant") or "restaurant",
                                 "pickup_handover_code": __import__("accounts.delivery_config", fromlist=["generate_pickup_handover_code"]).generate_pickup_handover_code(),
+                                "expected_cash_due": __import__("accounts.delivery_scale", fromlist=["expected_cash_due_for_order"]).expected_cash_due_for_order(order),
+                                "zone_id": getattr(profile, "delivery_zone_id", None),
                             },
                         )
                         if not created:

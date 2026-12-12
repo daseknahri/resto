@@ -135,4 +135,17 @@ describe("DriverOfferModal", () => {
     expect(vibrate).toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it("stacked offer shows held job, candidate and combined payout", () => {
+    mountModal({
+      offer: { ...offer, tenant_id: 7 },
+      activeJobs: [{ id: 1, tenant_id: 7, restaurant_name: "Held Place", order_number: "A1", driver_payout: "10.00" }],
+    });
+    const stacked = document.querySelector('[data-testid="offer-stacked"]');
+    expect(stacked).not.toBeNull();
+    expect(stacked.textContent).toContain("Held Place");
+    expect(stacked.textContent).toContain("Chez Karim");
+    expect(stacked.textContent).toContain("driver.stackedSameRestaurant");
+    expect(stacked.textContent).toContain("$28.5");
+  });
 });

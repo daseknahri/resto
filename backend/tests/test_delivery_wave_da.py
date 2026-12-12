@@ -77,10 +77,14 @@ class _WaveDADBBase(TransactionTestCase):
             WalletTransaction,
         )
 
+        from django.db import connection
+
+        with connection.cursor() as cur:
+            cur.execute("SET search_path TO public")
         for model in (DriverCashHandIn, DeliveryJob, WalletTransaction,
                       PlatformBalanceTransaction, TenantCustomerLink,
                       PlatformBalance, PlatformConfig, Customer):
-            model.objects.all().delete()
+            model.objects.all()._raw_delete(using="default")
         self.factory = APIRequestFactory()
 
 
