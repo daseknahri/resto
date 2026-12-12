@@ -2044,6 +2044,11 @@ class OrderHandoffSerializer(serializers.Serializer):
     customer_name = serializers.CharField(max_length=80, required=False, allow_blank=True)
     customer_phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
     delivery_address = serializers.CharField(max_length=180, required=False, allow_blank=True)
+    # Wave D-C: structured dropoff detail (all optional).
+    delivery_quarter = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    delivery_landmark = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    delivery_floor = serializers.CharField(max_length=60, required=False, allow_blank=True)
+    delivery_instructions = serializers.CharField(max_length=300, required=False, allow_blank=True)
     delivery_location_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
     delivery_lat = serializers.FloatField(required=False, allow_null=True)
     delivery_lng = serializers.FloatField(required=False, allow_null=True)
@@ -3904,6 +3909,10 @@ class PlaceOrderView(APIView):
                     delivery_location_url=validated.get("delivery_location_url", ""),
                     delivery_lat=validated.get("delivery_lat"),
                     delivery_lng=validated.get("delivery_lng"),
+                    delivery_quarter=(validated.get("delivery_quarter") or "").strip(),
+                    delivery_landmark=(validated.get("delivery_landmark") or "").strip(),
+                    delivery_floor=(validated.get("delivery_floor") or "").strip(),
+                    delivery_instructions=(validated.get("delivery_instructions") or "").strip(),
                     delivery_code=(_generate_delivery_code() if fulfillment_type == Order.FulfillmentType.DELIVERY else ""),
                     total=total,
                     delivery_fee=_delivery_fee,
@@ -4190,6 +4199,10 @@ class PlaceOrderView(APIView):
                     delivery_address=(order.delivery_address or "")[:200],
                     delivery_lat=order.delivery_lat,
                     delivery_lng=order.delivery_lng,
+                    dropoff_quarter=getattr(order, "delivery_quarter", "") or "",
+                    dropoff_landmark=getattr(order, "delivery_landmark", "") or "",
+                    dropoff_floor=getattr(order, "delivery_floor", "") or "",
+                    dropoff_instructions=getattr(order, "delivery_instructions", "") or "",
                     delivery_fee=_delivery_fee,
                     driver_payout=_dsplit["driver_payout"],
                     platform_commission=_dsplit["platform_commission"],
@@ -4492,6 +4505,10 @@ class CustomerOrderStatusView(APIView):
                 )
                 if _djob is not None:
                     delivery_block = _ser_job(_djob, include_driver_position=True)
+                    # Wave D-C: owner mints the guest tracking signed link.
+                    from accounts.views import make_guest_tracking_token as _guest_tok
+                    delivery_block["guest_tracking_token"] = _guest_tok(
+                        _dtid, order.order_number)
             except Exception:
                 delivery_block = None
 

@@ -115,7 +115,7 @@ const routes = [
       // duplicated the marketplace and bounced users out to bare tenant subdomains.
       // Redirect any inbound /directory (old bookmarks, indexed links) to the marketplace.
       { path: "directory", redirect: { name: "marketplace" } },
-      { path: "driver", name: "driver", component: DriverPage, meta: { interface: "landing" } },
+      // Wave D-C: driver route moved to PlainLayout below (bare work layout).
       { path: "order", name: "marketplace", component: Marketplace, meta: { interface: "landing" } },
       { path: "order/:slug", name: "marketplace-menu", component: MarketplaceMenuPage, props: true, meta: { interface: "landing" } },
       { path: "order/:slug/status/:orderNumber", name: "marketplace-order-status", component: MarketplaceOrderStatus, props: true, meta: { interface: "landing" } },
@@ -332,6 +332,8 @@ const routes = [
     component: PlainLayout,
     children: [
       { path: "signin", name: "signin", component: SignIn },
+      // Wave D-C: bare driver work layout — no landing header/footer/dock.
+      { path: "driver", name: "driver", component: DriverPage, meta: { interface: "driver" } },
       // Public waiter onboarding — linked from staff invite emails; no auth required.
       // Starts PWA install flow then accepts the staff credentials.
       { path: "waiter/join", name: "waiter-join", component: WaiterJoin, meta: { interface: "waiter" } },

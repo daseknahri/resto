@@ -537,6 +537,11 @@ class Order(models.Model):
     delivery_location_url = models.URLField(max_length=500, blank=True)
     delivery_lat = models.FloatField(null=True, blank=True)
     delivery_lng = models.FloatField(null=True, blank=True)
+    # Wave D-C: structured dropoff detail (landmark-first addressing).
+    delivery_quarter = models.CharField(max_length=120, blank=True)
+    delivery_landmark = models.CharField(max_length=200, blank=True)
+    delivery_floor = models.CharField(max_length=60, blank=True)
+    delivery_instructions = models.CharField(max_length=300, blank=True)
     # Proof of delivery — a short code generated for delivery orders. The customer shows
     # it to the driver, who must enter it to mark the delivery complete. Optional photo URL.
     delivery_code = models.CharField(max_length=12, blank=True, db_index=True)

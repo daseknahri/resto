@@ -19,8 +19,7 @@
  *   - real pinia (customer / order / tenant / toast stores run for real) + a
  *     URL-routed lib/api mock
  *   - useI18n mocked to return deterministic keys
- *   - vue-router mocked (the page imports { useRouter }; it does NOT import
- *     useRoute or RouterLink, so the mock exports only useRouter and <RouterLink>
+ *   - vue-router mocked (the page imports { useRouter, useRoute }; <RouterLink>
  *     is covered by a global stub)
  *
  * IDENTIFIER: the page reads the order via a REQUIRED PROP `orderNumber`
@@ -92,11 +91,13 @@ vi.mock("../../composables/useOrderRealtime", () => ({
   },
 }));
 
-// The page imports { useRouter } from 'vue-router' only (no useRoute, no
+// The page imports { useRouter, useRoute } from 'vue-router' (no
 // RouterLink import). The factory references no outer const, so no vi.hoisted is
 // needed here; <RouterLink> in the template is covered by the global stub below.
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  // Wave D-C: guest signed link reads ?t=&restaurant= via useRoute.
+  useRoute: () => ({ query: {} }),
 }));
 
 import api from "../../lib/api";

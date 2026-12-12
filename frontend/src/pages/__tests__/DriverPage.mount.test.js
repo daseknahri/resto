@@ -36,7 +36,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { shallowMount, flushPromises } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 
-// useI18n: DriverPage destructures ONLY { t, currentLocale }. t returns the key
+// useI18n: DriverPage destructures { t, currentLocale, setLocale } (Wave D-C). t returns the key
 // verbatim (so we assert the exact keys the page's OWN template renders — not text
 // owned by a stubbed child); currentLocale.value feeds Intl.NumberFormat inside
 // fmtMoney, so it must be a valid BCP-47 tag.
@@ -46,6 +46,7 @@ vi.mock("../../composables/useI18n", () => ({
     formatCurrency: (v) => String(v),
     formatNumber: (v) => String(v),
     currentLocale: { value: "en" },
+    setLocale: async () => true,
   }),
 }));
 

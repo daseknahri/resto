@@ -29,16 +29,17 @@
     <!-- ETA (shown while the driver is on the way) -->
     <p v-if="etaMinutes" class="flex items-center gap-1.5 text-sm font-semibold text-emerald-300" aria-live="polite" aria-atomic="true">
       <AppIcon name="info" class="h-4 w-4 shrink-0" aria-hidden="true" />
-      {{ t('deliveryTracker.eta', { min: etaMinutes }) }}
+      {{ t('deliveryTracker.etaEstimate', { min: etaMinutes }) }}
     </p>
 
     <!-- Driver identity + contact -->
     <section v-if="delivery.driver" :aria-label="t('deliveryTracker.driverSection')" class="flex items-center gap-3">
       <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-800 text-slate-400"
+        class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-600/25 text-sm font-bold text-emerald-200"
         aria-hidden="true"
       >
-        <AppIcon name="user" class="h-5 w-5" aria-hidden="true" />
+        <img v-if="delivery.driver.photo_url" :src="delivery.driver.photo_url" alt="" class="h-full w-full object-cover" loading="lazy" />
+        <span v-else>{{ driverInitials(delivery.driver.name) }}</span>
       </div>
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-medium text-slate-200">
@@ -65,6 +66,26 @@
         {{ t('deliveryTracker.call') }}
       </a>
     </section>
+    <!-- Wave D-C: WhatsApp driver / restaurant + guest share link -->
+    <div v-if="delivery.driver?.whatsapp_url || delivery.restaurant_whatsapp_url" class="flex flex-wrap gap-2">
+      <a
+        v-if="delivery.driver?.whatsapp_url"
+        :href="delivery.driver.whatsapp_url" target="_blank" rel="noopener noreferrer"
+        class="ui-btn-outline ui-touch-target ui-press min-h-[48px] flex-1 justify-center px-3 text-xs font-semibold"
+      >{{ t('deliveryTracker.whatsappDriver') }}</a>
+      <a
+        v-if="delivery.restaurant_whatsapp_url"
+        :href="delivery.restaurant_whatsapp_url" target="_blank" rel="noopener noreferrer"
+        class="ui-btn-outline ui-touch-target ui-press min-h-[48px] flex-1 justify-center px-3 text-xs font-semibold"
+      >{{ t('deliveryTracker.whatsappRestaurant') }}</a>
+    </div>
+    <div v-if="guestUrl" class="rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2.5">
+      <p class="text-xs font-semibold text-slate-200">{{ t('deliveryTracker.guestLinkTitle') }}</p>
+      <p class="mt-0.5 text-[11px] text-slate-400">{{ t('deliveryTracker.guestLinkHint') }}</p>
+      <button type="button" class="ui-btn-outline ui-press mt-2 min-h-[48px] w-full px-3 text-xs font-semibold" @click="copyGuestLink">
+        {{ guestCopied ? t('deliveryTracker.guestLinkCopied') : t('deliveryTracker.guestLinkCopy') }}
+      </button>
+    </div>
     <!-- No driver on a job that has ENDED (cancelled / failed before anyone accepted):
          say so plainly — the "Finding a driver…" live dot below contradicted the pill. -->
     <p
@@ -208,6 +229,7 @@ import api from '../lib/api';
 import { addTileLayer } from '../lib/mapTiles';
 import AppIcon from './AppIcon.vue';
 import { pickupLabelKey } from '../lib/deliveryVocab';
+import { driverInitials, guestTrackingUrl } from '../lib/deliveryWaveDc';
 
 const props = defineProps({
   delivery: { type: Object, default: null },
@@ -215,6 +237,16 @@ const props = defineProps({
 
 const { t } = useI18n();
 const toast = useToastStore();
+const guestUrl = computed(() => guestTrackingUrl(props.delivery));
+const guestCopied = ref(false);
+const copyGuestLink = async () => {
+  try {
+    await navigator.clipboard.writeText(guestUrl.value);
+    guestCopied.value = true;
+  } catch {
+    toast.show(guestUrl.value, 'info', 6000);
+  }
+};
 
 // Straight-line km between two points (rough ETA only).
 function haversineKm(lat1, lng1, lat2, lng2) {

@@ -392,6 +392,26 @@
                 <p v-if="fieldErrors.delivery_address" id="cart-address-error" class="text-xs text-red-300">{{ fieldErrors.delivery_address }}</p>
               </label>
 
+              <!-- Wave D-C: structured dropoff detail (landmark-first) -->
+              <div class="grid grid-cols-2 gap-2" data-testid="cart-landmark-fields">
+                <label class="block space-y-1">
+                  <span class="text-[11px] text-slate-400">{{ t('cartPage.deliveryQuarter') }}</span>
+                  <input v-model.trim="deliveryQuarter" type="text" maxlength="120" class="ui-input" :placeholder="t('cartPage.deliveryQuarterPlaceholder')" />
+                </label>
+                <label class="block space-y-1">
+                  <span class="text-[11px] text-slate-400">{{ t('cartPage.deliveryFloor') }}</span>
+                  <input v-model.trim="deliveryFloor" type="text" maxlength="60" class="ui-input" :placeholder="t('cartPage.deliveryFloorPlaceholder')" />
+                </label>
+                <label class="col-span-2 block space-y-1">
+                  <span class="text-[11px] text-slate-400">{{ t('cartPage.deliveryLandmark') }}</span>
+                  <input v-model.trim="deliveryLandmark" type="text" maxlength="200" class="ui-input" :placeholder="t('cartPage.deliveryLandmarkPlaceholder')" />
+                </label>
+                <label class="col-span-2 block space-y-1">
+                  <span class="text-[11px] text-slate-400">{{ t('cartPage.deliveryInstructions') }}</span>
+                  <input v-model.trim="deliveryInstructions" type="text" maxlength="300" class="ui-input" :placeholder="t('cartPage.deliveryInstructionsPlaceholder')" />
+                </label>
+              </div>
+
               <!-- Save address -->
               <div v-if="customerStore.isAuthenticated && deliveryAddress" class="space-y-1.5">
                 <label class="flex items-center gap-2 cursor-pointer">
@@ -1040,6 +1060,10 @@ const appliedSavedAddressId = ref(null);
 
 const applySavedAddress = (addr) => {
   deliveryAddress.value = addr.address;
+  deliveryQuarter.value = addr.quarter || '';
+  deliveryLandmark.value = addr.landmark || '';
+  deliveryFloor.value = addr.floor || '';
+  deliveryInstructions.value = addr.instructions || '';
   deliveryLocationUrl.value = addr.location_url || '';
   deliveryLat.value = addr.lat ?? null;
   deliveryLng.value = addr.lng ?? null;
@@ -1148,6 +1172,10 @@ const toggleExpressCheckout = () => {
 const scheduleEnabled = ref(false);
 const scheduledFor = ref(''); // <input type="datetime-local"> value: "YYYY-MM-DDTHH:mm" (local)
 const deliveryAddress = ref('');
+const deliveryQuarter = ref('');
+const deliveryLandmark = ref('');
+const deliveryFloor = ref('');
+const deliveryInstructions = ref('');
 const deliveryLocationUrl = ref('');
 const deliveryLat = ref(null);
 const deliveryLng = ref(null);
@@ -2111,6 +2139,10 @@ const buildPayload = () => {
       const lngValue = parseCoordinateValue(deliveryLng.value);
       if (deliveryAddress.value)
         payload.delivery_address = deliveryAddress.value;
+      if (deliveryQuarter.value) payload.delivery_quarter = deliveryQuarter.value;
+      if (deliveryLandmark.value) payload.delivery_landmark = deliveryLandmark.value;
+      if (deliveryFloor.value) payload.delivery_floor = deliveryFloor.value;
+      if (deliveryInstructions.value) payload.delivery_instructions = deliveryInstructions.value;
       if (deliveryLocationUrl.value)
         payload.delivery_location_url = deliveryLocationUrl.value;
       if (latValue !== null && lngValue !== null) {
@@ -2499,6 +2531,10 @@ const placeInAppOrder = async () => {
           location_url: deliveryLocationUrl.value || '',
           lat: deliveryLat.value,
           lng: deliveryLng.value,
+          quarter: deliveryQuarter.value,
+          landmark: deliveryLandmark.value,
+          floor: deliveryFloor.value,
+          instructions: deliveryInstructions.value,
         });
       } catch { /* non-critical */ }
     }

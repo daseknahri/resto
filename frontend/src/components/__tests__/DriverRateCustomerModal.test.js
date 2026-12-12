@@ -1,7 +1,7 @@
 /**
  * Unit tests for DriverRateCustomerModal — the driver → customer post-delivery
- * rating modal extracted from DriverPage.vue as a self-contained drawer (RISK
- * FE-2). The parent keeps the rating state + submit; here we verify open gating,
+ * rating card (Wave D-C: deferrable, never a modal gate). The parent keeps
+ * the rating state + submit; here we verify render gating,
  * the two-way score/note models, disabled/busy states, and the skip/submit emits.
  */
 import { describe, it, expect, vi } from "vitest";
@@ -10,21 +10,19 @@ import { mount } from "@vue/test-utils";
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({ t: (k, p) => (p ? `${k}:${JSON.stringify(p)}` : k) }),
 }));
-// The real focus trap adds document listeners on open; stub it out for the unit.
-vi.mock("../../composables/useFocusTrap", () => ({ useFocusTrap: () => {} }));
-
 import DriverRateCustomerModal from "../DriverRateCustomerModal.vue";
 
 const job = { order_number: 42 };
 const mountIt = (props = {}) =>
   mount(DriverRateCustomerModal, {
     props: { job, busy: false, score: 0, note: "", ...props },
-    global: { stubs: { teleport: true } },
   });
 
 describe("DriverRateCustomerModal", () => {
-  it("renders nothing when there is no job", () => {
-    expect(mountIt({ job: null }).find('[role="dialog"]').exists()).toBe(false);
+  it("renders nothing when there is no job, and never a modal dialog", () => {
+    expect(mountIt({ job: null }).find('[data-testid="driver-rating-card"]').exists()).toBe(false);
+    expect(mountIt().find('[role="dialog"]').exists()).toBe(false);
+    expect(mountIt().find('[data-testid="driver-rating-card"]').exists()).toBe(true);
   });
 
   it("renders the order number and five stars", () => {

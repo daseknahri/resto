@@ -46,8 +46,12 @@ localeStore.bootstrap();
 // Both chunks are fetched in parallel; mount waits for both.
 // A failed chunk fetch (flaky network) is swallowed — EN alone is enough to
 // render the UI without raw keys, and the active locale can retry on next switch.
+// Wave D-C: FR is a complete catalog and Darija merges over FR, so neither
+// needs the EN chunk on first load (driver phones save ~265 KB). EN loads
+// for en/ar (AR merges over EN) and on demand if the user switches.
+const needsEnBase = !["fr", "ary"].includes(localeStore.current);
 await Promise.all([
-  ensureLocale("en"),
+  needsEnBase ? ensureLocale("en") : Promise.resolve(),
   localeStore.current !== "en" ? ensureLocale(localeStore.current) : Promise.resolve(),
 ]).catch(() => {});
 

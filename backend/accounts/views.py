@@ -5911,6 +5911,11 @@ class MarketplacePlaceOrderView(APIView):
         customer_phone = (request.data.get("customer_phone") or "").strip()[:30]
         customer_note = (request.data.get("customer_note") or "").strip()[:300]
         delivery_address = (request.data.get("delivery_address") or "").strip()[:180]
+        # Wave D-C: structured dropoff detail (all optional).
+        delivery_quarter = (request.data.get("delivery_quarter") or "").strip()[:120]
+        delivery_landmark = (request.data.get("delivery_landmark") or "").strip()[:200]
+        delivery_floor = (request.data.get("delivery_floor") or "").strip()[:60]
+        delivery_instructions = (request.data.get("delivery_instructions") or "").strip()[:300]
         _raw_loc_url = (request.data.get("delivery_location_url") or "").strip()[:500]
         # Only allow http/https schemes — reject javascript:, data:, etc.
         delivery_location_url = (
@@ -6562,6 +6567,10 @@ class MarketplacePlaceOrderView(APIView):
                             delivery_location_url=delivery_location_url,
                             delivery_lat=delivery_lat,
                             delivery_lng=delivery_lng,
+                            delivery_quarter=delivery_quarter,
+                            delivery_landmark=delivery_landmark,
+                            delivery_floor=delivery_floor,
+                            delivery_instructions=delivery_instructions,
                             delivery_code=(_gen_delivery_code() if fulfillment_type == "delivery" else ""),
                             total=total,
                             delivery_fee=_delivery_fee,
@@ -6860,6 +6869,10 @@ class MarketplacePlaceOrderView(APIView):
                             delivery_address=(delivery_address or "")[:200],
                             delivery_lat=delivery_lat,
                             delivery_lng=delivery_lng,
+                            dropoff_quarter=delivery_quarter,
+                            dropoff_landmark=delivery_landmark,
+                            dropoff_floor=delivery_floor,
+                            dropoff_instructions=delivery_instructions,
                             delivery_fee=_delivery_fee,
                             driver_payout=_dsplit["driver_payout"],
                             platform_commission=_dsplit["platform_commission"],
@@ -7729,6 +7742,16 @@ def _order_summary_dict(o, include_contact: bool = False, tenant_id=None) -> dic
     _cust_note = getattr(o, "customer_note", "") or ""
     if _cust_note:
         out["customer_note"] = _cust_note
+    # Wave D-C: offer-card completion + landmark detail. Tip is the
+    # order's snapshotted tip_amount (0 when none); payment_type is the
+    # one-glance cash/prepaid discriminator the offer card renders.
+    out["tip_amount"] = str(getattr(o, "tip_amount", 0) or 0)
+    out["payment_type"] = "cash" if out["collect_cash"] else "prepaid"
+    for _f in ("delivery_quarter", "delivery_landmark",
+               "delivery_floor", "delivery_instructions"):
+        _v = getattr(o, _f, "") or ""
+        if _v:
+            out[_f] = _v
     if include_contact:
         out["customer_name"] = o.customer_name or ""
         out["customer_phone"] = o.customer_phone or ""
@@ -7897,6 +7920,16 @@ def _db_payout_preview(job, db_config=None) -> dict:
         return {}
 
 
+def _estimated_duration_minutes(job):
+    """Wave D-C: pickup->dropoff duration ESTIMATE (straight-line km at
+    ~25 km/h urban moto pace, min 5). None without both coord pairs.
+    The UI labels it an estimate; road ETA stays eta_minutes."""
+    km = _job_distance_km(job)
+    if km is None:
+        return None
+    return max(5, int(round(km / 25.0 * 60)))
+
+
 def _serialize_delivery_job(
     job,
     include_driver_position: bool = False,
@@ -7951,6 +7984,20 @@ def _serialize_delivery_job(
         "delivery_address": job.delivery_address,
         "delivery_lat": job.delivery_lat,
         "delivery_lng": job.delivery_lng,
+        # Wave D-C: structured dropoff detail (untruncated on the driver
+        # active job) + honest duration estimate + fee breakdown. The
+        # duration is a straight-line estimate at urban moto speed,
+        # labelled as an estimate in the UI — never a promise.
+        "dropoff_quarter": getattr(job, "dropoff_quarter", "") or "",
+        "dropoff_landmark": getattr(job, "dropoff_landmark", "") or "",
+        "dropoff_floor": getattr(job, "dropoff_floor", "") or "",
+        "dropoff_instructions": getattr(job, "dropoff_instructions", "") or "",
+        "estimated_duration_minutes": _estimated_duration_minutes(job),
+        "fee_breakdown": {
+            "delivery_fee": str(job.delivery_fee),
+            "driver_payout": str(job.driver_payout),
+            "platform_cut": str(job.platform_commission),
+        },
         # Straight-line distance the driver covers (restaurant → customer), so the
         # job card can show "how far" before/after accepting.
         "distance_km": _job_distance_km(job),
@@ -8040,6 +8087,10 @@ def _serialize_delivery_job(
             "name": job.driver.name or "",
             "phone": job.driver.phone or "",
             "vehicle": getattr(job.driver, "driver_vehicle", "") or "",
+            # Wave D-C: one-tap WhatsApp to the driver (customer tracking).
+            # No driver photo exists on Customer — FE renders initials.
+            "whatsapp_url": _wa_url_ser(job.driver.phone or ""),
+            "photo_url": "",
         }
         if include_driver_position:
             driver_data["lat"] = job.driver.driver_lat
@@ -10362,6 +10413,43 @@ def _tracking_request_owns_order(request, tenant, order_number) -> bool:
         return False
 
 
+# Wave D-C: guest tracking signed link. The order owner (authenticated
+# tracking response) receives guest_tracking_token; anyone holding the
+# link (?t=<token>) can read the same tracking payload without an
+# account. Token binds tenant+order, expires in 7 days, and is signed
+# with Django's signing (SECRET_KEY) — unguessable, revocable only by
+# secret rotation (documented; per-order revocation is a later wave).
+_GUEST_TRACKING_SALT = "delivery-guest-tracking-v1"
+_GUEST_TRACKING_MAX_AGE = 7 * 24 * 3600
+
+
+def make_guest_tracking_token(tenant_id, order_number) -> str:
+    from django.core import signing
+
+    return signing.dumps(
+        {"tid": int(tenant_id), "on": str(order_number)},
+        salt=_GUEST_TRACKING_SALT,
+    )
+
+
+def _guest_tracking_token_ok(token, tenant_id, order_number) -> bool:
+    if not token:
+        return False
+    from django.core import signing
+
+    try:
+        data = signing.loads(
+            token, salt=_GUEST_TRACKING_SALT,
+            max_age=_GUEST_TRACKING_MAX_AGE,
+        )
+    except Exception:
+        return False
+    return (
+        int(data.get("tid") or 0) == int(tenant_id)
+        and str(data.get("on") or "") == str(order_number)
+    )
+
+
 class OrderTrackingView(APIView):
     """GET /api/marketplace/track/<order_number>/?restaurant=<slug>
 
@@ -10401,14 +10489,23 @@ class OrderTrackingView(APIView):
 
         # Privacy gate: this returns the driver's phone + live GPS, so only the order's
         # OWNER may read it (order numbers are guessable, and this endpoint is AllowAny).
-        if not _tracking_request_owns_order(request, tenant, order_number):
+        # Wave D-C: a valid guest signed-link token (?t=) is the second key.
+        _is_owner = _tracking_request_owns_order(request, tenant, order_number)
+        _guest_ok = _guest_tracking_token_ok(
+            request.query_params.get("t") or "", tenant.id, order_number)
+        if not _is_owner and not _guest_ok:
             return Response({"detail": "Not your order.", "code": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
         _tracking_bt = job.business_type or "restaurant"
 
-        return Response(_serialize_delivery_job(
+        _payload = _serialize_delivery_job(
             job, include_driver_position=True, business_type=_tracking_bt
-        ))
+        )
+        if _is_owner:
+            # Only the owner mints/shares the guest link.
+            _payload["guest_tracking_token"] = make_guest_tracking_token(
+                tenant.id, order_number)
+        return Response(_payload)
 
 
 # ── Three-way delivery ratings ─────────────────────────────────────────────────
@@ -10622,6 +10719,10 @@ class CustomerSavedAddressListCreateView(APIView):
             location_url=location_url,
             lat=lat,
             lng=lng,
+            quarter=str(request.data.get("quarter") or "").strip()[:120],
+            landmark=str(request.data.get("landmark") or "").strip()[:200],
+            floor=str(request.data.get("floor") or "").strip()[:60],
+            instructions=str(request.data.get("instructions") or "").strip()[:300],
         )
         return Response(_serialize_address(addr), status=status.HTTP_201_CREATED)
 
@@ -10673,6 +10774,10 @@ class CustomerSavedAddressDeleteView(APIView):
             addr.lat = _parse_coord(data.get("lat"), -90, 90)
         if "lng" in data:
             addr.lng = _parse_coord(data.get("lng"), -180, 180)
+        for _f, _max in (("quarter", 120), ("landmark", 200),
+                         ("floor", 60), ("instructions", 300)):
+            if _f in data:
+                setattr(addr, _f, str(data.get(_f) or "").strip()[:_max])
         addr.save()
         return Response(_serialize_address(addr))
 
@@ -10685,6 +10790,10 @@ def _serialize_address(addr) -> dict:
         "location_url": addr.location_url or "",
         "lat": addr.lat,
         "lng": addr.lng,
+        "quarter": getattr(addr, "quarter", "") or "",
+        "landmark": getattr(addr, "landmark", "") or "",
+        "floor": getattr(addr, "floor", "") or "",
+        "instructions": getattr(addr, "instructions", "") or "",
         "created_at": addr.created_at.isoformat(),
     }
 
@@ -12649,6 +12758,10 @@ class AdminCreateDeliveryJobView(APIView):
                 delivery_address=str(data.get("delivery_address") or "")[:200],
                 delivery_lat=del_lat,
                 delivery_lng=del_lng,
+                dropoff_quarter=str(data.get("dropoff_quarter") or "")[:120],
+                dropoff_landmark=str(data.get("dropoff_landmark") or "")[:200],
+                dropoff_floor=str(data.get("dropoff_floor") or "")[:60],
+                dropoff_instructions=str(data.get("dropoff_instructions") or "")[:300],
                 delivery_fee=delivery_fee,
                 driver_payout=driver_payout,
                 zone=zone,

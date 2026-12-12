@@ -96,6 +96,16 @@ export const ensureLocale = async (locale) => {
     promise = import("./messages-fr.js").then((mod) => {
       catalog[locale] = mod.default;
     });
+  } else if (locale === "ary") {
+    // Wave D-C: Darija catalog covers driver namespaces; merge over FR so
+    // anything else falls back to French (Moroccan drivers' second
+    // language), never to a raw key.
+    promise = Promise.all([
+      ensureLocale("fr"),
+      import("./messages-ary.js"),
+    ]).then(([, aryMod]) => {
+      catalog[locale] = mergeLocaleInto(cloneLocaleValue(catalog.fr), aryMod.default);
+    });
   } else if (locale === "ar") {
     // AR is a merge of EN (base) + AR overrides. Ensure EN is loaded first so
     // the clone source is available, then fetch AR in parallel.

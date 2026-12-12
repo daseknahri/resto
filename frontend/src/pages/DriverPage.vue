@@ -7,6 +7,18 @@
         <h1 class="ui-display text-2xl font-semibold leading-tight text-white">{{ t('driver.title') }}</h1>
       </div>
       <div class="flex shrink-0 items-center gap-2">
+        <!-- Wave D-C: in-screen driver language switcher (Darija one tap). -->
+        <div class="flex overflow-hidden rounded-full border border-slate-600/60" role="group" :aria-label="t('driver.languageLabel')" data-testid="driver-lang-switcher">
+          <button
+            v-for="opt in DRIVER_LOCALE_OPTIONS"
+            :key="opt.code"
+            type="button"
+            class="min-h-[48px] px-2.5 text-xs font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
+            :class="currentLocale === opt.code ? 'bg-emerald-600 text-white' : 'bg-slate-900/60 text-slate-300 hover:text-white'"
+            :aria-pressed="currentLocale === opt.code"
+            @click="setDriverLocale(opt.code)"
+          >{{ opt.nativeLabel }}</button>
+        </div>
         <!-- Sound mute toggle -->
         <button
           class="ui-btn-outline ui-press ui-touch-target px-3 py-2 text-sm"
@@ -239,6 +251,17 @@
         >{{ t('driver.cashHeldChip', { amount: fmtMoney(cashStore.cashHeld) }) }}</span>
       </div>
 
+      <!-- Wave D-C: rating is a deferrable card, never a modal gate. -->
+      <DriverRateCustomerModal
+        v-if="ratingJob"
+        v-model:score="custRatingScore"
+        v-model:note="custRatingNote"
+        :job="ratingJob"
+        :busy="submittingRating"
+        @close="ratingJob = null"
+        @submit="submitCustomerRating"
+      />
+
       <!-- ── ACTIVE JOB HERO (sticky) — RISK FE-2 ── -->
       <DriverPageActiveJob
         v-if="activeJob"
@@ -303,7 +326,8 @@
           </p>
         </div>
         <button
-          class="ui-press shrink-0 rounded-full px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+          class="ui-press shrink-0 rounded-full px-6 text-base font-bold transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+          style="min-height: 56px"
           :class="online
             ? 'border border-slate-600 text-slate-300 hover:border-slate-400 focus-visible:outline-slate-400'
             : 'bg-emerald-600 text-white hover:bg-emerald-500 focus-visible:outline-emerald-400 shadow-lg shadow-emerald-900/40'"
@@ -316,6 +340,99 @@
           {{ online ? t('driver.goOffline') : t('driver.goOnline') }}
         </button>
       </div>
+      <!-- Pending jobs (only when online and free) -->
+      <div v-if="!activeJob && online" class="ui-panel p-4 space-y-3 ui-reveal">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-sm font-semibold text-slate-200">{{ t('driver.pendingTitle') }}</p>
+          <button
+            class="ui-press text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
+            :disabled="loadingJobs"
+            @click="fetchJobs"
+          >
+            {{ t('driver.refresh') }}
+          </button>
+        </div>
+        <div v-if="loadingJobs && !pendingJobs.length" class="space-y-2" aria-busy="true">
+          <div v-for="i in 2" :key="i" class="ui-skeleton h-24" />
+        </div>
+        <div v-else-if="!pendingJobs.length" class="ui-empty-state text-center py-5 space-y-2">
+          <AppIcon name="truck" class="mx-auto h-7 w-7 text-slate-600" aria-hidden="true" />
+          <p class="text-sm font-semibold text-slate-100">{{ t('driver.noPending') }}</p>
+        </div>
+        <ul v-else class="space-y-2">
+          <li
+            v-for="(job, index) in pendingJobs"
+            :key="job.id"
+            class="ui-reveal rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3 space-y-2.5 transition-opacity duration-500"
+            :class="{ 'opacity-30 pointer-events-none': job.offer_expires_at && offerSecondsLeft(job.offer_expires_at) <= 2 }"
+            :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
+          >
+            <!-- Job header row -->
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="truncate text-sm font-semibold text-slate-100" :title="job.restaurant_name || ('#' + job.order_number)">{{ job.restaurant_name || ('#' + job.order_number) }}</p>
+                <p class="text-[11px] text-slate-500">{{ t('driver.order') }} #{{ job.order_number }}</p>
+              </div>
+              <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout) }}</span>
+            </div>
+            <!-- Meta: distance, items, payment type, offer countdown -->
+            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-400">
+              <span v-if="job.offered_to_me" class="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
+                {{ t('driver.offeredToYou') }}
+              </span>
+              <!-- Offer countdown — amber when time is low, red when near zero -->
+              <span
+                v-if="job.offer_expires_at && offerSecondsLeft(job.offer_expires_at) > 0"
+                class="rounded-full px-2.5 py-0.5 font-semibold tabular-nums"
+                :class="offerSecondsLeft(job.offer_expires_at) <= 5 ? 'bg-red-500/20 text-red-300' : offerSecondsLeft(job.offer_expires_at) <= 10 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-700/60 text-slate-300'"
+              >
+                {{ t('driver.offerSecondsLeft', { n: offerSecondsLeft(job.offer_expires_at) }) }}
+              </span>
+              <!-- Distance to the pickup (restaurant) from the driver's current GPS —
+                   parity with how ride offers surface "to pickup". Sky chip. -->
+              <span v-if="job.distance_to_pickup_km != null" class="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
+                <AppIcon name="location" class="h-3 w-3" aria-hidden="true" />{{ t('driver.toPickupKm', { km: job.distance_to_pickup_km }) }}
+              </span>
+              <span v-if="job.distance_km != null" class="inline-flex items-center gap-1">
+                <AppIcon name="location" class="h-3 w-3" aria-hidden="true" />{{ t('driver.distanceKm', { km: job.distance_km }) }}
+              </span>
+              <span v-if="job.items_count">{{ job.items_count === 1 ? t('driver.itemsCount_one', { n: job.items_count }) : t('driver.itemsCount_other', { n: job.items_count }) }}</span>
+              <span v-if="job.collect_cash" class="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-300">
+                {{ t('driver.cashShort', { amount: fmtMoney(job.order_total) }) }}
+              </span>
+              <span v-else-if="job.order_total" class="rounded-full bg-emerald-500/12 px-2.5 py-0.5 font-semibold text-emerald-300">
+                {{ t('driver.prepaidShort') }}
+              </span>
+            </div>
+            <!-- Wave D-C offer completion: pickup + dropoff untruncated,
+                 landmark, duration estimate, payment type. -->
+            <p v-if="job.pickup_address" class="flex items-start gap-1.5 text-sm text-amber-200">
+              <AppIcon name="location" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+              <span><span class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.pickupAddress') }} · </span>{{ job.pickup_address }}</span>
+            </p>
+            <p v-if="job.delivery_address" class="flex items-start gap-1.5 text-sm text-slate-100">
+              <AppIcon name="location" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+              <span><span class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.dropoffAddress') }} · </span>{{ job.delivery_address }}<span v-if="job.dropoff_landmark" class="block text-xs text-slate-400">{{ t('driver.landmarkLabel') }}: {{ job.dropoff_landmark }}</span></span>
+            </p>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span v-if="job.estimated_duration_minutes" class="rounded-full bg-slate-700/60 px-2.5 py-1 text-slate-200">{{ t('driver.durationEstimate', { minutes: job.estimated_duration_minutes }) }}</span>
+              <span v-if="offerPaymentType(job)" class="rounded-full px-2.5 py-1" :class="offerPaymentType(job) === 'cash' ? 'bg-amber-500/20 text-amber-200' : 'bg-emerald-500/15 text-emerald-200'"><span aria-hidden="true">{{ offerPaymentType(job) === 'cash' ? '💵' : '💳' }}</span> {{ t(offerPaymentType(job) === 'cash' ? 'driver.paymentCash' : 'driver.paymentPrepaid') }}</span>
+            </div>
+            <div v-if="job.offered_to_me" class="flex gap-2">
+              <button class="ui-btn-primary flex-[2] text-base font-bold" style="min-height: 64px" :disabled="busy" @click="accept(job.id)">
+                {{ t('driver.accept') }}
+              </button>
+              <button class="ui-btn-outline flex-1 text-sm" style="min-height: 48px" :disabled="busy" @click="decline(job.id)">
+                {{ t('driver.decline') }}
+              </button>
+            </div>
+            <button v-else class="ui-btn-primary w-full text-base font-bold" style="min-height: 64px" :disabled="busy" @click="accept(job.id)">
+              {{ t('driver.accept') }}
+            </button>
+          </li>
+        </ul>
+      </div>
+
 
       <!-- Page-level error for the no-active-job dashboard (online toggle, accept/
            decline, cash-out). When an active job exists the same errorMsg is shown
@@ -483,6 +600,37 @@
         <div id="driver-settings-panel">
           <template v-if="showSettings">
             <div class="border-t border-slate-700/30 p-4 space-y-4">
+              <!-- Wave D-C: navigation app choice (remembered) -->
+              <div class="space-y-2.5">
+                <p class="text-xs font-medium text-slate-400">{{ t('driver.navAppLabel') }}</p>
+                <div class="flex gap-2" role="group" :aria-label="t('driver.navAppLabel')">
+                  <button
+                    v-for="app in NAV_APPS"
+                    :key="app"
+                    type="button"
+                    class="ui-press min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
+                    :class="navApp === app ? 'border-emerald-500/50 bg-emerald-600/20 text-emerald-200' : 'border-slate-700 bg-slate-900/40 text-slate-300'"
+                    :aria-pressed="navApp === app"
+                    @click="chooseNavApp(app)"
+                  >{{ t(app === 'waze' ? 'driver.navWaze' : 'driver.navGoogleMaps') }}</button>
+                </div>
+              </div>
+              <!-- Wave D-C: low-bandwidth mode -->
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-slate-200">{{ t('driver.lowBandwidth') }}</p>
+                  <p class="text-[11px] text-slate-500">{{ t('driver.lowBandwidthHint') }}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="lowBandwidth"
+                  :aria-label="t('driver.lowBandwidth')"
+                  class="ui-press min-h-[48px] shrink-0 rounded-full border px-4 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
+                  :class="lowBandwidth ? 'border-emerald-500/50 bg-emerald-600/25 text-emerald-200' : 'border-slate-600 text-slate-300'"
+                  @click="toggleLowBandwidth"
+                >{{ lowBandwidth ? t('driver.online') : t('driver.offline') }}</button>
+              </div>
               <!-- Vehicle-type picker -->
               <div class="space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
@@ -581,92 +729,8 @@
         </div>
       </div>
 
-      <!-- Pending jobs (only when online and free) -->
-      <div v-if="!activeJob && online" class="ui-panel p-4 space-y-3 ui-reveal">
-        <div class="flex items-center justify-between gap-2">
-          <p class="text-sm font-semibold text-slate-200">{{ t('driver.pendingTitle') }}</p>
-          <button
-            class="ui-press text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
-            :disabled="loadingJobs"
-            @click="fetchJobs"
-          >
-            {{ t('driver.refresh') }}
-          </button>
-        </div>
-        <div v-if="loadingJobs && !pendingJobs.length" class="space-y-2" aria-busy="true">
-          <div v-for="i in 2" :key="i" class="ui-skeleton h-24" />
-        </div>
-        <div v-else-if="!pendingJobs.length" class="ui-empty-state text-center py-5 space-y-2">
-          <AppIcon name="truck" class="mx-auto h-7 w-7 text-slate-600" aria-hidden="true" />
-          <p class="text-sm font-semibold text-slate-100">{{ t('driver.noPending') }}</p>
-        </div>
-        <ul v-else class="space-y-2">
-          <li
-            v-for="(job, index) in pendingJobs"
-            :key="job.id"
-            class="ui-reveal rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3 space-y-2.5 transition-opacity duration-500"
-            :class="{ 'opacity-30 pointer-events-none': job.offer_expires_at && offerSecondsLeft(job.offer_expires_at) <= 2 }"
-            :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
-          >
-            <!-- Job header row -->
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <p class="truncate text-sm font-semibold text-slate-100" :title="job.restaurant_name || ('#' + job.order_number)">{{ job.restaurant_name || ('#' + job.order_number) }}</p>
-                <p class="text-[11px] text-slate-500">{{ t('driver.order') }} #{{ job.order_number }}</p>
-              </div>
-              <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout) }}</span>
-            </div>
-            <!-- Meta: distance, items, payment type, offer countdown -->
-            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-400">
-              <span v-if="job.offered_to_me" class="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
-                {{ t('driver.offeredToYou') }}
-              </span>
-              <!-- Offer countdown — amber when time is low, red when near zero -->
-              <span
-                v-if="job.offer_expires_at && offerSecondsLeft(job.offer_expires_at) > 0"
-                class="rounded-full px-2.5 py-0.5 font-semibold tabular-nums"
-                :class="offerSecondsLeft(job.offer_expires_at) <= 5 ? 'bg-red-500/20 text-red-300' : offerSecondsLeft(job.offer_expires_at) <= 10 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-700/60 text-slate-300'"
-              >
-                {{ t('driver.offerSecondsLeft', { n: offerSecondsLeft(job.offer_expires_at) }) }}
-              </span>
-              <!-- Distance to the pickup (restaurant) from the driver's current GPS —
-                   parity with how ride offers surface "to pickup". Sky chip. -->
-              <span v-if="job.distance_to_pickup_km != null" class="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300">
-                <AppIcon name="location" class="h-3 w-3" aria-hidden="true" />{{ t('driver.toPickupKm', { km: job.distance_to_pickup_km }) }}
-              </span>
-              <span v-if="job.distance_km != null" class="inline-flex items-center gap-1">
-                <AppIcon name="location" class="h-3 w-3" aria-hidden="true" />{{ t('driver.distanceKm', { km: job.distance_km }) }}
-              </span>
-              <span v-if="job.items_count">{{ job.items_count === 1 ? t('driver.itemsCount_one', { n: job.items_count }) : t('driver.itemsCount_other', { n: job.items_count }) }}</span>
-              <span v-if="job.collect_cash" class="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-300">
-                {{ t('driver.cashShort', { amount: fmtMoney(job.order_total) }) }}
-              </span>
-              <span v-else-if="job.order_total" class="rounded-full bg-emerald-500/12 px-2.5 py-0.5 font-semibold text-emerald-300">
-                {{ t('driver.prepaidShort') }}
-              </span>
-            </div>
-            <!-- Delivery address -->
-            <p v-if="job.delivery_address" class="flex items-start gap-1.5 truncate text-sm text-slate-300" :title="job.delivery_address">
-              <AppIcon name="location" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
-              <span class="truncate">{{ job.delivery_address }}</span>
-            </p>
-            <div v-if="job.offered_to_me" class="flex gap-2">
-              <button class="ui-btn-primary ui-touch-target flex-1 text-sm" :disabled="busy" @click="accept(job.id)">
-                {{ t('driver.accept') }}
-              </button>
-              <button class="ui-btn-outline ui-touch-target flex-1 text-sm" :disabled="busy" @click="decline(job.id)">
-                {{ t('driver.decline') }}
-              </button>
-            </div>
-            <button v-else class="ui-btn-primary ui-touch-target w-full text-sm" :disabled="busy" @click="accept(job.id)">
-              {{ t('driver.accept') }}
-            </button>
-          </li>
-        </ul>
-      </div>
-
       <!-- Offline + no active job — go online prompt -->
-      <div v-else-if="!activeJob" class="ui-panel p-5 space-y-4 ui-reveal text-center">
+      <div v-if="!activeJob && !online" class="ui-panel p-5 space-y-4 ui-reveal text-center">
         <div class="flex h-14 w-14 items-center justify-center rounded-full bg-slate-800/80 mx-auto">
           <AppIcon name="truck" class="h-7 w-7 text-slate-500" aria-hidden="true" />
         </div>
@@ -1019,6 +1083,7 @@
     :busy="busy"
     :error="errorMsg"
     :fmt-money="fmtMoney"
+    :low-bandwidth="lowBandwidth"
     @accept="accept"
     @pass="decline"
   />
@@ -1109,16 +1174,6 @@
     </div>
   </Teleport>
 
-  <!-- Rate the customer after delivery (driver → customer, private) (RISK FE-2) -->
-  <DriverRateCustomerModal
-    v-model:score="custRatingScore"
-    v-model:note="custRatingNote"
-    :job="ratingJob"
-    :busy="submittingRating"
-    @close="ratingJob = null"
-    @submit="submitCustomerRating"
-  />
-
   <!-- Delivery code modal (RISK FE-2) -->
   <DriverDeliveryCodeModal
     v-model:code-input="codeInput"
@@ -1176,6 +1231,14 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
+import { DRIVER_LOCALE_OPTIONS, DRIVER_DEFAULT_LOCALE } from '../i18n/config';
+import { useLocaleStore } from '../stores/locale';
+import {
+  NAV_APPS, getNavApp, setNavApp, navigationUrl,
+  getLowBandwidth, setLowBandwidth, lowBandwidthPollMs,
+  getDriverLang, setDriverLang,
+} from '../lib/driverPrefs';
+import { offerPaymentType } from '../lib/deliveryWaveDc';
 import {
   amountDue as jobAmountDue,
   HANDOVER_ERROR_CODES,
@@ -1184,7 +1247,7 @@ import {
   nextPollMs,
 } from '../lib/deliveryWaveDb';
 
-const { t, currentLocale } = useI18n();
+const { t, currentLocale, setLocale } = useI18n();
 const customerStore = useCustomerStore();
 const toast = useToastStore();
 const driverPush = useCustomerPush();
@@ -1201,6 +1264,34 @@ const offerModalRef = ref(null); // template ref to DriverOfferModal (exposes en
 // Wallet + settings are collapsed by default so the home screen fits one view.
 const showWallet = ref(false);
 const showSettings = ref(false);
+// Wave D-C prefs: nav app, low-bandwidth, driver language.
+const navApp = ref(getNavApp());
+const chooseNavApp = (app) => { navApp.value = app; setNavApp(app); };
+const lowBandwidth = ref(getLowBandwidth());
+const toggleLowBandwidth = () => {
+  lowBandwidth.value = !lowBandwidth.value;
+  setLowBandwidth(lowBandwidth.value);
+  if (pollTimer) restartPoll(_currentPollMs());
+};
+const localeStore = useLocaleStore();
+const setDriverLocale = async (code) => {
+  setDriverLang(code);
+  if (typeof setLocale === 'function') await setLocale(code);
+};
+// Reversible default (spec decision 6 pending): a driver who never chose a
+// language gets French on driver home; Darija is one tap. A stored driver
+// choice or a global user override always wins.
+const applyDriverLanguageDefault = async () => {
+  if (typeof setLocale !== 'function') return;
+  const stored = getDriverLang();
+  if (stored) {
+    if (currentLocale.value !== stored) await setLocale(stored);
+    return;
+  }
+  if (!localeStore.userOverridden && currentLocale.value !== DRIVER_DEFAULT_LOCALE) {
+    await setLocale(DRIVER_DEFAULT_LOCALE);
+  }
+};
 // Active-job supporting detail (addresses / items / call links) is collapsed
 // by default — the hero already shows the primary action; detail is behind one tap.
 const showActiveJobDetail = ref(false);
@@ -1567,13 +1658,7 @@ const nextAction = computed(() => {
   return n ? { to: n.to, label: t(n.label) } : null;
 });
 
-const mapsLink = (lat, lng, address) => {
-  // Turn-by-turn navigation (dir/?destination=…) — opens the native Maps app on
-  // mobile and routes from the driver's current location. Coordinates beat the
-  // address string for accuracy when present.
-  if (lat != null && lng != null) return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address || '')}`;
-};
+const mapsLink = (lat, lng, address) => navigationUrl(navApp.value, lat, lng, address);
 
 // Correct-leg navigate link for the active-job hero.
 // Before pickup (assigned / at_restaurant) → link to pickup location.
@@ -1980,6 +2065,12 @@ const pollTick = () => {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden'
       && !activeJob.value && !activeRide.value) return;
   fetchJobs();
+  // Wave D-C low-bandwidth: idle ticks skip secondary fetches (earnings /
+  // rides / cash-out / cash-held); jobs + WS/push stay live.
+  if (lowBandwidth.value && !activeJob.value && !activeRide.value) {
+    if (queueStore.queuedEntries.length) queueStore.flushQueue();
+    return;
+  }
   // Earnings can change with no driver action now that the owner completing a delivery
   // order credits the driver (fix/owner-complete-driver-reconcile) — poll so the balance
   // and cash-out stay live, and so a transient earnings blip self-heals next cycle.
@@ -2006,12 +2097,18 @@ const driverRealtime = useDriverRealtime((event) => {
   // from the authenticated API — the frame is a ping, never rendered as-is.
   pollTick();
 });
-const _currentPollMs = () => nextPollMs({
-  active: Boolean(activeJob.value || activeRide.value),
-  wsConnected: driverRealtime.connected.value,
-  hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
-  failCount: _pollFailCount.value,
-}) ?? POLL_IDLE_WS_MS;
+const _currentPollMs = () => {
+  const base = nextPollMs({
+    active: Boolean(activeJob.value || activeRide.value),
+    wsConnected: driverRealtime.connected.value,
+    hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
+    failCount: _pollFailCount.value,
+  }) ?? POLL_IDLE_WS_MS;
+  // Wave D-C low-bandwidth: stretch cadence; WS/push still deliver offers.
+  return lowBandwidth.value
+    ? lowBandwidthPollMs(base, { active: Boolean(activeJob.value || activeRide.value) })
+    : base;
+};
 
 const restartPoll = (intervalMs) => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -2653,6 +2750,7 @@ onMounted(async () => {
     }
   }, 1000);
 
+  await applyDriverLanguageDefault();
   await customerStore.fetchCustomer();
   if (!customerStore.isAuthenticated) return;
   await fetchStatus();

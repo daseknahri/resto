@@ -324,6 +324,10 @@ class Command(BaseCommand):
                                 customer_phone="",
                                 customer_note="",
                                 delivery_address="",
+                                delivery_quarter="",
+                                delivery_landmark="",
+                                delivery_floor="",
+                                delivery_instructions="",
                                 delivery_location_url="",
                                 delivery_lat=None,
                                 delivery_lng=None,
@@ -351,6 +355,10 @@ class Command(BaseCommand):
                                 delivery_address="",
                                 delivery_lat=None,
                                 delivery_lng=None,
+                                dropoff_quarter="",
+                                dropoff_landmark="",
+                                dropoff_floor="",
+                                dropoff_instructions="",
                                 customer_driver_note="",
                             )
 

@@ -34,8 +34,7 @@
            Before pickup → pickup address (amber); after pickup → dropoff address (emerald). -->
       <p
         v-if="dropoffLeg ? (job.delivery_address || job.delivery_lat) : (job.pickup_address || job.pickup_lat)"
-        class="flex items-center gap-1.5 truncate text-sm"
-        :title="dropoffLeg ? job.delivery_address : job.pickup_address"
+        class="flex items-start gap-1.5 text-base font-medium"
       >
         <span
           class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
@@ -44,10 +43,18 @@
         >
           <AppIcon name="location" class="h-3 w-3" :class="dropoffLeg ? 'text-emerald-300' : 'text-amber-300'" aria-hidden="true" />
         </span>
-        <span class="truncate" :class="dropoffLeg ? 'text-emerald-200' : 'text-amber-200'">
+        <span :class="dropoffLeg ? 'text-emerald-100' : 'text-amber-100'">
           {{ dropoffLeg ? (job.delivery_address || t('driver.dropoff')) : (job.pickup_address || t('driver.pickup')) }}
         </span>
       </p>
+      <!-- Wave D-C: quarter/landmark/floor/instructions/customer note,
+           always visible on the dropoff leg, never truncated. -->
+      <dl v-if="dropoffLeg && detailLines.length" class="space-y-1 rounded-xl border border-emerald-700/30 bg-emerald-900/10 px-3 py-2.5" data-testid="dropoff-detail">
+        <div v-for="line in detailLines" :key="line.key" class="flex gap-2 text-sm">
+          <dt class="shrink-0 font-semibold text-emerald-300">{{ t(`driver.${line.key}`) }}:</dt>
+          <dd class="text-slate-100">{{ line.value }}</dd>
+        </div>
+      </dl>
 
       <!-- Food-ready ETA (owner's prep estimate) — when to be at the restaurant -->
       <div
@@ -209,7 +216,7 @@
                 </span>
                 <div class="min-w-0 flex-1">
                   <p class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.pickup') }}</p>
-                  <p class="truncate text-sm text-slate-200" :title="job.pickup_address || undefined">{{ job.pickup_address || t('driver.openMaps') }}</p>
+                  <p class="text-sm text-slate-100">{{ job.pickup_address || t('driver.openMaps') }}</p>
                 </div>
                 <AppIcon name="chevronRight" class="h-4 w-4 shrink-0 text-slate-600 rtl:scale-x-[-1]" aria-hidden="true" />
               </a>
@@ -225,7 +232,7 @@
                 </span>
                 <div class="min-w-0 flex-1">
                   <p class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.dropoff') }}</p>
-                  <p class="truncate text-sm text-slate-200" :title="job.delivery_address || undefined">{{ job.delivery_address || t('driver.openMaps') }}</p>
+                  <p class="text-sm text-slate-100">{{ job.delivery_address || t('driver.openMaps') }}</p>
                 </div>
                 <AppIcon name="chevronRight" class="h-4 w-4 shrink-0 text-slate-600 rtl:scale-x-[-1]" aria-hidden="true" />
               </a>
@@ -311,6 +318,7 @@ import { computed, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
 import DriverJobActionsPanel from './DriverJobActionsPanel.vue';
 import { amountDue, isReturning, noShowEvidence } from '../lib/deliveryWaveDb';
+import { dropoffDetailLines } from '../lib/deliveryWaveDc';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
@@ -346,6 +354,7 @@ const props = defineProps({
 const dropoffLeg = computed(() => ['picked_up', 'arrived_at_customer'].includes(props.job.status) || Boolean(props.job.arrived_at_customer_at) && !isReturning(props.job));
 const returning = computed(() => isReturning(props.job));
 const due = computed(() => amountDue(props.job));
+const detailLines = computed(() => dropoffDetailLines(props.job));
 const noShowEligible = computed(() =>
   noShowEvidence(props.job, { localAttempts: props.localContactAttempts }).eligible,
 );

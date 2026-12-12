@@ -6,8 +6,22 @@ export const LOCALE_OPTIONS = [
   { code: "ar", label: "Arabic", nativeLabel: "عربي", dir: "rtl" },
 ];
 
-const SUPPORTED = new Set(LOCALE_OPTIONS.map((option) => option.code));
-const RTL = new Set(LOCALE_OPTIONS.filter((option) => option.dir === "rtl").map((option) => option.code));
+// Wave D-C: Darija (ary) is a DRIVER-facing locale. Its catalog covers the
+// driver namespaces and merges over French at runtime, so it is offered on
+// driver screens only (not the customer language switcher) until the full
+// catalog exists. Reversible default (spec decision 6 pending): French
+// first on driver home, Darija one tap away.
+export const DRIVER_LOCALE_OPTIONS = [
+  { code: "ary", label: "Darija", nativeLabel: "الدارجة", dir: "rtl" },
+  { code: "fr", label: "French", nativeLabel: "FR", dir: "ltr" },
+  { code: "ar", label: "Arabic", nativeLabel: "عربي", dir: "rtl" },
+  { code: "en", label: "English", nativeLabel: "EN", dir: "ltr" },
+];
+export const DRIVER_DEFAULT_LOCALE = "fr";
+
+const ALL_OPTIONS = [...LOCALE_OPTIONS, ...DRIVER_LOCALE_OPTIONS];
+const SUPPORTED = new Set(ALL_OPTIONS.map((option) => option.code));
+const RTL = new Set(ALL_OPTIONS.filter((option) => option.dir === "rtl").map((option) => option.code));
 
 export const normalizeLocale = (value) => {
   const raw = String(value || "").trim().toLowerCase();
@@ -18,7 +32,7 @@ export const normalizeLocale = (value) => {
 
 export const getLocaleOption = (value) => {
   const code = normalizeLocale(value);
-  return LOCALE_OPTIONS.find((option) => option.code === code) || LOCALE_OPTIONS[0];
+  return ALL_OPTIONS.find((option) => option.code === code) || LOCALE_OPTIONS[0];
 };
 
 export const getLocaleDirection = (value) => (RTL.has(normalizeLocale(value)) ? "rtl" : "ltr");

@@ -1400,6 +1400,14 @@ class DeliveryJob(models.Model):
     delivery_address = models.CharField(max_length=200, blank=True)
     delivery_lat = models.FloatField(null=True, blank=True)
     delivery_lng = models.FloatField(null=True, blank=True)
+    # Wave D-C: structured dropoff detail snapshot (Moroccan addressing is
+    # landmark-first: quarter + landmark + floor find the door, the pin
+    # finds the street). Snapshotted from the order at job creation so the
+    # driver payload never needs a cross-schema read for these.
+    dropoff_quarter = models.CharField(max_length=120, blank=True)
+    dropoff_landmark = models.CharField(max_length=200, blank=True)
+    dropoff_floor = models.CharField(max_length=60, blank=True)
+    dropoff_instructions = models.CharField(max_length=300, blank=True)
 
     # Financials
     delivery_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
@@ -1820,6 +1828,11 @@ class SavedAddress(models.Model):
     location_url = models.URLField(max_length=500, blank=True)
     lat = models.FloatField(null=True, blank=True)
     lng = models.FloatField(null=True, blank=True)
+    # Wave D-C: structured dropoff detail (quarter/landmark/floor/instructions).
+    quarter = models.CharField(max_length=120, blank=True)
+    landmark = models.CharField(max_length=200, blank=True)
+    floor = models.CharField(max_length=60, blank=True)
+    instructions = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

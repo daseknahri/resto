@@ -7,6 +7,28 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
+// Wave D-C: runtime CacheFirst for hashed build assets that are NOT
+// precached (owner/admin/customer pages, Sentry, Leaflet, locales).
+// Hashed filenames are immutable, so cache-first is safe; a new deploy
+// uses new hashes and cleanupOutdatedCaches drops the old precache.
+const RUNTIME_CACHE = 'rostoy-assets-v1';
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (!url.pathname.startsWith('/assets/')) return;
+  event.respondWith(
+    caches.open(RUNTIME_CACHE).then(async (cache) => {
+      const hit = await cache.match(request);
+      if (hit) return hit;
+      const res = await fetch(request);
+      if (res && res.ok) cache.put(request, res.clone());
+      return res;
+    }),
+  );
+});
+
 // SPA shell: serve cached index.html for all navigation requests so the
 // app opens instantly on repeat visits even when the network is slow.
 // API fetch() calls are not "navigation" requests — they bypass this.

@@ -56,7 +56,7 @@
 
         <!-- Route mini-map: amber pickup → emerald dropoff, straight-line fitBounds -->
         <div
-          v-if="hasCoords"
+          v-if="hasCoords && !lowBandwidth"
           ref="miniMapEl"
           class="w-full rounded-2xl overflow-hidden border border-slate-700/60"
           style="height: 160px"
@@ -78,20 +78,34 @@
           <span v-if="offer.items_count">{{ offer.items_count === 1 ? t('driver.itemsCount_one', { n: offer.items_count }) : t('driver.itemsCount_other', { n: offer.items_count }) }}</span>
         </div>
 
-        <!-- Drop-off address -->
-        <p v-if="offer.delivery_address" class="max-w-md text-center text-sm text-slate-300">
-          <AppIcon name="location" class="mr-1 inline h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />{{ offer.delivery_address }}
-        </p>
+        <!-- Wave D-C: pickup + drop-off untruncated, landmark, duration -->
+        <div class="w-full max-w-md space-y-1.5 text-start">
+          <p v-if="offer.pickup_address" class="text-sm text-amber-200">
+            <span class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.pickupAddress') }} · </span>{{ offer.pickup_address }}
+          </p>
+          <p v-if="offer.delivery_address" class="text-sm text-slate-100">
+            <span class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.dropoffAddress') }} · </span>{{ offer.delivery_address }}
+            <span v-if="offer.dropoff_landmark" class="block text-xs text-slate-400">{{ t('driver.landmarkLabel') }}: {{ offer.dropoff_landmark }}</span>
+          </p>
+          <p v-if="offer.estimated_duration_minutes" class="text-xs font-semibold text-slate-300">{{ t('driver.durationEstimate', { minutes: offer.estimated_duration_minutes }) }}</p>
+        </div>
+        <!-- Fee breakdown: delivery fee / tip / platform cut / your payout -->
+        <dl v-if="feeRows.length" class="w-full max-w-md space-y-1 rounded-2xl border border-slate-700/60 bg-slate-900/60 px-4 py-3" data-testid="offer-fee-breakdown">
+          <div v-for="row in feeRows" :key="row.key" class="flex items-center justify-between text-sm" :class="row.key === 'feeYourPayout' ? 'font-bold text-emerald-300' : 'text-slate-300'">
+            <dt>{{ t(`driver.${row.key}`) }}</dt>
+            <dd class="tabular-nums">{{ fmtMoney(row.amount) }}</dd>
+          </div>
+        </dl>
 
         <!-- COD vs prepaid -->
         <span
-          v-if="offer.collect_cash"
-          class="rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300"
-        >{{ t('driver.cashShort', { amount: fmtMoney(offer.order_total) }) }}</span>
+          v-if="paymentType === 'cash'"
+          class="rounded-full bg-amber-500/15 px-3 py-1 text-sm font-bold text-amber-200"
+        ><span aria-hidden="true">💵</span> {{ t('driver.cashShort', { amount: fmtMoney(offer.amount_due ?? offer.order_total) }) }}</span>
         <span
-          v-else-if="offer.order_total"
-          class="rounded-full bg-emerald-500/12 px-3 py-1 text-xs font-semibold text-emerald-300"
-        >{{ t('driver.prepaidShort') }}</span>
+          v-else-if="paymentType === 'prepaid'"
+          class="rounded-full bg-emerald-500/12 px-3 py-1 text-sm font-bold text-emerald-200"
+        ><span aria-hidden="true">💳</span> {{ t('driver.prepaidShort') }}</span>
       </div>
 
       <!-- Actions: big full-width Accept, small Pass -->
@@ -108,7 +122,7 @@
         </div>
         <button
           class="ui-btn-primary w-full rounded-2xl py-4 text-lg font-bold shadow-lg shadow-emerald-900/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
-          style="min-height: 56px"
+          style="min-height: 64px"
           :disabled="busy"
           :aria-busy="busy"
           @click="$emit('accept', offer.id)"
@@ -132,6 +146,7 @@
 import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
+import { offerFeeRows, offerPaymentType } from '../lib/deliveryWaveDc';
 
 const props = defineProps({
   // The exclusively-offered delivery job, or null when there's nothing to show.
@@ -148,7 +163,12 @@ const props = defineProps({
   error: { type: String, default: '' },
   // Per-locale currency formatter from the parent (keeps one source of truth).
   fmtMoney: { type: Function, default: (v) => String(v ?? '') },
+  // Wave D-C low-bandwidth: skip the tile map entirely.
+  lowBandwidth: { type: Boolean, default: false },
 });
+
+const feeRows = computed(() => offerFeeRows(props.offer));
+const paymentType = computed(() => offerPaymentType(props.offer));
 
 const { t } = useI18n();
 // Emits are consumed via $emit in the template; no local `emit` binding needed
@@ -255,7 +275,7 @@ const destroyMiniMap = () => {
 };
 
 const buildMiniMap = async () => {
-  if (!miniMapEl.value || !hasCoords.value) return;
+  if (props.lowBandwidth || !miniMapEl.value || !hasCoords.value) return;
   const { pickup_lat: plat, pickup_lng: plng, delivery_lat: dlat, delivery_lng: dlng } = props.offer;
   try {
     const L = await ensureLeaflet();

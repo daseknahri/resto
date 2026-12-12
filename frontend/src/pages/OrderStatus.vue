@@ -763,7 +763,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRouter, useRoute } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import ConnectionDot from "../components/ConnectionDot.vue";
 import CustomerAuthModal from "../components/CustomerAuthModal.vue";
@@ -786,6 +786,7 @@ const props = defineProps({
 });
 
 const router = useRouter();
+const route = useRoute();
 const customerStore = useCustomerStore();
 const orderStore = useOrderStore();
 const tenant = useTenantStore();
@@ -1306,6 +1307,18 @@ const fetchStatus = async () => {
     const res = await api.get(`/order-status/${props.orderNumber}/`);
     const prev = orderData.value?.status;
     orderData.value = res.data;
+    // Wave D-C guest signed link (?t=&restaurant=): merge live tracking
+    // even without an account / ownership.
+    const guestToken = route.query.t;
+    const guestSlug = route.query.restaurant;
+    if (guestToken && guestSlug) {
+      try {
+        const track = await api.get(
+          `/marketplace/track/${props.orderNumber}/?restaurant=${encodeURIComponent(guestSlug)}&t=${encodeURIComponent(guestToken)}`,
+        );
+        orderData.value = { ...orderData.value, delivery: track.data, fulfillment_type: "delivery" };
+      } catch { /* invalid/expired guest link: owner view still stands */ }
+    }
     // If the order was already "ready" when the page first loaded, show alert too
     if (res.data?.status === "ready" && !prev) {
       triggerReadyAlert();
@@ -1313,6 +1326,21 @@ const fetchStatus = async () => {
     notFound.value = false;
     pollFailures.value = 0;  // reset consecutive-failure counter on success
   } catch (err) {
+    // Wave D-C: guest signed link still renders tracking when the
+    // order-status read itself is unavailable to a non-owner.
+    if (route.query.t && route.query.restaurant && !orderData.value) {
+      try {
+        const track = await api.get(
+          `/marketplace/track/${props.orderNumber}/?restaurant=${encodeURIComponent(route.query.restaurant)}&t=${encodeURIComponent(route.query.t)}`,
+        );
+        orderData.value = {
+          order_number: props.orderNumber, status: track.data.status,
+          fulfillment_type: "delivery", delivery: track.data,
+        };
+        notFound.value = false;
+        return;
+      } catch { /* fall through to the normal error state */ }
+    }
     if (err?.response?.status === 404) {
       notFound.value = true;
     } else {

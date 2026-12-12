@@ -1,9 +1,11 @@
+/* global console, process */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import rawArabicMessages from "../src/i18n/messages-ar.js";
 import rawEnglishMessages from "../src/i18n/messages-en.js";
 import rawFrenchMessages from "../src/i18n/messages-fr.js";
+import rawDarijaMessages from "../src/i18n/messages-ary.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = resolve(__filename, "..");
@@ -67,7 +69,12 @@ const isAccentedLatin = (ch) => {
   return decomposed.length > 1 && /^[A-Za-z]/.test(decomposed);
 };
 const isDeAccentingChar = (ch) => isAccentedLatin(ch) || FR_DEACCENT_PUNCT.has(ch);
+// Wave D-C: driver namespaces carry PROPER French accents; the ASCII-only
+// convention still governs every other namespace.
+const DRIVER_NS = ["driver.", "driverOffer.", "driverDocs.", "driverRides.", "driverAssign."];
+const isDriverKey = (key) => DRIVER_NS.some((ns) => key.startsWith(ns));
 const frNonAscii = Object.entries(rawFrench)
+  .filter(([key]) => !isDriverKey(key))
   .map(([key, value]) => {
     if (typeof value !== "string") return null;
     const offenders = [...new Set([...value].filter(isDeAccentingChar))];
@@ -108,6 +115,19 @@ if (frNonAscii.length) {
     .slice(0, 50)
     .forEach(({ key, chars, value }) => console.log(`- ${key}  [${chars}]  "${value}"`));
 }
+// Wave D-C: Darija (ary) must cover every driver-namespace key + the
+// common keys driver screens use; the rest falls back to French by design.
+const rawDarija = flattenLocale(rawDarijaMessages);
+const ARY_COMMON = ["language", "loading", "cancel", "rateNStars", "skipToMain",
+  "opensInNewTab", "retry", "close", "confirm", "call", "location", "refresh",
+  "back", "save", "done", "dismiss"];
+const missingDarija = Object.keys(rawEnglish).filter(
+  (key) => (isDriverKey(key) || ARY_COMMON.includes(key.replace("common.", "")) && key.startsWith("common."))
+    && !(key in rawDarija));
+console.log(`Darija (driver) missing keys: ${missingDarija.length}`);
+if (missingDarija.length) {
+  missingDarija.slice(0, 50).forEach((key) => console.log(`- ${key}`));
+}
 console.log(`Arabic missing keys: ${missingArabic.length}`);
 console.log(`Arabic broken strings: ${brokenArabic.length}`);
 console.log(`Arabic source issues: ${sourceIssues.length}`);
@@ -132,9 +152,10 @@ if (
   missingFrench.length ||
   brokenArabic.length ||
   sourceIssues.length ||
-  frNonAscii.length
+  frNonAscii.length ||
+  missingDarija.length
 ) {
   process.exitCode = 1;
 } else {
-  console.log("Locale verification passed (FR complete + ASCII-only, AR complete).");
+  console.log("Locale verification passed (FR complete, ASCII-only outside driver namespaces; AR complete; Darija driver-complete).");
 }
