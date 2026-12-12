@@ -4187,6 +4187,20 @@ class PlaceOrderView(APIView):
                 # to the next on decline/timeout, falling back to the open pool.
                 from accounts.dispatch import start_dispatch
                 start_dispatch(_job)
+                # Wave D-A: auto-accepted orders are born CONFIRMED — capture
+                # the delivery-fee commission now (no confirm tap will come).
+                if order.status == Order.Status.CONFIRMED:
+                    try:
+                        from accounts.wallet_service import (
+                            capture_delivery_commission as _cap_del_sf,
+                        )
+                        _cap_del_sf(_job)
+                    except Exception:
+                        import logging as _lg_sf
+                        _lg_sf.getLogger("payments").exception(
+                            "delivery commission capture failed order=%s tenant_id=%s",
+                            order.order_number, tenant.id,
+                        )
                 # Wave M M-04: stamp the food-ready time at job creation — the
                 # owner status-view mirror never runs for an auto-accepted order
                 # (no confirm tap), so without this the driver gets no ready time
@@ -8590,6 +8604,107 @@ class OwnerDriverCashoutConfirmView(APIView):
         return Response({"paid": True, "amount": str(req.amount)})
 
 
+class OwnerDriverCashHandInView(APIView):
+    """GET  /api/owner/driver-cash-handin/ — pending COD cash hand-ins
+       attributed to THIS restaurant (driver, amount, code state).
+       POST /api/owner/driver-cash-handin/confirm/ body {code} or
+       {handin_id} — owner confirms physical receipt of the cash;
+       partner wallet topped up per the decided model (Wave D-A).
+       An owner can only confirm hand-ins attributed to their own tenant.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [DriverCashoutConfirmThrottle]  # code brute-force backstop
+
+    def get(self, request, *args, **kwargs):
+        if not _can_edit_tenant_order(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
+        from accounts.cash_service import _serialize_handin
+        from accounts.models import Customer as _Cust, DriverCashHandIn
+
+        handins = list(
+            DriverCashHandIn.objects.filter(
+                tenant_id=tenant.id,
+                status=DriverCashHandIn.Status.PENDING,
+            ).order_by("created_at")[:50]
+        )
+        names = {
+            c.id: (c.name or c.phone or f"Driver #{c.id}")
+            for c in _Cust.objects.filter(
+                pk__in=[h.driver_id for h in handins]).only("id", "name", "phone")
+        }
+        results = []
+        for h in handins:
+            row = _serialize_handin(h)
+            row["driver_name"] = names.get(h.driver_id, "")
+            # The code is the driver's to present; the owner list must not
+            # become a code oracle for staff to confirm without the driver.
+            row.pop("code", None)
+            results.append(row)
+        return Response({"results": results})
+
+    def post(self, request, *args, **kwargs):
+        if not _can_edit_tenant_order(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
+        code = (request.data.get("code") or "").strip()
+        handin_id = request.data.get("handin_id")
+        if not code and not handin_id:
+            return Response(
+                {"detail": "code or handin_id is required.", "code": "missing_code"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from accounts.cash_service import (
+            CashHandInError,
+            _serialize_handin,
+            confirm_handin,
+        )
+        from accounts.models import DriverCashHandIn
+
+        # Tenant scope is the authority: resolve the hand-in inside this
+        # tenant first (by id or code), then confirm by id.
+        qs = DriverCashHandIn.objects.filter(tenant_id=tenant.id)
+        target = (
+            qs.filter(pk=handin_id).first() if handin_id
+            else qs.filter(code=code).order_by("created_at").first()
+        )
+        if target is None:
+            return Response(
+                {"detail": "No hand-in found for that code.", "code": "not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            handin = confirm_handin(
+                target.id,
+                actor_user_id=getattr(request.user, "id", None),
+                actor_role="owner",
+            )
+        except CashHandInError as e:
+            _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                     else status.HTTP_409_CONFLICT)
+            return Response({"detail": str(e), "code": e.code}, status=_http)
+        row = _serialize_handin(handin)
+        row.pop("code", None)
+        return Response({"ok": True, "handin": row})
+
+
+
 class OwnerDeliveryJobActionView(APIView):
     """POST /api/owner/orders/<order_id>/delivery-action/  body {action, ...}
 
@@ -8622,7 +8737,8 @@ class OwnerDeliveryJobActionView(APIView):
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
 
         action = (request.data.get("action") or "").strip()
-        if action not in ("redispatch", "refund_cancel", "confirm_noshow", "unassign"):
+        if action not in ("redispatch", "refund_cancel", "confirm_noshow", "unassign",
+                          "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
 
         order = Order.objects.filter(pk=order_id).first()
@@ -8706,7 +8822,8 @@ class OwnerDeliveryJobActionView(APIView):
             # on a resolved order re-offers a phantom delivery (the companion
             # of R11-D1). The detail is action-aware; the codes match
             # redispatch/confirm_noshow.
-            if action in ("redispatch", "confirm_noshow", "unassign") and _fresh_status in (
+            if action in ("redispatch", "confirm_noshow", "unassign",
+                          "resolve_frozen_reassign", "resolve_frozen_fail") and _fresh_status in (
                 Order.Status.COMPLETED,
                 Order.Status.CANCELLED,
             ):
@@ -8899,6 +9016,35 @@ class OwnerDeliveryJobActionView(APIView):
                     "pickup_arrival_notified",
                 ])
 
+            elif action in ("resolve_frozen_reassign", "resolve_frozen_fail"):
+                # Wave D-A: explicit freeze resolution by the owner (same
+                # service as the admin endpoint). Reassign requires a named
+                # approved driver + food-transfer note; fail requires a
+                # reason. The service re-locks the job row inside this
+                # transaction (savepoint) and enforces status=FROZEN.
+                from accounts.delivery_service import (
+                    FrozenResolutionError,
+                    resolve_frozen_job,
+                )
+                try:
+                    resolve_frozen_job(
+                        job.id,
+                        action=("reassign" if action == "resolve_frozen_reassign"
+                                else "fail"),
+                        driver_id=request.data.get("driver_id"),
+                        food_transfer_note=str(
+                            request.data.get("food_transfer_note") or ""),
+                        reason=str(request.data.get("reason") or ""),
+                        actor_user_id=getattr(request.user, "id", None),
+                    )
+                except FrozenResolutionError as e:
+                    _http = (status.HTTP_400_BAD_REQUEST
+                             if e.code in ("bad_action",
+                                           "food_transfer_note_required",
+                                           "reason_required", "driver_required")
+                             else status.HTTP_409_CONFLICT)
+                    return Response({"detail": str(e), "code": e.code}, status=_http)
+
             # R13-G3 (C-3b): keep the customer timeline coherent — a
             # re-dispatched / unassigned order isn't "out for delivery".
             # This revert used to live in the tail block below, in a
@@ -8962,6 +9108,13 @@ class OwnerDeliveryJobActionView(APIView):
                     pass
             return Response({"ok": True,
                              "resolution": "redispatched" if action == "redispatch" else "unassigned"})
+        if action in ("resolve_frozen_reassign", "resolve_frozen_fail"):
+            return Response({
+                "ok": True,
+                "resolution": ("frozen_reassigned"
+                               if action == "resolve_frozen_reassign"
+                               else "frozen_failed"),
+            })
         return Response({"ok": True, "resolution": "noshow_paid"})
 
 
@@ -11052,6 +11205,25 @@ class OwnerOrderStatusUpdateView(APIView):
                     "commission capture failed order=%s tenant_id=%s",
                     getattr(order, "order_number", "?"), getattr(getattr(request, "tenant", None), "id", "?"),
                 )
+            # Wave D-A: delivery-fee commission captures at the same
+            # confirmation moment (best-effort, idempotent, no-op without
+            # a platform-delivery job / snapshotted cut).
+            if order.fulfillment_type == Order.FulfillmentType.DELIVERY:
+                try:
+                    from accounts.wallet_service import (
+                        capture_delivery_commission_for_order as _cap_del,
+                    )
+                    _cap_del(
+                        getattr(getattr(request, "tenant", None), "id", None),
+                        order.order_number,
+                    )
+                except Exception:
+                    import logging as _mr_logging2
+                    _mr_logging2.getLogger("payments").exception(
+                        "delivery commission capture failed order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"),
+                        getattr(getattr(request, "tenant", None), "id", "?"),
+                    )
         if new_status == Order.Status.CANCELLED:
             _release_table_for_cancelled_order(order)
 
@@ -11296,6 +11468,19 @@ class OwnerOrderBulkStatusView(APIView):
                     "commission capture failed (bulk) order=%s tenant_id=%s",
                     getattr(order, "order_number", "?"), getattr(tenant, "id", "?"),
                 )
+            # Wave D-A: delivery-fee commission at the same confirm moment.
+            if order.fulfillment_type == Order.FulfillmentType.DELIVERY:
+                try:
+                    from accounts.wallet_service import (
+                        capture_delivery_commission_for_order as _cap_del_bulk,
+                    )
+                    _cap_del_bulk(getattr(tenant, "id", None), order.order_number)
+                except Exception:
+                    import logging as _mr_logging3
+                    _mr_logging3.getLogger("payments").exception(
+                        "delivery commission capture failed (bulk) order=%s tenant_id=%s",
+                        getattr(order, "order_number", "?"), getattr(tenant, "id", "?"),
+                    )
 
         skipped = len(order_ids) - updated_count
         return Response({"updated": updated_count, "skipped": skipped})

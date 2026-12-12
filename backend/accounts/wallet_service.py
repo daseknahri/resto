@@ -17,7 +17,7 @@ import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import F, Sum, Value
+from django.db.models import Count, F, Sum, Value
 from django.db.models.functions import Greatest
 
 from .models import Customer, TenantFloatTransaction, WalletTransaction
@@ -660,6 +660,11 @@ def _platform_journal_sums(tenant_id, order_number):
         _PBT.objects.filter(
             tenant_id=tenant_id, order_number=order_number, currency="MAD"
         )
+        # Wave D-A: delivery-fee commission rows share (tenant, order) with
+        # the food capture — they are a separate receivable (reference
+        # "delivery-commission:<job_id>") and must never inflate the food
+        # reversal clamp.
+        .exclude(reference__startswith="delivery-commission:")
         .values("type")
         .annotate(total=Sum("amount"))
     )
@@ -829,6 +834,158 @@ def adjust_marketplace_commission_after_void_comp(order, *, tenant_id, old_commi
         order, tenant_id=tenant_id, amount=delta,
         reason=f"{kind} {item_id}", reference_suffix=f"{kind}:{item_id}",
     )
+
+
+
+# ── Delivery-fee commission capture (Wave D-A, mirrors food commission) ──────
+# The platform's cut of the delivery fee was snapshotted on the job at
+# creation (tenancy/delivery_pricing.split_delivery_fee) but never
+# collected. Capture mirrors capture_marketplace_commission exactly:
+# accrual into PlatformBalance at ORDER CONFIRMATION, reversal on
+# cancel/void, journal is the truth, job.delivery_commission_captured is
+# the denormalized net counter. Rows carry reference
+# "delivery-commission:<job_id>" so food-commission sums/reconcile can
+# tell the two receivables apart; unsettled_commission deliberately
+# includes BOTH (the tenant owes the platform food + delivery commission,
+# settled out of the partner wallet the COD hand-in tops up).
+#
+# Idempotency is NET-based under the platform row lock, not a single fixed
+# key: a job cancelled (capture reversed) and later resurrected by the
+# sweep backfill for a still-live order must capture AGAIN, while a plain
+# replay must not double-capture. So capture fires only when
+# (captured - reversed) < snapshot amount, keyed by the count of prior
+# captures; reversal fires only against the net captured, keyed by the
+# count of prior reversals. Concurrent replays serialize on the platform
+# row lock and see the winner's journal row.
+
+
+def _delivery_journal_sums(job_id):
+    """(captured, reversed, capture_count, reversal_count) for one job."""
+    from .models import PlatformBalanceTransaction as _PBT
+
+    rows = _PBT.objects.filter(
+        reference=f"delivery-commission:{job_id}", currency="MAD"
+    ).values("type").annotate(total=Sum("amount"))
+    totals = {r["type"]: _money(r["total"]) for r in rows}
+    counts = {
+        r["type"]: r["n"]
+        for r in _PBT.objects.filter(
+            reference=f"delivery-commission:{job_id}", currency="MAD"
+        ).values("type").annotate(n=Count("id"))
+    }
+    return (
+        totals.get(_PBT.Type.CAPTURE, Decimal("0")),
+        totals.get(_PBT.Type.REVERSAL, Decimal("0")),
+        counts.get(_PBT.Type.CAPTURE, 0),
+        counts.get(_PBT.Type.REVERSAL, 0),
+    )
+
+
+def capture_delivery_commission(job):
+    """Accrue job.platform_commission (the delivery_pricing snapshot) into
+    the platform balance. Returns the journal row, the existing capture on
+    replay, or None when there is nothing (more) to capture."""
+    from .models import DeliveryJob as _DJ
+    from .models import PlatformBalanceTransaction as _PBT
+
+    # Cheap guard before any DB touch (mock-job safe, like the food path):
+    # a job with no snapshotted cut captures nothing.
+    try:
+        amount = _money(getattr(job, "platform_commission", 0) or 0)
+    except Exception:
+        return None
+    if amount <= 0 or getattr(job, "id", None) is None:
+        return None
+    with transaction.atomic():
+        bal = _platform_balance_locked()
+        captured, reversed_so_far, capture_count, _ = _delivery_journal_sums(job.id)
+        net = (captured - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if net >= amount:
+            # Replay / already captured this cycle — return the latest capture.
+            return (
+                _PBT.objects.filter(
+                    reference=f"delivery-commission:{job.id}", type=_PBT.Type.CAPTURE
+                )
+                .order_by("-id")
+                .first()
+            )
+        due = (amount - net).quantize(_CENT, rounding=ROUND_HALF_UP)
+        new_balance = (_money(bal.balance) + due).quantize(_CENT, rounding=ROUND_HALF_UP)
+        bal.balance = new_balance
+        bal.save(update_fields=["balance", "updated_at"])
+        tx = _PBT.objects.create(
+            type=_PBT.Type.CAPTURE, amount=due, balance_after=new_balance,
+            tenant_id=job.tenant_id, order_number=job.order_number,
+            idempotency_key=f"delivery-commission:{job.id}:capture:{capture_count}",
+            reference=f"delivery-commission:{job.id}",
+            note="Delivery-fee commission capture at confirm", currency="MAD",
+        )
+        _DJ.objects.filter(pk=job.pk).update(delivery_commission_captured=amount)
+        job.delivery_commission_captured = amount
+        return tx
+
+
+def capture_delivery_commission_for_order(tenant_id, order_number):
+    """Capture for the job behind an order (confirm hooks hold the order,
+    not the job). No job / no snapshot -> None. Best-effort callers log."""
+    if tenant_id is None or not order_number:
+        return None
+    from .models import DeliveryJob as _DJ
+
+    job = _DJ.objects.filter(tenant_id=tenant_id, order_number=order_number).first()
+    if job is None:
+        return None
+    return capture_delivery_commission(job)
+
+
+def reverse_delivery_commission(job, *, reason="cancel"):
+    """Reverse the net captured delivery commission for a job (cancel /
+    void / owner-fulfilled stand-down). Clamped to the journal net under
+    the platform lock; replay returns the existing reversal. Returns the
+    journal row or None when nothing is captured."""
+    from .models import DeliveryJob as _DJ
+    from .models import PlatformBalanceTransaction as _PBT
+
+    if getattr(job, "id", None) is None:
+        return None
+    # Cheap guard: the denormalized counter says nothing was captured.
+    # (Journal is re-read under the lock before any money moves.)
+    try:
+        counter = _money(getattr(job, "delivery_commission_captured", 0) or 0)
+    except Exception:
+        counter = Decimal("0")
+    if counter <= 0:
+        return None
+    with transaction.atomic():
+        bal = _platform_balance_locked()
+        captured, reversed_so_far, _, reversal_count = _delivery_journal_sums(job.id)
+        net = (captured - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if net <= 0:
+            _DJ.objects.filter(pk=job.pk).update(
+                delivery_commission_captured=Decimal("0"))
+            job.delivery_commission_captured = Decimal("0")
+            return (
+                _PBT.objects.filter(
+                    reference=f"delivery-commission:{job.id}", type=_PBT.Type.REVERSAL
+                )
+                .order_by("-id")
+                .first()
+            )
+        new_balance = (_money(bal.balance) - net).quantize(_CENT, rounding=ROUND_HALF_UP)
+        bal.balance = new_balance
+        bal.save(update_fields=["balance", "updated_at"])
+        tx = _PBT.objects.create(
+            type=_PBT.Type.REVERSAL, amount=net, balance_after=new_balance,
+            tenant_id=job.tenant_id, order_number=job.order_number,
+            idempotency_key=f"delivery-commission:{job.id}:reversal:{reversal_count}",
+            reference=f"delivery-commission:{job.id}",
+            note=(f"Delivery-fee commission reversal ({reason})")[:200],
+            currency="MAD",
+        )
+        _DJ.objects.filter(pk=job.pk).update(
+            delivery_commission_captured=Decimal("0"))
+        job.delivery_commission_captured = Decimal("0")
+        return tx
 
 
 @transaction.atomic

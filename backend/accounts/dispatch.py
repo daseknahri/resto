@@ -109,9 +109,29 @@ def pick_nearest_driver(job, exclude_ids):
         ).values_list("offered_to_id", flat=True)
     )
 
+    # Wave D-A cash cap: a driver at/over the COD cash cap is never
+    # offered a COD job (prepaid jobs still flow). The held map is two
+    # grouped aggregates over the candidate set; the order COD read only
+    # happens when somebody is actually at cap.
+    at_cap = set()
+    try:
+        from accounts.cash_service import cash_held_map, driver_cash_cap
+
+        cap = driver_cash_cap()
+        if cap > 0:
+            held = cash_held_map([c.id for c in candidates])
+            at_cap = {cid for cid, amount in held.items() if amount >= cap}
+            if at_cap and _order_collects_cash(
+                getattr(job, "tenant_id", None), getattr(job, "order_number", None)
+            ) is False:
+                at_cap = set()  # prepaid job — cap does not apply
+    except Exception:
+        logger.debug("dispatch cash-cap gate unreadable", exc_info=True)
+        at_cap = set()
+
     best, best_km = None, None
     for c in candidates:
-        if c.id in busy or c.id in reserved or not valid_coord(c.driver_lat, c.driver_lng):
+        if c.id in busy or c.id in reserved or c.id in at_cap or not valid_coord(c.driver_lat, c.driver_lng):
             continue
         km = haversine_km(job.pickup_lat, job.pickup_lng, c.driver_lat, c.driver_lng)
         if best is None or km < best_km:
@@ -202,6 +222,38 @@ def _order_is_terminal(tenant_id, order_number) -> bool:
             tenant_id, order_number, exc_info=True,
         )
         return False
+
+
+
+def _order_collects_cash(tenant_id, order_number):
+    """Wave D-A: does the order behind a job still need COD cash collected
+    (payment_status != paid, mirroring _order_summary_dict.collect_cash)?
+    True/False on a positive read; None when unreadable — the cap gate
+    treats unreadable as COD (money safety: never offer a maybe-COD job
+    to a driver already at the cash cap)."""
+    if tenant_id is None or not order_number:
+        return None
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            payment_status = _Order.objects.filter(
+                order_number=order_number).values_list(
+                "payment_status", flat=True).first()
+        if payment_status is None:
+            return None
+        return payment_status != "paid"
+    except Exception:
+        logger.debug(
+            "dispatch COD-check unreadable tenant_id=%s order_number=%s",
+            tenant_id, order_number, exc_info=True,
+        )
+        return None
 
 
 def offer_to_next_driver(job_id):

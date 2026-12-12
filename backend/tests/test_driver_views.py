@@ -623,48 +623,55 @@ class AdminDriverApprovalViewTests(SimpleTestCase):
     @patch("accounts.models.DeliveryJob.objects")
     @patch("accounts.models.Customer.objects")
     def test_reject_reopens_active_delivery_jobs(self, mock_cust, mock_dj, mock_offer):
-        """OWNER-8: revoking a driver holding in-flight DeliveryJobs re-opens each to
-        dispatch — driver cleared, status→SEARCHING, offer fields reset — instead of
-        stranding the customer's order. Terminal jobs are never selected (the query
-        scopes to ACTIVE_STATUSES), and each re-opened job re-enters the dispatch cascade
-        (which notifies drivers)."""
+        """OWNER-8 + Wave D-A: revoking a driver re-opens PRE-PICKUP jobs to
+        dispatch (driver cleared, status->SEARCHING, offer reset), but a job
+        already PICKED UP freezes in place — never silently redispatched
+        with the food in the revoked driver's hands. Terminal jobs are
+        never selected (the query scopes to ACTIVE_STATUSES)."""
         from accounts.models import DeliveryJob
         customer = _make_customer(driver_approved=True)
         mock_cust.get.return_value = customer
 
-        # Two in-flight jobs held by the revoked driver (assigned + picked_up).
         active1 = _mk_job(pk=101, status=DeliveryJob.Status.ASSIGNED, driver_id=customer.id)
+        active1.picked_up_at = None
         active2 = _mk_job(pk=102, status=DeliveryJob.Status.PICKED_UP, driver_id=customer.id)
         mock_dj.select_for_update.return_value.filter.return_value = [active1, active2]
 
-        resp = self.view(self._admin_req("/api/admin/drivers/1/reject/"), driver_id=1)
+        with patch("accounts.views._alert_frozen_delivery_job") as mock_alert:
+            resp = self.view(self._admin_req("/api/admin/drivers/1/reject/"), driver_id=1)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["reopened_deliveries"], 2)
+        self.assertEqual(resp.data["reopened_deliveries"], 1)
+        self.assertEqual(resp.data["frozen_deliveries"], 1)
+        self.assertEqual(resp.data["frozen_job_ids"], [102])
 
-        # The query only ever touches ACTIVE_STATUSES — DELIVERED/failed/cancelled jobs
-        # are structurally excluded, so terminal jobs are never re-opened.
         mock_dj.select_for_update.return_value.filter.assert_called_once_with(
             driver_id=customer.id, status__in=DeliveryJob.ACTIVE_STATUSES
         )
 
-        for job in (active1, active2):
-            self.assertIsNone(job.driver)
-            self.assertEqual(job.status, DeliveryJob.Status.SEARCHING)
-            self.assertIsNone(job.assigned_at)
-            self.assertIsNone(job.picked_up_at)
-            self.assertIsNone(job.offered_to)
-            self.assertIsNone(job.offer_expires_at)
-            self.assertEqual(job.declined_by, [])
-            self.assertEqual(job.offer_round, 0)
-            self.assertFalse(job.is_open_pool)
-            self.assertEqual(job.resolution, DeliveryJob.Resolution.REDISPATCHED)
-            job.save.assert_called_once()
+        # Pre-pickup: re-opened exactly as before.
+        self.assertIsNone(active1.driver)
+        self.assertEqual(active1.status, DeliveryJob.Status.SEARCHING)
+        self.assertIsNone(active1.assigned_at)
+        self.assertIsNone(active1.picked_up_at)
+        self.assertIsNone(active1.offered_to)
+        self.assertIsNone(active1.offer_expires_at)
+        self.assertEqual(active1.declined_by, [])
+        self.assertEqual(active1.offer_round, 0)
+        self.assertFalse(active1.is_open_pool)
+        self.assertEqual(active1.resolution, DeliveryJob.Resolution.REDISPATCHED)
+        active1.save.assert_called_once()
 
-        # Each re-opened job re-enters the ranked-offer cascade (this is what notifies).
-        self.assertEqual(mock_offer.call_count, 2)
-        mock_offer.assert_any_call(101)
-        mock_offer.assert_any_call(102)
+        # Picked up: frozen, driver + pickup evidence preserved, no cascade.
+        self.assertEqual(active2.status, DeliveryJob.Status.FROZEN)
+        self.assertIsNotNone(active2.frozen_at)
+        self.assertTrue(active2.freeze_reason)
+        active2.save.assert_called_once()
+        mock_alert.assert_called_once()
+
+        # Only the re-opened job re-enters the ranked-offer cascade.
+        self.assertEqual(mock_offer.call_count, 1)
+        mock_offer.assert_called_once_with(101)
 
     def test_non_admin_forbidden(self):
         req = self.factory.post("/api/admin/drivers/1/approve/")

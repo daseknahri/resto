@@ -218,6 +218,9 @@ class Command(BaseCommand):
 
         rows = (
             _PBT.objects.filter(currency="MAD")
+            # Wave D-A: delivery-fee commission rows are a separate
+            # receivable (job counter, not Order.commission_captured).
+            .exclude(reference__startswith="delivery-commission:")
             .values("tenant_id", "order_number")
             .annotate(
                 captured=Sum("amount", filter=Q(type=_PBT.Type.CAPTURE)),
@@ -237,7 +240,9 @@ class Command(BaseCommand):
 
         return {
             (r["tenant_id"], r["order_number"] or "")
-            for r in _PBT.objects.filter(type=_PBT.Type.CAPTURE).values("tenant_id", "order_number")
+            for r in _PBT.objects.filter(type=_PBT.Type.CAPTURE).exclude(
+                reference__startswith="delivery-commission:"
+            ).values("tenant_id", "order_number")
         }
 
     def _tenants(self):
