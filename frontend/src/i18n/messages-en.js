@@ -1670,6 +1670,7 @@ driver: {
   goOnline: "Go online",
   goOffline: "Go offline",
   nowOnline: "You're online — accepting jobs",
+  pushUnavailable: "Notifications are off \u2014 new offers may not reach you with the screen off. Enable notifications for this app.",
   nowOffline: "You've gone offline",
   activeTitle: "Current delivery",
   order: "Order",

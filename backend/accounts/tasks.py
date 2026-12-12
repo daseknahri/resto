@@ -317,21 +317,26 @@ def reservation_confirmed_email(lead_id, tenant_id):
 
 
 @shared_task(name="accounts.tasks.driver_dispatch", **_RETRY)
-def driver_dispatch(restaurant_name=None):
+def driver_dispatch(restaurant_name=None, offer=None):
     from accounts.push import notify_online_drivers_new_job_sync
-    notify_online_drivers_new_job_sync(restaurant_name)
+    notify_online_drivers_new_job_sync(restaurant_name, offer=offer)
 
 
 @shared_task(name="accounts.tasks.driver_job_cancelled", **_RETRY)
 def driver_job_cancelled(driver_id, order_number):
+    # Wave D-A: WS stand-down first (screen-on driver stops now), push second
+    # (screen-off). This task is the single seam every cancel path already
+    # enqueues, so the socket event inherits all of them.
+    from accounts.driver_realtime import emit_job_cancelled
+    emit_job_cancelled(driver_id, order_number=order_number)
     from accounts.push import notify_driver_job_cancelled_sync
     notify_driver_job_cancelled_sync(driver_id, order_number)
 
 
 @shared_task(name="accounts.tasks.driver_job_offer", **_RETRY)
-def driver_job_offer(driver_id, restaurant_name=None):
+def driver_job_offer(driver_id, restaurant_name=None, offer=None):
     from accounts.push import notify_driver_job_offer_sync
-    notify_driver_job_offer_sync(driver_id, restaurant_name)
+    notify_driver_job_offer_sync(driver_id, restaurant_name, offer=offer)
 
 
 @shared_task(name="accounts.tasks.customer_order_milestone", base=_NotificationTask, **_RETRY)

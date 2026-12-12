@@ -52,9 +52,16 @@ _PUSH_FANOUT_WORKERS = 8
 # ─── low-level single-subscription sender ────────────────────────────────────
 
 
-def _send_one(endpoint: str, p256dh: str, auth: str, title: str, body: str, url: str) -> str:
+def _send_one(endpoint: str, p256dh: str, auth: str, title: str, body: str, url: str,
+              extra: dict | None = None, ttl: int = 120) -> str:
     """
     Send one Web Push message.
+
+    ``extra`` (Wave D-A) is merged into the JSON payload the service worker
+    receives — e.g. a driver offer's {tag, require_interaction, job_id,
+    payout, cod_amount, offer_expires_at}. ``ttl`` bounds how long the push
+    service holds the message for an offline device (an offer push held past
+    its 60s window is worse than none).
 
     Returns:
       "ok"    — delivered
@@ -79,10 +86,10 @@ def _send_one(endpoint: str, p256dh: str, auth: str, title: str, body: str, url:
                 "endpoint": endpoint,
                 "keys": {"p256dh": p256dh, "auth": auth},
             },
-            data=json.dumps({"title": title, "body": body, "url": url}),
+            data=json.dumps({"title": title, "body": body, "url": url, **(extra or {})}),
             vapid_private_key=private_key,
             vapid_claims={"sub": f"mailto:{admin_email}"},
-            ttl=120,
+            ttl=max(0, int(ttl)),
             timeout=_PUSH_TIMEOUT,
         )
         return "ok"

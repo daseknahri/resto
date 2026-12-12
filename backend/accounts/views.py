@@ -2739,7 +2739,11 @@ class CustomerPushVapidKeyView(APIView):
     def get(self, request, *args, **kwargs):
         from django.conf import settings
         key = (getattr(settings, "VAPID_PUBLIC_KEY", "") or "").strip()
-        return Response({"enabled": bool(key), "public_key": key or None})
+        # Wave D-A push seam: _send_one needs BOTH keys and silently no-ops
+        # without either, so "enabled" must mean a push can actually be sent
+        # (presence only — the private value never leaves the server).
+        private_set = bool((getattr(settings, "VAPID_PRIVATE_KEY", "") or "").strip())
+        return Response({"enabled": bool(key) and private_set, "public_key": key or None})
 
 
 class CustomerPushSubscribeView(APIView):

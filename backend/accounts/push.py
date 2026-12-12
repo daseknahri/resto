@@ -89,7 +89,92 @@ _NEW_JOB_MESSAGES = {
 }
 
 
-def notify_online_drivers_new_job_sync(restaurant_name=None) -> int:
+# ── Wave D-A: offer payload shared by WS + push ──────────────────────────────
+# accounts.driver_realtime.offer_payload() is the single shape; the push body
+# surfaces the decision money (payout / COD to collect / seconds left) and the
+# service-worker data carries the deep link + ids. Tagging by order_number
+# means a later job_cancelled push REPLACES the offer notification instead of
+# stacking a stale "accept" prompt next to a "stand down".
+
+def _offer_seconds_left(offer):
+    """Seconds until the offer expires, or None when no expiry is known."""
+    raw = (offer or {}).get("offer_expires_at")
+    if not raw:
+        return None
+    try:
+        from datetime import datetime
+
+        from django.utils import timezone
+
+        expires = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if timezone.is_naive(expires):
+            expires = timezone.make_aware(expires)
+        return (expires - timezone.now()).total_seconds()
+    except Exception:
+        return None
+
+
+def _offer_push_bits(offer):
+    """(body_suffix, extra, ttl, url) for an offer payload (may be None).
+
+    Language-neutral money suffix appended to the localized body, e.g.
+    " · 25.00 MAD · COD 120.00 MAD · 45s". Unknown amounts are omitted, never
+    invented. TTL is clamped to the offer window so the push service drops a
+    held message once the offer is dead.
+    """
+    if not offer:
+        return "", {}, 120, "/driver"
+    parts = []
+    if offer.get("payout") is not None:
+        parts.append(f"{offer['payout']} MAD")
+    if offer.get("collect_cash") and offer.get("cod_amount") is not None:
+        parts.append(f"COD {offer['cod_amount']} MAD")
+    seconds = _offer_seconds_left(offer)
+    if seconds is not None and seconds > 0:
+        parts.append(f"{int(seconds)}s")
+    suffix = (" · " + " · ".join(parts)) if parts else ""
+    extra = {
+        "tag": f"driver-job-{offer.get('order_number') or offer.get('job_id') or 'offer'}",
+        "require_interaction": True,
+        "job_id": offer.get("job_id"),
+        "order_number": offer.get("order_number") or "",
+        "payout": offer.get("payout"),
+        "cod_amount": offer.get("cod_amount"),
+        "collect_cash": offer.get("collect_cash"),
+        "offer_expires_at": offer.get("offer_expires_at"),
+        "is_open_pool": bool(offer.get("is_open_pool")),
+    }
+    ttl = 120
+    if seconds is not None:
+        ttl = max(0, min(120, int(seconds)))
+    return suffix, extra, ttl, (offer.get("deep_link") or "/driver")
+
+
+def _live_offer_for_driver(driver_id):
+    """Best-effort reload of the driver's current live exclusive offer payload
+    (legacy enqueue paths that carry no payload). None when there is none."""
+    try:
+        from django.utils import timezone
+
+        from .driver_realtime import offer_payload
+        from .models import DeliveryJob
+
+        job = (
+            DeliveryJob.objects.filter(
+                offered_to_id=driver_id,
+                status=DeliveryJob.Status.SEARCHING,
+                is_open_pool=False,
+                offer_expires_at__gt=timezone.now(),
+            )
+            .order_by("-offer_expires_at")
+            .first()
+        )
+        return offer_payload(job) if job is not None else None
+    except Exception:
+        return None
+
+
+def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
     """Web-push every ONLINE, FREE driver that a new delivery is up for grabs, deep-linking
     to the /driver dashboard. Free = no active (assigned/at_restaurant/picked_up) job, so we
     don't ping drivers mid-delivery. SYNCHRONOUS; returns the number of pushes delivered.
@@ -122,13 +207,16 @@ def notify_online_drivers_new_job_sync(restaurant_name=None) -> int:
     if not subs:
         return 0
 
+    _suffix, _extra, _ttl, _url = _offer_push_bits(offer)
+
     def _send(s):
         loc = locales.get(s.customer_id, "en")
         if loc not in _NEW_JOB_MESSAGES:
             loc = "en"
         msg = _NEW_JOB_MESSAGES[loc]
-        body = msg["body"].format(r=restaurant_name or "a restaurant")
-        return _send_one(s.endpoint, s.p256dh, s.auth, msg["title"], body, "/driver")
+        body = msg["body"].format(r=restaurant_name or "a restaurant") + _suffix
+        return _send_one(s.endpoint, s.p256dh, s.auth, msg["title"], body, _url,
+                         extra=_extra, ttl=_ttl)
 
     sent, gone = _fan_out(subs, _send)
     if gone:
@@ -146,11 +234,12 @@ def notify_online_drivers_new_job_sync(restaurant_name=None) -> int:
     return sent
 
 
-def push_new_job_to_drivers(restaurant_name=None) -> None:
+def push_new_job_to_drivers(restaurant_name=None, offer=None) -> None:
     """Dispatch nudge to online drivers — enqueued on the Celery worker when a broker is
-    configured, else a daemon thread. Never raises, never blocks the caller."""
+    configured, else a daemon thread. Never raises, never blocks the caller.
+    ``offer`` is the Wave D-A offer payload (payout/COD/expiry/deep link)."""
     from accounts.tasks import enqueue, driver_dispatch
-    enqueue(driver_dispatch, restaurant_name)
+    enqueue(driver_dispatch, restaurant_name, offer)
 
 
 # Exclusive-offer nudge to ONE nearest driver (ranked dispatch). {r} = restaurant.
@@ -161,9 +250,11 @@ _JOB_OFFER_MESSAGES = {
 }
 
 
-def notify_driver_job_offer_sync(driver_id, restaurant_name=None) -> int:
-    """Web-push ONE driver that a delivery is offered to them first (deep-link /driver).
-    SYNCHRONOUS; returns the number of pushes delivered."""
+def notify_driver_job_offer_sync(driver_id, restaurant_name=None, offer=None) -> int:
+    """Web-push ONE driver that a delivery is offered to them first, deep-linking
+    to /driver?offer=<job_id> with payout/COD/expiry in the body + SW data
+    (Wave D-A). SYNCHRONOUS; returns the number of pushes delivered. A payload
+    whose offer window already lapsed (queued task) is dropped, not sent."""
     from django_tenants.utils import schema_context
     from menu.push import _send_one
     from .models import Customer, CustomerPushSubscription
@@ -176,12 +267,19 @@ def notify_driver_job_offer_sync(driver_id, restaurant_name=None) -> int:
     loc = (getattr(cust, "locale", "") or "en")
     if loc not in _JOB_OFFER_MESSAGES:
         loc = "en"
+    if offer is None:
+        offer = _live_offer_for_driver(driver_id)
+    seconds = _offer_seconds_left(offer)
+    if seconds is not None and seconds <= 0:
+        return 0  # stale offer — never wake a driver for a dead window
+    suffix, extra, ttl, url = _offer_push_bits(offer)
     msg = _JOB_OFFER_MESSAGES[loc]
     title = msg["title"]
-    body = msg["body"].format(r=restaurant_name or "a restaurant")
+    body = msg["body"].format(r=restaurant_name or "a restaurant") + suffix
     gone, sent = [], 0
     for s in subs:
-        result = _send_one(s.endpoint, s.p256dh, s.auth, title, body, "/driver")
+        result = _send_one(s.endpoint, s.p256dh, s.auth, title, body, url,
+                           extra=extra, ttl=ttl)
         if result == "gone":
             gone.append(s.id)
         elif result == "ok":
@@ -199,10 +297,10 @@ def notify_driver_job_offer_sync(driver_id, restaurant_name=None) -> int:
     return sent
 
 
-def push_job_offer_to_driver(driver_id, restaurant_name=None) -> None:
+def push_job_offer_to_driver(driver_id, restaurant_name=None, offer=None) -> None:
     """Enqueue the exclusive-offer nudge to one driver. Never raises/blocks."""
     from accounts.tasks import enqueue, driver_job_offer
-    enqueue(driver_job_offer, driver_id, restaurant_name)
+    enqueue(driver_job_offer, driver_id, restaurant_name, offer)
 
 
 # Driver "stand down" nudge when an order they're carrying is cancelled. {n} = order number.
@@ -234,7 +332,11 @@ def notify_driver_job_cancelled_sync(driver_id, order_number) -> int:
 
     gone, sent = [], 0
     for s in subs:
-        result = _send_one(s.endpoint, s.p256dh, s.auth, title, body, "/driver")
+        # Same tag as the offer push: "stand down" replaces "accept" on screen.
+        result = _send_one(
+            s.endpoint, s.p256dh, s.auth, title, body, "/driver",
+            extra={"tag": f"driver-job-{order_number}", "order_number": str(order_number)},
+        )
         if result == "gone":
             gone.append(s.id)
         elif result == "ok":

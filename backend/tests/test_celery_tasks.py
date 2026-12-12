@@ -129,7 +129,7 @@ class TaskWrapperTests(SimpleTestCase):
     def test_driver_dispatch_calls_sync(self, notify):
         from accounts.tasks import driver_dispatch
         driver_dispatch.run("Acme")
-        notify.assert_called_once_with("Acme")
+        notify.assert_called_once_with("Acme", offer=None)  # Wave D-A offer payload passthrough
 
     @patch("accounts.push._send_charge_request_sync")
     def test_charge_request_calls_sync(self, send):

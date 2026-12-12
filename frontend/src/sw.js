@@ -32,9 +32,20 @@ self.addEventListener('push', (event) => {
     body: payload.body,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    requireInteraction: false,
-    data: { url: targetUrl },
+    // Wave D-A: driver offers opt in via payload.require_interaction — the
+    // notification stays until the driver acts (60s offer window, phone in
+    // pocket) and vibrates like a call. Everything else keeps auto-dismiss.
+    requireInteraction: payload.require_interaction === true,
+    data: {
+      url: targetUrl,
+      job_id: payload.job_id ?? null,
+      order_number: payload.order_number ?? null,
+      offer_expires_at: payload.offer_expires_at ?? null,
+    },
   };
+  if (payload.require_interaction === true) {
+    options.vibrate = [200, 100, 200, 100, 400];
+  }
 
   // Notifications that share a `tag` REPLACE each other, so a static tag made
   // every distinct push overwrite the previous one — during a rush the owner

@@ -254,3 +254,92 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
 
     async def receive_json(self, content, **kwargs):
         return
+
+
+@database_sync_to_async
+def _resolve_driver_id(session_customer_id):
+    """Return the driver id for a customer session, or None.
+
+    Wave D-A gate for ``ws/driver/``: the session must belong to a Customer who
+    is an APPROVED driver and not suspended — mirroring the HTTP accept gate
+    (``is_driver and driver_approved``, accounts.views.DriverJobAcceptView)
+    minus ``is_driver_online`` (the socket connects before the driver toggles
+    online, and must survive the toggle). Suspended customers hold no session
+    on HTTP either (CustomerSessionAuthentication), so they get no socket.
+    Any read failure fails CLOSED (None): an offer socket must never open for
+    an unverified identity; polling remains the fallback.
+    """
+    if not session_customer_id:
+        return None
+    try:
+        from django_tenants.utils import schema_context
+
+        from accounts.models import Customer
+
+        with schema_context("public"):
+            cust = (
+                Customer.objects.filter(pk=session_customer_id)
+                .only("id", "is_driver", "driver_approved", "is_suspended")
+                .first()
+            )
+    except Exception:
+        return None
+    if cust is None or not cust.is_driver or not cust.driver_approved:
+        return None
+    if getattr(cust, "is_suspended", False):
+        return None
+    return cust.id
+
+
+class DriverConsumer(AsyncJsonWebsocketConsumer):
+    """Per-driver channel (``ws/driver/``) — Wave D-A screen-off offer delivery.
+
+    Auth: ``session["customer_id"]`` (AuthMiddlewareStack populates the Django
+    session, exactly like CustomerOrderConsumer) resolved through
+    ``_resolve_driver_id`` — approved drivers only; everyone else (anonymous,
+    plain customer, unapproved/suspended driver, staff session) is closed
+    with 4403. No tenant requirement: drivers are platform-wide.
+
+    The socket joins TWO groups: ``driver.<id>`` (exclusive offers, cancels,
+    hand-in confirmations for this driver on every device) and
+    ``drivers.pool`` (open-pool offers). Events are ``{event, payload}``
+    frames authored server-side (accounts.driver_realtime); payloads carry
+    job id / payout / COD amount / expiry / deep link — never customer
+    name/phone/address. Clients refetch the job over the authenticated HTTP
+    API, so a forged/stale frame can never manufacture an offer. Receive-only:
+    client frames are ignored.
+    """
+
+    async def connect(self):
+        session = self.scope.get("session") or {}
+        try:
+            session_customer_id = session.get("customer_id")
+        except Exception:
+            session_customer_id = None
+        driver_id = await _resolve_driver_id(session_customer_id)
+        if driver_id is None:
+            await self.close(code=4403)  # not an approved driver session
+            return
+        from .groups import DRIVERS_POOL_GROUP, driver_group
+
+        self.driver_id = driver_id
+        self.groups_joined = [driver_group(driver_id), DRIVERS_POOL_GROUP]
+        for group in self.groups_joined:
+            await self.channel_layer.group_add(group, self.channel_name)
+        await self.accept()
+        # Hello frame: lets the client distinguish "socket open + authorised"
+        # from a handshake that is about to be rejected, and confirms which
+        # driver identity the socket bound to.
+        await self.send_json(
+            {"event": "driver.connected", "payload": {"driver_id": driver_id}}
+        )
+
+    async def disconnect(self, code):
+        for group in getattr(self, "groups_joined", []) or []:
+            await self.channel_layer.group_discard(group, self.channel_name)
+
+    async def broadcast_message(self, message):
+        await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
+
+    async def receive_json(self, content, **kwargs):
+        return
