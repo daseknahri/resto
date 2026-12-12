@@ -186,7 +186,7 @@ class QueueReplayTests(_Base):
         from accounts.views import DriverJobDeclineView
 
         driver = _mk_driver("+212600000208")
-        job = _mk_job(driver, driver=None,
+        job = _mk_job(None,
                       status=DeliveryJob.Status.SEARCHING)
         view = DriverJobDeclineView.as_view()
         for _ in range(2):
