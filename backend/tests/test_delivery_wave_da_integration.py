@@ -34,7 +34,7 @@ def _mk_driver(phone, **kw):
     return Customer.objects.create(**defaults)
 
 
-def _mk_job(driver, order_number="ORD-DAI-1", **kw):
+def _mk_job(driver=None, order_number="ORD-DAI-1", **kw):
     from accounts.models import DeliveryJob
 
     defaults = dict(
@@ -220,8 +220,8 @@ class HandInConfirmEmitTests(_Base):
             "accounts.driver_realtime.emit_hand_in_confirmed",
             return_value=True,
         ) as emit:
-            with self.captureOnCommitCallbacks(execute=True):
-                confirmed = confirm_handin(handin.id, actor_role="admin")
+            # TransactionTestCase: on_commit callbacks run on real commit.
+            confirmed = confirm_handin(handin.id, actor_role="admin")
         self.assertEqual(confirmed.status, "confirmed")
         emit.assert_called_once_with(driver.id, Decimal("300.00"))
 
@@ -234,10 +234,8 @@ class HandInConfirmEmitTests(_Base):
             "accounts.driver_realtime.emit_hand_in_confirmed",
             return_value=True,
         ) as emit:
-            with self.captureOnCommitCallbacks(execute=True):
-                confirm_handin(handin.id, actor_role="owner")
-            with self.captureOnCommitCallbacks(execute=True):
-                confirm_handin(handin.id, actor_role="owner")
+            confirm_handin(handin.id, actor_role="owner")
+            confirm_handin(handin.id, actor_role="owner")
         emit.assert_called_once()
 
     def test_emit_failure_never_breaks_confirm(self):
@@ -249,6 +247,6 @@ class HandInConfirmEmitTests(_Base):
             "accounts.driver_realtime.emit_hand_in_confirmed",
             side_effect=RuntimeError("socket down"),
         ):
-            with self.captureOnCommitCallbacks(execute=True):
-                confirmed = confirm_handin(handin.id, actor_role="admin")
+            # TransactionTestCase: on_commit callbacks run on real commit.
+            confirmed = confirm_handin(handin.id, actor_role="admin")
         self.assertEqual(confirmed.status, "confirmed")

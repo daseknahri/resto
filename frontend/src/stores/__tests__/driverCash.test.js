@@ -173,4 +173,24 @@ describe("useDriverCashStore", () => {
     expect(api.post).toHaveBeenCalledWith("/driver/cash-handin/12/cancel/", {});
     expect(store.pendingHandIn).toBeNull();
   });
+  it("attributes the hand-in to the single tenant in by_tenant", async () => {
+    const store = useDriverCashStore();
+    store._apply(normalizeCashHeld({
+      cash_held: "640", cash_cap: 1000,
+      cash_by_tenant: [{ tenant_id: 7, cash_held: "640.00", pending_handin: "0.00" }],
+      pending: [],
+    }));
+    api.post.mockResolvedValueOnce({
+      data: {
+        handin: { id: 9, amount: "640.00", code: "111222", status: "pending", tenant_id: 7 },
+        duplicate: false, cash_held: "640.00", cash_cap: "1000.00",
+      },
+    });
+    await store.initiateHandIn(640);
+    expect(api.post).toHaveBeenCalledWith("/driver/cash-handin/", {
+      amount: "640.00",
+      idempotency_key: "cash-key-1",
+      tenant_id: 7,
+    });
+  });
 });

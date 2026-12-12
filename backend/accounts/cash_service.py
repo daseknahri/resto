@@ -29,7 +29,7 @@ held reads as ``overdue`` on the driver payload and the admin board, aged
 FIFO (confirmed hand-ins clear the oldest collections first).
 """
 import logging
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction

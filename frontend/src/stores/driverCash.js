@@ -180,7 +180,7 @@ export const useDriverCashStore = defineStore("driverCash", {
      * hand-in (with the code to show) or null on failure, with handInError
      * holding the backend code for the panel to localize.
      */
-    async initiateHandIn(amount) {
+    async initiateHandIn(amount, tenantId = null) {
       const value = Number(amount);
       if (!Number.isFinite(value) || value <= 0) {
         this.handInError = "bad_amount";
@@ -190,6 +190,9 @@ export const useDriverCashStore = defineStore("driverCash", {
         this.handInError = "exceeds_held";
         return null;
       }
+      // BE requires tenant_id when cash spans restaurants; with a single
+      // tenant in byTenant we can attribute it unambiguously.
+      const tenant = tenantId ?? (this.byTenant.length === 1 ? this.byTenant[0].tenant_id : null);
       if (this._handInKeyAmount !== value || !this._handInKey) {
         this._handInKey = newIdempotencyKey();
         this._handInKeyAmount = value;
@@ -200,6 +203,7 @@ export const useDriverCashStore = defineStore("driverCash", {
         const { data } = await api.post("/driver/cash-handin/", {
           amount: value.toFixed(2),
           idempotency_key: this._handInKey,
+          ...(tenant !== null && tenant !== undefined ? { tenant_id: tenant } : {}),
         });
         this._handInKey = null;
         this._handInKeyAmount = null;

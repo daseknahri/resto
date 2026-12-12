@@ -1832,6 +1832,7 @@ driver: {
   cashHandInDeadline: "hand in by {when}",
   cashHandInCta: "Hand in cash",
   cashHandInAmountLabel: "Amount you are handing in",
+  cashHandInTenantLabel: "Restaurant this cash belongs to",
   cashHandInConfirmCta: "Start hand-in",
   cashHandInShowCode: "Show this code to the person taking {amount} in cash:",
   cashHandInCode: "Hand-in code",

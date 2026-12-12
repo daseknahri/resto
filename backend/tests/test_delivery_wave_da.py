@@ -17,7 +17,7 @@ shared models; tenant_id is a loose integer) so no tenant schema is needed.
 """
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone

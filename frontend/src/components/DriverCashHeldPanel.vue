@@ -96,6 +96,16 @@
       <label class="block text-xs font-medium text-slate-400" for="driver-cash-hand-in-amount">
         {{ t('driver.cashHandInAmountLabel') }}
       </label>
+      <select
+        v-if="cash.byTenant.length > 1"
+        v-model="tenantInput"
+        class="ui-input min-h-[48px] w-full text-base"
+        :aria-label="t('driver.cashHandInTenantLabel')"
+      >
+        <option v-for="row in cash.byTenant" :key="row.tenant_id" :value="row.tenant_id">
+          #{{ row.tenant_id }} · {{ fmtMoney(row.cash_held) }}
+        </option>
+      </select>
       <div class="flex gap-2">
         <input
           id="driver-cash-hand-in-amount"
@@ -135,10 +145,14 @@ const cash = useDriverCashStore();
 
 const showForm = ref(false);
 const amountInput = ref('');
+const tenantInput = ref(null);
 
 const toggleForm = () => {
   showForm.value = !showForm.value;
-  if (showForm.value) amountInput.value = String(cash.cashHeld ?? '');
+  if (showForm.value) {
+    amountInput.value = String(cash.cashHeld ?? '');
+    tenantInput.value = cash.byTenant[0]?.tenant_id ?? null;
+  }
 };
 
 const ERROR_KEYS = {
@@ -146,6 +160,7 @@ const ERROR_KEYS = {
   exceeds_held: 'driver.cashHandInExceedsHeld',
   exceeds_cash_held: 'driver.cashHandInExceedsHeld',
   no_cash_held: 'driver.cashHandInExceedsHeld',
+  tenant_required: 'driver.cashHandInTenantLabel',
   already_pending: 'driver.cashHandInAlreadyPending',
   unavailable: 'driver.cashHeldUnavailable',
 };
@@ -169,7 +184,7 @@ const fmtDateTime = (iso) => {
 
 const submit = async () => {
   const amount = Number(String(amountInput.value).replace(',', '.'));
-  const pending = await cash.initiateHandIn(amount);
+  const pending = await cash.initiateHandIn(amount, cash.byTenant.length > 1 ? tenantInput.value : null);
   if (pending) showForm.value = false;
 };
 </script>

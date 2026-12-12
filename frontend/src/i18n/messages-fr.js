@@ -1830,6 +1830,7 @@ driver: {
   cashHandInDeadline: "a remettre avant {when}",
   cashHandInCta: "Remettre les especes",
   cashHandInAmountLabel: "Montant que vous remettez",
+  cashHandInTenantLabel: "Restaurant concerne par ces especes",
   cashHandInConfirmCta: "Commencer la remise",
   cashHandInShowCode: "Montrez ce code a la personne qui recoit {amount} en especes :",
   cashHandInCode: "Code de remise",

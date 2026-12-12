@@ -4275,6 +4275,7 @@ Object.assign(arabicMessages, {
     cashHandInDeadline: "التسليم قبل {when}",
     cashHandInCta: "تسليم النقد",
     cashHandInAmountLabel: "المبلغ الذي تسلّمه",
+    cashHandInTenantLabel: "المطعم الذي يخصه هذا النقد",
     cashHandInConfirmCta: "بدء التسليم",
     cashHandInShowCode: "أظهر هذا الرمز للشخص الذي يستلم {amount} نقداً:",
     cashHandInCode: "رمز التسليم",
