@@ -304,7 +304,7 @@ const fetchHealth = async () => {
   healthLoading.value = true;
   healthError.value = false;
   try {
-    const res = await api.get('/api/health/');
+    const res = await api.get('/health/');
     if (!res.data || typeof res.data.status !== 'string') {
       healthError.value = true;
       return;

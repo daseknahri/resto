@@ -872,11 +872,17 @@ CSRF_COOKIE_HTTPONLY = parse_bool_env("DJANGO_CSRF_COOKIE_HTTPONLY", False)
 SESSION_COOKIE_SAMESITE = os.getenv("DJANGO_SESSION_COOKIE_SAMESITE", "Lax")
 CSRF_COOKIE_SAMESITE = os.getenv("DJANGO_CSRF_COOKIE_SAMESITE", "Lax")
 def normalize_cookie_domain(value: str | None):
-    raw = (value or "").strip()
+    raw = (value or "").strip().lower()
     if not raw:
         return None
-    if raw in {"localhost", "127.0.0.1"}:
-        return raw
+    bare = raw.lstrip(".")
+    # Browsers reject Domain=.localhost / Domain=localhost (and any
+    # single-label or loopback domain): the cookie is silently dropped,
+    # so login appears to succeed but every API call is unauthenticated
+    # (403) and the realtime socket fails. Host-only cookies (None) are
+    # the correct scope for local / single-label deployments.
+    if bare in {"localhost", "127.0.0.1", "::1"} or "." not in bare:
+        return None
     if raw.startswith("."):
         return raw
     return f".{raw}"
@@ -885,10 +891,13 @@ def normalize_cookie_domain(value: str | None):
 SESSION_COOKIE_DOMAIN = normalize_cookie_domain(os.getenv("DJANGO_SESSION_COOKIE_DOMAIN"))
 CSRF_COOKIE_DOMAIN = normalize_cookie_domain(os.getenv("DJANGO_CSRF_COOKIE_DOMAIN"))
 if TENANT_DOMAIN_SUFFIX:
+    # Route through normalize_cookie_domain so a localhost / single-label
+    # suffix yields host-only cookies instead of a browser-rejected
+    # Domain=.localhost (see normalize_cookie_domain).
     if not SESSION_COOKIE_DOMAIN:
-        SESSION_COOKIE_DOMAIN = f".{TENANT_DOMAIN_SUFFIX}"
+        SESSION_COOKIE_DOMAIN = normalize_cookie_domain(TENANT_DOMAIN_SUFFIX)
     if not CSRF_COOKIE_DOMAIN:
-        CSRF_COOKIE_DOMAIN = f".{TENANT_DOMAIN_SUFFIX}"
+        CSRF_COOKIE_DOMAIN = normalize_cookie_domain(TENANT_DOMAIN_SUFFIX)
 USE_X_FORWARDED_HOST = parse_bool_env("DJANGO_USE_X_FORWARDED_HOST", not DEBUG)
 if parse_bool_env("DJANGO_SECURE_PROXY_SSL_HEADER", not DEBUG):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

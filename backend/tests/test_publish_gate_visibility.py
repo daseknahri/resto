@@ -146,3 +146,21 @@ class VisibilityPredicateParityTests(SimpleTestCase):
 
     def test_dish_predicate_matches_dish_viewset(self):
         self.assertEqual(self._customer_filter(DishViewSet, "Dish"), CUSTOMER_VISIBLE_DISH_FILTER)
+
+    def test_category_nested_dishes_filtered_for_guests(self):
+        """QA 12 Dec: /categories/ embedded unpublished/draft dishes for guests
+        (public menu showed a draft dish). The dishes prefetch must apply the
+        customer-visible dish filter when the caller cannot preview."""
+        with patch("menu.views.Category") as mock_cat, patch("menu.views.Dish") as mock_dish, patch("django.db.models.Prefetch") as mock_prefetch:
+            base = MagicMock()
+            mock_cat.objects.select_related.return_value.prefetch_related.return_value.all.return_value = base
+            viewset = CategoryViewSet()
+            viewset.request = SimpleNamespace(method="GET", query_params={})
+            with patch.object(CategoryViewSet, "_can_preview_unpublished", return_value=False):
+                viewset.get_queryset()
+        # Dish.objects.filter called with exactly the customer-visible filter.
+        mock_dish.objects.filter.assert_called_once_with(**CUSTOMER_VISIBLE_DISH_FILTER)
+        # And that filtered queryset is the one prefetched as "dishes".
+        mock_prefetch.assert_called_once_with(
+            "dishes", queryset=mock_dish.objects.filter.return_value
+        )

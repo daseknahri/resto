@@ -90,7 +90,7 @@
         <div class="flex flex-wrap gap-2">
           <span class="ui-chip-strong text-[11px] tracking-wide uppercase">{{ categoryName }}</span>
           <span v-if="dish.is_combo" class="ui-chip border-violet-500/40 bg-violet-500/10 text-violet-300 text-[11px] font-semibold">{{ t('combos.badge') }}</span>
-          <span v-for="tag in dish.tags" :key="tag" class="ui-chip text-[11px]">{{ t(`dishPage.tag_${tag}`) }}</span>
+          <span v-for="tag in dish.tags" :key="tag" class="ui-chip text-[11px]">{{ tagLabel(tag) }}</span>
           <span v-if="isBrowseOnlyPlan" class="ui-chip bg-sky-500/20 text-sky-200 text-[11px]">{{ t('dishPage.menuOnly') }}</span>
           <span v-if="dish.is_available === false" class="ui-chip border-red-500/40 bg-red-500/10 text-red-300 text-[11px]">{{ t('menu.soldOut') }}</span>
           <span v-if="dish.is_schedule_available === false" class="ui-chip border-slate-600/50 bg-slate-800/60 text-slate-400 text-[11px]">{{ t('menu.notAvailableNow') }}</span>
@@ -411,6 +411,8 @@ const cart   = useCartStore();
 const tenant = useTenantStore();
 const toast  = useToastStore();
 const { currentLocale, formatPrice, t } = useI18n();
+// Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
+const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); return v === k ? String(tag).replace(/_/g, ' ') : v; };
 const similarVis = useVisibility();
 
 const qty               = ref(1);

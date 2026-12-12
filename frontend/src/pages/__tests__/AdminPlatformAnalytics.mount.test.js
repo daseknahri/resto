@@ -465,7 +465,7 @@ describe("AdminPlatformAnalytics — platform health section (A-50)", () => {
   const mountWithHealth = async (healthPayload) => {
     _routes = {
       "/admin/platform-analytics/": { data: skeleton() },
-      "/api/health/": { data: healthPayload },
+      "/health/": { data: healthPayload },
     };
     wrapper = mountPage();
     await flushPromises();
@@ -473,7 +473,7 @@ describe("AdminPlatformAnalytics — platform health section (A-50)", () => {
   };
 
   const healthCalls = () =>
-    api.get.mock.calls.filter(([url]) => url.includes("/api/health/")).length;
+    api.get.mock.calls.filter(([url]) => url === "/health/").length;
 
   // ── (1) all checks green → section + overall OK ──────────────────────────
   it("shows the health section with overall OK when every check passes", async () => {

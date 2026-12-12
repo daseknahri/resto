@@ -2272,6 +2272,7 @@ adminDeliveryJobs: {
   statusDelivered: "Livree",
   statusFailed: "Echouee",
   statusCancelled: "Annulee",
+  statusFrozen: "Gelee",
   showingLatest: "Affichage de {count} taches sur {total}",
   pageOf: "Page {page} sur {pages}",
   prevPage: "Precedent",

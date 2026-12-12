@@ -2273,6 +2273,7 @@ adminDeliveryJobs: {
   statusDelivered: "Delivered",
   statusFailed: "Failed",
   statusCancelled: "Cancelled",
+  statusFrozen: "Frozen",
   showingLatest: "Showing {count} of {total} jobs",
   pageOf: "Page {page} of {pages}",
   prevPage: "Previous",

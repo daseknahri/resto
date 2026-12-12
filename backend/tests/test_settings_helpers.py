@@ -160,11 +160,18 @@ class NormalizeCookieDomainTests(SimpleTestCase):
     def test_whitespace_only_returns_none(self):
         self.assertIsNone(normalize_cookie_domain("   "))
 
-    def test_localhost_unchanged(self):
-        self.assertEqual(normalize_cookie_domain("localhost"), "localhost")
+    def test_localhost_is_host_only(self):
+        # Chrome drops Domain=.localhost / Domain=localhost cookies, which
+        # silently breaks login (403 on every API call). Host-only (None).
+        self.assertIsNone(normalize_cookie_domain("localhost"))
+        self.assertIsNone(normalize_cookie_domain(".localhost"))
 
-    def test_loopback_unchanged(self):
-        self.assertEqual(normalize_cookie_domain("127.0.0.1"), "127.0.0.1")
+    def test_loopback_is_host_only(self):
+        self.assertIsNone(normalize_cookie_domain("127.0.0.1"))
+        self.assertIsNone(normalize_cookie_domain("::1"))
+
+    def test_single_label_is_host_only(self):
+        self.assertIsNone(normalize_cookie_domain("intranet"))
 
     def test_domain_already_with_dot_unchanged(self):
         self.assertEqual(normalize_cookie_domain(".example.com"), ".example.com")

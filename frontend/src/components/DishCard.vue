@@ -56,7 +56,7 @@
           :key="tag"
           class="rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
           :class="tagBadgeClass(tag)"
-        >{{ t(`dishPage.tag_${tag}`) }}</span>
+        >{{ tagLabel(tag) }}</span>
         <span v-if="isSoldOut"         class="rounded-full border border-red-500/40 bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-300">{{ t('menu.soldOut') }}</span>
         <span v-else-if="isScheduleUnavailable" class="rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-500">{{ t('menu.notAvailableNow') }}</span>
         <!-- Customisable indicator -->
@@ -208,7 +208,7 @@
           :key="tag"
           class="rounded-full border px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm"
           :class="tagBadgeClass(tag)"
-        >{{ t(`dishPage.tag_${tag}`) }}</span>
+        >{{ tagLabel(tag) }}</span>
       </div>
       <!-- Sold-out overlay -->
       <div v-if="isSoldOut" class="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-[1px]">
@@ -353,6 +353,8 @@ const router = useRouter()
 const cart   = useCartStore()
 const toast  = useToastStore()
 const { t, formatPrice } = useI18n()
+// Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
+const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); return v === k ? String(tag).replace(/_/g, ' ') : v; };
 
 // ── Dietary tag badge colours ────────────────────────────────────────────────
 const TAG_COLOURS = {

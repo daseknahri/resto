@@ -865,9 +865,23 @@ class CategoryViewSet(PublishAccessMixin, viewsets.ModelViewSet):
     permission_classes = [IsTenantEditorOrReadOnly]
 
     def get_queryset(self):
+        # QA 12 Dec: nested dishes must follow the same visibility rule as
+        # the category itself - guests were receiving unpublished/draft
+        # dishes embedded in /categories/ (visible on the public menu).
+        from django.db.models import Prefetch
+
+        from menu.visibility import CUSTOMER_VISIBLE_DISH_FILTER
+
+        preview = self._can_preview_unpublished()
+        dish_qs = Dish.objects.all() if preview else Dish.objects.filter(**CUSTOMER_VISIBLE_DISH_FILTER)
         qs = (
             Category.objects.select_related("super_category")
-            .prefetch_related("dishes__options", "dishes__option_groups__options", "dishes__combo_components__component")
+            .prefetch_related(
+                Prefetch("dishes", queryset=dish_qs),
+                "dishes__options",
+                "dishes__option_groups__options",
+                "dishes__combo_components__component",
+            )
             .all()
         )
         qs = _filter_by_reference(

@@ -4728,6 +4728,7 @@ Object.assign(arabicMessages, {
     statusDelivered: "\u062a\u0645 \u0627\u0644\u062a\u0633\u0644\u064a\u0645",
     statusFailed: "\u0641\u0634\u0644",
     statusCancelled: "\u0645\u0644\u063a\u0649",
+    statusFrozen: "\u0645\u062c\u0645\u062f",
   showingLatest: "عرض {count} من أصل {total} مهمة",
   pageOf: "الصفحة {page} من {pages}",
   prevPage: "السابق",

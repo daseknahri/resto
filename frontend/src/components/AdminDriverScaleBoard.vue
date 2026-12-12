@@ -140,8 +140,9 @@ const fetchAll = async () => {
       api.get('/admin/driver-incidents/'),
       api.get('/admin/driver-shifts/'),
     ]);
-    incidents.value = inc.data.incidents || [];
-    shifts.value = sh.data.shifts || [];
+    // API returns DRF pagination ({results}); older shape kept as fallback.
+    incidents.value = inc.data.results || inc.data.incidents || [];
+    shifts.value = sh.data.results || sh.data.shifts || [];
   } catch {
     // Board is auxiliary; the drivers list itself stays usable.
     incidents.value = [];

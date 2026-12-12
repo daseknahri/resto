@@ -49,7 +49,7 @@
               :key="tag"
               class="rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
               :class="tagBadgeClass(tag)"
-            >{{ t(`dishPage.tag_${tag}`) }}</span>
+            >{{ tagLabel(tag) }}</span>
           </div>
         </div>
         <button
@@ -177,6 +177,8 @@ import { onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
+// Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
+const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); return v === k ? String(tag).replace(/_/g, ' ') : v; };
 
 defineProps({
   /** The dish whose option groups are being chosen (activeOptionDish). */

@@ -1240,7 +1240,7 @@
     v-model:error="cashoutModalError"
     :open="cashoutModalOpen"
     :busy="busy"
-    :max-amount="earnings ? earnings.available : null"
+    :max-amount="earnings ? Number(earnings.available) : null"
     :fmt-money="fmtMoney"
     @close="closeCashoutModal"
     @submit="submitCashout"

@@ -294,7 +294,7 @@ import { isAssignableJob } from '../lib/deliveryWaveDb';
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 
-const STATUSES = ['all', 'searching', 'assigned', 'at_restaurant', 'picked_up', 'arrived_at_customer', 'returning', 'returned', 'delivered', 'failed', 'cancelled'];
+const STATUSES = ['all', 'searching', 'assigned', 'at_restaurant', 'picked_up', 'arrived_at_customer', 'returning', 'returned', 'delivered', 'failed', 'cancelled', 'frozen'];
 const PAGE_SIZE = 100;
 const loading = ref(true);
 const refreshing = ref(false);
@@ -352,6 +352,7 @@ const STATUS_LABELS = {
   delivered: 'adminDeliveryJobs.statusDelivered',
   failed: 'adminDeliveryJobs.statusFailed',
   cancelled: 'adminDeliveryJobs.statusCancelled',
+  frozen: 'adminDeliveryJobs.statusFrozen',
 };
 // For at_restaurant chips, branch on the job's business_type; all others use static map.
 const statusLabel = (s, businessType) => {

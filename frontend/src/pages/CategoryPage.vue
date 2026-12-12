@@ -158,7 +158,7 @@
             <li
               v-for="tag in dish.tags"
               :key="tag"
-            ><span class="rounded-full border border-slate-700/60 bg-slate-800/40 px-2 py-0.5 text-[10px] text-slate-400">{{ t(`dishPage.tag_${tag}`) }}</span></li>
+            ><span class="rounded-full border border-slate-700/60 bg-slate-800/40 px-2 py-0.5 text-[10px] text-slate-400">{{ tagLabel(tag) }}</span></li>
           </ul>
 
           <ul v-if="dish.options?.length || dish.option_groups?.length" class="flex flex-wrap gap-1.5 list-none p-0 m-0">
@@ -252,6 +252,8 @@ const cart = useCartStore();
 const tenant = useTenantStore();
 const toast = useToastStore();
 const { currentLocale, formatPrice, itemCountLabel, t } = useI18n();
+// Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
+const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); return v === k ? String(tag).replace(/_/g, ' ') : v; };
 const search = ref("");
 
 const dishes = computed(() => menu.dishes[props.slug] || []);
