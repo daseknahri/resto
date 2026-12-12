@@ -298,6 +298,30 @@
         <p class="flex-1 text-sm text-red-300">{{ errorMsg }}</p>
       </div>
 
+      <!-- Push failure surfaced (Wave D-A P0 #5): an online-idle driver
+           waiting screen-off depends on push; a failed subscribe must not
+           be silently swallowed. -->
+      <div
+        v-if="pushNeedsAttention"
+        class="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 ui-reveal"
+        role="alert"
+      >
+        <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-amber-200">{{ t('driver.pushFailedTitle') }}</p>
+          <p class="mt-0.5 text-xs text-slate-400">{{ t('driver.pushFailedHint') }}</p>
+        </div>
+        <button
+          type="button"
+          class="ui-btn-outline ui-press min-h-[48px] shrink-0 px-3 py-2 text-xs font-semibold"
+          @click="attemptPushSubscribe"
+        >{{ t('driver.pushRetry') }}</button>
+      </div>
+
+      <!-- Offline queue visibility + cash-in-hand (Wave D-A) -->
+      <DriverQueueStatus :fmt-money="fmtMoney" />
+      <DriverCashHeldPanel :fmt-money="fmtMoney" />
+
       <!-- ── Wallet accordion — today strip is the collapsed header ──
            Always collapsed while active job is running; driver can expand
            to see earnings/available/cash-out. Default collapsed otherwise. -->
@@ -1104,11 +1128,16 @@ import DriverPageActiveJob from '../components/DriverPageActiveJob.vue';
 import DriverRateCustomerModal from '../components/DriverRateCustomerModal.vue';
 import DriverDeliveryCodeModal from '../components/DriverDeliveryCodeModal.vue';
 import DriverCashoutModal from '../components/DriverCashoutModal.vue';
+import DriverCashHeldPanel from '../components/DriverCashHeldPanel.vue';
+import DriverQueueStatus from '../components/DriverQueueStatus.vue';
 import { useI18n } from '../composables/useI18n';
 import { useCustomerStore } from '../stores/customer';
 import { useToastStore } from '../stores/toast';
 import { useCustomerPush } from '../composables/useCustomerPush';
 import { useDriverRealtime } from '../composables/useDriverRealtime';
+import { useWakeLock } from '../composables/useWakeLock';
+import { useDriverQueueStore } from '../stores/driverQueue';
+import { useDriverCashStore } from '../stores/driverCash';
 import { useFocusTrap } from '../composables/useFocusTrap';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
@@ -1148,6 +1177,38 @@ const vehicle = ref('');
 const online = ref(false);
 const activeJob = ref(null);
 const pendingJobs = ref([]);
+
+// Wave D-A: persisted offline action queue + cash-in-hand. The queue store
+// owns accept/status/delivered writes so a dead-zone tap (or an app kill at
+// the door) cannot lose the delivery code, cash amount, or proof photo.
+const queueStore = useDriverQueueStore();
+const cashStore = useDriverCashStore();
+
+// Push subscribe failure is surfaced (banner + re-subscribe), never silently
+// swallowed: screen-off offer delivery depends on it.
+const pushAttempted = ref(false);
+const pushNeedsAttention = computed(
+  () => online.value && pushAttempted.value && !driverPush.subscribed.value,
+);
+const attemptPushSubscribe = async () => {
+  pushAttempted.value = true;
+  try {
+    const res = await driverPush.subscribe();
+    if (res && !res.ok && res.reason !== 'busy') {
+      toast.show(t('driver.pushUnavailable'), 'error', 5000);
+    }
+    return res;
+  } catch { /* lastError carries the reason; banner stays up */ return null; }
+};
+const ensurePushOnOnline = async () => {
+  pushAttempted.value = true;
+  try {
+    if (driverPush.subscribed.value) await driverPush.autoRestore();
+    else if (driverPush.permission.value === 'granted') await driverPush.subscribe();
+    // Permission not granted yet: leave the banner up — its button is the
+    // user gesture the permission prompt needs.
+  } catch { /* surfaced via the banner */ }
+};
 
 // ── Job-offer audio alert ────────────────────────────────────────────────────
 const DRIVER_SOUND_KEY = typeof window === 'undefined' ? 'driver:sound' : `driver:sound:${window.location.hostname}`;
@@ -1192,6 +1253,13 @@ watch(
 const driverVehicleType = ref('motorbike'); // populated from /driver/status/
 const rideOffers = ref([]);
 const activeRide = ref(null);
+// Screen-off idle (Wave D-A P0 #5): wake-lock while online — waiting for an
+// offer counts, not only an active job — released on offline, and dropped
+// on low battery unless a job/ride is actually in progress.
+useWakeLock({
+  enabled: online,
+  essential: () => Boolean(activeJob.value || activeRide.value),
+});
 const loadingRides = ref(false);
 const releaseRideConfirmOpen = ref(false);
 const releaseRideDialogRef = ref(null);
@@ -1477,6 +1545,7 @@ const fetchEarnings = async () => {
   try {
     const { data } = await api.get('/driver/earnings/');
     earnings.value = data;
+    cashStore.applyCashPayload(data);
   } catch {
     // Keep the last-known earnings on a transient blip. Nulling it collapses the whole
     // wallet + cash-out + stats block (rendered under v-if="earnings"), locking the driver
@@ -1535,6 +1604,7 @@ const _afterDelivered = async (data, job) => {
     if (job && job.restaurant_slug) openCustomerRating(job);
     await fetchJobs();
     fetchEarnings();
+    cashStore.fetchCashHeld();
   } else {
     activeJob.value = data;
   }
@@ -1558,27 +1628,37 @@ const submitDeliveryCode = async () => {
   // than a deliberate 0, which the driver types explicitly).
   const _cash = cashCollectedInput.value.trim();
   try {
-    let data;
-    if (proofPhotoFile.value) {
-      // Photo path: multipart POST with the image; no code required.
-      const fd = new FormData();
-      fd.append('status', 'delivered');
-      fd.append('proof_photo', proofPhotoFile.value);
-      if (_cash) fd.append('cash_collected', _cash);
-      ({ data } = await api.patch(`/driver/jobs/${job.id}/status/`, fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      }));
+    // Through the offline queue: a dead-zone close (code + cash, or proof
+    // photo + cash) is persisted and replayed idempotently on reconnect.
+    // A wrong code is a permanent error and still surfaces immediately.
+    const payload = { status: 'delivered' };
+    if (code) payload.code = code;
+    if (_cash) payload.cash_collected = _cash;
+    const result = await queueStore.submit(
+      { kind: 'delivered', jobId: job.id, payload },
+      { photoFile: proofPhotoFile.value },
+    );
+    if (result.queued) {
+      if (job?.collect_cash && job?.order_total) {
+        lastCollectedCash.value = _cash || job.order_total;
+      }
+      proofPhotoFile.value = null;
+      codeInput.value = '';
+      closeCodeModal();
+      activeJob.value = null;
+      toast.show(t('driver.queuedToast'), 'info', 4000);
     } else {
-      const _body = { status: 'delivered', code };
-      if (_cash) _body.cash_collected = _cash;
-      ({ data } = await api.patch(`/driver/jobs/${job.id}/status/`, _body));
+      await _afterDelivered(result.data, job);
     }
-    await _afterDelivered(data, job);
   } catch (err) {
     const errCode = err?.response?.data?.code;
-    codeError.value = errCode === 'bad_delivery_code'
-      ? t('driver.badDeliveryCode')
-      : extractApiErrorMessage(err, t('driver.errorGeneric'));
+    if (err?.code === 'photo_too_large') {
+      codeError.value = t('driver.photoTooLarge');
+    } else {
+      codeError.value = errCode === 'bad_delivery_code'
+        ? t('driver.badDeliveryCode')
+        : extractApiErrorMessage(err, t('driver.errorGeneric'));
+    }
   } finally {
     codeSubmitting.value = false;
   }
@@ -1732,6 +1812,7 @@ const fetchStatus = async () => {
     // D-2a: show a distinct rejected screen instead of the generic apply screen.
     driverRejected.value = Boolean(data.driver_rejected);
     driverRejectionReason.value = data.driver_rejection_reason || '';
+    cashStore.applyCashPayload(data);
   } catch {
     isDriver.value = Boolean(customerStore.customer?.is_driver);
   }
@@ -1759,13 +1840,39 @@ const STALE_AFTER_FAILURES = 2;
 const _pollFailCount = ref(0);
 const connectionStale = computed(() => _pollFailCount.value >= STALE_AFTER_FAILURES);
 
+// Queued offline actions are the driver's latest intent: a poll that still
+// shows the pre-action server state must not resurrect a delivered job or
+// un-accept an accepted one. Overlay queued entries onto the fetched state.
+const _applyQueuedOptimistic = () => {
+  for (const entry of queueStore.queuedEntries) {
+    const jobId = String(entry.jobId);
+    if (entry.kind === 'accept') {
+      const offered = pendingJobs.value.find((j) => String(j.id) === jobId);
+      if (offered && !activeJob.value) {
+        activeJob.value = { ...offered, status: 'assigned' };
+        pendingJobs.value = pendingJobs.value.filter((j) => String(j.id) !== jobId);
+      }
+    } else if (entry.kind === 'decline') {
+      pendingJobs.value = pendingJobs.value.filter((j) => String(j.id) !== jobId);
+    } else if (entry.kind === 'delivered') {
+      if (activeJob.value && String(activeJob.value.id) === jobId) activeJob.value = null;
+    } else if (entry.kind === 'status' && activeJob.value && String(activeJob.value.id) === jobId) {
+      activeJob.value = entry.payload?.status === 'failed'
+        ? null
+        : { ...activeJob.value, status: entry.payload?.status || activeJob.value.status };
+    }
+  }
+};
+
 const fetchJobs = async () => {
   if (!isDriver.value) return;
   loadingJobs.value = true;
   try {
     const { data } = await api.get('/driver/jobs/');
+    cashStore.applyCashPayload(data);
     activeJob.value = (data.active && data.active[0]) || null;
     pendingJobs.value = data.pending || [];
+    _applyQueuedOptimistic();
     _pollFailCount.value = 0;
   } catch {
     /* keep last */
@@ -1792,6 +1899,10 @@ const pollTick = () => {
   // catches a PENDING→PAID/expired transition within one cycle; fetchCashout itself
   // fires the "redeemed" toast when it notices the pending request just resolved.
   fetchCashout();
+  // Replay any queued offline actions and keep cash-in-hand current (a
+  // hand-in confirmed by admin lands here within one poll cycle).
+  if (queueStore.queuedEntries.length) queueStore.flushQueue();
+  cashStore.fetchCashHeld();
 };
 
 // Wave D-A: with the driver socket live, offers/cancels arrive by push-frame
@@ -1871,14 +1982,12 @@ const toggleOnline = async () => {
           offerModalRef.value?.enableSound?.();
         }
       } catch { /* storage unavailable — non-fatal */ }
-      // Subscribe to web push so new jobs reach the driver even when backgrounded.
-      // Wave D-A: failure is surfaced, not swallowed — a driver who believes
-      // push is armed but isn't would miss every screen-off offer.
-      driverPush.subscribe().then((res) => {
-        if (res && !res.ok && res.reason !== 'busy') {
-          toast.show(t('driver.pushUnavailable'), 'error', 5000);
-        }
-      }).catch(() => {});
+      // Subscribe to web push so new jobs reach the driver even when
+      // backgrounded; failure is surfaced (toast + banner with
+      // re-subscribe), never swallowed.
+      attemptPushSubscribe();
+      if (queueStore.queuedEntries.length) queueStore.flushQueue();
+      cashStore.fetchCashHeld();
       await fetchJobs();
       if (driverVehicleType.value === 'car') fetchRides();
     } else {
@@ -1898,9 +2007,16 @@ const accept = async (jobId) => {
   errorMsg.value = '';
   busy.value = true;
   try {
-    const { data } = await api.post(`/driver/jobs/${jobId}/accept/`, {});
-    activeJob.value = data;
-    pendingJobs.value = [];
+    const result = await queueStore.submit({ kind: 'accept', jobId });
+    if (result.queued) {
+      const offered = pendingJobs.value.find((j) => String(j.id) === String(jobId));
+      if (offered) activeJob.value = { ...offered, status: 'assigned' };
+      pendingJobs.value = [];
+      toast.show(t('driver.queuedToast'), 'info', 4000);
+    } else {
+      activeJob.value = result.data;
+      pendingJobs.value = [];
+    }
   } catch (err) {
     errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
     await fetchJobs(); // someone else may have taken it
@@ -1914,9 +2030,10 @@ const decline = async (jobId) => {
   errorMsg.value = '';
   busy.value = true;
   try {
-    await api.post(`/driver/jobs/${jobId}/decline/`, {});
+    const result = await queueStore.submit({ kind: 'decline', jobId });
     // Drop it from view right away; the next poll reflects the cascade.
     pendingJobs.value = pendingJobs.value.filter((j) => j.id !== jobId);
+    if (result.queued) toast.show(t('driver.queuedToast'), 'info', 4000);
   } catch {
     errorMsg.value = t('driver.errorGeneric');
     await fetchJobs();
@@ -2122,7 +2239,15 @@ const advance = async (toStatus, extra = {}) => {
   busy.value = true;
   try {
     const job = activeJob.value;
-    const { data } = await api.patch(`/driver/jobs/${job.id}/status/`, payload);
+    const result = await queueStore.submit({ kind: 'status', jobId: job.id, payload });
+    if (result.queued) {
+      // Optimistic: the driver keeps moving; sync replays in order and a
+      // permanent refusal surfaces in the queue panel, never silently.
+      activeJob.value = toStatus === 'failed' ? null : { ...job, status: toStatus };
+      toast.show(t('driver.queuedToast'), 'info', 4000);
+      return;
+    }
+    const data = result.data;
     if (data.is_terminal) {
       // advance() only reaches a terminal state via 'failed' ('delivered' returns early
       // to the code modal above). Don't tell a driver who just reported a no-show / bad
@@ -2255,42 +2380,17 @@ const stopGeo = () => {
   lastPositionAckMs = 0;
 };
 
-// ── Screen wake-lock during an active job ─────────────────────────────────────
-// A driver props the phone on a mount and never taps it for minutes between legs;
-// the screen must not sleep mid-job. Acquire a wake-lock while a delivery OR ride
-// is active and the driver is online; release on terminal/offline; re-acquire on
-// visibilitychange (the OS drops the lock when the tab is hidden).
-let wakeLock = null;
-const releaseWakeLock = async () => {
-  if (wakeLock) {
-    try { await wakeLock.release(); } catch (e) { void e; }
-    wakeLock = null;
-  }
-};
-const hasActiveWork = () => online.value && (activeJob.value != null || activeRide.value != null);
-const acquireWakeLock = async () => {
-  if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
-  if (wakeLock || !hasActiveWork()) return;
-  try {
-    wakeLock = await navigator.wakeLock.request('screen');
-    wakeLock.addEventListener?.('release', () => { wakeLock = null; });
-  } catch (e) { void e; /* user-agent may reject (battery saver) — graceful no-op */ }
-};
-const syncWakeLock = () => {
-  if (hasActiveWork()) acquireWakeLock();
-  else releaseWakeLock();
-};
+// ── Visibility: wake-lock itself is owned by useWakeLock (online-idle
+// included, see setup above); here we only refresh data + replay the
+// offline queue when the driver surfaces the app again.
 const onVisibilityChange = () => {
-  // Re-acquire when the tab becomes visible again (the lock is auto-dropped while hidden).
   if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-    syncWakeLock();
     // LOG-05: refresh immediately on unlock so the driver doesn't stare at stale
     // jobs/rides until the next poll tick (mirrors WaiterPage / OwnerKitchen).
     pollTick();
+    if (queueStore.queuedEntries.length) queueStore.flushQueue();
   }
 };
-// Keep the wake-lock in step with the active-work state.
-watch([activeJob, activeRide, online], syncWakeLock);
 
 // ── Approved-driver dashboard bootstrap ───────────────────────────────────────
 // Loads jobs/earnings/cash-out (+ rides), starts geo + push, and kicks off polling.
@@ -2302,13 +2402,28 @@ let dashboardBootstrapped = false;
 const bootstrapDriverDashboard = async () => {
   if (!isDriver.value || !approved.value || dashboardBootstrapped) return;
   dashboardBootstrapped = true;
+  queueStore.setCallbacks({
+    onSynced: () => {
+      if (queueStore.queuedEntries.length) return; // one toast/refresh per flush
+      toast.show(t('driver.syncedToast'), 'success', 3000);
+      fetchJobs();
+      fetchEarnings();
+      cashStore.fetchCashHeld();
+    },
+    onFailed: () => {
+      toast.show(t('driver.queueFailedToast'), 'error', 5000);
+      fetchJobs();
+    },
+  });
+  queueStore.setupConnectivityListeners();
   await fetchJobs();
   fetchEarnings();
   fetchCashout();
+  cashStore.fetchCashHeld();
   if (driverVehicleType.value === 'car') fetchRides();
   if (online.value) {
     startGeo(); // idempotent — no-op if the geo watch is already running
-    driverPush.autoRestore().catch(() => {}); // re-arm push if previously opted in
+    ensurePushOnOnline(); // re-arm push; failure surfaces as a banner
   }
   ensurePoll(); // idempotent — never double-starts the poll timer
   driverRealtime.connect(); // Wave D-A offer socket; polling stays as fallback
@@ -2364,7 +2479,7 @@ onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer);
   if (offerCountdownTimer) clearInterval(offerCountdownTimer); // Item B cleanup
   stopGeo();
-  releaseWakeLock();
+  queueStore.teardownConnectivityListeners();
   if (typeof window !== 'undefined') {
     window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
     window.removeEventListener('appinstalled', onAppInstalled);

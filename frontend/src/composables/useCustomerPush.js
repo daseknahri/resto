@@ -133,10 +133,10 @@ export function useCustomerPush() {
   // Re-subscribe silently on load when the customer previously opted in (browser push
   // subscriptions can expire). Call once from CustomerLayout on mount.
   const autoRestore = async () => {
-    if (!_supported) return;
-    if (Notification.permission !== 'granted') return;
-    if (localStorage.getItem(_LS_KEY) !== '1') return;
-    await subscribe();
+    if (!_supported) return { ok: false, reason: 'unsupported' };
+    if (Notification.permission !== 'granted') return { ok: false, reason: 'denied' };
+    if (localStorage.getItem(_LS_KEY) !== '1') return { ok: false, reason: 'idle' };
+    return subscribe();
   };
 
   // One-word status for UI: 'unsupported' | 'subscribed' | 'denied' |

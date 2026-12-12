@@ -448,6 +448,24 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
             "confirmed_at", "resolved_at", "wallet_topup_status",
             "wallet_transaction_id", "partner_customer_id",
         ])
+        # Wave D-A integration: tell the driver's socket so the cash-held
+        # balance refreshes live. on_commit so a rolled-back confirm never
+        # emits; the emit itself never raises, so it can never break the
+        # confirm. Covers admin + owner confirms (both land here).
+        _driver_id, _amount = handin.driver_id, handin.amount
+
+        def _emit_confirmed():
+            try:
+                from accounts.driver_realtime import emit_hand_in_confirmed
+
+                emit_hand_in_confirmed(_driver_id, _amount)
+            except Exception:
+                payments_logger.debug(
+                    "hand_in_confirmed emit failed driver_id=%s",
+                    _driver_id, exc_info=True,
+                )
+
+        transaction.on_commit(_emit_confirmed)
         return handin
 
 

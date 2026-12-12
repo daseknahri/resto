@@ -176,11 +176,10 @@ def emit_job_cancelled(driver_id, order_number="", job_id=None):
 
 
 def emit_hand_in_confirmed(driver_id, amount, currency="MAD"):
-    """WS hand_in_confirmed seam for the Wave D-A COD hand-in flow: call when
-    an admin/restaurant confirms a driver's cash hand-in so the driver's
-    cash-held balance refreshes live. No caller yet (hand-in is the money
-    agent's build); the event name/payload are fixed here so both sides agree.
-    Never raises."""
+    """WS hand_in_confirmed for the Wave D-A COD hand-in flow: called from
+    cash_service.confirm_handin (on commit) when an admin/restaurant
+    confirms a driver's cash hand-in so the driver's cash-held balance
+    refreshes live. Never raises."""
     if not driver_id:
         return False
     try:

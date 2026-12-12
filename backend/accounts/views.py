@@ -8636,6 +8636,31 @@ class DriverJobAcceptView(APIView):
         if not (customer.is_driver and customer.driver_approved and customer.is_driver_online):
             return Response({"detail": "Driver must be approved and online to accept jobs."}, status=status.HTTP_403_FORBIDDEN)
 
+        # Wave D-A offline-queue replay: the FE queue sends a stable
+        # idempotency_key and replays after a lost response. If this job is
+        # already this driver's (accepted, in progress, or delivered), the
+        # accept already landed — answer success, not the active-job 409 /
+        # job-not-available 404 a fresh accept would get.
+        if str(request.data.get("idempotency_key") or "").strip():
+            _mine = (
+                DeliveryJob.objects.filter(pk=job_id, driver=customer)
+                .exclude(status__in=(
+                    DeliveryJob.Status.SEARCHING, DeliveryJob.Status.FAILED,
+                    DeliveryJob.Status.CANCELLED,
+                ))
+                .first()
+            )
+            if _mine is not None:
+                _bt = _mine.business_type or "restaurant"
+                return Response(
+                    {
+                        **_serialize_driver_active_job(_mine, business_type=_bt),
+                        "already_applied": True,
+                        "assigned_to_me": True,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
         # Check driver doesn't already have an active job
         if DeliveryJob.objects.filter(
             driver=customer,
@@ -8820,7 +8845,9 @@ class DriverJobDeclineView(APIView):
 
     Records the decline and immediately cascades the job to the next-nearest driver
     (or the open pool). Only the driver currently holding the offer can decline it;
-    for anyone else it's a harmless no-op success.
+    for anyone else it's a harmless no-op success — which also makes the
+    Wave D-A offline-queue replay (stable idempotency_key in the body,
+    accepted and ignored) safe: a replayed decline is the same no-op.
     """
 
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
@@ -9335,6 +9362,38 @@ class DriverJobStatusUpdateView(APIView):
                 job = DeliveryJob.objects.select_for_update().get(pk=job_id, driver=customer)
             except DeliveryJob.DoesNotExist:
                 return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            # Wave D-A offline-queue replay: the FE queue sends a stable
+            # idempotency_key (multipart field on the photo path) and
+            # replays after a lost response. If the job is already in (or
+            # past) the requested state, that transition already landed —
+            # answer success WITHOUT re-running side effects (no second
+            # earnings credit, cash booking, or code-attempt increment).
+            if str(request.data.get("idempotency_key") or "").strip():
+                _rank = {
+                    DeliveryJob.Status.ASSIGNED: 0,
+                    DeliveryJob.Status.AT_RESTAURANT: 1,
+                    DeliveryJob.Status.PICKED_UP: 2,
+                    DeliveryJob.Status.DELIVERED: 3,
+                }
+                _already = (
+                    job.status == new_status
+                    or (
+                        new_status in _rank
+                        and job.status in _rank
+                        and _rank[job.status] > _rank[new_status]
+                    )
+                )
+                if _already:
+                    _bt = job.business_type or "restaurant"
+                    return Response(
+                        {
+                            **_serialize_driver_active_job(job, business_type=_bt),
+                            "already_applied": True,
+                            "assigned_to_me": True,
+                        },
+                        status=status.HTTP_200_OK,
+                    )
 
             allowed = self.VALID_TRANSITIONS.get(job.status, [])
             if new_status not in allowed:

@@ -108,4 +108,19 @@ describe("useCustomerPush status surfacing", () => {
       expect.objectContaining({ endpoint: "https://push.example/sub" }),
     );
   });
+
+  it("reports unsupported instead of silently returning (FE banner case)", async () => {
+    // Undo earlier tests' browser stubs: jsdom surface is unsupported.
+    vi.unstubAllGlobals();
+    delete window.PushManager;
+    const push = await freshPush();
+    const res = await push.subscribe();
+    expect(res).toEqual({ ok: false, reason: "unsupported" });
+    expect(push.lastError.value).toBe("unsupported");
+    expect(push.subscribed.value).toBe(false);
+    await expect(push.autoRestore()).resolves.toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
+  });
 });
