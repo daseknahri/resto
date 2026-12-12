@@ -379,6 +379,89 @@ class DriverCashoutRequest(models.Model):
         return f"Cashout {self.amount} ({self.status}) driver {self.driver_id}"
 
 
+class DriverCashHandIn(models.Model):
+    """A driver handing COD cash back (Wave D-A money safety).
+
+    The driver initiates a hand-in for cash collected on delivered COD jobs
+    (attributed to ONE tenant — the restaurant whose orders the cash came
+    from; partial amounts allowed) and shows the short code; a platform
+    admin or that restaurant's owner confirms physical receipt. Only a
+    CONFIRMED hand-in reduces the driver's cash-held balance
+    (SUM(DeliveryJob.cash_collected) − SUM(confirmed hand-ins)).
+
+    On confirmation the decided settlement model applies: the cash backs a
+    top-up of the tenant's linked partner wallet (TenantCustomerLink), so
+    accrued food + delivery commission can then be settled out of it —
+    exactly like record_cash_topup, but the cash came from the driver, not
+    the partner. ``wallet_topup_status`` records that leg honestly:
+    credited / skipped_no_partner_link / skipped_unverified_wallet /
+    failed — a missing link never blocks recording the physical hand-in,
+    it surfaces on the admin cash board instead. Lives in the public schema.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending confirmation"
+        CONFIRMED = "confirmed", "Confirmed received"
+        REJECTED = "rejected", "Rejected"
+        CANCELLED = "cancelled", "Cancelled by driver"
+
+    class WalletTopupStatus(models.TextChoices):
+        NOT_ATTEMPTED = "not_attempted", "Not attempted"
+        CREDITED = "credited", "Partner wallet credited"
+        SKIPPED_NO_PARTNER_LINK = "skipped_no_partner_link", "No linked partner wallet"
+        SKIPPED_UNVERIFIED = "skipped_unverified_wallet", "Partner wallet unverified"
+        FAILED = "failed", "Top-up failed"
+
+    driver = models.ForeignKey(
+        Customer, on_delete=models.CASCADE, related_name="cash_handins"
+    )
+    tenant_id = models.IntegerField(db_index=True)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=8, default="MAD")
+    # Short code the driver shows the confirmer (mirrors DriverCashoutRequest).
+    code = models.CharField(max_length=12, db_index=True)
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    # Client-supplied (or server-fingerprinted) dedupe for the initiate call.
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    # Who confirmed/rejected: a platform-admin or tenant-owner User id, plus
+    # which hat they wore ("admin" | "owner") — the who-can-confirm decision
+    # is still open with the owner, so both are allowed and recorded.
+    confirmed_by_user_id = models.IntegerField(null=True, blank=True)
+    confirmed_by_role = models.CharField(max_length=12, blank=True, default="")
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    wallet_topup_status = models.CharField(
+        max_length=32, choices=WalletTopupStatus.choices,
+        default=WalletTopupStatus.NOT_ATTEMPTED,
+    )
+    wallet_transaction_id = models.IntegerField(null=True, blank=True)
+    partner_customer_id = models.IntegerField(null=True, blank=True)
+    note = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("driver", "status"), name="handin_driver_status_idx"),
+            models.Index(fields=("tenant_id", "status"), name="handin_tenant_status_idx"),
+        ]
+        constraints = [
+            # At most ONE live (PENDING) hand-in per code — mirrors the
+            # cash-out code constraint; a confirm must never resolve the
+            # wrong driver's hand-in.
+            models.UniqueConstraint(
+                fields=["code"],
+                condition=models.Q(status="pending"),
+                name="uniq_pending_handin_code",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"CashHandIn {self.amount} ({self.status}) driver {self.driver_id} tenant {self.tenant_id}"
+
+
 class CustomerOrderRef(models.Model):
     """Public-schema mirror of a customer's order, for cross-restaurant history.
 
@@ -566,6 +649,14 @@ class PlatformConfig(models.Model):
     ride_minimum_fare = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("12.00"))
     # Platform commission on ride earnings (0 = driver keeps 100%).
     ride_commission_pct = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    # Wave D-A (COD money safety): max COD cash a driver may hold before new
+    # COD jobs stop being offered/accepted. Default 1,000 MAD (reversible
+    # default until the owner sets it); 0 disables the cap. The env fallback
+    # is settings.DRIVER_CASH_CAP_MAD (used until this row exists) — see
+    # accounts/cash_service.py:driver_cash_cap.
+    driver_cash_cap = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("1000.00")
+    )
     # Per-minute surcharge (0 = disabled — fully backward compatible).
     ride_per_minute = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     updated_at = models.DateTimeField(auto_now=True)
@@ -1188,6 +1279,12 @@ class DeliveryJob(models.Model):
         AT_RESTAURANT = "at_restaurant", "At restaurant"
         PICKED_UP = "picked_up", "Picked up"
         DELIVERED = "delivered", "Delivered"
+        # Wave D-A: the assigned driver was revoked AFTER pickup — the food
+        # is with a driver who can no longer advance the job. Frozen jobs
+        # are never auto-redispatched/cancelled/swept; an admin or the
+        # restaurant owner must explicitly reassign (food-transfer note)
+        # or fail the job. picked_up_at + driver stay as the evidence.
+        FROZEN = "frozen", "Frozen (driver revoked after pickup)"
         FAILED = "failed", "Failed"
         CANCELLED = "cancelled", "Cancelled"  # the underlying order was cancelled
 
@@ -1221,7 +1318,10 @@ class DeliveryJob(models.Model):
         DRIVER_REVOKED_UNPAID = "driver_revoked_unpaid", "Driver payout withheld (revoked)"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
-    ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")
+    # Frozen counts as active for capacity: the (revoked) driver still
+    # physically holds the food, so they must not take another job, and
+    # dispatch must treat them as busy.
+    ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up", "frozen")
 
     # Cross-schema reference to the tenant order
     tenant_id = models.IntegerField(db_index=True)
@@ -1267,12 +1367,25 @@ class DeliveryJob(models.Model):
     # D G2 — COD cash ledger: cash collected by the driver on a cash-on-delivery
     # handover. Set when the delivery completes (see _complete_delivered_order) to the
     # order's outstanding at delivery time (total − already collected); 0 for prepaid
-    # orders. This field only RECORDS what was collected — the driver remittance policy
-    # (when/how the cash is handed in) is an owner decision, not built here.
+    # orders. Wave D-A: driver cash-held = SUM(cash_collected on delivered jobs)
+    # − SUM(confirmed DriverCashHandIn) — see accounts/cash_service.py.
     cash_collected = models.DecimalField(
         max_digits=8, decimal_places=2, default=0,
         help_text="Cash collected by the driver on a cash-on-delivery handover (0 for prepaid orders). The COD ledger — see _complete_delivered_order.",
     )
+    # Wave D-A: net delivery-fee commission captured into the platform
+    # balance for this job (capture - reversal, journal is the truth —
+    # mirrors Order.commission_captured). Captured at order confirmation,
+    # reversed on cancel; see wallet_service.capture_delivery_commission.
+    delivery_commission_captured = models.DecimalField(
+        max_digits=8, decimal_places=2, default=0,
+        help_text="Net platform delivery-fee commission captured for this job (journal-derived counter).",
+    )
+    # Wave D-A freeze record (status=FROZEN): when/why the job froze and,
+    # after a manual reassign resolution, how the food changed hands.
+    frozen_at = models.DateTimeField(null=True, blank=True)
+    freeze_reason = models.CharField(max_length=300, blank=True, default="")
+    food_transfer_note = models.CharField(max_length=300, blank=True, default="")
     # Snapshot of the tenant's business_type at job creation. Avoids a cross-schema
     # Profile query every time a single-job endpoint serializes the job.
     business_type = models.CharField(max_length=40, blank=True, default="restaurant")

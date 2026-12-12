@@ -650,6 +650,15 @@ WALLET_DEFAULT_DIAL_CODE = os.getenv("WALLET_DEFAULT_DIAL_CODE", "").strip()
 WALLET_CHARGE_APPROVAL_THRESHOLD = os.getenv("WALLET_CHARGE_APPROVAL_THRESHOLD", "50").strip() or "50"
 # How long a pending charge request stays approvable before it auto-expires (seconds).
 WALLET_CHARGE_REQUEST_TTL = parse_int_env("WALLET_CHARGE_REQUEST_TTL", 300)
+# Wave D-A COD money safety: max COD cash (MAD) a driver may hold before
+# new COD jobs stop being offered/accepted. Reversible default 1,000 until
+# the owner sets it; 0 disables the cap. Admin-editable live value lives on
+# PlatformConfig.driver_cash_cap (this env value applies until that row
+# exists) — see accounts/cash_service.py.
+DRIVER_CASH_CAP_MAD = os.getenv("DRIVER_CASH_CAP_MAD", "1000").strip() or "1000"
+# Hand-in deadline is end-of-day in this timezone; cash collected before
+# today and still held reads as overdue on the driver + admin board.
+DRIVER_CASH_TIMEZONE = os.getenv("DRIVER_CASH_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"
 PUBLIC_MENU_BASE_URL = os.getenv("PUBLIC_MENU_BASE_URL", "").strip()
 TENANT_DOMAIN_SUFFIX = hostname_from_url(os.getenv("TENANT_DOMAIN_SUFFIX", "")) or hostname_from_url(PUBLIC_MENU_BASE_URL)
 if TENANT_DOMAIN_SUFFIX:

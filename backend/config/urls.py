@@ -73,6 +73,7 @@ from menu.views import (
     OwnerNotificationsView,
     OwnerDriverCashoutLookupView,
     OwnerDriverCashoutConfirmView,
+    OwnerDriverCashHandInView,
     OwnerDeliveryJobActionView,
     OwnerDeliveryTrackView,
     OwnerOrderMarkPaidView,
@@ -211,6 +212,9 @@ urlpatterns = [
     path("api/owner/notifications/", OwnerNotificationsView.as_view(), name="owner-notifications"),
     path("api/owner/driver-cashout/", OwnerDriverCashoutLookupView.as_view(), name="owner-driver-cashout-lookup"),
     path("api/owner/driver-cashout/confirm/", OwnerDriverCashoutConfirmView.as_view(), name="owner-driver-cashout-confirm"),
+    # Wave D-A COD cash hand-in: owner list + confirm (own tenant only).
+    path("api/owner/driver-cash-handin/", OwnerDriverCashHandInView.as_view(), name="owner-driver-cash-handin"),
+    path("api/owner/driver-cash-handin/confirm/", OwnerDriverCashHandInView.as_view(), name="owner-driver-cash-handin-confirm"),
     path("api/owner/orders/<int:order_id>/", OwnerOrderDetailView.as_view(), name="owner-order-detail"),
     path("api/owner/orders/<int:order_id>/status/", OwnerOrderStatusUpdateView.as_view(), name="owner-order-status"),
     path("api/owner/orders/<int:order_id>/delivery-action/", OwnerDeliveryJobActionView.as_view(), name="owner-delivery-action"),

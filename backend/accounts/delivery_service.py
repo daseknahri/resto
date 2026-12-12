@@ -162,11 +162,22 @@ def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
             .filter(tenant_id=tenant_id, order_number=order_number)
             .first()
         )
-        if job is None or job.is_terminal:
+        if job is None:
+            return job
+        if job.is_terminal:
+            # Wave D-A: a FAILED/CANCELLED job whose order is now cancelled
+            # (owner refund_cancel after a failure) still owes the delivery
+            # commission reversal — the capture happened at confirm and the
+            # delivery never completed. DELIVERED earned it: never reverse.
+            # The counter guard inside keeps mock/legacy rows DB-free.
+            if job.status != DeliveryJob.Status.DELIVERED:
+                _reverse_delivery_commission_best_effort(job, reason="cancel")
             return job
         # R7-06: never stand down a driver who already holds the food (see
         # the docstring). The job row is locked here, so this read is fresh.
-        if job.status == DeliveryJob.Status.PICKED_UP:
+        # Wave D-A: FROZEN is the same refusal — a revoked driver holds the
+        # food; only the explicit freeze resolution may move the job.
+        if job.status in (DeliveryJob.Status.PICKED_UP, DeliveryJob.Status.FROZEN):
             return job
         prev_driver_id = job.driver_id
         job.status = DeliveryJob.Status.CANCELLED
@@ -177,6 +188,13 @@ def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
             job.resolution = resolution
             _fields.append("resolution")
         job.save(update_fields=_fields)
+
+    # Wave D-A: the delivery never happens — reverse the delivery-fee
+    # commission captured at confirm (best-effort + idempotent; the
+    # platform-balance reconcile is the backstop, mirroring the food
+    # capture's best-effort callers). platform_commission was zeroed
+    # above; the reversal reads the journal net, not the snapshot.
+    _reverse_delivery_commission_best_effort(job, reason="cancel")
 
     # Tell the assigned driver to stand down (never blocks / raises).
     if prev_driver_id:
@@ -192,6 +210,143 @@ def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
             )
     return job
 
+
+
+def _reverse_delivery_commission_best_effort(job, *, reason="cancel"):
+    """Reverse captured delivery commission; never break the caller.
+
+    The counter guard keeps this DB-free for jobs that never captured
+    (including unit-test mock rows without the field)."""
+    try:
+        from decimal import Decimal as _D
+
+        if _D(str(getattr(job, "delivery_commission_captured", 0) or 0)) <= 0:
+            return None
+    except Exception:
+        return None
+    try:
+        from accounts.wallet_service import reverse_delivery_commission
+
+        return reverse_delivery_commission(job, reason=reason)
+    except Exception:
+        logger.exception(
+            "delivery commission reversal failed job_id=%s tenant_id=%s order=%s",
+            getattr(job, "id", None), getattr(job, "tenant_id", None),
+            getattr(job, "order_number", None),
+        )
+        return None
+
+
+class FrozenResolutionError(Exception):
+    """Freeze-resolution failure with a stable machine ``code``."""
+
+    def __init__(self, message, code="frozen_resolution_error"):
+        super().__init__(message)
+        self.code = code
+
+
+def resolve_frozen_job(job_id, *, action, driver_id=None,
+                       food_transfer_note="", reason="", actor_user_id=None):
+    """Explicitly resolve a FROZEN job (Wave D-A revoke freeze).
+
+    - ``reassign``: hand the job to a named approved driver. A
+      food-transfer note is REQUIRED (how the food physically changed
+      hands — the whole point of the freeze is that this is a human
+      decision with a record, never a silent redispatch). The job returns
+      to PICKED_UP with the new driver; the original picked_up_at stands
+      (the food left the restaurant then) and assigned_at re-stamps.
+    - ``fail``: fail the job with a required reason. picked_up_at stands,
+      so the owner redispatch guard still refuses a fresh dispatch for
+      food that is gone; refund_cancel remains the money path.
+
+    Returns the job. Raises FrozenResolutionError on any guard.
+    """
+    from django.utils import timezone
+
+    from .models import Customer, DeliveryJob
+
+    if action not in ("reassign", "fail"):
+        raise FrozenResolutionError("Unknown action.", code="bad_action")
+    with transaction.atomic():
+        job = (
+            DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
+        )
+        if job is None:
+            raise FrozenResolutionError("Delivery job not found.", code="not_found")
+        if job.status != DeliveryJob.Status.FROZEN:
+            raise FrozenResolutionError(
+                "This job is not frozen.", code="not_frozen"
+            )
+        now = timezone.now()
+        if action == "reassign":
+            note = (food_transfer_note or "").strip()
+            if not note:
+                raise FrozenResolutionError(
+                    "A food-transfer note is required to reassign a frozen job.",
+                    code="food_transfer_note_required",
+                )
+            try:
+                new_driver_id = int(driver_id)
+            except (TypeError, ValueError):
+                raise FrozenResolutionError(
+                    "A driver_id is required to reassign a frozen job.",
+                    code="driver_required",
+                )
+            if new_driver_id == job.driver_id:
+                raise FrozenResolutionError(
+                    "The frozen driver can't be reassigned their own job.",
+                    code="same_driver",
+                )
+            new_driver = Customer.objects.filter(
+                pk=new_driver_id, is_driver=True, driver_approved=True,
+                is_suspended=False,
+            ).first()
+            if new_driver is None:
+                raise FrozenResolutionError(
+                    "That driver is not an approved driver.",
+                    code="driver_not_approved",
+                )
+            # One active job per driver (same capacity rule as accept).
+            if DeliveryJob.objects.filter(
+                driver_id=new_driver_id, status__in=DeliveryJob.ACTIVE_STATUSES,
+            ).exclude(pk=job.pk).exists():
+                raise FrozenResolutionError(
+                    "That driver already has an active job.",
+                    code="driver_busy",
+                )
+            job.driver = new_driver
+            job.status = DeliveryJob.Status.PICKED_UP
+            job.assigned_at = now
+            job.food_transfer_note = note[:300]
+            job.frozen_at = None
+            job.offered_to = None
+            job.offer_expires_at = None
+            job.is_open_pool = False
+            job.owner_alerted_at = None
+            job.save(update_fields=[
+                "driver", "status", "assigned_at", "food_transfer_note",
+                "frozen_at", "offered_to", "offer_expires_at", "is_open_pool",
+                "owner_alerted_at",
+            ])
+            return job
+        # fail
+        fail_reason = (reason or "").strip()
+        if not fail_reason:
+            raise FrozenResolutionError(
+                "A reason is required to fail a frozen job.",
+                code="reason_required",
+            )
+        job.status = DeliveryJob.Status.FAILED
+        job.failed_at = now
+        job.failure_reason = DeliveryJob.FailureReason.DRIVER_UNABLE
+        job.failure_note = fail_reason[:300]
+        job.resolution = ""
+        job.frozen_at = None
+        job.save(update_fields=[
+            "status", "failed_at", "failure_reason", "failure_note",
+            "resolution", "frozen_at",
+        ])
+        return job
 
 def complete_delivery_job_for_order(tenant_id, order_number):
     """Reconcile the delivery job when the OWNER completes the order (not the driver's own tap).

@@ -3709,6 +3709,8 @@ class AdminPlatformSettingsView(APIView):
         "ride_per_minute": (0, None),
         "ride_minimum_fare": (0, None),
         "ride_commission_pct": (0, 100),
+        # Wave D-A: COD cash cap (0 disables). Default 1,000 MAD.
+        "driver_cash_cap": (0, None),
     }
 
     def _serialize(self, cfg):
@@ -3719,6 +3721,7 @@ class AdminPlatformSettingsView(APIView):
             "ride_per_minute": str(cfg.ride_per_minute),
             "ride_minimum_fare": str(cfg.ride_minimum_fare),
             "ride_commission_pct": str(cfg.ride_commission_pct),
+            "driver_cash_cap": str(cfg.driver_cash_cap),
         }
 
     def get(self, request, *args, **kwargs):
@@ -3939,6 +3942,7 @@ class AdminCustomerDetailView(APIView):
         except Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         reopened_deliveries = 0
+        frozen_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
         # already toggles is_driver — no new URL. Suspending an online driver also
         # takes them offline (mirrors the remove-driver path). NOTE (H-6): suspension
@@ -4011,7 +4015,10 @@ class AdminCustomerDetailView(APIView):
             # Run 8 G3a A2-01: removing a driver must not strand their in-flight
             # jobs — run the same OWNER-8 re-open cascade as the reject path.
             if was_driver and not new_value:
-                reopened_deliveries = len(_reopen_driver_delivery_jobs(c))
+                _frozen_ids = []
+                reopened_deliveries = len(
+                    _reopen_driver_delivery_jobs(c, frozen_ids_out=_frozen_ids))
+                frozen_deliveries = len(_frozen_ids)
             log_admin_action(
                 action=AdminAuditLog.Actions.CUSTOMER_DRIVER_TOGGLED,
                 request=request,
@@ -4020,6 +4027,7 @@ class AdminCustomerDetailView(APIView):
                     "customer_id": customer_id,
                     "is_driver": new_value,
                     "reopened_deliveries": reopened_deliveries,
+                    "frozen_deliveries": frozen_deliveries,
                 },
             )
         return Response({
@@ -4031,6 +4039,7 @@ class AdminCustomerDetailView(APIView):
             "is_driver_online": c.is_driver_online,
             "is_suspended": bool(c.is_suspended),
             "reopened_deliveries": reopened_deliveries,
+            "frozen_deliveries": frozen_deliveries,
         })
 
 
@@ -6799,6 +6808,20 @@ class MarketplacePlaceOrderView(APIView):
                         # then fall back to the open pool.
                         from accounts.dispatch import start_dispatch
                         start_dispatch(_job)
+                        # Wave D-A: auto-accepted orders are born CONFIRMED —
+                        # capture the delivery-fee commission now (the job
+                        # did not exist at the food-capture point above).
+                        if _mkt_status == _Order.Status.CONFIRMED:
+                            try:
+                                from accounts.wallet_service import (
+                                    capture_delivery_commission as _cap_del,
+                                )
+                                _cap_del(_job)
+                            except Exception:
+                                payments_logger.exception(
+                                    "delivery commission capture failed order=%s tenant_id=%s",
+                                    order.order_number, tenant.id,
+                                )
                         # Wave M M-04: stamp the food-ready time at job creation
                         # (same reason as the storefront checkout — the owner
                         # status-view mirror never runs for an auto-accepted
@@ -7786,6 +7809,14 @@ def _serialize_delivery_job(
         "driver_payout": str(job.driver_payout),
         "platform_commission": str(job.platform_commission),
         "delivery_commission_rate_applied": str(job.delivery_commission_rate_applied),
+        # Wave D-A: COD cash recorded on this job + net delivery commission
+        # captured + freeze state (admin/owner resolution UI reads these).
+        "cash_collected": str(getattr(job, "cash_collected", 0) or 0),
+        "delivery_commission_captured": str(
+            getattr(job, "delivery_commission_captured", 0) or 0),
+        "frozen_at": job.frozen_at.isoformat() if getattr(job, "frozen_at", None) else None,
+        "freeze_reason": getattr(job, "freeze_reason", "") or "",
+        "food_transfer_note": getattr(job, "food_transfer_note", "") or "",
         "assigned_at": job.assigned_at.isoformat() if job.assigned_at else None,
         "picked_up_at": job.picked_up_at.isoformat() if job.picked_up_at else None,
         "food_picked_up": job.picked_up_at is not None,
@@ -8086,6 +8117,45 @@ def _notify_admins_new_driver(customer):
         )
 
 
+def _driver_cash_payload(driver_id) -> dict:
+    """Wave D-A cash-held block for driver-facing payloads (status /
+    earnings / jobs / hand-in). Best-effort: a read failure returns the
+    zero shape rather than breaking the driver screen."""
+    try:
+        from accounts.cash_service import driver_cash_summary
+
+        s = driver_cash_summary(driver_id)
+        return {
+            "cash_held": str(s["cash_held"]),
+            "cash_cap": str(s["cash_cap"]),
+            "cash_at_cap": s["at_cap"],
+            "cash_overdue": s["overdue"],
+            "cash_deadline": s["deadline"],
+            "cash_oldest_outstanding_at": (
+                s["oldest_outstanding_at"].isoformat()
+                if s["oldest_outstanding_at"] else None
+            ),
+            "cash_oldest_age_hours": s["oldest_age_hours"],
+            "cash_pending_handin_total": str(s["pending_handin_total"]),
+            "cash_by_tenant": [
+                {
+                    "tenant_id": r["tenant_id"],
+                    "cash_held": str(r["cash_held"]),
+                    "pending_handin": str(r["pending_handin"]),
+                }
+                for r in s["by_tenant"]
+            ],
+        }
+    except Exception:
+        logger.exception("driver cash payload failed driver_id=%s", driver_id)
+        return {
+            "cash_held": "0.00", "cash_cap": "0.00", "cash_at_cap": False,
+            "cash_overdue": False, "cash_deadline": "end_of_day",
+            "cash_oldest_outstanding_at": None, "cash_oldest_age_hours": None,
+            "cash_pending_handin_total": "0.00", "cash_by_tenant": [],
+        }
+
+
 class DriverRegisterView(APIView):
     """POST /api/driver/register/ — customer applies to become a delivery driver.
 
@@ -8172,6 +8242,8 @@ class DriverStatusView(APIView):
                 if customer.driver_insurance_expiry else None
             ),
             "driver_vehicle_type": customer.driver_vehicle_type or "",
+            # Wave D-A: COD cash this driver still holds (cap + overdue).
+            **_driver_cash_payload(customer.id),
         })
 
     def patch(self, request, *args, **kwargs):
@@ -8416,6 +8488,7 @@ class DriverJobListView(APIView):
                     DeliveryJob.Status.ASSIGNED,
                     DeliveryJob.Status.AT_RESTAURANT,
                     DeliveryJob.Status.PICKED_UP,
+                    DeliveryJob.Status.FROZEN,
                 ],
             ).select_related("driver")
         )
@@ -8497,6 +8570,8 @@ class DriverJobListView(APIView):
             and _pos_at is not None and _pos_at >= _now - _timedelta(seconds=300)
         ):
             _drv_lat, _drv_lng = customer.driver_lat, customer.driver_lng
+        _cash_payload = _driver_cash_payload(customer.id)
+        _cash_at_cap = bool(_cash_payload.get("cash_at_cap"))
         _pending_sum = _summaries_by_tenant(pending_jobs, False)
         pending_serialized = []
         for j in pending_jobs:
@@ -8509,6 +8584,12 @@ class DriverJobListView(APIView):
             # Active jobs are untouched: an assigned driver keeps their own job.
             _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
             if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+                continue
+            # Wave D-A cash cap: a driver at cap is not shown COD jobs
+            # (collect_cash from the order summary; an unreadable summary
+            # hides the job too — money safety over visibility, and the
+            # accept gate is the authority either way). Prepaid still shows.
+            if _cash_at_cap and _summ.get("collect_cash") is not False:
                 continue
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
@@ -8527,6 +8608,7 @@ class DriverJobListView(APIView):
         return Response({
             "active": active_serialized,
             "pending": pending_serialized,
+            **_cash_payload,
         })
 
 
@@ -8553,7 +8635,7 @@ class DriverJobAcceptView(APIView):
         # Check driver doesn't already have an active job
         if DeliveryJob.objects.filter(
             driver=customer,
-            status__in=[DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT, DeliveryJob.Status.PICKED_UP],
+            status__in=DeliveryJob.ACTIVE_STATUSES,
         ).exists():
             return Response({"detail": "Complete your current delivery before accepting a new one."}, status=status.HTTP_409_CONFLICT)
 
@@ -8627,6 +8709,28 @@ class DriverJobAcceptView(APIView):
                     {"detail": "This delivery is currently offered to another driver.", "code": "offered_elsewhere"},
                     status=status.HTTP_409_CONFLICT,
                 )
+
+            # Wave D-A cash cap: at/over the cap a driver may not accept a
+            # COD job until they hand cash in (prepaid jobs still allowed).
+            # collect_cash comes from the order summary; unreadable counts
+            # as COD (money safety — the driver hands in and retries).
+            try:
+                from accounts.cash_service import driver_at_cash_cap as _at_cap
+
+                if _at_cap(customer.id):
+                    _summ_cap = _job_order_summary(
+                        job.tenant_id, job.order_number, include_contact=False)
+                    if _summ_cap.get("collect_cash") is not False:
+                        return Response(
+                            {"detail": "You are holding the maximum COD cash. "
+                                       "Hand in cash before accepting another "
+                                       "cash-on-delivery job.",
+                             "code": "cash_cap_reached",
+                             **_driver_cash_payload(customer.id)},
+                            status=status.HTTP_409_CONFLICT,
+                        )
+            except Exception:
+                logger.exception("accept cash-cap gate failed job_id=%s", job_id)
 
             # DEL-7: open-pool claims require a fresh GPS fix — the same <=300s
             # rule the ranked exclusive offers use (dispatch.POSITION_FRESH_SECONDS).
@@ -10013,26 +10117,96 @@ class AdminDriverListView(APIView):
         return Response({"results": result, "total": total, "limit": 200, "stats": stats})
 
 
-def _reopen_driver_delivery_jobs(driver):
-    """OWNER-8: re-open a revoked driver's in-flight DELIVERY jobs to dispatch.
+def _alert_frozen_delivery_job(job, driver):
+    """Wave D-A: alert owner (web push) + platform admins (email) that a
+    picked-up job froze on driver revoke. Best-effort, never raises —
+    the frozen row itself is the durable record both boards read."""
+    try:
+        from accounts.tasks import enqueue, web_push_tenant
+        from tenancy.models import Tenant as _T
 
-    A revoked driver can no longer advance a job — the DELIVERED and no-show
-    credit paths re-check driver_approved and the driver views gate on it — so
-    any job they were actively holding (assigned/at_restaurant/picked_up) would
-    be STRANDED: the customer's order pinned to a driver who can't move it, with
-    no sweep or owner action to recover it. Re-open each active job to dispatch,
-    MIRRORING OwnerDeliveryJobActionView's redispatch reset, so a fresh driver
-    picks it up. Terminal jobs (delivered/failed/cancelled) are never touched.
-    (Delivery analog of the revoked-driver ride unstick shipped in #276.)
+        tnt = _T.objects.filter(pk=job.tenant_id).first()
+        if tnt is not None:
+            enqueue(
+                web_push_tenant, tnt.schema_name,
+                "Delivery frozen — driver revoked after pickup",
+                f"Order #{job.order_number}: the driver was revoked with the "
+                "food. Reassign it with a food-transfer note or fail it — "
+                "it will not be re-dispatched automatically.",
+                "/owner/orders",
+            )
+    except Exception:
+        logger.exception("frozen-job owner alert failed job_id=%s", job.id)
+    try:
+        from django.conf import settings as _cfg
+        from django.db.models import Q
 
-    Shared by the AdminDrivers reject path and the AdminCustomers "Remove driver"
-    toggle (Run 8 G3a A2-01) — the two ways a driver loses driver status.
-    Returns the list of re-opened DeliveryJob ids.
+        from accounts.tasks import enqueue, send_transactional_email
+
+        from .models import User
+        from .notifications import record_notification
+
+        admins = list(
+            User.objects.filter(Q(is_platform_admin=True) | Q(is_superuser=True))
+            .exclude(email="")
+            .values_list("email", flat=True)
+            .distinct()
+        )
+        if admins:
+            enqueue(
+                send_transactional_email,
+                "Delivery job frozen — driver revoked after pickup",
+                (
+                    f"Delivery job #{job.id} (order {job.order_number}, "
+                    f"tenant {job.tenant_id}) froze: driver "
+                    f"{driver.name or driver.phone or driver.id} was revoked "
+                    "after picking up the food.\n\n"
+                    "Resolve it in the admin console (delivery jobs): "
+                    "reassign with a food-transfer note, or fail it with a "
+                    "reason. It will not be re-dispatched automatically.\n"
+                ),
+                _cfg.DEFAULT_FROM_EMAIL,
+                admins,
+                tenant_id=None,
+            )
+        record_notification(
+            channel="email",
+            event="delivery_job_frozen",
+            status="sent" if admins else "skipped",
+            recipient=", ".join(admins)[:300],
+            detail=f"Frozen job {job.id} order {job.order_number}"[:300],
+            reference=f"frozen_job:{job.id}",
+            tenant_id=job.tenant_id,
+        )
+    except Exception:
+        logger.exception("frozen-job admin alert failed job_id=%s", job.id)
+
+
+def _reopen_driver_delivery_jobs(driver, frozen_ids_out=None):
+    """OWNER-8 + Wave D-A: handle a revoked driver's in-flight DELIVERY jobs.
+
+    Pre-pickup jobs (assigned/at_restaurant) re-open to dispatch exactly as
+    before, mirroring OwnerDeliveryJobActionView's redispatch reset — the
+    food never left the restaurant, so a fresh driver is safe.
+
+    A job the driver already PICKED UP must NOT silently redispatch
+    (double-delivery / lost-food risk): it FREEZES in place — status
+    FROZEN, driver + picked_up_at preserved as evidence, offer cleared —
+    and owner + admins are alerted. Only the explicit freeze resolution
+    (admin/owner reassign with a food-transfer note, or fail with a
+    reason) may move it. Already-frozen jobs are left untouched.
+
+    Shared by the AdminDrivers reject path and the AdminCustomers "Remove
+    driver" toggle. Returns the re-opened job ids; frozen ids are appended
+    to ``frozen_ids_out`` when given.
     """
     from django.db import transaction as _tx
+    from django.utils import timezone as _tz
+
     from .models import DeliveryJob as _DJob
 
     reopened_ids = []
+    frozen_jobs = []
     with _tx.atomic():
         active_jobs = list(
             _DJob.objects.select_for_update().filter(
@@ -10040,6 +10214,31 @@ def _reopen_driver_delivery_jobs(driver):
             )
         )
         for job in active_jobs:
+            if job.status == _DJob.Status.FROZEN:
+                continue  # already frozen — awaiting explicit resolution
+            # A real pickup stamp counts even on a legacy status (R7-32);
+            # isinstance keeps mock rows from false-freezing.
+            from datetime import datetime as _dt_freeze
+            if job.status == _DJob.Status.PICKED_UP or isinstance(
+                getattr(job, "picked_up_at", None), _dt_freeze
+            ):
+                job.status = _DJob.Status.FROZEN
+                job.frozen_at = _tz.now()
+                job.freeze_reason = (
+                    "Driver revoked after pickup — food with revoked driver; "
+                    "manual resolution required."
+                )
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.is_open_pool = False
+                job.save(update_fields=[
+                    "status", "frozen_at", "freeze_reason",
+                    "offered_to", "offer_expires_at", "is_open_pool",
+                ])
+                frozen_jobs.append(job)
+                if frozen_ids_out is not None:
+                    frozen_ids_out.append(job.id)
+                continue
             job.driver = None
             job.status = _DJob.Status.SEARCHING
             job.assigned_at = None
@@ -10080,8 +10279,10 @@ def _reopen_driver_delivery_jobs(driver):
             offer_to_next_driver(_jid)
         except Exception:
             pass
+    # Frozen jobs alert owner + admins (never auto-redispatch).
+    for _job in frozen_jobs:
+        _alert_frozen_delivery_job(_job, driver)
     return reopened_ids
-
 
 class AdminDriverApprovalView(APIView):
     """POST /api/admin/drivers/<driver_id>/approve/  — vet & approve a driver application.
@@ -10110,6 +10311,7 @@ class AdminDriverApprovalView(APIView):
             return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
 
         reopened_ids = []  # OWNER-8: DeliveryJobs re-opened by a revoke (see else branch)
+        frozen_ids = []  # Wave D-A: picked-up jobs frozen by a revoke
         if approve:
             driver.is_driver = True
             driver.driver_approved = True
@@ -10135,7 +10337,7 @@ class AdminDriverApprovalView(APIView):
             # OWNER-8: cascade the revocation to the driver's in-flight DELIVERY
             # jobs (shared helper — also used by the AdminCustomers remove-driver
             # toggle, Run 8 G3a A2-01).
-            reopened_ids = _reopen_driver_delivery_jobs(driver)
+            reopened_ids = _reopen_driver_delivery_jobs(driver, frozen_ids_out=frozen_ids)
 
         log_admin_action(
             action=(AdminAuditLog.Actions.DRIVER_APPROVED if approve
@@ -10149,6 +10351,8 @@ class AdminDriverApprovalView(APIView):
             "is_driver": bool(driver.is_driver),
             "approved": bool(driver.driver_approved),
             "reopened_deliveries": len(reopened_ids),
+            "frozen_deliveries": len(frozen_ids),
+            "frozen_job_ids": frozen_ids,
         })
 
 
@@ -10349,6 +10553,8 @@ class DriverEarningsView(APIView):
             "acceptance_rate": _acceptance_rate,
             "completion_rate": _completion_rate,
             "avg_rating": _avg_rating,
+            # Wave D-A: COD cash held vs cap (hand-in prompt reads this).
+            **_driver_cash_payload(customer_id),
         })
 
 
@@ -10481,6 +10687,229 @@ class DriverCashoutHistoryView(APIView):
             "settled_by": _names.get(r.tenant_id, "") if r.tenant_id else "",
         } for r in reqs]
         return Response({"results": results, "has_more": has_more, "page": page})
+
+
+
+class DriverCashHandInView(APIView):
+    """GET  /api/driver/cash-handin/ — cash-held summary + my hand-ins.
+       POST /api/driver/cash-handin/ — initiate a hand-in {amount, tenant_id?,
+       idempotency_key?, note?}; returns the pending hand-in + its code to
+       show the confirmer. Partial amounts allowed.
+
+    Wave D-A. Deliberately NOT gated on is_driver: a revoked driver still
+    holding COD cash must be able to hand it in (initiate validates the
+    cash is actually held, so a non-driver with no collections gets a
+    clean no_cash_held 400, never a phantom hand-in).
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+
+    def get(self, request, *args, **kwargs):
+        from .cash_service import _serialize_handin
+        from .models import DriverCashHandIn
+
+        handins = list(
+            DriverCashHandIn.objects.filter(driver_id=request.user.id)
+            .order_by("-created_at")[:20]
+        )
+        return Response({
+            **_driver_cash_payload(request.user.id),
+            "handins": [_serialize_handin(h) for h in handins],
+            "pending": [
+                _serialize_handin(h) for h in handins
+                if h.status == DriverCashHandIn.Status.PENDING
+            ],
+        })
+
+    def post(self, request, *args, **kwargs):
+        from .cash_service import CashHandInError, _serialize_handin, initiate_handin
+        from .wallet_service import WalletError, server_idempotency_fingerprint
+
+        idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        if not idem:
+            # H-1 pattern: deterministic server fingerprint so a double-tap
+            # replays instead of reserving the same cash twice. A genuinely
+            # second identical hand-in must send a distinct key.
+            idem = server_idempotency_fingerprint(
+                f"driver-cash-handin:{request.user.id}",
+                request.user.id, request.data.get("tenant_id"),
+                request.data.get("amount"),
+            )
+        try:
+            handin, duplicate = initiate_handin(
+                request.user.id,
+                request.data.get("amount"),
+                tenant_id=request.data.get("tenant_id"),
+                idempotency_key=idem,
+                note=str(request.data.get("note") or "")[:200],
+            )
+        except CashHandInError as e:
+            return Response(
+                {"detail": str(e), "code": e.code,
+                 **_driver_cash_payload(request.user.id)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except WalletError as e:
+            return Response(
+                {"detail": str(e), "code": "cash_handin_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "handin": _serialize_handin(handin),
+                "duplicate": duplicate,
+                **_driver_cash_payload(request.user.id),
+            },
+            status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED,
+        )
+
+
+class DriverCashHandInCancelView(APIView):
+    """POST /api/driver/cash-handin/<id>/cancel/ — driver cancels own pending."""
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+
+    def post(self, request, handin_id, *args, **kwargs):
+        from .cash_service import CashHandInError, _serialize_handin, resolve_handin
+
+        try:
+            handin = resolve_handin(
+                handin_id, action="cancel", driver_id=request.user.id)
+        except CashHandInError as e:
+            _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                     else status.HTTP_409_CONFLICT)
+            return Response({"detail": str(e), "code": e.code}, status=_http)
+        return Response({"handin": _serialize_handin(handin)})
+
+
+class AdminDriverCashBoardView(APIView):
+    """GET /api/admin/driver-cash/ — COD cash outstanding per driver, aged
+    (oldest first FIFO), cap/overdue flags, pending hand-ins awaiting
+    confirmation, and confirmed hand-ins whose partner-wallet top-up
+    still needs follow-up. Platform admin only."""
+
+    permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
+
+    def get(self, request, *args, **kwargs):
+        from .cash_service import admin_cash_board
+
+        board = admin_cash_board()
+        log_admin_action(
+            action="driver_cash_board_viewed",
+            request=request,
+            target_repr="admin:driver_cash_board",
+            metadata={"drivers": len(board["drivers"]),
+                      "pending": len(board["pending_handins"])},
+        )
+        return Response(board)
+
+
+class AdminDriverCashHandInActionView(APIView):
+    """POST /api/admin/driver-cash/handins/<id>/action/
+    Body: {"action": "confirm" | "reject"} — platform admin confirms
+    physical receipt (partner wallet topped up per the decided model)
+    or rejects the pending hand-in. Confirm is idempotent."""
+
+    permission_classes = [IsPlatformAdmin]
+
+    def post(self, request, handin_id, *args, **kwargs):
+        from .cash_service import (
+            CashHandInError,
+            _serialize_handin,
+            confirm_handin,
+            resolve_handin,
+        )
+
+        action = (request.data.get("action") or "").strip()
+        if action not in ("confirm", "reject"):
+            return Response({"detail": "Unknown action.", "code": "bad_action"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            if action == "confirm":
+                handin = confirm_handin(
+                    handin_id,
+                    actor_user_id=getattr(request.user, "id", None),
+                    actor_role="admin",
+                )
+            else:
+                handin = resolve_handin(handin_id, action="reject")
+        except CashHandInError as e:
+            _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                     else status.HTTP_409_CONFLICT)
+            return Response({"detail": str(e), "code": e.code}, status=_http)
+        log_admin_action(
+            action=f"driver_cash_handin_{action}ed" if action == "confirm"
+                   else "driver_cash_handin_rejected",
+            request=request,
+            target_repr=f"handin:{handin.id}",
+            metadata={
+                "handin_id": handin.id, "driver_id": handin.driver_id,
+                "tenant_id": handin.tenant_id, "amount": str(handin.amount),
+                "wallet_topup_status": handin.wallet_topup_status,
+            },
+        )
+        return Response({"ok": True, "handin": _serialize_handin(handin)})
+
+
+class AdminResolveFrozenJobView(APIView):
+    """POST /api/admin/delivery-jobs/<job_id>/resolve-frozen/
+    Body: {"action": "reassign", "driver_id": int, "food_transfer_note": str}
+          {"action": "fail", "reason": str}
+    Wave D-A explicit freeze resolution (platform admin; the restaurant
+    owner has the same actions on OwnerDeliveryJobActionView)."""
+
+    permission_classes = [IsPlatformAdmin]
+
+    def post(self, request, job_id, *args, **kwargs):
+        from accounts.delivery_service import (
+            FrozenResolutionError,
+            resolve_frozen_job,
+        )
+
+        action = (request.data.get("action") or "").strip()
+        try:
+            job = resolve_frozen_job(
+                job_id,
+                action=action,
+                driver_id=request.data.get("driver_id"),
+                food_transfer_note=str(
+                    request.data.get("food_transfer_note") or ""),
+                reason=str(request.data.get("reason") or ""),
+                actor_user_id=getattr(request.user, "id", None),
+            )
+        except FrozenResolutionError as e:
+            _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                     else status.HTTP_400_BAD_REQUEST
+                     if e.code in ("bad_action", "food_transfer_note_required",
+                                   "reason_required", "driver_required")
+                     else status.HTTP_409_CONFLICT)
+            return Response({"detail": str(e), "code": e.code}, status=_http)
+        log_admin_action(
+            action="delivery_job_frozen_resolved",
+            request=request,
+            target_repr=f"job:{job.id}:{job.order_number}",
+            metadata={
+                "job_id": job.id, "action": action,
+                "tenant_id": job.tenant_id, "order_number": job.order_number,
+                "driver_id": job.driver_id,
+            },
+        )
+        # Tell the new driver they hold a picked-up job now (best-effort).
+        if action == "reassign" and job.driver_id:
+            try:
+                from accounts.push import push_job_offer_to_driver
+
+                push_job_offer_to_driver(job.driver_id, None)
+            except Exception:
+                pass
+        _bt = job.business_type or "restaurant"
+        return Response({
+            "ok": True, "action": action,
+            "job": _serialize_delivery_job(job, business_type=_bt),
+        })
 
 
 class DriverDeliveriesView(APIView):
@@ -11712,6 +12141,11 @@ class AdminDeliveryJobActionView(APIView):
                 if job.status == _DJob.Status.PICKED_UP:
                     return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
                                      "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
+                # Wave D-A: a FROZEN job (revoked driver holds the food)
+                # only moves via the explicit freeze resolution.
+                if job.status == _DJob.Status.FROZEN:
+                    return Response({"detail": "This job is frozen — the revoked driver has the food. Resolve the freeze (reassign with a food-transfer note, or fail it) instead of cancelling.",
+                                     "code": "job_frozen"}, status=status.HTTP_409_CONFLICT)
                 # R10-D D1: stamp the admin stand-down on the row — the
                 # missing-job backfill (rule g) must never resurrect a job
                 # the admin explicitly cancelled. This is deliberately a
@@ -11725,10 +12159,22 @@ class AdminDeliveryJobActionView(APIView):
                 job.offered_to = None
                 job.offer_expires_at = None
                 job.is_open_pool = False
+                # Wave D-A: zero the snapshot like cancel_delivery_job_for_order
+                # (the reversal below reads the journal net).
+                from decimal import Decimal as _DecCancel
+                job.platform_commission = _DecCancel("0")
                 job.save(update_fields=[
                     "status", "cancelled_at", "resolution", "offered_to",
-                    "offer_expires_at", "is_open_pool",
+                    "offer_expires_at", "is_open_pool", "platform_commission",
                 ])
+                # Wave D-A: reverse delivery commission captured at confirm.
+                try:
+                    from accounts.delivery_service import (
+                        _reverse_delivery_commission_best_effort as _rev_del,
+                    )
+                    _rev_del(job, reason="admin_cancel")
+                except Exception:
+                    pass
                 # R12-D09: tell the stood-down driver — same push
                 # cancel_delivery_job_for_order already sends.
                 if _prev_driver_id:

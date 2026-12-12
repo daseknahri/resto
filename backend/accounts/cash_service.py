@@ -1,0 +1,555 @@
+"""Driver COD cash-held + hand-in service (Wave D-A money safety).
+
+The gap this closes: ``DeliveryJob.cash_collected`` recorded what a driver
+took at the door, but nothing tracked what they still HOLD, capped it, or
+recorded handing it back — a driver could hold the full COD amount, bank
+the delivery payout, and cash out. The decided settlement model is
+cash hand-in -> admin tops up the partner wallet -> commission settles
+out of that wallet (see wallet_service.record_cash_topup); this module is
+the driver leg of it.
+
+Cash-held is DERIVED, never stored:
+
+    held(driver, tenant) = SUM(cash_collected on the driver's DELIVERED
+                           jobs for that tenant)
+                         - SUM(CONFIRMED DriverCashHandIn for that tenant)
+
+so the ledger rows are the truth and there is no denormalized balance to
+drift. A PENDING hand-in does not reduce held (the cash is still in the
+driver's pocket) but it RESERVES against it: pending + new may never
+exceed held, so a driver cannot mint two pending hand-ins against the
+same cash.
+
+Cap: at/over the cap (PlatformConfig.driver_cash_cap, default 1,000 MAD,
+env fallback settings.DRIVER_CASH_CAP_MAD; 0 disables) the driver gets no
+new COD job offers and COD accepts are refused — prepaid jobs still flow.
+Deadline: hand-in is due end-of-day (Africa/Casablanca by default,
+settings.DRIVER_CASH_TIMEZONE); cash collected before today that is still
+held reads as ``overdue`` on the driver payload and the admin board, aged
+FIFO (confirmed hand-ins clear the oldest collections first).
+"""
+import logging
+from datetime import datetime, time, timedelta
+from decimal import Decimal
+
+from django.db import IntegrityError, transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from .wallet_service import WalletError, _money
+
+payments_logger = logging.getLogger("payments")
+
+_CENT = Decimal("0.01")
+_ZERO = Decimal("0.00")
+
+
+class CashHandInError(WalletError):
+    """Hand-in failure with a stable machine ``code`` (mirrors CashoutError)."""
+
+    def __init__(self, message, code="cash_handin_error"):
+        super().__init__(message)
+        self.code = code
+
+
+def driver_cash_cap() -> Decimal:
+    """The COD cash cap in MAD. PlatformConfig (admin-editable) wins once
+    the row exists; until then the env-backed setting is the value.
+    0 (or negative, defensively) means the cap is disabled."""
+    try:
+        from .models import PlatformConfig
+
+        row = PlatformConfig.objects.filter(pk=1).values_list(
+            "driver_cash_cap", flat=True
+        ).first()
+        if row is not None:
+            return _money(row)
+    except Exception:
+        payments_logger.debug("driver cash cap config unreadable", exc_info=True)
+    try:
+        from django.conf import settings
+
+        return _money(getattr(settings, "DRIVER_CASH_CAP_MAD", "1000") or "0")
+    except Exception:
+        return Decimal("1000.00")
+
+
+def _cash_timezone():
+    from zoneinfo import ZoneInfo
+
+    try:
+        from django.conf import settings
+
+        name = (getattr(settings, "DRIVER_CASH_TIMEZONE", "") or "").strip()
+        return ZoneInfo(name or "Africa/Casablanca")
+    except Exception:
+        return ZoneInfo("Africa/Casablanca")
+
+
+def _collected_by_tenant(driver_id):
+    from .models import DeliveryJob
+
+    rows = (
+        DeliveryJob.objects.filter(
+            driver_id=driver_id,
+            status=DeliveryJob.Status.DELIVERED,
+            cash_collected__gt=0,
+        )
+        .values("tenant_id")
+        .annotate(total=Sum("cash_collected"))
+    )
+    return {r["tenant_id"]: _money(r["total"]) for r in rows}
+
+
+def _handed_in_by_tenant(driver_id, status):
+    from .models import DriverCashHandIn
+
+    rows = (
+        DriverCashHandIn.objects.filter(driver_id=driver_id, status=status)
+        .values("tenant_id")
+        .annotate(total=Sum("amount"))
+    )
+    return {r["tenant_id"]: _money(r["total"]) for r in rows}
+
+
+def _oldest_outstanding(driver_id, confirmed_by_tenant):
+    """FIFO age of the oldest still-held cash: confirmed hand-ins clear
+    the oldest collections first (per tenant). Returns the delivered_at
+    of the oldest job with cash still outstanding, or None."""
+    from .models import DeliveryJob
+
+    remaining = dict(confirmed_by_tenant)
+    jobs = (
+        DeliveryJob.objects.filter(
+            driver_id=driver_id,
+            status=DeliveryJob.Status.DELIVERED,
+            cash_collected__gt=0,
+        )
+        .order_by("delivered_at", "id")
+        .values_list("tenant_id", "cash_collected", "delivered_at")
+    )
+    for tenant_id, amount, delivered_at in jobs:
+        cleared = remaining.get(tenant_id, _ZERO)
+        amt = _money(amount)
+        if cleared >= amt:
+            remaining[tenant_id] = (cleared - amt).quantize(_CENT)
+            continue
+        return delivered_at
+    return None
+
+
+def driver_cash_summary(driver_id, *, now=None) -> dict:
+    """Cash-held picture for one driver (driver payload + cap checks).
+
+    Returns Decimals + plain values; serializers stringify the money.
+    ``by_tenant`` only lists tenants with cash still held or a pending
+    hand-in, so the driver UI can offer a per-restaurant hand-in.
+    """
+    from .models import DriverCashHandIn
+
+    now = now or timezone.now()
+    collected = _collected_by_tenant(driver_id)
+    confirmed = _handed_in_by_tenant(driver_id, DriverCashHandIn.Status.CONFIRMED)
+    pending = _handed_in_by_tenant(driver_id, DriverCashHandIn.Status.PENDING)
+
+    by_tenant = []
+    held_total = _ZERO
+    for tenant_id in sorted(set(collected) | set(confirmed) | set(pending)):
+        held = (collected.get(tenant_id, _ZERO) - confirmed.get(tenant_id, _ZERO)).quantize(_CENT)
+        # Held can only go negative if a hand-in was confirmed against cash
+        # later written off; floor the DISPLAY at zero but keep the raw
+        # figure for the board's drift visibility.
+        held_total = (held_total + max(held, _ZERO)).quantize(_CENT)
+        if held > 0 or pending.get(tenant_id, _ZERO) > 0:
+            by_tenant.append({
+                "tenant_id": tenant_id,
+                "cash_held": max(held, _ZERO),
+                "pending_handin": pending.get(tenant_id, _ZERO),
+            })
+
+    cap = driver_cash_cap()
+    oldest = _oldest_outstanding(driver_id, confirmed) if held_total > 0 else None
+    overdue = False
+    age_hours = None
+    if oldest is not None:
+        age_hours = round(max(0.0, (now - oldest).total_seconds()) / 3600, 1)
+        tz = _cash_timezone()
+        start_of_today = datetime.combine(now.astimezone(tz).date(), time.min, tzinfo=tz)
+        overdue = oldest < start_of_today
+    return {
+        "cash_held": held_total,
+        "cash_cap": cap,
+        "at_cap": bool(cap > 0 and held_total >= cap),
+        "pending_handin_total": _money(sum(pending.values(), _ZERO)),
+        "by_tenant": by_tenant,
+        "oldest_outstanding_at": oldest,
+        "oldest_age_hours": age_hours,
+        "overdue": overdue,
+        "deadline": "end_of_day",
+    }
+
+
+def driver_at_cash_cap(driver_id) -> bool:
+    return driver_cash_summary(driver_id)["at_cap"]
+
+
+def cash_held_map(driver_ids):
+    """{driver_id: held} for a candidate set — two grouped aggregates,
+    for the dispatch ranking hot path."""
+    from .models import DeliveryJob, DriverCashHandIn
+
+    ids = list(driver_ids or [])
+    if not ids:
+        return {}
+    collected = {
+        r["driver_id"]: _money(r["total"])
+        for r in DeliveryJob.objects.filter(
+            driver_id__in=ids,
+            status=DeliveryJob.Status.DELIVERED,
+            cash_collected__gt=0,
+        ).values("driver_id").annotate(total=Sum("cash_collected"))
+    }
+    handed = {
+        r["driver_id"]: _money(r["total"])
+        for r in DriverCashHandIn.objects.filter(
+            driver_id__in=ids, status=DriverCashHandIn.Status.CONFIRMED
+        ).values("driver_id").annotate(total=Sum("amount"))
+    }
+    return {
+        i: max((collected.get(i, _ZERO) - handed.get(i, _ZERO)).quantize(_CENT), _ZERO)
+        for i in ids
+    }
+
+
+def _serialize_handin(handin) -> dict:
+    return {
+        "id": handin.id,
+        "driver_id": handin.driver_id,
+        "tenant_id": handin.tenant_id,
+        "amount": str(handin.amount),
+        "currency": handin.currency,
+        "code": handin.code,
+        "status": handin.status,
+        "confirmed_by_role": handin.confirmed_by_role or "",
+        "confirmed_at": handin.confirmed_at.isoformat() if handin.confirmed_at else None,
+        "wallet_topup_status": handin.wallet_topup_status,
+        "wallet_transaction_id": handin.wallet_transaction_id,
+        "partner_customer_id": handin.partner_customer_id,
+        "note": handin.note or "",
+        "created_at": handin.created_at.isoformat() if handin.created_at else None,
+        "resolved_at": handin.resolved_at.isoformat() if handin.resolved_at else None,
+    }
+
+
+def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
+                    note=""):
+    """Driver initiates a hand-in. Returns (handin, duplicate).
+
+    Amount must be positive and covered by cash held for the tenant
+    (pending hand-ins reserve against held). ``tenant_id`` may be omitted
+    only when exactly one tenant has cash held — the cash's owner must be
+    unambiguous because confirmation tops up that tenant's partner wallet.
+    """
+    from django.utils.crypto import get_random_string
+
+    from .models import Customer, DriverCashHandIn
+
+    try:
+        amount = _money(amount)
+    except Exception:
+        raise CashHandInError("Hand-in amount is invalid.", code="bad_amount")
+    if amount <= 0:
+        raise CashHandInError("Hand-in amount must be positive.", code="bad_amount")
+
+    if idempotency_key:
+        existing = DriverCashHandIn.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if existing is not None:
+            if existing.driver_id != int(driver_id):
+                payments_logger.error(
+                    "cash hand-in idempotency-key collision driver_id=%s key=%s",
+                    driver_id, idempotency_key,
+                )
+                raise CashHandInError(
+                    "idempotency key collision: belongs to another driver",
+                    code="idempotency_collision",
+                )
+            return existing, True
+
+    with transaction.atomic():
+        # Serialize this driver's hand-ins on the driver row so two
+        # concurrent initiates cannot both reserve the same cash.
+        driver = Customer.objects.select_for_update().filter(pk=driver_id).first()
+        if driver is None:
+            raise CashHandInError("Driver not found.", code="not_found")
+        if idempotency_key:
+            existing = DriverCashHandIn.objects.filter(
+                idempotency_key=idempotency_key
+            ).first()
+            if existing is not None:
+                if existing.driver_id != int(driver_id):
+                    raise CashHandInError(
+                        "idempotency key collision: belongs to another driver",
+                        code="idempotency_collision",
+                    )
+                return existing, True
+
+        summary = driver_cash_summary(driver_id)
+        held_rows = [r for r in summary["by_tenant"] if r["cash_held"] > 0]
+        if tenant_id is None:
+            if not held_rows:
+                raise CashHandInError(
+                    "You are not holding any COD cash to hand in.",
+                    code="no_cash_held",
+                )
+            if len(held_rows) > 1:
+                raise CashHandInError(
+                    "Choose which restaurant this cash belongs to.",
+                    code="tenant_required",
+                )
+            tenant_id = held_rows[0]["tenant_id"]
+        try:
+            tenant_id = int(tenant_id)
+        except (TypeError, ValueError):
+            raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
+
+        row = next((r for r in held_rows if r["tenant_id"] == tenant_id), None)
+        held = row["cash_held"] if row else _ZERO
+        pending = row["pending_handin"] if row else _ZERO
+        available = (held - pending).quantize(_CENT)
+        if amount > available:
+            raise CashHandInError(
+                "Hand-in amount exceeds the COD cash you hold for this "
+                "restaurant (pending hand-ins already reserve part of it).",
+                code="exceeds_cash_held",
+            )
+
+        for _ in range(12):
+            code = get_random_string(6, allowed_chars="0123456789")
+            if DriverCashHandIn.objects.filter(
+                code=code, status=DriverCashHandIn.Status.PENDING
+            ).exists():
+                continue
+            try:
+                handin = DriverCashHandIn.objects.create(
+                    driver_id=driver_id,
+                    tenant_id=tenant_id,
+                    amount=amount,
+                    code=code,
+                    idempotency_key=idempotency_key or None,
+                    note=(note or "")[:200],
+                )
+                return handin, False
+            except IntegrityError:
+                # Pending-code race (partial unique) or an idempotency-key
+                # race: replay the winner when it is ours, else retry code.
+                if idempotency_key:
+                    existing = DriverCashHandIn.objects.filter(
+                        idempotency_key=idempotency_key
+                    ).first()
+                    if existing is not None and existing.driver_id == int(driver_id):
+                        return existing, True
+                continue
+        raise CashHandInError("Could not allocate a code, try again.", code="retry")
+
+
+def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
+                   actor_user_id=None, actor_role="admin"):
+    """Confirm physical receipt of a pending hand-in + partner top-up.
+
+    Lookup by id (admin board) or by the driver's code (owner counter;
+    ``tenant_id`` then scopes the code to that restaurant's cash — an
+    owner can only confirm hand-ins attributed to their own tenant).
+    Idempotent: confirming an already-confirmed hand-in replays it
+    without moving money twice (the wallet leg is keyed on the hand-in).
+    Returns the hand-in.
+    """
+    from .models import DriverCashHandIn, WalletTransaction
+    from .wallet_service import UnverifiedWallet, credit_wallet, resolve_partner_customer
+
+    with transaction.atomic():
+        qs = DriverCashHandIn.objects.select_for_update()
+        if handin_id is not None:
+            handin = qs.filter(pk=handin_id).first()
+        else:
+            qs = qs.filter(code=(code or "").strip())
+            if tenant_id is not None:
+                qs = qs.filter(tenant_id=tenant_id)
+            handin = qs.order_by("created_at").first()
+        if handin is None:
+            raise CashHandInError("No hand-in found for that code.", code="not_found")
+        if handin.status == DriverCashHandIn.Status.CONFIRMED:
+            return handin  # replay — money already moved exactly once
+        if handin.status != DriverCashHandIn.Status.PENDING:
+            raise CashHandInError(
+                f"This hand-in is {handin.status} and can't be confirmed.",
+                code="not_pending",
+            )
+
+        # Re-check coverage under the lock: the cash must still be held
+        # (a peer confirm of another hand-in may have cleared it).
+        summary = driver_cash_summary(handin.driver_id)
+        row = next(
+            (r for r in summary["by_tenant"] if r["tenant_id"] == handin.tenant_id),
+            None,
+        )
+        held = row["cash_held"] if row else _ZERO
+        if _money(handin.amount) > held:
+            raise CashHandInError(
+                "Hand-in amount exceeds the COD cash this driver still "
+                "holds for this restaurant.",
+                code="exceeds_cash_held",
+            )
+
+        now = timezone.now()
+        handin.status = DriverCashHandIn.Status.CONFIRMED
+        handin.confirmed_by_user_id = actor_user_id
+        handin.confirmed_by_role = (actor_role or "")[:12]
+        handin.confirmed_at = now
+        handin.resolved_at = now
+
+        # Decided model leg: cash in -> partner wallet top-up. A missing
+        # link / unverified wallet never blocks recording the physical
+        # hand-in; the status column + admin board carry the follow-up.
+        partner = resolve_partner_customer(handin.tenant_id)
+        if partner is None:
+            handin.wallet_topup_status = (
+                DriverCashHandIn.WalletTopupStatus.SKIPPED_NO_PARTNER_LINK
+            )
+        else:
+            handin.partner_customer_id = partner.id
+            try:
+                wallet_tx = credit_wallet(
+                    partner.id, handin.amount,
+                    tx_type=WalletTransaction.Type.TOPUP,
+                    idempotency_key=f"driver-cash-handin:{handin.id}",
+                    reference=f"driver-cash-handin:{handin.id}",
+                    tenant_id=handin.tenant_id,
+                    note=f"Driver COD cash hand-in #{handin.id}",
+                    currency="MAD",
+                )
+                handin.wallet_transaction_id = wallet_tx.id
+                handin.wallet_topup_status = (
+                    DriverCashHandIn.WalletTopupStatus.CREDITED
+                )
+            except UnverifiedWallet:
+                handin.wallet_topup_status = (
+                    DriverCashHandIn.WalletTopupStatus.SKIPPED_UNVERIFIED
+                )
+            except Exception:
+                payments_logger.exception(
+                    "cash hand-in partner top-up failed handin_id=%s tenant_id=%s",
+                    handin.id, handin.tenant_id,
+                )
+                handin.wallet_topup_status = DriverCashHandIn.WalletTopupStatus.FAILED
+        handin.save(update_fields=[
+            "status", "confirmed_by_user_id", "confirmed_by_role",
+            "confirmed_at", "resolved_at", "wallet_topup_status",
+            "wallet_transaction_id", "partner_customer_id",
+        ])
+        return handin
+
+
+def resolve_handin(handin_id, *, action, driver_id=None):
+    """Reject (admin/owner) or cancel (owning driver) a pending hand-in."""
+    from .models import DriverCashHandIn
+
+    if action not in ("reject", "cancel"):
+        raise CashHandInError("Unknown action.", code="bad_action")
+    with transaction.atomic():
+        handin = (
+            DriverCashHandIn.objects.select_for_update()
+            .filter(pk=handin_id)
+            .first()
+        )
+        if handin is None:
+            raise CashHandInError("Hand-in not found.", code="not_found")
+        if action == "cancel" and handin.driver_id != driver_id:
+            raise CashHandInError("Hand-in not found.", code="not_found")
+        if handin.status != DriverCashHandIn.Status.PENDING:
+            raise CashHandInError(
+                f"This hand-in is {handin.status}.", code="not_pending"
+            )
+        handin.status = (
+            DriverCashHandIn.Status.REJECTED
+            if action == "reject"
+            else DriverCashHandIn.Status.CANCELLED
+        )
+        handin.resolved_at = timezone.now()
+        handin.save(update_fields=["status", "resolved_at"])
+        return handin
+
+
+def admin_cash_board(*, now=None, limit=200) -> dict:
+    """Admin board data: every driver holding COD cash (or with a pending
+    hand-in), aged, plus pending hand-ins awaiting confirmation."""
+    from .models import Customer, DeliveryJob, DriverCashHandIn
+
+    now = now or timezone.now()
+    driver_ids = set(
+        DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.DELIVERED, cash_collected__gt=0,
+            driver__isnull=False,
+        ).values_list("driver_id", flat=True)
+    ) | set(
+        DriverCashHandIn.objects.filter(
+            status=DriverCashHandIn.Status.PENDING
+        ).values_list("driver_id", flat=True)
+    )
+    names = {
+        c.id: (c.name or c.phone or f"Driver #{c.id}")
+        for c in Customer.objects.filter(pk__in=driver_ids).only("id", "name", "phone")
+    }
+    drivers = []
+    for driver_id in driver_ids:
+        summary = driver_cash_summary(driver_id, now=now)
+        if summary["cash_held"] <= 0 and summary["pending_handin_total"] <= 0:
+            continue
+        drivers.append({
+            "driver_id": driver_id,
+            "driver_name": names.get(driver_id, f"Driver #{driver_id}"),
+            "cash_held": str(summary["cash_held"]),
+            "cash_cap": str(summary["cash_cap"]),
+            "at_cap": summary["at_cap"],
+            "overdue": summary["overdue"],
+            "oldest_outstanding_at": (
+                summary["oldest_outstanding_at"].isoformat()
+                if summary["oldest_outstanding_at"] else None
+            ),
+            "oldest_age_hours": summary["oldest_age_hours"],
+            "pending_handin_total": str(summary["pending_handin_total"]),
+            "by_tenant": [
+                {
+                    "tenant_id": r["tenant_id"],
+                    "cash_held": str(r["cash_held"]),
+                    "pending_handin": str(r["pending_handin"]),
+                }
+                for r in summary["by_tenant"]
+            ],
+        })
+    drivers.sort(key=lambda d: Decimal(d["cash_held"]), reverse=True)
+
+    pending = [
+        _serialize_handin(h)
+        for h in DriverCashHandIn.objects.filter(
+            status=DriverCashHandIn.Status.PENDING
+        ).order_by("created_at")[:limit]
+    ]
+    # Confirmed hand-ins whose partner top-up still needs follow-up.
+    topup_attention = [
+        _serialize_handin(h)
+        for h in DriverCashHandIn.objects.filter(
+            status=DriverCashHandIn.Status.CONFIRMED,
+        ).exclude(
+            wallet_topup_status=DriverCashHandIn.WalletTopupStatus.CREDITED
+        ).order_by("-confirmed_at")[:limit]
+    ]
+    return {
+        "drivers": drivers[:limit],
+        "pending_handins": pending,
+        "topup_attention": topup_attention,
+        "cash_cap": str(driver_cash_cap()),
+        "deadline": "end_of_day",
+        "generated_at": now.isoformat(),
+    }

@@ -1269,6 +1269,24 @@ class Command(BaseCommand):
                             logger.exception(
                                 "backfill: dispatch failed for %s", order.order_number
                             )
+                        # Wave D-A: a backfilled job for an already-confirmed
+                        # order captures its delivery commission here (the
+                        # confirm hook ran before the job existed; a
+                        # resurrected cancelled job re-captures after its
+                        # reversal — net-based idempotency in the service).
+                        if order.status not in (
+                            Order.Status.PENDING, Order.Status.SCHEDULED,
+                        ):
+                            try:
+                                from accounts.wallet_service import (
+                                    capture_delivery_commission as _cap_del_bf,
+                                )
+                                _cap_del_bf(job)
+                            except Exception:
+                                logger.exception(
+                                    "backfill: delivery commission capture failed for %s",
+                                    order.order_number,
+                                )
                         # Wave M M-04: stamp the food-ready time on the
                         # recreated job — a backfilled CONFIRMED order already
                         # carries an ETA the driver would otherwise never see.
