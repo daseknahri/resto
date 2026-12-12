@@ -33,19 +33,19 @@
       <!-- Active address: one always-visible truncated line for the relevant destination.
            Before pickup → pickup address (amber); after pickup → dropoff address (emerald). -->
       <p
-        v-if="job.status === 'picked_up' ? (job.delivery_address || job.delivery_lat) : (job.pickup_address || job.pickup_lat)"
+        v-if="dropoffLeg ? (job.delivery_address || job.delivery_lat) : (job.pickup_address || job.pickup_lat)"
         class="flex items-center gap-1.5 truncate text-sm"
-        :title="job.status === 'picked_up' ? job.delivery_address : job.pickup_address"
+        :title="dropoffLeg ? job.delivery_address : job.pickup_address"
       >
         <span
           class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
-          :class="job.status === 'picked_up' ? 'bg-emerald-500/15' : 'bg-amber-500/15'"
+          :class="dropoffLeg ? 'bg-emerald-500/15' : 'bg-amber-500/15'"
           aria-hidden="true"
         >
-          <AppIcon name="location" class="h-3 w-3" :class="job.status === 'picked_up' ? 'text-emerald-300' : 'text-amber-300'" aria-hidden="true" />
+          <AppIcon name="location" class="h-3 w-3" :class="dropoffLeg ? 'text-emerald-300' : 'text-amber-300'" aria-hidden="true" />
         </span>
-        <span class="truncate" :class="job.status === 'picked_up' ? 'text-emerald-200' : 'text-amber-200'">
-          {{ job.status === 'picked_up' ? (job.delivery_address || t('driver.dropoff')) : (job.pickup_address || t('driver.pickup')) }}
+        <span class="truncate" :class="dropoffLeg ? 'text-emerald-200' : 'text-amber-200'">
+          {{ dropoffLeg ? (job.delivery_address || t('driver.dropoff')) : (job.pickup_address || t('driver.pickup')) }}
         </span>
       </p>
 
@@ -62,7 +62,7 @@
         <span v-else class="font-normal text-emerald-400/70">· {{ t('driver.foodReadyNow') }}</span>
       </div>
       <div
-        v-else-if="job.status !== 'picked_up'"
+        v-else-if="!dropoffLeg && !returning"
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-600/30 bg-slate-800/40 px-2.5 py-1 text-xs font-medium text-slate-400"
       >
         <!-- Wave L L-03: no ready ETA yet -- say so visibly instead of silence. -->
@@ -72,11 +72,11 @@
 
       <!-- Cash to collect (COD) vs already paid — the driver must know -->
       <div
-        v-if="job.collect_cash"
+        v-if="job.collect_cash || due > 0"
         class="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5"
       >
-        <span class="text-xs font-semibold text-amber-200">{{ t('driver.collectCash') }}</span>
-        <span class="text-lg font-bold tabular-nums text-amber-200">{{ fmtMoney(job.order_total) }}</span>
+        <span class="text-xs font-semibold text-amber-200">{{ t('driver.amountDueLabel') }}</span>
+        <span class="text-lg font-bold tabular-nums text-amber-200">{{ fmtMoney(due) }}</span>
       </div>
       <div
         v-else-if="job.order_total"
@@ -141,10 +141,11 @@
           v-for="r in FAIL_REASONS"
           :key="r"
           class="ui-touch-target w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-start text-sm text-slate-200 hover:border-slate-500 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
-          :disabled="busy"
+          :disabled="busy || (r === 'customer_no_show' && !noShowEligible)"
           @click="submitFail(r)"
         >
           {{ t(`driver.failReason_${r}`) }}
+          <span v-if="r === 'customer_no_show' && !noShowEligible" class="block text-[11px] text-slate-400">{{ t('driver.noShowLockedHint') }}</span>
         </button>
         <input
           v-model="failNote"
@@ -161,6 +162,23 @@
           {{ t('driver.failCancel') }}
         </button>
       </div>
+      <!-- Wave D-B actions: contact / handover / release / arrived+no-show / return -->
+      <DriverJobActionsPanel
+        :job="job"
+        :busy="busy"
+        :fmt-money="fmtMoney"
+        :local-contact-attempts="localContactAttempts"
+        :handover-forced="handoverForced"
+        :handover-needs-override="handoverNeedsOverride"
+        :handover-error="handoverError"
+        @contact="emit('contact', $event)"
+        @release="emit('release', $event)"
+        @arrived="emit('arrived')"
+        @no-show="emit('noShow')"
+        @return-job="emit('returnJob', $event)"
+        @return-confirm="emit('returnConfirm')"
+        @handover="emit('handover', $event)"
+      />
     </div>
 
     <!-- Supporting detail (expandable) — below the fold under the hero -->
@@ -289,13 +307,15 @@
 // Only the fail-picker's own UI state (failingOpen / failNote / FAIL_REASONS) is
 // local here. `statusLabel` / `fmtMoney` / `mapsLink` are passed as function props
 // so they stay single-sourced in the parent.
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
+import DriverJobActionsPanel from './DriverJobActionsPanel.vue';
+import { amountDue, isReturning, noShowEvidence } from '../lib/deliveryWaveDb';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** The driver's current active job (non-null; parent gates on activeJob). */
   job: { type: Object, required: true },
   /** The single next-action descriptor ({ to, label }) or null. */
@@ -316,9 +336,21 @@ defineProps({
   fmtMoney: { type: Function, required: true },
   /** Maps-link builder (lat, lng, address) => href. */
   mapsLink: { type: Function, required: true },
+  /** Optimistic local contact-attempt count (no-show evidence). */
+  localContactAttempts: { type: Number, default: 0 },
+  handoverForced: { type: Boolean, default: false },
+  handoverNeedsOverride: { type: Boolean, default: false },
+  handoverError: { type: String, default: '' },
 });
 
-const emit = defineEmits(['advance', 'fail', 'toggleDetail']);
+const dropoffLeg = computed(() => ['picked_up', 'arrived_at_customer'].includes(props.job.status) || Boolean(props.job.arrived_at_customer_at) && !isReturning(props.job));
+const returning = computed(() => isReturning(props.job));
+const due = computed(() => amountDue(props.job));
+const noShowEligible = computed(() =>
+  noShowEvidence(props.job, { localAttempts: props.localContactAttempts }).eligible,
+);
+
+const emit = defineEmits(['advance', 'fail', 'toggleDetail', 'contact', 'release', 'arrived', 'noShow', 'returnJob', 'returnConfirm', 'handover']);
 
 // Fail-picker UI state (local — the parent only learns the chosen reason + note).
 const FAIL_REASONS = ['customer_no_show', 'bad_address', 'driver_unable', 'other'];

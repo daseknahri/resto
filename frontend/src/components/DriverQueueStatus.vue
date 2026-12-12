@@ -81,6 +81,10 @@ const LABEL_KEYS = {
   accept: 'driver.queueKindAccept',
   decline: 'driver.queueKindDecline',
   delivered: 'driver.queueKindDelivered',
+  release: 'driver.queueKindRelease',
+  arrived: 'driver.queueKindArrived',
+  return: 'driver.queueKindReturn',
+  contact: 'driver.queueKindContact',
 };
 const STATUS_KEYS = {
   at_restaurant: 'driver.statusAtRestaurant',

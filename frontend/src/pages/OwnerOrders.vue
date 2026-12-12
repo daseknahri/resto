@@ -792,7 +792,7 @@
                 :class="{
                   'bg-amber-500/15 border border-amber-500/30 text-amber-300': o.delivery_job.status === 'searching',
                   'bg-sky-500/15 border border-sky-500/30 text-sky-300': ['assigned','at_restaurant'].includes(o.delivery_job.status),
-                  'bg-violet-500/15 border border-violet-500/30 text-violet-300': o.delivery_job.status === 'picked_up',
+                  'bg-violet-500/15 border border-violet-500/30 text-violet-300': ['picked_up','arrived_at_customer','returning'].includes(o.delivery_job.status),
                   'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300': o.delivery_job.status === 'delivered',
                   'bg-red-500/15 border border-red-500/30 text-red-300': o.delivery_job.status === 'failed',
                 }"
@@ -811,6 +811,17 @@
               >{{ o.delivery_job.driver.phone }}</a>
             </div>
             <p v-else class="text-slate-500">{{ t('ownerOrders.djSearching') }}</p>
+            <!-- Wave D-B manual assign/reassign (owner) -->
+            <p v-if="o.delivery_job.pickup_handover_code && ['assigned','at_restaurant','searching'].includes(o.delivery_job.status)" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200">{{ t('ownerOrders.djHandoverCode') }}: <span class="font-mono text-sm tracking-[0.3em]">{{ o.delivery_job.pickup_handover_code }}</span></p>
+            <DriverAssignPicker
+              v-if="o.delivery_job.id && ['searching','assigned','at_restaurant','failed'].includes(o.delivery_job.status)"
+              load-url="/owner/drivers/"
+              :assign-url="`/owner/orders/${o.id}/delivery-action/`"
+              :assign-body="{ action: 'assign_driver' }"
+              :current-driver-id="o.delivery_job.driver?.id ?? o.delivery_job.driver_id ?? null"
+              :fmt-money="(v) => formatCurrency(v, o.currency)"
+              @assigned="order.fetchOrders()"
+            />
 
             <!-- Failed delivery → the restaurant decides what happens next -->
             <div v-if="o.delivery_job.status === 'failed'" class="space-y-2 rounded-lg border border-red-500/30 bg-red-900/15 p-2">
@@ -1350,6 +1361,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
+import DriverAssignPicker from '../components/DriverAssignPicker.vue';
 import OwnerOrdersTrackModal from "../components/OwnerOrdersTrackModal.vue";
 import OwnerOrders86Board from "../components/OwnerOrders86Board.vue";
 import OwnerOrdersFilterSheet from "../components/OwnerOrdersFilterSheet.vue";

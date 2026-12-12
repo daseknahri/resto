@@ -157,8 +157,19 @@
                   <p><span class="text-slate-500">{{ t('adminDeliveryJobs.detailFee') }}: </span><span class="text-slate-200 tabular-nums">{{ fmtMoney(j.delivery_fee) }}</span></p>
                   <p><span class="text-slate-500">{{ t('adminDeliveryJobs.detailCommission') }}: </span><span class="text-slate-200 tabular-nums">{{ fmtMoney(j.platform_commission) }}</span></p>
                 </div>
+                <p v-if="j.pickup_handover_code" class="mt-2 text-xs font-semibold text-amber-200">{{ t('adminDeliveryJobs.detailHandoverCode') }}: <span class="font-mono text-sm tracking-[0.3em]">{{ j.pickup_handover_code }}</span></p>
                 <p class="mt-2 text-xs text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
-                <div class="mt-2 flex flex-wrap gap-2">
+                <div class="mt-2 flex flex-wrap items-start gap-2">
+                  <DriverAssignPicker
+                    v-if="isAssignableJob(j)"
+                    load-url="/admin/drivers/"
+                    :assign-url="`/admin/delivery-jobs/${j.id}/action/`"
+                    :assign-body="{ action: 'assign' }"
+                    :current-driver-id="j.driver?.id ?? j.driver_id ?? null"
+                    :fmt-money="fmtMoney"
+                    @assigned="fetchJobs({ background: true })"
+                  />
+
                   <button
                     v-if="j.status === 'failed' && !isOrderResolved(j)"
                     class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
@@ -218,8 +229,19 @@
           <div v-if="expandedJobId === j.id" class="mt-2 space-y-1 border-t border-slate-700/40 pt-2 text-xs">
             <p><span class="text-slate-500">{{ t('adminDeliveryJobs.detailPickup') }}: </span><span class="text-slate-200">{{ j.pickup_address || '—' }}</span></p>
             <p><span class="text-slate-500">{{ t('adminDeliveryJobs.detailDelivery') }}: </span><span class="text-slate-200">{{ j.delivery_address || '—' }}</span></p>
+            <p v-if="j.pickup_handover_code" class="font-semibold text-amber-200">{{ t('adminDeliveryJobs.detailHandoverCode') }}: <span class="font-mono tracking-[0.3em]">{{ j.pickup_handover_code }}</span></p>
             <p class="text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
-            <div class="flex flex-wrap gap-2 pt-1">
+            <div class="flex flex-wrap items-start gap-2 pt-1">
+              <DriverAssignPicker
+                v-if="isAssignableJob(j)"
+                load-url="/admin/drivers/"
+                :assign-url="`/admin/delivery-jobs/${j.id}/action/`"
+                :assign-body="{ action: 'assign' }"
+                :current-driver-id="j.driver?.id ?? j.driver_id ?? null"
+                :fmt-money="fmtMoney"
+                @assigned="fetchJobs({ background: true })"
+              />
+
               <button
                 v-if="j.status === 'failed' && !isOrderResolved(j)"
                 class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
@@ -266,11 +288,13 @@ import { formatCurrencyString } from '../lib/intlFormatters';
 import AppIcon from '../components/AppIcon.vue';
 import { pickupLabelKey } from '../lib/deliveryVocab';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import DriverAssignPicker from '../components/DriverAssignPicker.vue';
+import { isAssignableJob } from '../lib/deliveryWaveDb';
 
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 
-const STATUSES = ['all', 'searching', 'assigned', 'at_restaurant', 'picked_up', 'delivered', 'failed', 'cancelled'];
+const STATUSES = ['all', 'searching', 'assigned', 'at_restaurant', 'picked_up', 'arrived_at_customer', 'returning', 'returned', 'delivered', 'failed', 'cancelled'];
 const PAGE_SIZE = 100;
 const loading = ref(true);
 const refreshing = ref(false);
@@ -322,6 +346,9 @@ const STATUS_LABELS = {
   assigned: 'adminDeliveryJobs.statusAssigned',
   at_restaurant: 'adminDeliveryJobs.statusAtRestaurant',
   picked_up: 'adminDeliveryJobs.statusPickedUp',
+  arrived_at_customer: 'adminDeliveryJobs.statusArrived',
+  returning: 'adminDeliveryJobs.statusReturning',
+  returned: 'adminDeliveryJobs.statusReturned',
   delivered: 'adminDeliveryJobs.statusDelivered',
   failed: 'adminDeliveryJobs.statusFailed',
   cancelled: 'adminDeliveryJobs.statusCancelled',
@@ -347,7 +374,7 @@ const RESOLUTION_LABELS = {
 };
 const resolutionLabel = (r) => t(RESOLUTION_LABELS[r] || 'adminDeliveryJobs.statusUnknown');
 
-const isTerminal = (st) => st === 'delivered' || st === 'failed' || st === 'cancelled';
+const isTerminal = (st) => ['delivered', 'failed', 'cancelled', 'returned'].includes(st);
 
 // R7-07: a FAILED job whose order is already completed/cancelled must not be
 // offered redispatch — the server 409s it; hiding the button keeps the board

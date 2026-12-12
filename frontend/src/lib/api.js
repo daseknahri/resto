@@ -5,6 +5,7 @@ import {
 } from "./runtimeHost";
 import { translate } from "../i18n/translate";
 import { shouldRetry, retryBackoffMs } from "./retry";
+import { sessionExpiryRedirect } from "./deliveryWaveDb";
 
 const runtimeApiBase = () => {
   if (typeof window === "undefined") return "http://localhost:8000/api";
@@ -294,9 +295,13 @@ export function createApiClient({ baseURL, timeout = 30000 }) {
       if (error?.response?.status === 401 && typeof window !== "undefined") {
         const isAuthEndpoint = isAuthRedirectExempt(error?.config?.url);
         if (!isAuthEndpoint) {
-          const next = encodeURIComponent(window.location.pathname + window.location.search);
-          // `expired=1` lets SignIn.vue show "session expired" instead of the generic description
-          window.location.href = `/signin?next=${next}&expired=1`;
+          // Wave D-B: drivers re-auth by phone OTP (/account?auth=phone),
+          // never the staff sign-in; everyone else keeps /signin. Both
+          // preserve the return path. `expired=1` shows "session expired".
+          window.location.href = sessionExpiryRedirect(
+            window.location.pathname,
+            window.location.search,
+          );
           // Return a never-resolving promise so callers don't see a spurious rejection
           return new Promise(() => {});
         }

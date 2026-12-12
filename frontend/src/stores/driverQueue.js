@@ -43,7 +43,28 @@ const ALREADY_APPLIED_CODES = new Set([
   "idempotent_replay",
 ]);
 
-export const DRIVER_QUEUE_KINDS = new Set(["accept", "decline", "status", "delivered"]);
+export const DRIVER_QUEUE_KINDS = new Set([
+  "accept", "decline", "status", "delivered",
+  // Wave D-B: release / arrived / return / contact-attempt queue offline too.
+  "release", "arrived", "return", "contact",
+]);
+
+// Queue kind -> POST /driver/jobs/{id}/<segment>/ for the D-B actions that
+// have dedicated BE endpoints. Arrived/return have none: they are status
+// PATCHes (arrived_at_customer / returning + return_reason).
+export const DRIVER_QUEUE_ACTION_SEGMENTS = {
+  release: "release",
+  contact: "contact-attempt",
+};
+
+// Queue kind -> status PATCH body for arrived/return.
+export const DRIVER_QUEUE_STATUS_KINDS = {
+  arrived: (payload) => ({ status: "arrived_at_customer", ...payload }),
+  return: (payload) => ({
+    status: "returning",
+    return_reason: payload?.return_reason || payload?.reason || "",
+  }),
+};
 
 // ── localStorage helpers (guard parse + quota), waiter pattern ───────────────
 function _isValidEntry(e) {
@@ -206,11 +227,17 @@ export function isAlreadyApplied(err, entry) {
     if ((entry.kind === "status" || entry.kind === "delivered") && current === entry.payload?.status) {
       return true;
     }
+    // Wave D-B replays: the job already moved past the queued action.
+    if (entry.kind === "release" && ["searching", "assigned"].includes(current)) return data.assigned_to_me !== true;
+    if (entry.kind === "arrived" && ["arrived_at_customer", "returning", "returned", "delivered", "failed"].includes(current)) return true;
+    if (entry.kind === "return" && ["returning", "returned", "failed", "cancelled"].includes(current)) return true;
   }
   return false;
 }
 
 function _dedupeKey(input) {
+  // Contact attempts are evidence: every tap counts, never dedupe them.
+  if (input.kind === "contact") return `contact:${input.id || Math.random()}`;
   return `${input.kind}:${input.jobId}:${input.payload?.status || ""}`;
 }
 
@@ -356,11 +383,26 @@ export const useDriverQueueStore = defineStore("driverQueue", {
         });
         return data;
       }
+      if (DRIVER_QUEUE_STATUS_KINDS[kind]) {
+        const { data } = await api.patch(`/driver/jobs/${jobId}/status/`, {
+          ...DRIVER_QUEUE_STATUS_KINDS[kind](payload),
+          idempotency_key: entry.id,
+        });
+        return data;
+      }
+      if (DRIVER_QUEUE_ACTION_SEGMENTS[kind]) {
+        const { data } = await api.post(
+          `/driver/jobs/${jobId}/${DRIVER_QUEUE_ACTION_SEGMENTS[kind]}/`,
+          { ...payload, idempotency_key: entry.id },
+        );
+        return data;
+      }
       if (kind === "delivered" && (photoFile || entry.photo)) {
         const fd = new FormData();
         fd.append("status", "delivered");
         fd.append("idempotency_key", entry.id);
-        if (payload.cash_collected) fd.append("cash_collected", payload.cash_collected);
+        if (payload.cash_collected !== undefined && payload.cash_collected !== "") fd.append("cash_collected", payload.cash_collected);
+        if (payload.confirm_cash_collected_full) fd.append("confirm_cash_collected_full", "true");
         if (payload.code) fd.append("code", payload.code);
         const blob = photoFile || dataUrlToBlob(entry.photo);
         fd.append("proof_photo", blob, entry.photo?.name || photoFile?.name || "proof.jpg");
@@ -473,6 +515,12 @@ export const useDriverQueueStore = defineStore("driverQueue", {
               this._persist();
               this._scheduleFlush();
               break; // preserve order — later entries may depend on this one
+            }
+            if (entry.kind === "contact" && status && PERMANENT_4XX.has(status)) {
+              // Best-effort evidence log: a pre-BE 404 must not strand a
+              // permanent-failure panel in front of the driver.
+              this.removeEntry(entry.id);
+              continue;
             }
             if (status && PERMANENT_4XX.has(status)) {
               entry.state = "failed";

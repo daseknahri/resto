@@ -260,6 +260,34 @@ describe("useDriverQueueStore", () => {
     expect(store.entries).toHaveLength(0);
   });
 
+  it("Wave D-B wire shapes: release/contact POST, arrived/return status PATCH", async () => {
+    const store = useDriverQueueStore();
+    api.post.mockResolvedValue({ data: { ok: true } });
+    api.patch.mockResolvedValue({ data: { id: 7 } });
+    await store.submit({ kind: "release", jobId: 7, payload: { reason: "too far" } });
+    expect(api.post).toHaveBeenCalledWith("/driver/jobs/7/release/",
+      expect.objectContaining({ reason: "too far", idempotency_key: expect.any(String) }));
+    await store.submit({ kind: "contact", jobId: 7,
+      payload: { channel: "whatsapp", target: "customer" } });
+    expect(api.post).toHaveBeenCalledWith("/driver/jobs/7/contact-attempt/",
+      expect.objectContaining({ channel: "whatsapp", target: "customer" }));
+    await store.submit({ kind: "arrived", jobId: 7, payload: {} });
+    expect(api.patch).toHaveBeenCalledWith("/driver/jobs/7/status/",
+      expect.objectContaining({ status: "arrived_at_customer" }));
+    await store.submit({ kind: "return", jobId: 7, payload: { reason: "refused" } });
+    expect(api.patch).toHaveBeenCalledWith("/driver/jobs/7/status/",
+      expect.objectContaining({ status: "returning", return_reason: "refused" }));
+    // Amount-due close: explicit cash + confirm-full flag, no cash_state.
+    await store.submit({ kind: "delivered", jobId: 7, payload: {
+      status: "delivered", code: "123456", cash_collected: "85.00",
+      confirm_cash_collected_full: true } });
+    const deliveredCall = api.patch.mock.calls.at(-1);
+    expect(deliveredCall[1]).toMatchObject({
+      cash_collected: "85.00", confirm_cash_collected_full: true });
+    expect(deliveredCall[1]).not.toHaveProperty("cash_state");
+    expect(deliveredCall[1]).not.toHaveProperty("tendered_amount");
+  });
+
   it("accept replay posts the idempotency key", async () => {
     const store = useDriverQueueStore();
     const entry = store.enqueue({ kind: "accept", jobId: 9 });
