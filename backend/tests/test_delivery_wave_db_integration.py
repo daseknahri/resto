@@ -85,14 +85,18 @@ class _Base(TransactionTestCase):
         if not db_available():
             self.skipTest("Postgres unavailable")
         from accounts.models import (
-            Customer, DeliveryContactAttempt, DeliveryJob, PlatformBalance,
-            PlatformBalanceTransaction, PlatformConfig, WalletTransaction,
+            Customer, DeliveryContactAttempt, DeliveryJob, DriverCashHandIn,
+            DriverPayout, PlatformBalance, PlatformBalanceTransaction,
+            PlatformConfig, WalletTransaction,
         )
         from django.db import connection
 
         with connection.cursor() as cur:
             cur.execute("SET search_path TO public")
-        for model in (DeliveryContactAttempt, DeliveryJob, WalletTransaction,
+        # DriverPayout/DriverCashHandIn FK Customer: chunk-order leftovers
+        # from earlier files must clear before the Customer raw delete.
+        for model in (DeliveryContactAttempt, DriverPayout, DriverCashHandIn,
+                      DeliveryJob, WalletTransaction,
                       PlatformBalanceTransaction, PlatformBalance,
                       PlatformConfig, Customer):
             model.objects.all()._raw_delete(using="default")
