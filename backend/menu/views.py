@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import csv
 import hashlib
@@ -2934,7 +2934,12 @@ def _cod_eligible(profile, customer_id):
     if not customer_id or not getattr(profile, "cod_enabled", False):
         return False
     try:
-        threshold = max(1, int(getattr(profile, "cod_min_paid_orders", 3) or 3))
+        # Wave D-B: threshold 0 = open COD (any signed-in customer);
+        # default stays 3 trusted paid orders.
+        _raw_threshold = getattr(profile, "cod_min_paid_orders", 3)
+        threshold = 3 if _raw_threshold is None else max(0, int(_raw_threshold))
+        if threshold == 0:
+            return True
         paid = Order.objects.filter(
             customer_id=customer_id,
             status=Order.Status.COMPLETED,
@@ -2996,7 +3001,14 @@ class OrderEligibilityView(APIView):
         return Response({
             "cod_enabled": bool(getattr(profile, "cod_enabled", False)),
             "cod_eligible": bool(profile and _cod_eligible(profile, cust_id)),
-            "cod_min_paid_orders": int(getattr(profile, "cod_min_paid_orders", 3) or 3) if profile else 3,
+            "cod_min_paid_orders": (
+                3 if getattr(profile, "cod_min_paid_orders", 3) is None
+                else int(getattr(profile, "cod_min_paid_orders", 3))
+            ) if profile else 3,
+            "cod_open": bool(
+                profile and getattr(profile, "cod_enabled", False)
+                and getattr(profile, "cod_min_paid_orders", 3) == 0
+            ),
             "paid_orders": paid,
         })
 
@@ -4164,6 +4176,7 @@ class PlaceOrderView(APIView):
             try:
                 from accounts.models import DeliveryJob as _DJob
                 from tenancy.delivery_pricing import split_delivery_fee as _split_fee
+                from accounts.delivery_config import generate_pickup_handover_code as _gen_pickup_code
                 # Split the fee into driver payout + platform cut (default 0% → driver
                 # keeps 100%); snapshot both on the job for auditable earnings.
                 _dsplit = _split_fee(profile, _delivery_fee)
@@ -4182,6 +4195,7 @@ class PlaceOrderView(APIView):
                     platform_commission=_dsplit["platform_commission"],
                     delivery_commission_rate_applied=_dsplit["commission_pct"],
                     business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
+                    pickup_handover_code=_gen_pickup_code(),
                 )
                 # Ranked dispatch: offer to the nearest free driver first, cascading
                 # to the next on decline/timeout, falling back to the open pool.
@@ -8712,6 +8726,8 @@ class OwnerDeliveryJobActionView(APIView):
       - "redispatch"      → re-offer the SAME job to the driver pool (reuses the row).
       - "refund_cancel"   → cancel the order + refund wallet + reverse loyalty + restock.
       - "confirm_noshow"  → pay the driver for a customer-no-show failure (owner-confirmed).
+      - "assign_driver"   → manually assign/reassign to a named driver
+                            {driver_id, override_reason?} (Wave D-B).
       - "unassign"        → stand down the assigned driver (pre-pickup only) and re-offer
                             the job to the pool. The manual counterpart of the pickup-SLA
                             sweep release (D G5).
@@ -8738,6 +8754,7 @@ class OwnerDeliveryJobActionView(APIView):
 
         action = (request.data.get("action") or "").strip()
         if action not in ("redispatch", "refund_cancel", "confirm_noshow", "unassign",
+                          "assign_driver",
                           "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -8791,6 +8808,7 @@ class OwnerDeliveryJobActionView(APIView):
         # R13-G3 (C-3b): set by the READY revert inside the atomic block below;
         # the tail block broadcasts only when a revert actually happened.
         _reverted = False
+        _prev_driver_id = None
         with _tx.atomic():
             job = (
                 _DJob.objects.select_for_update()
@@ -8822,7 +8840,7 @@ class OwnerDeliveryJobActionView(APIView):
             # on a resolved order re-offers a phantom delivery (the companion
             # of R11-D1). The detail is action-aware; the codes match
             # redispatch/confirm_noshow.
-            if action in ("redispatch", "confirm_noshow", "unassign",
+            if action in ("redispatch", "confirm_noshow", "unassign", "assign_driver",
                           "resolve_frozen_reassign", "resolve_frozen_fail") and _fresh_status in (
                 Order.Status.COMPLETED,
                 Order.Status.CANCELLED,
@@ -8902,7 +8920,19 @@ class OwnerDeliveryJobActionView(APIView):
             elif action == "confirm_noshow":
                 if job.status != _DJob.Status.FAILED or job.failure_reason != _DJob.FailureReason.CUSTOMER_NO_SHOW:
                     return Response({"detail": "Only a no-show failure can be paid.", "code": "not_noshow"}, status=status.HTTP_409_CONFLICT)
-                if not job.driver_id or (job.driver_payout or 0) <= 0:
+                # Wave D-B: payout per configured no-show rule (stamped
+                # amount at declaration wins). A zero rule amount (e.g.
+                # fee_only on a free-delivery job) still closes the order
+                # below — nothing to credit is not an error any more.
+                from accounts.delivery_config import noshow_payout as _ns_amount
+                _stamped_ns = getattr(job, "noshow_payout_amount", None)
+                from decimal import Decimal as _DecNS
+                _noshow_amount = (
+                    _stamped_ns
+                    if isinstance(_stamped_ns, (_DecNS, int, float))
+                    else _ns_amount(job.driver_payout or "0")
+                )
+                if not job.driver_id:
                     return Response({"detail": "Nothing to pay this driver.", "code": "no_payout"}, status=status.HTTP_400_BAD_REQUEST)
                 # OPS-5f: re-check driver approval at this money-emitting transition, exactly
                 # as the two DELIVERED credit paths do (accounts/delivery_service.py and the
@@ -8919,18 +8949,20 @@ class OwnerDeliveryJobActionView(APIView):
                 from accounts.wallet_service import credit_wallet
                 from accounts.models import WalletTransaction as _WT
                 from accounts.verticals import DRIVER as _DRIVER
-                credit_wallet(
-                    job.driver_id, job.driver_payout, tx_type=_WT.Type.EARNING,
-                    idempotency_key=f"noshow:{job.id}", reference=f"noshow:{order.order_number}",
-                    tenant_id=tenant.id, note="No-show payout", require_verified=False,
-                    # C13: a driver payout belongs to the driver vertical, NOT the
-                    # tenant's consumer vertical that tenant_id would auto-derive.
-                    vertical=_DRIVER,
-                )
+                if _noshow_amount and _noshow_amount > 0:
+                    credit_wallet(
+                        job.driver_id, _noshow_amount, tx_type=_WT.Type.EARNING,
+                        idempotency_key=f"noshow:{job.id}", reference=f"noshow:{order.order_number}",
+                        tenant_id=tenant.id, note="No-show payout", require_verified=False,
+                        # C13: a driver payout belongs to the driver vertical, NOT the
+                        # tenant's consumer vertical that tenant_id would auto-derive.
+                        vertical=_DRIVER,
+                    )
                 # Always stamp NOSHOW_PAID after a payout (not only when resolution was unset)
                 # so the redispatch guard above can reliably tell this job already disbursed.
                 job.resolution = _DJob.Resolution.NOSHOW_PAID
-                job.save(update_fields=["resolution"])
+                job.noshow_payout_amount = _noshow_amount
+                job.save(update_fields=["resolution", "noshow_payout_amount"])
                 # R12-D02 (decision 1, 7 Dec 2026): close the order HERE, at confirm time,
                 # as COMPLETED with a no-show marker — NOT cancelled, NO refund. The driver
                 # payout above and this close are SEPARATE records: the payout lives on the
@@ -9015,6 +9047,27 @@ class OwnerDeliveryJobActionView(APIView):
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
                     "pickup_arrival_notified",
                 ])
+
+            elif action == "assign_driver":
+                # Wave D-B manual assign/reassign to a named driver
+                # (eligibility + audit in the shared service).
+                from accounts.delivery_service import (
+                    DeliveryActionError as _DAErrOwn,
+                    manual_assign_delivery_job as _manual_assign_own,
+                )
+                try:
+                    _assigned_job, _prev_driver_id = _manual_assign_own(
+                        job.id, request.data.get("driver_id"),
+                        actor_user_id=getattr(request.user, "id", None),
+                        actor_role="owner",
+                        override_reason=str(
+                            request.data.get("override_reason") or ""),
+                    )
+                except _DAErrOwn as _e:
+                    return Response(
+                        {"detail": str(_e), "code": _e.code},
+                        status=_e.http_status)
+                job = _assigned_job
 
             elif action in ("resolve_frozen_reassign", "resolve_frozen_fail"):
                 # Wave D-A: explicit freeze resolution by the owner (same
@@ -9108,6 +9161,17 @@ class OwnerDeliveryJobActionView(APIView):
                     pass
             return Response({"ok": True,
                              "resolution": "redispatched" if action == "redispatch" else "unassigned"})
+        if action == "assign_driver":
+            try:
+                from accounts.views import _alert_manual_assign
+                _alert_manual_assign(job, _prev_driver_id)
+            except Exception:
+                pass
+            return Response({
+                "ok": True, "resolution": "manually_assigned",
+                "driver_id": job.driver_id,
+                "previous_driver_id": _prev_driver_id,
+            })
         if action in ("resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({
                 "ok": True,
@@ -9564,6 +9628,12 @@ class OwnerOrderListView(APIView):
                         # min or pickup over 60 min old) — the owner orders list
                         # shows this as a distinct state, not just "picked up".
                         "driver_silent": _is_job_driver_silent(_dj, timezone.now()),
+                        # Wave D-B staff surfaces: handover code + states.
+                        "pickup_handover_code": getattr(_dj, "pickup_handover_code", "") or "",
+                        "arrived_at_customer_at": _dj.arrived_at_customer_at.isoformat() if getattr(_dj, "arrived_at_customer_at", None) else None,
+                        "returned_at": _dj.returned_at.isoformat() if getattr(_dj, "returned_at", None) else None,
+                        "contact_attempts_count": int(getattr(_dj, "contact_attempts_count", 0) or 0),
+                        "manually_assigned_by_role": getattr(_dj, "manually_assigned_by_role", "") or "",
                     }
 
         # VAT settings (read once) — prices are VAT-inclusive; we only break out
@@ -11224,6 +11294,23 @@ class OwnerOrderStatusUpdateView(APIView):
                         getattr(order, "order_number", "?"),
                         getattr(getattr(request, "tenant", None), "id", "?"),
                     )
+        # Wave D-B dispatch-after-confirm: the job existed since
+        # placement but no driver was offered it while PENDING; offer
+        # it now that the restaurant confirmed.
+        if new_status == Order.Status.CONFIRMED and order.fulfillment_type == Order.FulfillmentType.DELIVERY:
+            try:
+                from accounts.dispatch import start_dispatch as _start_dispatch
+                from accounts.models import DeliveryJob as _DJobConfirm
+                _ct_confirm = getattr(request, "tenant", None)
+                if _ct_confirm is not None:
+                    _job_confirm = _DJobConfirm.objects.filter(
+                        tenant_id=_ct_confirm.id,
+                        order_number=order.order_number,
+                    ).first()
+                    if _job_confirm is not None:
+                        _start_dispatch(_job_confirm)
+            except Exception:
+                pass
         if new_status == Order.Status.CANCELLED:
             _release_table_for_cancelled_order(order)
 
@@ -11482,6 +11569,21 @@ class OwnerOrderBulkStatusView(APIView):
                         getattr(order, "order_number", "?"), getattr(tenant, "id", "?"),
                     )
 
+        # Wave D-B dispatch-after-confirm (bulk path).
+        if tenant:
+            for order in confirmed:
+                if order.fulfillment_type != Order.FulfillmentType.DELIVERY:
+                    continue
+                try:
+                    from accounts.dispatch import start_dispatch as _sd_bulk
+                    from accounts.models import DeliveryJob as _DJBulk
+                    _job_bulk = _DJBulk.objects.filter(
+                        tenant_id=tenant.id, order_number=order.order_number,
+                    ).first()
+                    if _job_bulk is not None:
+                        _sd_bulk(_job_bulk)
+                except Exception:
+                    pass
         skipped = len(order_ids) - updated_count
         return Response({"updated": updated_count, "skipped": skipped})
 
@@ -17825,6 +17927,31 @@ class OwnerDriverListView(APIView):
                     .annotate(c=Count("id"))
                 )
             }
+        # Wave D-B manual-assign eligibility surface (no PII): fresh GPS,
+        # one-active-job, cash-cap state so owner UI can pre-check.
+        from django.utils import timezone as _tz_drivers
+        from datetime import timedelta as _td_drivers
+        _fresh_cutoff = _tz_drivers.now() - _td_drivers(seconds=300)
+        _busy_ids = set()
+        _cash_held = {}
+        if ids:
+            from accounts.models import DeliveryJob as _DJDrivers
+            _busy_ids = set(
+                _DJDrivers.objects.filter(
+                    driver_id__in=ids,
+                    status__in=_DJDrivers.ACTIVE_STATUSES,
+                ).values_list("driver_id", flat=True)
+            )
+            try:
+                from accounts.cash_service import cash_held_map
+                _cash_held = cash_held_map(ids)
+            except Exception:
+                _cash_held = {}
+        try:
+            from accounts.cash_service import driver_cash_cap as _cash_cap_fn
+            _cash_cap = _cash_cap_fn()
+        except Exception:
+            _cash_cap = None
         return Response({
             "total": total,
             "page": page,
@@ -17836,6 +17963,22 @@ class OwnerDriverListView(APIView):
                     "driver_vehicle": d.driver_vehicle or "",
                     "is_driver_online": bool(d.is_driver_online),
                     "delivery_jobs_here": job_counts.get(d.id, 0),
+                    "gps_fresh": bool(
+                        getattr(d, "driver_position_updated_at", None)
+                        and getattr(d, "driver_position_updated_at", None) >= _fresh_cutoff
+                    ),
+                    "has_active_job": d.id in _busy_ids,
+                    "cash_at_cap": bool(
+                        _cash_cap is not None
+                        and _cash_held.get(d.id) is not None
+                        and _cash_held.get(d.id) >= _cash_cap
+                    ),
+                    "assignable": bool(
+                        d.is_driver_online
+                        and getattr(d, "driver_position_updated_at", None)
+                        and getattr(d, "driver_position_updated_at", None) >= _fresh_cutoff
+                        and d.id not in _busy_ids
+                    ),
                 }
                 for d in drivers
             ],

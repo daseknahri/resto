@@ -129,9 +129,17 @@ def pick_nearest_driver(job, exclude_ids):
         logger.debug("dispatch cash-cap gate unreadable", exc_info=True)
         at_cap = set()
 
+    # Wave D-B: a driver who just released this job is not re-offered it
+    # during their exclusion window.
+    _excluded = set(exclude_ids or [])
+    _rel_by = getattr(job, "released_by_driver_id", None)
+    _rel_until = getattr(job, "release_exclusion_until", None)
+    if _rel_by is not None and _rel_until is not None and _rel_until > timezone.now():
+        _excluded.add(_rel_by)
+
     best, best_km = None, None
     for c in candidates:
-        if c.id in busy or c.id in reserved or c.id in at_cap or not valid_coord(c.driver_lat, c.driver_lng):
+        if c.id in busy or c.id in reserved or c.id in at_cap or c.id in _excluded or not valid_coord(c.driver_lat, c.driver_lng):
             continue
         km = haversine_km(job.pickup_lat, job.pickup_lng, c.driver_lat, c.driver_lng)
         if best is None or km < best_km:
@@ -180,6 +188,30 @@ def _do_push(action, tenant_id, job_id=None):
             "dispatch push failed action=%s tenant_id=%s",
             action[0] if action else None, tenant_id,
         )
+
+
+def _order_status(tenant_id, order_number):
+    """Tenant order status string, or None when unreadable (fail-open
+    callers treat None as "unknown — do not strand the job")."""
+    if tenant_id is None or not order_number:
+        return None
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "status", flat=True).first()
+    except Exception:
+        logger.debug(
+            "dispatch order-status unreadable tenant_id=%s order_number=%s",
+            tenant_id, order_number, exc_info=True,
+        )
+        return None
 
 
 def _order_is_scheduled(tenant_id, order_number) -> bool:
@@ -297,6 +329,22 @@ def offer_to_next_driver(job_id):
         # not seen. Returns None WITHOUT opening the pool (no offer, no
         # broadcast); the job is offered for real at release time.
         if _order_is_scheduled(job.tenant_id, getattr(job, "order_number", None)):
+            return None
+        # Wave D-B dispatch-after-confirm: never offer a job whose order
+        # the restaurant has not confirmed yet (PENDING). The job row
+        # exists from placement (owner visibility + handover code) but
+        # no driver is dispatched until confirm — the confirm hooks
+        # (single + bulk + auto-accept) call start_dispatch then.
+        # Unreadable order fails OPEN (in-flight jobs never stranded).
+        if _order_status(job.tenant_id, getattr(job, "order_number", None)) == "pending":
+            # Close any pool/offer a pre-D-B path opened; the confirm
+            # hook re-dispatches from a clean state.
+            if job.is_open_pool or job.offered_to_id is not None:
+                job.is_open_pool = False
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.save(update_fields=[
+                    "is_open_pool", "offered_to", "offer_expires_at"])
             return None
         # R11-D1: never offer a job whose order is already terminal — the
         # cascade must not put a driver on a cancelled/completed order

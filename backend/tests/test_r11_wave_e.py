@@ -581,14 +581,15 @@ class AcceptTerminalOrderTests(SimpleTestCase):
         self.assertIsNone(job.driver)
         job.save.assert_not_called()
 
-    @patch("accounts.views._read_admin_order_status", return_value="pending")
+    @patch("accounts.views._read_admin_order_status", return_value="confirmed")
     @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
     @patch("accounts.views._notify_customer_milestone")
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
     def test_live_order_accept_still_works(self, mock_cust_objs, mock_dj,
                                            _mock_notify, _mock_ser, mock_read):
-        """R11-D1 control: a live PENDING order → accept behaves as today."""
+        """Wave D-B: a CONFIRMED order → accept works. (PENDING refused:
+        dispatch-after-confirm.)"""
         customer = self._fresh_customer()
         job = self._pool_job()
         self._wire(mock_dj, job)

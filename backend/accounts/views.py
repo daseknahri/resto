@@ -3715,7 +3715,20 @@ class AdminPlatformSettingsView(APIView):
         "ride_commission_pct": (0, 100),
         # Wave D-A: COD cash cap (0 disables). Default 1,000 MAD.
         "driver_cash_cap": (0, None),
+        # Wave D-B numeric delivery config.
+        "driver_min_payout": (0, None),
+        "delivery_return_payout_pct": (0, 100),
+        "delivery_pickup_gps_radius_km": (0, None),
     }
+    INT_FIELD_RULES = {
+        "delivery_noshow_wait_minutes": (0, 120),
+        "delivery_release_exclusion_minutes": (0, 240),
+    }
+    CHOICE_FIELD_RULES = {
+        "driver_min_payout_funder": ("restaurant", "platform"),
+        "delivery_noshow_payout_rule": ("fee_only", "partial", "full"),
+    }
+    BOOL_FIELDS = ("delivery_pickup_code_required",)
 
     def _serialize(self, cfg):
         return {
@@ -3726,6 +3739,14 @@ class AdminPlatformSettingsView(APIView):
             "ride_minimum_fare": str(cfg.ride_minimum_fare),
             "ride_commission_pct": str(cfg.ride_commission_pct),
             "driver_cash_cap": str(cfg.driver_cash_cap),
+            "driver_min_payout": str(cfg.driver_min_payout),
+            "driver_min_payout_funder": cfg.driver_min_payout_funder,
+            "delivery_noshow_wait_minutes": cfg.delivery_noshow_wait_minutes,
+            "delivery_noshow_payout_rule": cfg.delivery_noshow_payout_rule,
+            "delivery_return_payout_pct": str(cfg.delivery_return_payout_pct),
+            "delivery_release_exclusion_minutes": cfg.delivery_release_exclusion_minutes,
+            "delivery_pickup_gps_radius_km": str(cfg.delivery_pickup_gps_radius_km),
+            "delivery_pickup_code_required": bool(cfg.delivery_pickup_code_required),
         }
 
     def get(self, request, *args, **kwargs):
@@ -3763,6 +3784,42 @@ class AdminPlatformSettingsView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             setattr(cfg, field, val)
+            changed.append(field)
+
+        for field, (min_val, max_val) in self.INT_FIELD_RULES.items():
+            raw = request.data.get(field)
+            if raw is None:
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                return Response(
+                    {"detail": f"Invalid value for {field}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if val < min_val or val > max_val:
+                return Response(
+                    {"detail": f"{field} must be between {min_val} and {max_val}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            setattr(cfg, field, val)
+            changed.append(field)
+        for field, choices in self.CHOICE_FIELD_RULES.items():
+            raw = request.data.get(field)
+            if raw is None:
+                continue
+            if raw not in choices:
+                return Response(
+                    {"detail": f"{field} must be one of {list(choices)}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            setattr(cfg, field, raw)
+            changed.append(field)
+        for field in self.BOOL_FIELDS:
+            raw = request.data.get(field)
+            if raw is None:
+                continue
+            setattr(cfg, field, raw is True or str(raw).lower() in ("1", "true", "yes"))
             changed.append(field)
 
         if changed:
@@ -6789,6 +6846,7 @@ class MarketplacePlaceOrderView(APIView):
                     try:
                         from .models import DeliveryJob as _DJob
                         from tenancy.delivery_pricing import split_delivery_fee as _split_fee
+                        from accounts.delivery_config import generate_pickup_handover_code as _gen_pickup_code
                         # Split the fee into driver payout + platform cut (default 0% →
                         # driver keeps 100%); snapshot both on the job for audit.
                         _dsplit = _split_fee(profile, _delivery_fee)
@@ -6807,6 +6865,7 @@ class MarketplacePlaceOrderView(APIView):
                             platform_commission=_dsplit["platform_commission"],
                             delivery_commission_rate_applied=_dsplit["commission_pct"],
                             business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
+                            pickup_handover_code=_gen_pickup_code(),
                         )
                         # Ranked dispatch: offer nearest free driver first, cascade,
                         # then fall back to the open pool.
@@ -7625,7 +7684,7 @@ def _job_distance_km(job):
     return None
 
 
-def _order_summary_dict(o, include_contact: bool = False) -> dict:
+def _order_summary_dict(o, include_contact: bool = False, tenant_id=None) -> dict:
     """Build the driver-facing order summary from an Order object (no schema switch)."""
     out = {}
     items = list(o.items.all())
@@ -7638,8 +7697,27 @@ def _order_summary_dict(o, include_contact: bool = False) -> dict:
     out["currency"] = getattr(o, "currency", "") or ""
     _pay = getattr(o, "payment_status", "") or ""
     out["payment_status"] = _pay
-    # COD: the driver collects the order total in cash unless it's prepaid.
-    out["collect_cash"] = _pay != "paid"
+    # Wave D-B: amount due EXPLICIT — outstanding after wallet/partial
+    # payments (net collected measure, same as completion), never the
+    # gross total. collect_cash follows the due amount, not the flag.
+    from decimal import Decimal as _DecDue
+    _total_due = _DecDue(str(getattr(o, "total", "0") or "0"))
+    if _pay == "paid":
+        _already_due = _total_due
+    else:
+        try:
+            from menu.views import _order_collected_net as _ocn_due
+            _already_due = _DecDue(str(_ocn_due(o, tenant_id)))
+        except Exception:
+            try:
+                _already_due = _DecDue(str(getattr(o, "wallet_amount_paid", "0") or "0"))
+            except Exception:
+                _already_due = _DecDue("0")
+    _amount_due = max(_DecDue("0"), _total_due - _already_due)
+    out["amount_due"] = str(_amount_due.quantize(_DecDue("0.01")))
+    out["amount_already_paid"] = str(
+        min(_already_due, _total_due).quantize(_DecDue("0.01")))
+    out["collect_cash"] = _amount_due > 0
     out["fulfillment_type"] = getattr(o, "fulfillment_type", "") or ""
     # R9-07: the order status rides along so DriverJobListView can hide
     # SCHEDULED jobs (an advance order occupies nothing yet) from the
@@ -7648,9 +7726,15 @@ def _order_summary_dict(o, include_contact: bool = False) -> dict:
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
+    _cust_note = getattr(o, "customer_note", "") or ""
+    if _cust_note:
+        out["customer_note"] = _cust_note
     if include_contact:
         out["customer_name"] = o.customer_name or ""
         out["customer_phone"] = o.customer_phone or ""
+        # Wave D-B: one-tap WhatsApp to the customer (own job only).
+        from accounts.delivery_config import whatsapp_url as _wa_url
+        out["customer_whatsapp_url"] = _wa_url(o.customer_phone or "")
     return out
 
 
@@ -7675,7 +7759,8 @@ def _job_order_summaries(tenant_id, order_numbers, include_contact: bool = False
             for o in (
                 _O.objects.filter(order_number__in=nums).prefetch_related("items")
             ):
-                out[o.order_number] = _order_summary_dict(o, include_contact)
+                out[o.order_number] = _order_summary_dict(
+                    o, include_contact, tenant_id=tenant_id)
     except Exception:
         pass
     return out
@@ -7754,6 +7839,64 @@ def _pickup_distance_km(driver_lat, driver_lng, job):
     return None
 
 
+def _db_payout_preview(job, db_config=None) -> dict:
+    """Wave D-B payout preview block for a job payload."""
+    try:
+        from accounts.delivery_config import (
+            effective_payout as _eff,
+            load_config as _load_cfg,
+            noshow_payout as _ns_pay,
+            payout_topup as _topup,
+            return_payout as _ret_pay,
+        )
+        cfg = db_config if db_config is not None else _load_cfg()
+        payout = getattr(job, "driver_payout", 0)
+        out = {
+            "driver_payout_effective": str(
+                getattr(job, "driver_payout_effective", None)
+                if getattr(job, "driver_payout_effective", None) is not None
+                else _eff(payout, cfg)),
+            "payout_topup_amount": str(_topup(payout, cfg)),
+            "payout_topup_funder": cfg.get("driver_min_payout_funder", "restaurant"),
+            "driver_min_payout": str(cfg.get("driver_min_payout", "10.00")),
+            "noshow_payout_amount": str(
+                getattr(job, "noshow_payout_amount", None)
+                if getattr(job, "noshow_payout_amount", None) is not None
+                else _ns_pay(payout, cfg)),
+            "noshow_payout_rule": cfg.get("noshow_payout_rule", "fee_only"),
+            "noshow_wait_minutes": cfg.get("noshow_wait_minutes", 10),
+            "return_payout_amount": str(
+                getattr(job, "return_payout_amount", None)
+                if getattr(job, "return_payout_amount", None) is not None
+                else _ret_pay(payout, cfg)),
+            "return_payout_pct": str(cfg.get("return_payout_pct", "50.00")),
+        }
+        # Wait-timer / evidence state once the driver is at the door
+        # (also from picked_up so the FE can show the rule before arrival).
+        if getattr(job, "status", "") in (
+            "picked_up", "arrived_at_customer", "returning",
+        ):
+            from accounts.delivery_service import noshow_state as _ns_state
+            _st = _ns_state(job)
+            out["noshow"] = {
+                "eligible": _st["eligible"],
+                "reasons": _st["reasons"],
+                "wait_elapsed_seconds": _st["wait_elapsed_seconds"],
+                "wait_required_seconds": _st["wait_required_seconds"],
+                "wait_remaining_seconds": _st["wait_remaining_seconds"],
+                "contact_attempts": _st["contact_attempts"],
+                "contact_attempts_required": _st["contact_attempts_required"],
+                "payout": str(_st["payout"]),
+                "payout_rule": _st["payout_rule"],
+                "eligible_at": (
+                    _st["eligible_at"].isoformat() if _st["eligible_at"] else None),
+            }
+        return out
+    except Exception:
+        logger.debug("db payout preview failed", exc_info=True)
+        return {}
+
+
 def _serialize_delivery_job(
     job,
     include_driver_position: bool = False,
@@ -7762,6 +7905,8 @@ def _serialize_delivery_job(
     driver_lng=None,
     restaurant_phone=None,
     driver_rating_map=None,
+    db_config=None,
+    include_staff_code: bool = False,
 ) -> dict:
     _slug, _name = _tenant_slug_name(job.tenant_id)
     # Merchant contact phone — lets the driver reach the restaurant when the
@@ -7782,6 +7927,8 @@ def _serialize_delivery_job(
             _restaurant_phone = (_prof["phone"] or "") if _prof else ""
         except Exception:
             _restaurant_phone = ""
+    from accounts.delivery_config import whatsapp_url as _wa_url_ser
+    _restaurant_whatsapp_url = _wa_url_ser(_restaurant_phone)
     data = {
         "id": job.id,
         "order_number": job.order_number,
@@ -7792,6 +7939,8 @@ def _serialize_delivery_job(
         "restaurant_name": _name,
         # Merchant phone — so the driver can call when the food isn't ready yet.
         "restaurant_phone": _restaurant_phone,
+        # Wave D-B: one-tap WhatsApp to the restaurant.
+        "restaurant_whatsapp_url": _restaurant_whatsapp_url,
         # Vertical type — lets the driver app customise wording/UX per business
         # (e.g. "at the store" vs "at the restaurant" vs no merchant stop for courier).
         "business_type": business_type,
@@ -7818,6 +7967,38 @@ def _serialize_delivery_job(
         "cash_collected": str(getattr(job, "cash_collected", 0) or 0),
         "delivery_commission_captured": str(
             getattr(job, "delivery_commission_captured", 0) or 0),
+        # ── Wave D-B ─────────────────────────────────────────────────────
+        "arrived_at_customer_at": (
+            job.arrived_at_customer_at.isoformat()
+            if getattr(job, "arrived_at_customer_at", None) else None),
+        "returning_at": (
+            job.returning_at.isoformat()
+            if getattr(job, "returning_at", None) else None),
+        "returned_at": (
+            job.returned_at.isoformat()
+            if getattr(job, "returned_at", None) else None),
+        "return_reason": getattr(job, "return_reason", "") or "",
+        "released_at": (
+            job.released_at.isoformat()
+            if getattr(job, "released_at", None) else None),
+        "release_reason": getattr(job, "release_reason", "") or "",
+        # Staff handover code: NEVER in driver payloads; staff surfaces
+        # opt in with include_staff_code=True.
+        "pickup_code_required": bool(
+            getattr(job, "pickup_handover_code", "")),
+        "pickup_gps_distance_km": getattr(job, "pickup_gps_distance_km", None),
+        "pickup_override_reason": getattr(job, "pickup_override_reason", "") or "",
+        "manually_assigned_by_role": getattr(job, "manually_assigned_by_role", "") or "",
+        "manually_assigned_at": (
+            job.manually_assigned_at.isoformat()
+            if getattr(job, "manually_assigned_at", None) else None),
+        "manual_assign_override_reason": (
+            getattr(job, "manual_assign_override_reason", "") or ""),
+        "contact_attempts_count": int(
+            getattr(job, "contact_attempts_count", 0) or 0),
+        "last_contact_attempt_at": (
+            job.last_contact_attempt_at.isoformat()
+            if getattr(job, "last_contact_attempt_at", None) else None),
         "frozen_at": job.frozen_at.isoformat() if getattr(job, "frozen_at", None) else None,
         "freeze_reason": getattr(job, "freeze_reason", "") or "",
         "food_transfer_note": getattr(job, "food_transfer_note", "") or "",
@@ -7839,6 +8020,9 @@ def _serialize_delivery_job(
         "failure_note": job.failure_note,
         "resolution": job.resolution,
         "driver": None,
+        # Wave D-B payout previews (min floor / no-show / return rules) —
+        # computed from config so the FE never hard-codes amounts.
+        **_db_payout_preview(job, db_config),
         "ratings": {
             "customer_driver_rating": job.customer_driver_rating,
             "customer_driver_note": job.customer_driver_note,
@@ -7848,6 +8032,8 @@ def _serialize_delivery_job(
             "restaurant_driver_note": job.restaurant_driver_note,
         },
     }
+    if include_staff_code:
+        data["pickup_handover_code"] = getattr(job, "pickup_handover_code", "") or ""
     if job.driver:
         driver_data = {
             "id": job.driver.id,
@@ -7918,7 +8104,7 @@ def _serialize_delivery_job(
         from .models import DeliveryJob as _DJ
         _dlat = getattr(job.driver, "driver_lat", None)
         _dlng = getattr(job.driver, "driver_lng", None)
-        if job.status == _DJ.Status.PICKED_UP:
+        if job.status in (_DJ.Status.PICKED_UP, _DJ.Status.ARRIVED_AT_CUSTOMER):
             _tlat, _tlng, _target = job.delivery_lat, job.delivery_lng, "dropoff"
         else:
             _tlat, _tlng, _target = job.pickup_lat, job.pickup_lng, "pickup"
@@ -8492,6 +8678,8 @@ class DriverJobListView(APIView):
                     DeliveryJob.Status.ASSIGNED,
                     DeliveryJob.Status.AT_RESTAURANT,
                     DeliveryJob.Status.PICKED_UP,
+                    DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+                    DeliveryJob.Status.RETURNING,
                     DeliveryJob.Status.FROZEN,
                 ],
             ).select_related("driver")
@@ -8509,27 +8697,38 @@ class DriverJobListView(APIView):
         # (-created_at) order, so a live exclusive offer could be pushed out by 20+
         # open-pool jobs. Live exclusive offers are fetched first, then the rest fills
         # the remaining slots — a driver with a live offer always sees it.
-        _exclusive = list(
-            DeliveryJob.objects.filter(
-                driver__isnull=True,
-                status=DeliveryJob.Status.SEARCHING,
-                offered_to=customer,
-                offer_expires_at__gt=_now,
-            ).select_related("driver")[:20]
+        # Wave D-B read-side gate: pending/pool jobs (with customer
+        # addresses) are visible ONLY to approved + online + non-suspended
+        # drivers. Everyone else gets an empty pending list; their own
+        # active job above is always visible.
+        _can_see_pending = bool(
+            customer.driver_approved and customer.is_driver_online
+            and not getattr(customer, "is_suspended", False)
         )
-        _excl_ids = [j.id for j in _exclusive]
-        _rest = list(
-            DeliveryJob.objects.filter(
-                driver__isnull=True,
-                status=DeliveryJob.Status.SEARCHING,
-            ).filter(
-                Q(is_open_pool=True)
-                | Q(offered_to=customer)
-                | Q(offered_to__isnull=True)
-                | Q(offer_expires_at__lte=_now)
-            ).exclude(pk__in=_excl_ids).select_related("driver")[: max(0, 20 - len(_exclusive))]
-        )
-        pending_jobs = _exclusive + _rest
+        if not _can_see_pending:
+            pending_jobs = []
+        else:
+            _exclusive = list(
+                DeliveryJob.objects.filter(
+                    driver__isnull=True,
+                    status=DeliveryJob.Status.SEARCHING,
+                    offered_to=customer,
+                    offer_expires_at__gt=_now,
+                ).select_related("driver")[:20]
+            )
+            _excl_ids = [j.id for j in _exclusive]
+            _rest = list(
+                DeliveryJob.objects.filter(
+                    driver__isnull=True,
+                    status=DeliveryJob.Status.SEARCHING,
+                ).filter(
+                    Q(is_open_pool=True)
+                    | Q(offered_to=customer)
+                    | Q(offered_to__isnull=True)
+                    | Q(offer_expires_at__lte=_now)
+                ).exclude(pk__in=_excl_ids).select_related("driver")[: max(0, 20 - len(_exclusive))]
+            )
+            pending_jobs = _exclusive + _rest
 
         # Enrich jobs with the order summary, BATCHED by tenant — one schema switch
         # per tenant instead of one per job (a driver poll can carry ~20 pending jobs
@@ -8546,6 +8745,8 @@ class DriverJobListView(APIView):
 
         # Batch-fetch business_type + merchant phone for all jobs — one query each
         # for the whole page (no per-row N+1; this poll runs every 5-15s per driver).
+        from accounts.delivery_config import load_config as _load_db_cfg
+        _db_cfg = _load_db_cfg()
         all_tenant_ids = {j.tenant_id for j in active_jobs + pending_jobs}
         _biz_types = _batch_business_types(all_tenant_ids)
         _phones = _batch_restaurant_phones(all_tenant_ids)
@@ -8557,6 +8758,7 @@ class DriverJobListView(APIView):
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, restaurant_phone=_phones.get(j.tenant_id, ""),
+                db_config=_db_cfg,
             )
             d.update(_active_sum.get((j.tenant_id, j.order_number), {}))
             active_serialized.append(d)
@@ -8589,6 +8791,18 @@ class DriverJobListView(APIView):
             _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
             if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
                 continue
+            # Wave D-B dispatch-after-confirm: an unconfirmed (PENDING)
+            # order's job is not offered/listed yet.
+            if str(_summ.get("status") or "") == "pending":
+                continue
+            # Wave D-B: the driver who just released this job does not
+            # see it again during their exclusion window.
+            if (
+                getattr(j, "released_by_driver_id", None) == customer.id
+                and getattr(j, "release_exclusion_until", None) is not None
+                and j.release_exclusion_until > _now
+            ):
+                continue
             # Wave D-A cash cap: a driver at cap is not shown COD jobs
             # (collect_cash from the order summary; an unreadable summary
             # hides the job too — money safety over visibility, and the
@@ -8598,7 +8812,7 @@ class DriverJobListView(APIView):
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
-                restaurant_phone=_phones.get(j.tenant_id, ""),
+                restaurant_phone=_phones.get(j.tenant_id, ""), db_config=_db_cfg,
             )
             d.update(_summ)
             # Is this job exclusively offered to *this* driver right now? (drives the
@@ -8609,11 +8823,44 @@ class DriverJobListView(APIView):
             )
             pending_serialized.append(d)
 
-        return Response({
+        from accounts.delivery_config import delivery_config_payload as _cfg_payload
+        _body = {
             "active": active_serialized,
             "pending": pending_serialized,
+            "pending_visible": _can_see_pending,
+            "delivery_config": _cfg_payload(_db_cfg),
             **_cash_payload,
-        })
+        }
+        # Wave D-B polling reduction: ETag over the payload (volatile
+        # wait-timer seconds excluded so an unchanged poll 304s). The
+        # driver WS channel remains the primary offer path; FE poll
+        # intervals are documented in the D-B record.
+        import hashlib as _hashlib
+        import json as _json
+
+        def _stable(obj):
+            if isinstance(obj, dict):
+                return {
+                    k: _stable(v) for k, v in obj.items()
+                    if k not in ("wait_elapsed_seconds", "wait_remaining_seconds")
+                }
+            if isinstance(obj, list):
+                return [_stable(v) for v in obj]
+            return obj
+
+        _etag = '"' + _hashlib.sha256(
+            _json.dumps(_stable(_body), sort_keys=True, default=str).encode()
+        ).hexdigest()[:32] + '"'
+        if request.headers.get("If-None-Match") == _etag:
+            from django.http import HttpResponse as _HttpResponse
+            _resp = _HttpResponse(status=304)
+            _resp["ETag"] = _etag
+            _resp["Cache-Control"] = "private, no-cache"
+            return _resp
+        _response = Response(_body)
+        _response["ETag"] = _etag
+        _response["Cache-Control"] = "private, no-cache"
+        return _response
 
 
 class DriverJobAcceptView(APIView):
@@ -8706,6 +8953,27 @@ class DriverJobAcceptView(APIView):
                 return Response(
                     {"detail": "This order is still scheduled and has not been released yet.",
                      "code": "order_scheduled"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            # Wave D-B dispatch-after-confirm: an unconfirmed order's job
+            # cannot be accepted (fail-open on unreadable, like scheduled).
+            if _read_admin_order_status(job.tenant_id, job.order_number) == "pending":
+                return Response(
+                    {"detail": "This order has not been confirmed by the restaurant yet.",
+                     "code": "order_not_confirmed"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            # Wave D-B: a driver who just released this job cannot
+            # immediately re-claim it during the exclusion window.
+            if (
+                getattr(job, "released_by_driver_id", None) == customer.id
+                and getattr(job, "release_exclusion_until", None) is not None
+                and job.release_exclusion_until > _tz.now()
+            ):
+                return Response(
+                    {"detail": "You just released this job — it is being offered to other drivers first.",
+                     "code": "release_exclusion"},
                     status=status.HTTP_409_CONFLICT,
                 )
 
@@ -8865,6 +9133,110 @@ class DriverJobDeclineView(APIView):
         return Response({"ok": True}, status=status.HTTP_200_OK)
 
 
+class DriverJobReleaseView(APIView):
+    """POST /api/driver/jobs/<job_id>/release/ — driver gives back a
+    pre-pickup job (Wave D-B). Instant redispatch; the releasing driver
+    is excluded from re-offer for the configured window.
+    Body: {"reason"?: str, "idempotency_key"?: str} — replay after the
+    release landed answers already_applied instead of 404.
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+    throttle_classes = [DriverJobAcceptThrottle]
+
+    def post(self, request, job_id, *args, **kwargs):
+        customer = request.user
+        if not customer.is_driver:
+            return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        from accounts.delivery_service import (
+            DeliveryActionError,
+            release_delivery_job,
+        )
+        from .models import DeliveryJob
+        try:
+            job = release_delivery_job(
+                job_id, customer.id,
+                reason=str(request.data.get("reason") or ""),
+            )
+        except DeliveryActionError as e:
+            # Offline-queue replay: job already released by this driver.
+            if e.code == "not_found" and str(
+                request.data.get("idempotency_key") or ""
+            ).strip():
+                _job = DeliveryJob.objects.filter(pk=job_id).first()
+                if (
+                    _job is not None
+                    and _job.released_by_driver_id == customer.id
+                    and _job.status == DeliveryJob.Status.SEARCHING
+                ):
+                    return Response({
+                        "ok": True, "released": True, "already_applied": True,
+                        "job": _serialize_delivery_job(
+                            _job, business_type=_job.business_type or "restaurant"),
+                    })
+            return Response({"detail": str(e), "code": e.code}, status=e.http_status)
+        _offer_next_best_effort(job.id)
+        return Response({
+            "ok": True, "released": True,
+            "job": _serialize_delivery_job(
+                job, business_type=job.business_type or "restaurant"),
+        })
+
+
+class DriverJobContactAttemptView(APIView):
+    """POST /api/driver/jobs/<job_id>/contact-attempt/ — log a Call /
+    WhatsApp tap as no-show evidence (Wave D-B).
+    Body: {"channel": "call"|"whatsapp", "target"?: "customer"|"restaurant",
+           "idempotency_key"?: str}
+    """
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
+
+    def post(self, request, job_id, *args, **kwargs):
+        customer = request.user
+        if not customer.is_driver:
+            return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        from accounts.delivery_service import (
+            DeliveryActionError,
+            log_contact_attempt,
+            noshow_state,
+        )
+        from .models import DeliveryJob
+        try:
+            attempt, duplicate = log_contact_attempt(
+                job_id, customer.id,
+                channel=str(request.data.get("channel") or "").strip(),
+                target=str(request.data.get("target") or "customer").strip(),
+                idempotency_key=str(request.data.get("idempotency_key") or ""),
+            )
+        except DeliveryActionError as e:
+            return Response({"detail": str(e), "code": e.code}, status=e.http_status)
+        job = DeliveryJob.objects.filter(pk=job_id).first()
+        _ns = noshow_state(job) if job is not None else {}
+        return Response({
+            "ok": True, "duplicate": duplicate,
+            "attempt": {
+                "id": attempt.id, "channel": attempt.channel,
+                "target": attempt.target,
+                "created_at": attempt.created_at.isoformat(),
+            },
+            "contact_attempts_count": int(
+                getattr(job, "contact_attempts_count", 0) or 0),
+            "noshow": {
+                "eligible": _ns.get("eligible", False),
+                "reasons": _ns.get("reasons", []),
+                "wait_remaining_seconds": _ns.get("wait_remaining_seconds"),
+                "contact_attempts": _ns.get("contact_attempts", 0),
+                "contact_attempts_required": 2,
+                "payout": str(_ns.get("payout", "0.00")),
+                "payout_rule": _ns.get("payout_rule", "fee_only"),
+            },
+        }, status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED)
+
+
 def _mark_order_out_for_delivery(job) -> None:
     """When the driver picks the order up, advance the tenant order to
     OUT_FOR_DELIVERY so the customer's timeline reflects it. Best-effort."""
@@ -8886,6 +9258,12 @@ def _mark_order_out_for_delivery(job) -> None:
             if order and order.status in (
                 _O.Status.PENDING, _O.Status.CONFIRMED, _O.Status.PREPARING, _O.Status.READY,
             ):
+                # Wave D-B pickup gate: a PREPARING order passes through
+                # READY on its way out (staff handover code was the proof).
+                if order.status == _O.Status.PREPARING:
+                    order.status = _O.Status.READY
+                    order.status_updated_at = _tz.now()
+                    order.save(update_fields=["status", "status_updated_at", "updated_at"])
                 order.status = _O.Status.OUT_FOR_DELIVERY
                 order.status_updated_at = _tz.now()
                 order.save(update_fields=["status", "status_updated_at", "updated_at"])
@@ -8946,14 +9324,37 @@ def _credit_driver_earnings(job) -> None:
     job id). Best-effort — a hiccup here must never block completing the delivery; the
     earning can be reconciled. Bypasses the verified-phone gate (the driver clearly exists)."""
     try:
-        from decimal import Decimal as _D
         from accounts.wallet_service import credit_wallet
         from accounts.models import WalletTransaction as _WT
         if not getattr(job, "driver_id", None):
             return
-        payout = _D(str(job.driver_payout or "0"))
+        # Wave D-B: minimum payout floor (free-delivery jobs pay at
+        # least driver_min_payout); the top-up difference is journaled
+        # to its funder and stamped on the job.
+        from accounts.delivery_config import (
+            driver_min_payout_funder as _funder,
+            effective_payout as _eff_pay,
+            payout_topup as _topup_amt,
+        )
+        payout = _eff_pay(job.driver_payout or "0")
         if payout <= 0:
             return
+        _topup = _topup_amt(job.driver_payout or "0")
+        if _topup > 0:
+            from accounts.wallet_service import journal_payout_topup
+            journal_payout_topup(job, _topup, funder=_funder(), kind="delivery")
+            try:
+                from .models import DeliveryJob as _DJTop
+                _DJTop.objects.filter(pk=job.pk).update(
+                    driver_payout_effective=payout,
+                    payout_topup_amount=_topup,
+                    payout_topup_funder=_funder(),
+                )
+                job.driver_payout_effective = payout
+                job.payout_topup_amount = _topup
+                job.payout_topup_funder = _funder()
+            except Exception:
+                logger.exception("min-payout stamp failed job_id=%s", job.id)
         from accounts.verticals import DRIVER as _DRIVER
         credit_wallet(
             job.driver_id, payout,
@@ -8992,7 +9393,14 @@ def _credit_driver_noshow(job) -> None:
         from accounts.models import WalletTransaction as _WT
         if not getattr(job, "driver_id", None):
             return
-        payout = _D(str(job.driver_payout or "0"))
+        # Wave D-B: no-show payout per configured rule (stamped amount
+        # wins so a config change never rewrites a decided payout).
+        _stamped = getattr(job, "noshow_payout_amount", None)
+        if _stamped is not None:
+            payout = _D(str(_stamped))
+        else:
+            from accounts.delivery_config import noshow_payout as _ns_pay
+            payout = _ns_pay(job.driver_payout or "0")
         if payout <= 0:
             return
         from accounts.verticals import DRIVER as _DRIVER
@@ -9014,6 +9422,43 @@ def _credit_driver_noshow(job) -> None:
         # it to the payments channel with the job/driver/tenant ids for triage.
         payments_logger.exception(
             "driver no-show credit failed job_id=%s driver_id=%s tenant_id=%s order=%s",
+            getattr(job, "id", "?"), getattr(job, "driver_id", "?"),
+            getattr(job, "tenant_id", "?"), getattr(job, "order_number", "?"),
+        )
+
+
+def _credit_driver_return(job) -> None:
+    """Credit the return-to-restaurant pay exactly once (idempotent on
+    job id, Wave D-B). Amount per configured % of the min-floored
+    payout; stamped on the job. Best-effort like the other credits."""
+    try:
+        from decimal import Decimal as _D
+        from accounts.wallet_service import credit_wallet
+        from accounts.models import WalletTransaction as _WT
+        if not getattr(job, "driver_id", None):
+            return
+        _stamped = getattr(job, "return_payout_amount", None)
+        if _stamped is not None:
+            payout = _D(str(_stamped))
+        else:
+            from accounts.delivery_config import return_payout as _ret_pay
+            payout = _ret_pay(job.driver_payout or "0")
+        if payout <= 0:
+            return
+        from accounts.verticals import DRIVER as _DRIVER
+        credit_wallet(
+            job.driver_id, payout,
+            tx_type=_WT.Type.EARNING,
+            idempotency_key=f"return:{job.id}",
+            reference=f"return:{job.order_number}",
+            tenant_id=job.tenant_id,
+            note="Return-to-restaurant payout",
+            require_verified=False,
+            vertical=_DRIVER,
+        )
+    except Exception:
+        payments_logger.exception(
+            "driver return credit failed job_id=%s driver_id=%s tenant_id=%s order=%s",
             getattr(job, "id", "?"), getattr(job, "driver_id", "?"),
             getattr(job, "tenant_id", "?"), getattr(job, "order_number", "?"),
         )
@@ -9089,10 +9534,14 @@ def _complete_delivered_order(job, proof_photo_url="", cash_collected=None) -> N
                     return  # order stays OUT_FOR_DELIVERY; sweep retry re-attempts
                 _total = _D(str(order.total or "0"))
                 _outstanding = max(_D("0"), (_total - _already))
-                # R6-10: the driver-entered amount wins; None (old clients) defaults to
-                # the full outstanding, today's behaviour. A prepaid order (nothing
-                # outstanding) collects nothing — a stray entered amount is ignored
-                # rather than booking phantom cash.
+                # Wave D-B: at the API, omitted cash_collected no longer
+                # defaults to full/PAID — the status endpoint requires an
+                # explicit amount (or confirm-full flag) whenever
+                # amount_due > 0 and always passes a number here. None
+                # therefore only reaches this helper from internal
+                # reconcile callers (sweep retry of a stranded delivered
+                # job with no recorded cash), where recomputing the fresh
+                # outstanding is the correct recovery.
                 if cash_collected is None:
                     _cash_collected = _outstanding
                 else:
@@ -9258,11 +9707,25 @@ def _on_job_failed(job) -> None:
         )
 
 
+def _offer_next_best_effort(job_id) -> None:
+    try:
+        from accounts.dispatch import offer_to_next_driver
+        offer_to_next_driver(job_id)
+    except Exception:
+        logger.exception("redispatch after release failed job_id=%s", job_id)
+
+
 class DriverJobStatusUpdateView(APIView):
     """PATCH /api/driver/jobs/<job_id>/status/ — driver advances job status.
 
-    Body: { "status": "at_restaurant" | "picked_up" | "delivered" | "failed",
-            "code"?: str (delivered), "failure_reason"?: str (failed), "failure_note"?: str }
+    Body: { "status": "at_restaurant" | "picked_up" | "arrived_at_customer"
+            | "returning" | "returned" | "searching" (release) | "delivered"
+            | "failed",
+            "code"?: str (delivered), "pickup_code"?: str (picked_up),
+            "gps_override_reason"?: str, "lat"?: float, "lng"?: float,
+            "cash_collected"?: number, "confirm_cash_collected_full"?: bool,
+            "failure_reason"?: str (failed), "failure_note"?: str,
+            "release_reason"?: str, "return_reason"?: str }
 
     Photo bypass (accepted residual risk, R13-G4 L-10): completing a delivery
     with a photo instead of the 4-digit code skips the code check — the photo
@@ -9273,9 +9736,11 @@ class DriverJobStatusUpdateView(APIView):
     """
 
     VALID_TRANSITIONS = {
-        "assigned": ["at_restaurant", "failed"],
-        "at_restaurant": ["picked_up", "failed"],
-        "picked_up": ["delivered", "failed"],
+        "assigned": ["at_restaurant", "searching", "failed"],
+        "at_restaurant": ["picked_up", "searching", "failed"],
+        "picked_up": ["arrived_at_customer", "returning", "delivered", "failed"],
+        "arrived_at_customer": ["delivered", "returning", "failed"],
+        "returning": ["returned", "failed"],
     }
 
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
@@ -9374,7 +9839,8 @@ class DriverJobStatusUpdateView(APIView):
                     DeliveryJob.Status.ASSIGNED: 0,
                     DeliveryJob.Status.AT_RESTAURANT: 1,
                     DeliveryJob.Status.PICKED_UP: 2,
-                    DeliveryJob.Status.DELIVERED: 3,
+                    DeliveryJob.Status.ARRIVED_AT_CUSTOMER: 3,
+                    DeliveryJob.Status.DELIVERED: 4,
                 }
                 _already = (
                     job.status == new_status
@@ -9402,6 +9868,168 @@ class DriverJobStatusUpdateView(APIView):
                      "allowed": allowed, "code": "bad_transition"},
                     status=status.HTTP_409_CONFLICT,
                 )
+
+            # ── Wave D-B: release (pre-pickup give-back) ──────────────────
+            if new_status == DeliveryJob.Status.SEARCHING:
+                from accounts.delivery_service import (
+                    DeliveryActionError as _DAErr,
+                    release_delivery_job as _release_job,
+                )
+                try:
+                    _released = _release_job(
+                        job.id, customer.id,
+                        reason=str(request.data.get("release_reason")
+                                   or request.data.get("reason") or ""),
+                    )
+                except _DAErr as _e:
+                    return Response(
+                        {"detail": str(_e), "code": _e.code},
+                        status=_e.http_status,
+                    )
+                # Instant redispatch after commit (offer cascade excludes
+                # the releasing driver during their exclusion window).
+                _released_id = _released.id
+                _dbtx.on_commit(
+                    lambda: _offer_next_best_effort(_released_id))
+                return Response({
+                    "ok": True, "released": True,
+                    "job": _serialize_delivery_job(
+                        _released,
+                        business_type=_released.business_type or "restaurant"),
+                })
+
+            # ── Wave D-B: pickup gate (ready + handover code + GPS) ──────
+            _pickup_gps_km = None
+            _pickup_override = ""
+            if new_status == DeliveryJob.Status.PICKED_UP:
+                _ord_status = _read_admin_order_status(
+                    job.tenant_id, job.order_number)
+                # Ready gate: preparing may proceed (handover code is the
+                # staff proof; the order passes preparing->ready->out in
+                # _mark_order_out_for_delivery). Earlier states refuse.
+                # Unreadable (None) fails open — in-flight jobs not stranded.
+                if _ord_status in ("scheduled", "pending", "confirmed"):
+                    return Response(
+                        {"detail": "The order is not ready for pickup yet — "
+                                   "the restaurant must mark it preparing/ready first.",
+                         "code": "order_not_ready", "order_status": _ord_status},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                if _ord_status in ("completed", "cancelled"):
+                    return Response(
+                        {"detail": "This order is already resolved.",
+                         "code": f"order_{_ord_status}"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                from accounts.delivery_config import (
+                    pickup_code_required as _code_req,
+                    pickup_gps_radius_km as _gps_radius,
+                )
+                _expected_pickup = getattr(job, "pickup_handover_code", "") or ""
+                if not isinstance(_expected_pickup, str):
+                    _expected_pickup = ""
+                if _expected_pickup and _code_req():
+                    if isinstance(getattr(job, "pickup_code_locked_until", None), __import__("datetime").datetime) and isinstance(now, __import__("datetime").datetime) and job.pickup_code_locked_until > now:
+                        return Response(
+                            {"detail": "Too many incorrect pickup codes — try again shortly.",
+                             "code": "pickup_code_locked"},
+                            status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        )
+                    _provided_pickup = str(
+                        request.data.get("pickup_code")
+                        or request.data.get("handover_code") or "").strip()
+                    if _provided_pickup != _expected_pickup:
+                        _attempts = job.pickup_code_attempts
+                        job.pickup_code_attempts = (
+                            _attempts if isinstance(_attempts, int) else 0) + 1
+                        _pf = ["pickup_code_attempts"]
+                        if job.pickup_code_attempts >= 5:
+                            job.pickup_code_locked_until = now + _td(minutes=5)
+                            _pf.append("pickup_code_locked_until")
+                        job.save(update_fields=_pf)
+                        return Response(
+                            {"detail": "Incorrect pickup code. Ask staff for the 4-digit handover code.",
+                             "code": "bad_pickup_code"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                # GPS proximity soft-check: fresh fix (request or stored)
+                # vs pickup point; outside the radius an override reason
+                # is required and recorded. No fix / no coords = soft pass.
+                _plat = _parse_coord(request.data.get("lat"), -90, 90)
+                _plng = _parse_coord(request.data.get("lng"), -180, 180)
+                if _plat is None or _plng is None:
+                    from datetime import datetime as _dt_gps
+                    _pos_at = getattr(customer, "driver_position_updated_at", None)
+                    if (
+                        isinstance(getattr(customer, "driver_lat", None), (int, float))
+                        and isinstance(getattr(customer, "driver_lng", None), (int, float))
+                        and isinstance(_pos_at, _dt_gps)
+                        and isinstance(now, _dt_gps)
+                        and _pos_at >= now - _td(seconds=300)
+                    ):
+                        _plat, _plng = customer.driver_lat, customer.driver_lng
+                if (
+                    _plat is not None and _plng is not None
+                    and job.pickup_lat is not None and job.pickup_lng is not None
+                ):
+                    try:
+                        _pickup_gps_km = round(
+                            _haversine_km(_plat, _plng, job.pickup_lat, job.pickup_lng), 3)
+                        if not isinstance(_pickup_gps_km, (int, float)):
+                            _pickup_gps_km = None
+                    except Exception:
+                        _pickup_gps_km = None
+                _radius = _gps_radius()
+                _pickup_override = str(
+                    request.data.get("gps_override_reason")
+                    or request.data.get("override_reason") or "").strip()[:300]
+                if (
+                    _pickup_gps_km is not None and _radius > 0
+                    and _pickup_gps_km > _radius and not _pickup_override
+                ):
+                    return Response(
+                        {"detail": "You don't appear to be at the restaurant. "
+                                   "Provide an override reason to pick up anyway.",
+                         "code": "pickup_gps_too_far",
+                         "distance_km": _pickup_gps_km, "radius_km": _radius},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+            # ── Wave D-B: no-show evidence gate ──────────────────────────
+            if new_status == DeliveryJob.Status.FAILED and str(
+                request.data.get("failure_reason") or ""
+            ).strip() == DeliveryJob.FailureReason.CUSTOMER_NO_SHOW:
+                from accounts.delivery_service import noshow_state as _ns_state
+                _ns = _ns_state(job, now=now)
+                if not _ns["eligible"]:
+                    return Response(
+                        {"detail": "No-show evidence incomplete: arrive at the "
+                                   "customer, wait the full timer and log at "
+                                   "least 2 contact attempts first.",
+                         "code": "noshow_evidence_incomplete",
+                         "noshow": {
+                             "eligible": False, "reasons": _ns["reasons"],
+                             "wait_elapsed_seconds": _ns["wait_elapsed_seconds"],
+                             "wait_required_seconds": _ns["wait_required_seconds"],
+                             "wait_remaining_seconds": _ns["wait_remaining_seconds"],
+                             "contact_attempts": _ns["contact_attempts"],
+                             "contact_attempts_required": 2,
+                             "payout": str(_ns["payout"]),
+                             "payout_rule": _ns["payout_rule"],
+                         }},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+            # Wave D-B: return pay is money — re-check approval like delivered.
+            if new_status == DeliveryJob.Status.RETURNED:
+                if not Customer.objects.filter(
+                    pk=customer.pk, driver_approved=True,
+                ).exists():
+                    return Response(
+                        {"detail": "Your driver account is no longer approved. Contact support.",
+                         "code": "driver_not_approved"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
             if new_status == DeliveryJob.Status.DELIVERED:
                 # OPS-5f: re-check driver approval at the money-emitting transition.
@@ -9483,7 +10111,10 @@ class DriverJobStatusUpdateView(APIView):
                 # be read the outstanding is None and the amount is accepted
                 # UNCHECKED below (a 1500 typo sails through exactly when the
                 # system is under stress). Refuse with 503 instead.
-                if _cash_collected_input is not None:
+                _confirm_full_raw = request.data.get("confirm_cash_collected_full")
+                _confirm_full = _confirm_full_raw is True or str(
+                    _confirm_full_raw or "").strip().lower() in ("1", "true", "yes")
+                if True:
                     _outstanding = None
                     try:
                         from decimal import Decimal as _D15
@@ -9515,22 +10146,40 @@ class DriverJobStatusUpdateView(APIView):
                     except Exception:
                         _outstanding = None
                     if _outstanding is None:
-                        # R8-08: the outstanding could not be computed (tenant
-                        # read failed) — refuse rather than accept the entered
-                        # amount unchecked. The job stays PICKED_UP; nothing
-                        # is recorded; the driver retries.
-                        return Response(
-                            {"detail": "Could not read the outstanding balance — try again.",
-                             "code": "order_unreadable"},
-                            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        )
-                    if _cash_collected_input > _outstanding:
+                        # R8-08: entered amount / full-confirm claim with an
+                        # unreadable outstanding refuses 503 (never accept
+                        # unchecked). Omitted cash + unreadable proceeds
+                        # with cash=0 — the order completes UNPAID, never
+                        # silently flipped PAID (Wave D-B).
+                        if _cash_collected_input is not None or _confirm_full:
+                            return Response(
+                                {"detail": "Could not read the outstanding balance — try again.",
+                                 "code": "order_unreadable"},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            )
+                    elif _cash_collected_input is not None and _cash_collected_input > _outstanding:
                         return Response(
                             {"detail": "cash_collected exceeds the outstanding balance.",
                              "code": "cash_collected_exceeds_outstanding",
-                             "outstanding": str(_outstanding)},
+                             "outstanding": str(_outstanding),
+                             "amount_due": str(_outstanding)},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                    elif _cash_collected_input is None and _outstanding is not None:
+                        # Wave D-B explicit cash: omitted cash_collected on
+                        # a COD job no longer defaults to full/PAID. The
+                        # driver must send the amount or explicitly
+                        # confirm full collection of amount_due.
+                        if _outstanding > 0 and not _confirm_full:
+                            return Response(
+                                {"detail": "Confirm how much cash you collected "
+                                           "(amount_due), or confirm full collection.",
+                                 "code": "cash_collected_required",
+                                 "amount_due": str(_outstanding),
+                                 "outstanding": str(_outstanding)},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        _cash_collected_input = _outstanding if _confirm_full else _D15("0")
 
             if new_status == DeliveryJob.Status.FAILED:
                 _reason = str(request.data.get("failure_reason") or "").strip()
@@ -9556,7 +10205,35 @@ class DriverJobStatusUpdateView(APIView):
                 update_fields.append("at_restaurant_at")
             if new_status == DeliveryJob.Status.PICKED_UP:
                 job.picked_up_at = now
-                update_fields.append("picked_up_at")
+                job.pickup_code_attempts = 0
+                job.pickup_code_locked_until = None
+                job.pickup_gps_distance_km = _pickup_gps_km
+                job.pickup_override_reason = _pickup_override
+                update_fields += [
+                    "picked_up_at", "pickup_code_attempts",
+                    "pickup_code_locked_until", "pickup_gps_distance_km",
+                    "pickup_override_reason",
+                ]
+            elif new_status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
+                # Wave D-B: wait timer / no-show clock starts here.
+                if not job.arrived_at_customer_at:
+                    job.arrived_at_customer_at = now
+                update_fields.append("arrived_at_customer_at")
+            elif new_status == DeliveryJob.Status.RETURNING:
+                job.returning_at = now
+                job.return_reason = str(
+                    request.data.get("return_reason")
+                    or request.data.get("failure_note")
+                    or request.data.get("reason") or "")[:300]
+                update_fields += ["returning_at", "return_reason"]
+            elif new_status == DeliveryJob.Status.RETURNED:
+                from accounts.delivery_config import return_payout as _ret_amt
+                job.returned_at = now
+                job.resolution = DeliveryJob.Resolution.RETURNED
+                if job.return_payout_amount is None:
+                    job.return_payout_amount = _ret_amt(job.driver_payout or "0")
+                update_fields += [
+                    "returned_at", "resolution", "return_payout_amount"]
             elif new_status == DeliveryJob.Status.DELIVERED:
                 job.delivered_at = now
                 # Code verified correct → clear the brute-force guard for this job.
@@ -9565,6 +10242,10 @@ class DriverJobStatusUpdateView(APIView):
                 update_fields += ["delivered_at", "code_attempts", "code_locked_until"]
             elif new_status == DeliveryJob.Status.FAILED:
                 update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
+                if job.failure_reason == DeliveryJob.FailureReason.CUSTOMER_NO_SHOW:
+                    from accounts.delivery_config import noshow_payout as _ns_amt
+                    job.noshow_payout_amount = _ns_amt(job.driver_payout or "0")
+                    update_fields.append("noshow_payout_amount")
             job.save(update_fields=update_fields)
 
         # ── Side effects (after the lock is released) ──────────────────────────
@@ -9582,6 +10263,41 @@ class DriverJobStatusUpdateView(APIView):
             _complete_delivered_order(job, proof_photo_url=_proof_photo_url,
                                       cash_collected=_cash_collected_input)
             _notify_customer_milestone(job, "delivered")
+        elif new_status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
+            # Wave D-B customer ping seam (push + inbox milestone).
+            _notify_customer_milestone(job, "arrived")
+        elif new_status == DeliveryJob.Status.RETURNING:
+            _notify_customer_milestone(job, "returning")
+            try:
+                from accounts.tasks import enqueue, web_push_tenant
+                from tenancy.models import Tenant as _TenantRet
+                _tenant_ret = _TenantRet.objects.filter(pk=job.tenant_id).first()
+                if _tenant_ret:
+                    enqueue(
+                        web_push_tenant, _tenant_ret.schema_name,
+                        "Driver returning with the order",
+                        f"Order #{job.order_number} is being returned to you.",
+                        "/owner/orders",
+                    )
+            except Exception:
+                logger.warning("returning owner alert failed job_id=%s", job.id)
+        elif new_status == DeliveryJob.Status.RETURNED:
+            _credit_driver_return(job)
+            _notify_customer_milestone(job, "returned")
+            try:
+                from accounts.tasks import enqueue, web_push_tenant
+                from tenancy.models import Tenant as _TenantRet2
+                _tenant_ret2 = _TenantRet2.objects.filter(pk=job.tenant_id).first()
+                if _tenant_ret2:
+                    enqueue(
+                        web_push_tenant, _tenant_ret2.schema_name,
+                        "Order returned",
+                        f"Order #{job.order_number} was returned by the driver. "
+                        "Decide refund/cancel from Orders.",
+                        "/owner/orders",
+                    )
+            except Exception:
+                logger.warning("returned owner alert failed job_id=%s", job.id)
         elif new_status == DeliveryJob.Status.FAILED:
             # Same as DELIVERED: a FAILED job leaves ACTIVE_STATUSES, so the driver is freed
             # for new offers automatically — keep them online rather than benching them.
@@ -10115,7 +10831,7 @@ class AdminDriverListView(APIView):
             from django.db.models import Sum
             for row in (DeliveryJob.objects
                         .filter(driver_id__in=driver_ids, status="delivered")
-                        .values("driver_id").annotate(e=Sum("driver_payout"))):
+                        .values("driver_id").annotate(e=Sum(__import__("django.db.models.functions", fromlist=["Coalesce"]).Coalesce("driver_payout_effective", __import__("django.db.models", fromlist=["F"]).F("driver_payout"))))):
                 earned_map[row["driver_id"]] = row["e"] or 0
             for row in (DriverPayout.objects
                         .filter(driver_id__in=driver_ids)
@@ -11275,7 +11991,7 @@ class AdminPlatformAnalyticsView(APIView):
         #              summed only DriverPayout — missing self-service cash-outs; and
         #              DriverPayout.sum + CASHOUT.sum would instead double-count every direct payout.)
         driver_earned = (
-            job_qs.filter(status="delivered").aggregate(s=Sum("driver_payout"))["s"] or _Dec("0")
+            job_qs.filter(status="delivered").aggregate(s=Sum(__import__("django.db.models.functions", fromlist=["Coalesce"]).Coalesce("driver_payout_effective", __import__("django.db.models", fromlist=["F"]).F("driver_payout"))))["s"] or _Dec("0")
         )
         driver_owed = (
             Customer.objects.filter(is_driver=True).aggregate(s=Sum("wallet_balance"))["s"] or _Dec("0")
@@ -11754,11 +12470,15 @@ class AdminDeliveryJobListView(APIView):
                 _rating_map = {r["driver_id"]: (r["avg"], r["n"]) for r in _rating_rows}
             except Exception:
                 _rating_map = {}
+        from accounts.delivery_config import load_config as _load_cfg_admin
+        _admin_db_cfg = _load_cfg_admin()
         data = [
             _serialize_delivery_job(j, include_driver_position=True,
                                     business_type=_biz_types.get(j.tenant_id, "restaurant"),
                                     restaurant_phone=_phones.get(j.tenant_id, ""),
-                                    driver_rating_map=_rating_map)
+                                    driver_rating_map=_rating_map,
+                                    db_config=_admin_db_cfg,
+                                    include_staff_code=True)
             for j in jobs
         ]
         # Enrich with the restaurant name so the admin console can show it (the shared
@@ -11933,6 +12653,10 @@ class AdminCreateDeliveryJobView(APIView):
                 driver_payout=driver_payout,
                 zone=zone,
                 business_type=_admin_bt,
+                pickup_handover_code=__import__(
+                    "accounts.delivery_config",
+                    fromlist=["generate_pickup_handover_code"],
+                ).generate_pickup_handover_code(),
             )
         except IntegrityError:
             # R8-26: the .exists() guard above is an unlocked
@@ -12012,7 +12736,9 @@ class AdminCreateDeliveryJobView(APIView):
             },
         )
         _bt = job.business_type or "restaurant"
-        return Response(_serialize_delivery_job(job, business_type=_bt), status=status.HTTP_201_CREATED)
+        return Response(_serialize_delivery_job(
+            job, business_type=_bt, include_staff_code=True),
+            status=status.HTTP_201_CREATED)
 
 
 def _read_admin_order(tenant_id, order_number):
@@ -12064,13 +12790,73 @@ def _read_admin_order_status(tenant_id, order_number):
         return None
 
 
+def _admin_refund_cancel_order(job):
+    """Wave D-B: resolve a job's order via cancel+refund (shared helper).
+
+    Returns (resolved, order_status). Already-cancelled counts resolved;
+    completed / missing / unreadable does not. Runs in the tenant schema;
+    safe inside the caller's transaction (helper savepoints nest).
+    """
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from menu.views import refund_and_cancel_delivery_order
+        from tenancy.models import Tenant as _Tenant
+
+        tenant = _Tenant.objects.filter(pk=job.tenant_id).first()
+        if tenant is None:
+            return False, None
+        with schema_context(tenant.schema_name):
+            order = _Order.objects.filter(order_number=job.order_number).first()
+            if order is None:
+                return False, None
+            if order.status == _Order.Status.CANCELLED:
+                return True, "cancelled"
+            if order.status == _Order.Status.COMPLETED:
+                return False, "completed"
+            refund_and_cancel_delivery_order(order, job.tenant_id)
+            order.refresh_from_db(fields=["status"])
+            return order.status == _Order.Status.CANCELLED, order.status
+    except Exception:
+        logger.exception(
+            "admin cancel order resolution failed job_id=%s", getattr(job, "id", None))
+        return False, None
+
+
+def _alert_manual_assign(job, previous_driver_id) -> None:
+    """Wave D-B manual-assign alerts: new driver (offer push + WS seam),
+    previous driver stand-down. Best-effort, never raises."""
+    try:
+        if previous_driver_id and previous_driver_id != job.driver_id:
+            from accounts.tasks import driver_job_cancelled, enqueue
+            enqueue(driver_job_cancelled, previous_driver_id, job.order_number)
+    except Exception:
+        logger.warning("manual assign stand-down failed job_id=%s", job.id)
+    try:
+        from accounts.driver_realtime import emit_offer_new, offer_payload_for_job
+        from accounts.push import push_job_offer_to_driver
+        payload = offer_payload_for_job(job.id)
+        if payload is not None:
+            emit_offer_new(job.driver_id, payload)
+            push_job_offer_to_driver(job.driver_id, "", offer=payload)
+    except Exception:
+        logger.warning("manual assign driver alert failed job_id=%s", job.id)
+
+
 class AdminDeliveryJobActionView(APIView):
     """POST /api/admin/delivery-jobs/<job_id>/action/ — platform-admin job action.
 
     Run 8 G3b A2-19: the owner-side OwnerDeliveryJobActionView (menu/views.py)
     is tenant-scoped and order-keyed; the admin board had no action endpoint at
     all, so a failed/stuck job could only be resolved by the restaurant owner.
-    Body: {"action": "redispatch" | "cancel"}.
+    Body: {"action": "redispatch" | "cancel" | "assign", ...}.
+      - "assign" → manually assign/reassign to a named driver
+        {driver_id, override_reason?} (Wave D-B eligibility + audit).
+      - "cancel" also resolves the ORDER (Wave D-B):
+        {"order_resolution": "refund_cancel" (default) | "rejob"} —
+        refund_cancel cancels+refunds the order via the shared helper;
+        rejob stands the driver down and re-offers the job. Both alert
+        driver + customer + owner.
 
       - "redispatch" → re-offer a FAILED job to the driver pool. Mirrors the
         owner redispatch reset field-for-field (same guards: FAILED only, max 3
@@ -12078,13 +12864,10 @@ class AdminDeliveryJobActionView(APIView):
         NOSHOW_PAID resolution / noshow:{id} wallet-ledger guard), then
         re-enters the ranked-offer cascade best-effort.
       - "cancel" → stand a non-terminal job down (status CANCELLED +
-        cancelled_at, offer cleared, resolution ADMIN_CANCELLED). Deliberately
-        NOT the owner's refund_cancel: no order cancel, no wallet refund, no
-        loyalty reversal, no restock — money movement stays owner-side
-        (refund_and_cancel_delivery_order runs in the tenant schema). A
-        cancelled job's order is the owner's to refund/cancel. The
-        ADMIN_CANCELLED stamp (R10-D D1) is what stops the missing-job
-        backfill (rule g) resurrecting the stand-down.
+        cancelled_at, offer cleared, resolution ADMIN_CANCELLED) AND
+        resolve its order (above) — an admin cancel no longer strands a
+        live order. The ADMIN_CANCELLED stamp (R10-D D1) stops the
+        missing-job backfill (rule g) resurrecting the stand-down.
 
     Platform admin only. Idempotent per action: redispatch on a non-FAILED job
     and cancel on a terminal job both 409 (job_changed). Audited with the plain
@@ -12104,9 +12887,51 @@ class AdminDeliveryJobActionView(APIView):
         from .models import DeliveryJob as _DJob
 
         action = (request.data.get("action") or "").strip()
-        if action not in ("redispatch", "cancel"):
+        if action not in ("redispatch", "cancel", "assign"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
+        _order_resolution = str(
+            request.data.get("order_resolution") or "refund_cancel").strip()
+        if action == "cancel" and _order_resolution not in ("refund_cancel", "rejob"):
+            return Response(
+                {"detail": "order_resolution must be 'refund_cancel' or 'rejob'.",
+                 "code": "bad_order_resolution"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _prev_driver_id = None
+        _order_status_after = None
+
+        # Wave D-B manual assign (service owns eligibility + audit).
+        if action == "assign":
+            from accounts.delivery_service import (
+                DeliveryActionError as _DAErrA,
+                manual_assign_delivery_job as _manual_assign,
+            )
+            try:
+                job, _prev_driver_id = _manual_assign(
+                    job_id, request.data.get("driver_id"),
+                    actor_user_id=getattr(request.user, "id", None),
+                    actor_role="admin",
+                    override_reason=str(request.data.get("override_reason") or ""),
+                )
+            except _DAErrA as _e:
+                return Response(
+                    {"detail": str(_e), "code": _e.code}, status=_e.http_status)
+            _alert_manual_assign(job, _prev_driver_id)
+            log_admin_action(
+                action="delivery_job_actioned", request=request,
+                target_repr=f"job:{job.id}:{job.order_number}",
+                metadata={"job_id": job.id, "action": action,
+                          "driver_id": job.driver_id,
+                          "previous_driver_id": _prev_driver_id,
+                          "tenant_id": job.tenant_id,
+                          "order_number": job.order_number},
+            )
+            return Response({
+                "ok": True, "resolution": "manually_assigned",
+                "job": _serialize_delivery_job(
+                    job, business_type=job.business_type or "restaurant",
+                    include_staff_code=True),
+            })
 
         with _tx.atomic():
             try:
@@ -12193,7 +13018,51 @@ class AdminDeliveryJobActionView(APIView):
                     "pickup_arrival_notified",
                 ])
                 resolution = _DJob.Resolution.REDISPATCHED
-            else:  # cancel
+            elif action == "cancel" and _order_resolution == "rejob":
+                # Wave D-B re-job: stand the driver down, re-offer the job.
+                if job.is_terminal and job.status != _DJob.Status.FAILED:
+                    return Response({"detail": "This job is already finished.",
+                                     "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
+                if job.picked_up_at is not None or job.status in (
+                    _DJob.Status.PICKED_UP, _DJob.Status.ARRIVED_AT_CUSTOMER,
+                    _DJob.Status.RETURNING, _DJob.Status.FROZEN,
+                ):
+                    return Response({"detail": "This order was already picked up — it can't be re-jobbed.",
+                                     "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
+                from accounts.delivery_service import job_noshow_paid as _jnp_rejob
+                if _jnp_rejob(job):
+                    return Response(
+                        {"detail": "This no-show was already paid out; refund/cancel instead.",
+                         "code": "already_paid"}, status=status.HTTP_409_CONFLICT)
+                _prev_driver_id = job.driver_id
+                job.driver = None
+                job.status = _DJob.Status.SEARCHING
+                job.assigned_at = None
+                job.at_restaurant_at = None
+                job.failed_at = None
+                job.failure_reason = ""
+                job.failure_note = ""
+                job.owner_alerted_at = None
+                job.code_attempts = 0
+                job.code_locked_until = None
+                job.redispatch_count = (job.redispatch_count or 0) + 1
+                job.resolution = _DJob.Resolution.REDISPATCHED
+                job.pickup_arrival_notified = False
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.declined_by = []
+                job.offer_round = 0
+                job.is_open_pool = False
+                job.save(update_fields=[
+                    "driver", "status", "assigned_at", "at_restaurant_at",
+                    "failed_at", "failure_reason", "failure_note",
+                    "owner_alerted_at", "code_attempts", "code_locked_until",
+                    "redispatch_count", "resolution", "offered_to",
+                    "offer_expires_at", "declined_by", "offer_round",
+                    "is_open_pool", "pickup_arrival_notified",
+                ])
+                resolution = "rejobbed"
+            else:  # cancel + refund_cancel (default)
                 if job.is_terminal:
                     return Response({"detail": "This job is already finished.",
                                      "code": "job_changed"}, status=status.HTTP_409_CONFLICT)
@@ -12201,7 +13070,10 @@ class AdminDeliveryJobActionView(APIView):
                 # order (no job, no refund, no alert, no recovery path). The
                 # owner decides; an admin stand-down is pre-pickup only,
                 # mirroring the owner `unassign` rule.
-                if job.status == _DJob.Status.PICKED_UP:
+                if job.status in (
+                    _DJob.Status.PICKED_UP, _DJob.Status.ARRIVED_AT_CUSTOMER,
+                    _DJob.Status.RETURNING,
+                ):
                     return Response({"detail": "This job was already picked up — cancelling would strand the order with the driver; the owner must decide.",
                                      "code": "already_picked_up"}, status=status.HTTP_409_CONFLICT)
                 # Wave D-A: a FROZEN job (revoked driver holds the food)
@@ -12216,6 +13088,18 @@ class AdminDeliveryJobActionView(APIView):
                 # is owner-completion only) — the resolution now records
                 # WHO cancelled, and the backfill keys on it.
                 _prev_driver_id = job.driver_id
+                # Wave D-B: resolve the ORDER in the same transaction —
+                # cancel + wallet refund + loyalty/restock via the shared
+                # helper (tenant schema). A completed/unreadable order
+                # refuses the whole cancel; nothing is stranded.
+                _resolved, _order_status_after = _admin_refund_cancel_order(job)
+                if not _resolved:
+                    return Response(
+                        {"detail": "Could not resolve the order (completed or "
+                                   "unreadable) — the job was not cancelled.",
+                         "code": "order_resolution_failed",
+                         "order_status": _order_status_after},
+                        status=status.HTTP_409_CONFLICT)
                 job.status = _DJob.Status.CANCELLED
                 job.cancelled_at = _tz.now()
                 job.resolution = _DJob.Resolution.ADMIN_CANCELLED
@@ -12248,12 +13132,20 @@ class AdminDeliveryJobActionView(APIView):
                         pass
                 resolution = "cancelled"
 
-        if action == "redispatch":
+        if action == "redispatch" or (
+            action == "cancel" and _order_resolution == "rejob"
+        ):
             try:
                 from accounts.dispatch import offer_to_next_driver
                 offer_to_next_driver(job.id)
             except Exception:
                 pass
+            if _prev_driver_id:
+                try:
+                    from accounts.tasks import driver_job_cancelled, enqueue
+                    enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                except Exception:
+                    pass
             # R12-D06 (M-14(b) for the admin path): while the job was FAILED
             # the mirror no-op'd, so an ETA edit made while the job awaited a
             # decision never reached the job. Re-mirror with the same
@@ -12290,16 +13182,37 @@ class AdminDeliveryJobActionView(APIView):
                         )
             except Exception:
                 pass
+        if action == "cancel" and _order_resolution == "refund_cancel":
+            # Alert both sides (driver push already enqueued in-branch):
+            # customer milestone + owner push.
+            _notify_customer_milestone(job, "cancelled")
+            try:
+                from accounts.tasks import enqueue, web_push_tenant
+                from tenancy.models import Tenant as _TenantCancel
+                _tenant_cancel = _TenantCancel.objects.filter(pk=job.tenant_id).first()
+                if _tenant_cancel:
+                    enqueue(
+                        web_push_tenant, _tenant_cancel.schema_name,
+                        "Delivery cancelled by platform",
+                        f"Order #{job.order_number} was cancelled and refunded by the platform.",
+                        "/owner/orders",
+                    )
+            except Exception:
+                logger.warning("admin cancel owner alert failed job_id=%s", job.id)
         log_admin_action(
             action="delivery_job_actioned",
             request=request,
             target_repr=f"job:{job.id}:{job.order_number}",
             metadata={"job_id": job.id, "action": action, "resolution": str(resolution),
+                      "order_resolution": _order_resolution if action == "cancel" else None,
                       "tenant_id": job.tenant_id, "order_number": job.order_number},
         )
         _bt = job.business_type or "restaurant"
         return Response({"ok": True, "resolution": str(resolution),
-                         "job": _serialize_delivery_job(job, business_type=_bt)})
+                         "order_resolution": _order_resolution if action == "cancel" else None,
+                         "order_status": _order_status_after,
+                         "job": _serialize_delivery_job(
+                             job, business_type=_bt, include_staff_code=True)})
 
 
 # ── B1-followup: one-click email unsubscribe ────────────────────────────────────

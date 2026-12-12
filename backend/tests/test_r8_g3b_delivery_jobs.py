@@ -110,6 +110,15 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         mock_wtx = p_wtx.start()
         self.addCleanup(p_wtx.stop)
         mock_wtx.objects.filter.return_value.exists.return_value = noshow_ledger
+        # Wave D-B: admin cancel resolves the order; stub that resolution
+        # (tenant-schema helper) as a successful refund-cancel.
+        p_res = patch("accounts.views._admin_refund_cancel_order",
+                      return_value=(True, "cancelled"))
+        p_res.start()
+        self.addCleanup(p_res.stop)
+        p_mile = patch("accounts.views._notify_customer_milestone")
+        p_mile.start()
+        self.addCleanup(p_mile.stop)
         # R8-20: the redispatch now fails CLOSED (503) when the order cannot
         # be read, so the default order read is a LIVE order ("ready") — the
         # R7-07 tests below override it per case with their own patch.

@@ -1,4 +1,4 @@
-﻿import secrets
+import secrets
 from datetime import timedelta
 from decimal import Decimal
 
@@ -657,6 +657,44 @@ class PlatformConfig(models.Model):
     driver_cash_cap = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal("1000.00")
     )
+    # ── Wave D-B (daily fluidity) ────────────────────────────────────────
+    # Minimum driver payout per completed delivery (free-delivery orders
+    # otherwise dispatch at 0). Default 10 MAD, funder restaurant — both
+    # FLAGGED reversible defaults pending owner ruling; 0 disables the
+    # floor. Env fallbacks in config/settings.py; see delivery_config.py.
+    driver_min_payout = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("10.00")
+    )
+    driver_min_payout_funder = models.CharField(
+        max_length=12, default="restaurant",
+        choices=[("restaurant", "Restaurant"), ("platform", "Platform")],
+    )
+    # No-show evidence: wait at the customer before declaring (minutes)
+    # and payout rule. Default fee_only = the snapshotted driver_payout
+    # exactly (today's behaviour); partial = 50% of the min-floored
+    # payout; full = min-floored payout. FLAGGED default.
+    delivery_noshow_wait_minutes = models.PositiveSmallIntegerField(default=10)
+    delivery_noshow_payout_rule = models.CharField(
+        max_length=12, default="fee_only",
+        choices=[("fee_only", "Delivery-fee share only"),
+                 ("partial", "Partial (50%)"), ("full", "Full (min-floored)")],
+    )
+    # Return-to-restaurant pay: % of the min-floored payout credited when
+    # the driver physically returns the food. Default 50 — FLAGGED.
+    delivery_return_payout_pct = models.DecimalField(
+        max_digits=5, decimal_places=2, default=Decimal("50.00")
+    )
+    # A driver who releases a job is not re-offered it for this long.
+    delivery_release_exclusion_minutes = models.PositiveSmallIntegerField(default=10)
+    # Pickup GPS soft-check radius (km); outside it an override reason is
+    # required. 0 disables the check.
+    delivery_pickup_gps_radius_km = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("0.50")
+    )
+    # Staff handover code required at pickup (jobs carrying a code only;
+    # legacy blank-code jobs are grandfathered so in-flight work is
+    # never stranded).
+    delivery_pickup_code_required = models.BooleanField(default=True)
     # Per-minute surcharge (0 = disabled — fully backward compatible).
     ride_per_minute = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     updated_at = models.DateTimeField(auto_now=True)
@@ -1278,6 +1316,13 @@ class DeliveryJob(models.Model):
         ASSIGNED = "assigned", "Driver assigned"
         AT_RESTAURANT = "at_restaurant", "At restaurant"
         PICKED_UP = "picked_up", "Picked up"
+        # Wave D-B: driver at the customer's door (wait timer + no-show
+        # evidence clock starts here, customer pinged).
+        ARRIVED_AT_CUSTOMER = "arrived_at_customer", "Arrived at customer"
+        # Wave D-B: post-pickup failure — driver heading back with the
+        # food, then physically returned it (terminal, return pay).
+        RETURNING = "returning", "Returning to restaurant"
+        RETURNED = "returned", "Returned to restaurant"
         DELIVERED = "delivered", "Delivered"
         # Wave D-A: the assigned driver was revoked AFTER pickup — the food
         # is with a driver who can no longer advance the job. Frozen jobs
@@ -1316,12 +1361,17 @@ class DeliveryJob(models.Model):
         # un-transitioned (not DELIVERED) so reconcile_driver_earnings
         # cannot re-pay the revoked driver.
         DRIVER_REVOKED_UNPAID = "driver_revoked_unpaid", "Driver payout withheld (revoked)"
+        # Wave D-B: driver returned the food to the restaurant.
+        RETURNED = "returned", "Returned to restaurant"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     # Frozen counts as active for capacity: the (revoked) driver still
     # physically holds the food, so they must not take another job, and
     # dispatch must treat them as busy.
-    ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up", "frozen")
+    ACTIVE_STATUSES = (
+        "assigned", "at_restaurant", "picked_up", "arrived_at_customer",
+        "returning", "frozen",
+    )
 
     # Cross-schema reference to the tenant order
     tenant_id = models.IntegerField(db_index=True)
@@ -1386,6 +1436,45 @@ class DeliveryJob(models.Model):
     frozen_at = models.DateTimeField(null=True, blank=True)
     freeze_reason = models.CharField(max_length=300, blank=True, default="")
     food_transfer_note = models.CharField(max_length=300, blank=True, default="")
+    # ── Wave D-B fields ──────────────────────────────────────────────────
+    arrived_at_customer_at = models.DateTimeField(null=True, blank=True)
+    returning_at = models.DateTimeField(null=True, blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
+    return_reason = models.CharField(max_length=300, blank=True, default="")
+    # Release (pre-pickup driver give-back): who/when/why + the window in
+    # which dispatch/accept must not re-offer this job to that driver.
+    released_at = models.DateTimeField(null=True, blank=True)
+    released_by_driver_id = models.IntegerField(null=True, blank=True)
+    release_reason = models.CharField(max_length=300, blank=True, default="")
+    release_exclusion_until = models.DateTimeField(null=True, blank=True)
+    # Staff handover code (4 digits, shown to staff only, driver enters
+    # it at pickup). Blank on legacy jobs = grandfathered, no check.
+    pickup_handover_code = models.CharField(max_length=4, blank=True, default="")
+    pickup_code_attempts = models.PositiveSmallIntegerField(default=0)
+    pickup_code_locked_until = models.DateTimeField(null=True, blank=True)
+    pickup_gps_distance_km = models.FloatField(null=True, blank=True)
+    pickup_override_reason = models.CharField(max_length=300, blank=True, default="")
+    # Manual assign/reassign audit (owner or admin named a driver).
+    manually_assigned_by_user_id = models.IntegerField(null=True, blank=True)
+    manually_assigned_by_role = models.CharField(max_length=12, blank=True, default="")
+    manually_assigned_at = models.DateTimeField(null=True, blank=True)
+    manual_assign_override_reason = models.CharField(max_length=300, blank=True, default="")
+    manual_assign_previous_driver_id = models.IntegerField(null=True, blank=True)
+    # Payout actually credited (min-payout floor applied); null until a
+    # payout event stamps it. payout_topup_* = the floored difference
+    # and who funds it (journaled in PlatformBalanceTransaction).
+    driver_payout_effective = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True)
+    payout_topup_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    payout_topup_funder = models.CharField(max_length=12, blank=True, default="")
+    noshow_payout_amount = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True)
+    return_payout_amount = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True)
+    # Denormalized contact-attempt counter (rows in DeliveryContactAttempt
+    # are the evidence; this keeps the driver payload N+1-free).
+    contact_attempts_count = models.PositiveSmallIntegerField(default=0)
+    last_contact_attempt_at = models.DateTimeField(null=True, blank=True)
     # Snapshot of the tenant's business_type at job creation. Avoids a cross-schema
     # Profile query every time a single-job endpoint serializes the job.
     business_type = models.CharField(max_length=40, blank=True, default="restaurant")
@@ -1497,9 +1586,49 @@ class DeliveryJob(models.Model):
     def is_terminal(self) -> bool:
         return self.status in (
             self.Status.DELIVERED,
+            self.Status.RETURNED,
             self.Status.FAILED,
             self.Status.CANCELLED,
         )
+
+
+class DeliveryContactAttempt(models.Model):
+    """One logged driver contact attempt on a delivery job (Wave D-B).
+
+    The driver taps Call/WhatsApp in the app; the tap is logged here as
+    no-show evidence (>=2 attempts + wait timer required before a
+    customer-no-show can be declared). Append-only; idempotency_key
+    dedupes offline-queue replays. Public schema, like DeliveryJob.
+    """
+
+    class Channel(models.TextChoices):
+        CALL = "call", "Phone call"
+        WHATSAPP = "whatsapp", "WhatsApp"
+
+    class Target(models.TextChoices):
+        CUSTOMER = "customer", "Customer"
+        RESTAURANT = "restaurant", "Restaurant"
+
+    job = models.ForeignKey(
+        DeliveryJob, on_delete=models.CASCADE, related_name="contact_attempts")
+    driver = models.ForeignKey(
+        Customer, on_delete=models.CASCADE, related_name="delivery_contact_attempts")
+    channel = models.CharField(max_length=12, choices=Channel.choices)
+    target = models.CharField(
+        max_length=12, choices=Target.choices, default=Target.CUSTOMER)
+    idempotency_key = models.CharField(
+        max_length=120, null=True, blank=True, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at",)
+        indexes = [
+            models.Index(fields=["job", "created_at"],
+                         name="contactattempt_job_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"ContactAttempt {self.channel}->{self.target} job {self.job_id}"
 
 
 class RideRequest(models.Model):

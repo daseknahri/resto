@@ -781,7 +781,7 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
         self.assertEqual(resp.data.get("resolution"), "noshow_paid")
         cw.assert_called_once()
         self.assertEqual(job.resolution, "noshow_paid")
-        job.save.assert_called_once_with(update_fields=["resolution"])
+        job.save.assert_called_once_with(update_fields=["resolution", "noshow_payout_amount"])
         self.assertEqual(order.status, Order.Status.COMPLETED)
         self.assertIsNotNone(order.review_prompt_sent_at)
         order.save.assert_called_once()

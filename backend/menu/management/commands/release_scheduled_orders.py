@@ -295,6 +295,7 @@ class Command(BaseCommand):
                             try:
                                 from accounts.models import DeliveryJob as _DJob
                                 from tenancy.delivery_pricing import split_delivery_fee as _split_fee
+                                from accounts.delivery_config import generate_pickup_handover_code as _gen_pickup_code
                                 # Split fee into driver payout + platform cut (default 0%).
                                 _dsplit = _split_fee(profile, order.delivery_fee)
                                 # R8-10: a freshly created job always dispatches;
@@ -316,6 +317,7 @@ class Command(BaseCommand):
                                     platform_commission=_dsplit["platform_commission"],
                                     delivery_commission_rate_applied=_dsplit["commission_pct"],
                                     business_type=getattr(profile, "business_type", "restaurant") or "restaurant",
+                                    pickup_handover_code=_gen_pickup_code(),
                                     )
                                 except IntegrityError:
                                     # R7-14: a job already exists for this order

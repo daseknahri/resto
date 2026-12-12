@@ -48,7 +48,12 @@ def is_job_driver_silent(job, now) -> bool:
     driver row counts as silent — a picked-up job with no driver is definitely
     unaccounted for."""
     from .models import DeliveryJob
-    if getattr(job, "status", None) != DeliveryJob.Status.PICKED_UP:
+    # Wave D-B: arrived/returning drivers can go silent too.
+    if getattr(job, "status", None) not in (
+        DeliveryJob.Status.PICKED_UP,
+        DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+        DeliveryJob.Status.RETURNING,
+    ):
         return False
     picked_up_at = getattr(job, "picked_up_at", None)
     driver = getattr(job, "driver", None)
@@ -81,7 +86,12 @@ def is_job_picked_up(tenant_id, order_number) -> bool:
             return False
         _status, _picked_up_at = row
         return (
-            _status == DeliveryJob.Status.PICKED_UP or _picked_up_at is not None
+            _status in (
+                DeliveryJob.Status.PICKED_UP,
+                DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+                DeliveryJob.Status.RETURNING,
+            )
+            or _picked_up_at is not None
         )
     except Exception:
         # R8-07: a lookup hiccup must never silently authorise a refund.
@@ -124,7 +134,11 @@ def is_job_picked_up_locked(tenant_id, order_number) -> bool:
         )
         if job is None:
             return False
-        if job.status == DeliveryJob.Status.PICKED_UP:
+        if job.status in (
+            DeliveryJob.Status.PICKED_UP,
+            DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+            DeliveryJob.Status.RETURNING,
+        ):
             return True
         return isinstance(getattr(job, "picked_up_at", None), _dt)
     except Exception:
@@ -177,7 +191,11 @@ def cancel_delivery_job_for_order(tenant_id, order_number, resolution=None):
         # the docstring). The job row is locked here, so this read is fresh.
         # Wave D-A: FROZEN is the same refusal — a revoked driver holds the
         # food; only the explicit freeze resolution may move the job.
-        if job.status in (DeliveryJob.Status.PICKED_UP, DeliveryJob.Status.FROZEN):
+        if job.status in (
+            DeliveryJob.Status.PICKED_UP, DeliveryJob.Status.FROZEN,
+            DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+            DeliveryJob.Status.RETURNING,
+        ):
             return job
         prev_driver_id = job.driver_id
         job.status = DeliveryJob.Status.CANCELLED
@@ -410,7 +428,15 @@ def complete_delivery_job_for_order(tenant_id, order_number):
         # pre-pickup status is cancelled instead (stand the driver down, no
         # payout) — see the docstring. cancel_delivery_job_for_order is a
         # no-op on terminal jobs, so this is safe for every non-PICKED_UP row.
-        if job.status != DeliveryJob.Status.PICKED_UP:
+        if job.status == DeliveryJob.Status.RETURNING:
+            # Wave D-B: food is on its way back; the return flow owns
+            # closure (return payout), owner completion must not credit
+            # a full delivery here.
+            return job
+        if job.status not in (
+            DeliveryJob.Status.PICKED_UP,
+            DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+        ):
             # R8-25: R7-31 narrow residual — the stamp applied only to FAILED
             # and driverless SEARCHING jobs, leaving ASSIGNED / AT_RESTAURANT
             # owner completions with a blank resolution. Stamp
@@ -532,3 +558,322 @@ def set_delivery_job_food_ready(tenant_id, order_number, minutes, previous_minut
         job.food_ready_at = ready_at
         job.save(update_fields=["food_ready_at"])
     return job
+
+
+# ── Wave D-B: release / manual assign / contact attempts / no-show ──────
+
+class DeliveryActionError(Exception):
+    """Delivery action failure with stable machine ``code`` + HTTP status."""
+
+    def __init__(self, message, code="delivery_action_error", http_status=409):
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
+
+
+def release_delivery_job(job_id, driver_id, *, reason=""):
+    """Driver releases a pre-pickup job back to dispatch (Wave D-B).
+
+    assigned/at_restaurant -> searching, instantly re-dispatchable by the
+    caller. The releasing driver joins declined_by AND carries a timed
+    exclusion (release_exclusion_until) so neither the cascade nor an
+    open-pool claim re-offers it to them immediately. Reason optional.
+    Raises DeliveryActionError on any guard; returns the job.
+    """
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from .delivery_config import release_exclusion_minutes
+    from .models import DeliveryJob
+
+    with transaction.atomic():
+        job = (
+            DeliveryJob.objects.select_for_update()
+            .filter(pk=job_id, driver_id=driver_id)
+            .first()
+        )
+        if job is None:
+            raise DeliveryActionError(
+                "Job not found.", code="not_found", http_status=404)
+        if job.status not in (
+            DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT,
+        ) or job.picked_up_at is not None:
+            raise DeliveryActionError(
+                "Only a pre-pickup job can be released — after pickup, "
+                "deliver it or return it to the restaurant.",
+                code="release_not_allowed",
+            )
+        now = timezone.now()
+        declined = list(job.declined_by or [])
+        if driver_id not in declined:
+            declined.append(driver_id)
+        job.driver = None
+        job.status = DeliveryJob.Status.SEARCHING
+        job.assigned_at = None
+        job.at_restaurant_at = None
+        job.owner_alerted_at = None
+        job.pickup_arrival_notified = False
+        job.offered_to = None
+        job.offer_expires_at = None
+        job.offer_round = 0
+        job.is_open_pool = False
+        job.declined_by = declined
+        job.released_at = now
+        job.released_by_driver_id = driver_id
+        job.release_reason = (reason or "").strip()[:300]
+        job.release_exclusion_until = now + timedelta(
+            minutes=release_exclusion_minutes())
+        job.resolution = ""
+        job.save(update_fields=[
+            "driver", "status", "assigned_at", "at_restaurant_at",
+            "owner_alerted_at", "pickup_arrival_notified", "offered_to",
+            "offer_expires_at", "offer_round", "is_open_pool", "declined_by",
+            "released_at", "released_by_driver_id", "release_reason",
+            "release_exclusion_until", "resolution",
+        ])
+        return job
+
+
+def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
+                               actor_role="", override_reason=""):
+    """Owner/admin assigns (or reassigns) a job to a NAMED driver.
+
+    Eligibility: approved + not suspended; online with fresh GPS unless
+    an override_reason is given (recorded); cash cap for COD jobs (hard,
+    no override); one active job (+ no live ride). Allowed from
+    searching / assigned / at_restaurant / failed-pre-pickup (never
+    picked-up, frozen, terminal, or no-show-paid). Audit fields stamp
+    who assigned, their role, the previous driver and any override.
+    Returns (job, previous_driver_id). Raises DeliveryActionError.
+    """
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from .dispatch import POSITION_FRESH_SECONDS, _order_collects_cash
+    from .models import Customer, DeliveryJob, RideRequest
+
+    try:
+        driver_id = int(driver_id)
+    except (TypeError, ValueError):
+        raise DeliveryActionError(
+            "A driver_id is required.", code="driver_required", http_status=400)
+    override_reason = (override_reason or "").strip()[:300]
+    with transaction.atomic():
+        job = (
+            DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
+        )
+        if job is None:
+            raise DeliveryActionError(
+                "Delivery job not found.", code="not_found", http_status=404)
+        if job.driver_id == driver_id and job.status in (
+            DeliveryJob.Status.ASSIGNED, DeliveryJob.Status.AT_RESTAURANT,
+        ):
+            return job, driver_id  # idempotent re-assign to same driver
+        if job.status == DeliveryJob.Status.FROZEN:
+            raise DeliveryActionError(
+                "This job is frozen — resolve the freeze instead.",
+                code="job_frozen")
+        if job.is_terminal and job.status != DeliveryJob.Status.FAILED:
+            raise DeliveryActionError(
+                "This job is already finished.", code="job_changed")
+        if job.picked_up_at is not None or job.status in (
+            DeliveryJob.Status.PICKED_UP,
+            DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+            DeliveryJob.Status.RETURNING,
+        ):
+            raise DeliveryActionError(
+                "This order was already picked up — it can't be reassigned.",
+                code="already_picked_up")
+        if job_noshow_paid(job):
+            raise DeliveryActionError(
+                "This no-show was already paid out; refund/cancel instead.",
+                code="already_paid")
+        # Serialize against the driver's own accepts (same Customer-row
+        # lock the accept endpoint takes).
+        driver = (
+            Customer.objects.select_for_update().filter(pk=driver_id).first()
+        )
+        if driver is None or not driver.is_driver or not driver.driver_approved \
+                or driver.is_suspended:
+            raise DeliveryActionError(
+                "That driver is not an approved driver.",
+                code="driver_not_approved")
+        now = timezone.now()
+        fresh_since = now - timedelta(seconds=POSITION_FRESH_SECONDS)
+        gps_fresh = (
+            driver.driver_lat is not None and driver.driver_lng is not None
+            and driver.driver_position_updated_at is not None
+            and driver.driver_position_updated_at >= fresh_since
+        )
+        if (not driver.is_driver_online or not gps_fresh) and not override_reason:
+            raise DeliveryActionError(
+                "That driver is offline or has no fresh GPS. Provide an "
+                "override_reason to assign anyway.",
+                code="driver_offline_or_stale_gps")
+        if DeliveryJob.objects.filter(
+            driver_id=driver_id, status__in=DeliveryJob.ACTIVE_STATUSES,
+        ).exclude(pk=job.pk).exists():
+            raise DeliveryActionError(
+                "That driver already has an active job.", code="driver_busy")
+        if RideRequest.objects.filter(driver_id=driver_id).exclude(
+            status__in=RideRequest.TERMINAL_STATUSES,
+        ).exists():
+            raise DeliveryActionError(
+                "That driver is on a trip.", code="driver_busy")
+        # Cash cap is a hard money gate for COD (unreadable order counts
+        # as COD, mirroring dispatch/accept).
+        try:
+            from accounts.cash_service import driver_at_cash_cap
+
+            if driver_at_cash_cap(driver_id) and _order_collects_cash(
+                job.tenant_id, job.order_number,
+            ) is not False:
+                raise DeliveryActionError(
+                    "That driver is holding the maximum COD cash.",
+                    code="cash_cap_reached")
+        except DeliveryActionError:
+            raise
+        except Exception:
+            logger.exception("manual assign cash-cap check failed job_id=%s", job_id)
+        previous_driver_id = job.driver_id
+        declined = [d for d in (job.declined_by or []) if d != driver_id]
+        job.driver = driver
+        job.status = DeliveryJob.Status.ASSIGNED
+        job.assigned_at = now
+        job.at_restaurant_at = None
+        job.failed_at = None
+        job.failure_reason = ""
+        job.failure_note = ""
+        job.owner_alerted_at = None
+        job.pickup_arrival_notified = False
+        job.offered_to = None
+        job.offer_expires_at = None
+        job.is_open_pool = False
+        job.declined_by = declined
+        if job.released_by_driver_id == driver_id:
+            job.release_exclusion_until = None
+        job.manually_assigned_by_user_id = actor_user_id
+        job.manually_assigned_by_role = (actor_role or "")[:12]
+        job.manually_assigned_at = now
+        job.manual_assign_override_reason = override_reason
+        job.manual_assign_previous_driver_id = previous_driver_id
+        job.resolution = ""
+        job.save(update_fields=[
+            "driver", "status", "assigned_at", "at_restaurant_at",
+            "failed_at", "failure_reason", "failure_note", "owner_alerted_at",
+            "pickup_arrival_notified", "offered_to", "offer_expires_at",
+            "is_open_pool", "declined_by", "release_exclusion_until",
+            "manually_assigned_by_user_id", "manually_assigned_by_role",
+            "manually_assigned_at", "manual_assign_override_reason",
+            "manual_assign_previous_driver_id", "resolution",
+        ])
+        return job, previous_driver_id
+
+
+def log_contact_attempt(job_id, driver_id, *, channel, target="customer",
+                        idempotency_key=""):
+    """Log one driver Call/WhatsApp tap (no-show evidence).
+
+    Returns (attempt, duplicate). Only the assigned driver on an active
+    job may log; a replayed idempotency_key returns the original row
+    without double-counting.
+    """
+    from django.db import IntegrityError
+    from django.utils import timezone
+
+    from .models import DeliveryContactAttempt, DeliveryJob
+
+    if channel not in DeliveryContactAttempt.Channel.values:
+        raise DeliveryActionError(
+            "channel must be 'call' or 'whatsapp'.",
+            code="bad_channel", http_status=400)
+    if target not in DeliveryContactAttempt.Target.values:
+        raise DeliveryActionError(
+            "target must be 'customer' or 'restaurant'.",
+            code="bad_target", http_status=400)
+    key = (idempotency_key or "").strip()[:120] or None
+    with transaction.atomic():
+        job = (
+            DeliveryJob.objects.select_for_update()
+            .filter(pk=job_id, driver_id=driver_id)
+            .first()
+        )
+        if job is None:
+            raise DeliveryActionError(
+                "Job not found.", code="not_found", http_status=404)
+        if job.status not in DeliveryJob.ACTIVE_STATUSES:
+            raise DeliveryActionError(
+                "Contact attempts can only be logged on an active job.",
+                code="job_not_active")
+        if key:
+            existing = DeliveryContactAttempt.objects.filter(
+                idempotency_key=key).first()
+            if existing is not None:
+                if existing.job_id != job.id or existing.driver_id != driver_id:
+                    raise DeliveryActionError(
+                        "Idempotency key already used for another job.",
+                        code="idempotency_collision")
+                return existing, True
+        try:
+            with transaction.atomic():
+                attempt = DeliveryContactAttempt.objects.create(
+                    job=job, driver_id=driver_id, channel=channel,
+                    target=target, idempotency_key=key,
+                )
+        except IntegrityError:
+            existing = DeliveryContactAttempt.objects.filter(
+                idempotency_key=key).first()
+            if existing is not None and existing.job_id == job.id:
+                return existing, True
+            raise
+        job.contact_attempts_count = (job.contact_attempts_count or 0) + 1
+        job.last_contact_attempt_at = timezone.now()
+        job.save(update_fields=["contact_attempts_count", "last_contact_attempt_at"])
+        return attempt, False
+
+
+def noshow_state(job, *, now=None) -> dict:
+    """No-show evidence picture for a job (payload + declaration gate).
+
+    Eligible only from arrived_at_customer, after the configured wait,
+    with >=2 logged contact attempts. ``payout`` is what the driver
+    will be paid under the configured rule — shown BEFORE declaring.
+    """
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from .delivery_config import noshow_payout, noshow_payout_rule, noshow_wait_minutes
+    from .models import DeliveryJob
+
+    now = now or timezone.now()
+    wait_required = noshow_wait_minutes() * 60
+    arrived_at = getattr(job, "arrived_at_customer_at", None)
+    wait_elapsed = (
+        max(0, int((now - arrived_at).total_seconds())) if arrived_at else 0
+    )
+    attempts = int(getattr(job, "contact_attempts_count", 0) or 0)
+    reasons = []
+    if getattr(job, "status", None) != DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
+        reasons.append("not_arrived")
+    if wait_elapsed < wait_required:
+        reasons.append("wait_not_elapsed")
+    if attempts < 2:
+        reasons.append("contact_attempts_required")
+    return {
+        "eligible": not reasons,
+        "reasons": reasons,
+        "wait_elapsed_seconds": wait_elapsed,
+        "wait_required_seconds": wait_required,
+        "wait_remaining_seconds": max(0, wait_required - wait_elapsed),
+        "contact_attempts": attempts,
+        "contact_attempts_required": 2,
+        "payout": noshow_payout(getattr(job, "driver_payout", 0)),
+        "payout_rule": noshow_payout_rule(),
+        "arrived_at_customer_at": arrived_at,
+        "eligible_at": (
+            arrived_at + timedelta(seconds=wait_required) if arrived_at else None
+        ),
+    }

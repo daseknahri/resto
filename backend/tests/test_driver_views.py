@@ -418,7 +418,7 @@ class DriverJobListViewTests(SimpleTestCase):
         job_live = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-LIVE")
         resp = self._list_with_summaries(customer, [job_sched, job_live], {
             "ORD-SCHED": {"status": "scheduled", "order_total": "50.00"},
-            "ORD-LIVE": {"status": "pending", "order_total": "50.00"},
+            "ORD-LIVE": {"status": "confirmed", "order_total": "50.00"},
         })
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual([d["id"] for d in resp.data["pending"]], [3])
@@ -429,7 +429,7 @@ class DriverJobListViewTests(SimpleTestCase):
         job_a = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-A")
         job_b = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-B")
         resp = self._list_with_summaries(customer, [job_a, job_b], {
-            "ORD-A": {"status": "pending", "order_total": "50.00"},
+            "ORD-A": {"status": "preparing", "order_total": "50.00"},
             "ORD-B": {"status": "confirmed", "order_total": "50.00"},
         })
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -990,14 +990,14 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         job.save.assert_not_called()
         mock_read.assert_called_once_with(1, "ORD-001")
 
-    @patch("accounts.views._read_admin_order_status", return_value="pending")
+    @patch("accounts.views._read_admin_order_status", return_value="confirmed")
     @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
     @patch("accounts.views._notify_customer_milestone")
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
     def test_live_order_accept_still_works(self, mock_cust_objs, mock_dj, _mock_notify, _mock_ser, mock_read):
-        """R8-24 control: a live PENDING order → accept behaves as today (200,
-        driver assigned)."""
+        """Wave D-B: a CONFIRMED order → accept works (200, driver assigned).
+        (PENDING is now refused order_not_confirmed — dispatch-after-confirm.)"""
         customer = self._fresh_customer()
         job = self._pool_job()
         self._wire_accept_job(mock_dj, mock_cust_objs, job)
@@ -1250,6 +1250,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
              patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "picked_up"}), \
              patch("accounts.views._batch_business_types", return_value={}), \
              patch("accounts.views._notify_customer_milestone") as milestone, \
+             patch("accounts.views._read_admin_order_status", return_value=str(order_status)), \
              patch("django.utils.timezone.now", return_value=MagicMock()), \
              patch("tenancy.models.Tenant") as mock_tenant, \
              patch("menu.models.Order") as mock_order_m, \
@@ -1271,21 +1272,25 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         return resp, order, broadcast
 
     def test_picked_up_advances_pending_order_out_for_delivery(self):
-        """R9-16: a delivery order in PENDING (manual-confirm flow — checkout
-        dispatches before the owner confirms) advances to OUT_FOR_DELIVERY
-        when the driver picks it up, and the customer timeline is pinged."""
+        """Wave D-B: pickup is refused until the order is preparing/ready —
+        a PENDING (unconfirmed) order cannot be picked up (409
+        order_not_ready); dispatch-after-confirm means no driver should
+        even hold this job yet."""
         from menu.models import Order as _RealOrder
 
         resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.PENDING)
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
-        broadcast.assert_called_once_with(order)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "order_not_ready")
 
     def test_picked_up_advances_confirmed_order_as_before(self):
-        """R9-16 control: a CONFIRMED order advances exactly as today."""
+        """Wave D-B: CONFIRMED-but-not-preparing is also refused at pickup
+        (ready gate); PREPARING passes through ready to OUT_FOR_DELIVERY."""
         from menu.models import Order as _RealOrder
 
         resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.CONFIRMED)
+        self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp.data.get("code"), "order_not_ready")
+        resp, order, broadcast = self._picked_up(order_status=_RealOrder.Status.PREPARING)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(order.status, _RealOrder.Status.OUT_FOR_DELIVERY)
         broadcast.assert_called_once_with(order)
@@ -1313,7 +1318,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "failed"}):
             with patch("accounts.views._batch_business_types", return_value={}):
                 with patch("django.utils.timezone.now", return_value=MagicMock()):
-                    resp = self._patch(1, {"status": "failed", "failure_reason": "customer_no_show"},
+                    resp = self._patch(1, {"status": "failed", "failure_reason": "bad_address"},
                                        customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         mock_failed.assert_called_once()
@@ -1333,7 +1338,7 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
         with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "failed"}):
             with patch("accounts.views._batch_business_types", return_value={}):
                 with patch("django.utils.timezone.now", return_value=MagicMock()):
-                    resp = self._patch(1, {"status": "failed", "failure_reason": "customer_no_show"},
+                    resp = self._patch(1, {"status": "failed", "failure_reason": "bad_address"},
                                        customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(customer.is_driver_online)  # stays online

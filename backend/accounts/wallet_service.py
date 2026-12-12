@@ -665,6 +665,7 @@ def _platform_journal_sums(tenant_id, order_number):
         # "delivery-commission:<job_id>") and must never inflate the food
         # reversal clamp.
         .exclude(reference__startswith="delivery-commission:")
+        .exclude(reference__startswith="min-payout-topup:")
         .values("type")
         .annotate(total=Sum("amount"))
     )
@@ -986,6 +987,51 @@ def reverse_delivery_commission(job, *, reason="cancel"):
             delivery_commission_captured=Decimal("0"))
         job.delivery_commission_captured = Decimal("0")
         return tx
+
+
+def journal_payout_topup(job, topup, *, funder, kind="delivery"):
+    """Journal a Wave D-B minimum-payout top-up (idempotent per job+kind).
+
+    The driver wallet credit itself is the EARNING row (earning:{job.id}
+    etc.); this journal records WHO funds the floored difference:
+    - funder="platform": PlatformBalance is debited (type PAYOUT).
+    - funder="restaurant": the amount is a receivable from the tenant —
+      PlatformBalance is credited (type CAPTURE, reference
+      "min-payout-topup:<job_id>") so settlement collects it from the
+      partner wallet exactly like commission. Food-commission sums
+      exclude this reference (see _platform_journal_sums).
+    Returns the journal row or None when there is no top-up.
+    """
+    from .models import PlatformBalanceTransaction as _PBT
+
+    amount = _money(topup or 0)
+    if amount <= 0 or getattr(job, "id", None) is None:
+        return None
+    key = f"min-payout-topup:{kind}:{job.id}"
+    with transaction.atomic():
+        bal = _platform_balance_locked()
+        existing = _find_idempotent_platform(key)
+        if existing is not None:
+            return existing
+        if funder == "platform":
+            new_balance = (_money(bal.balance) - amount).quantize(
+                _CENT, rounding=ROUND_HALF_UP)
+            tx_type = _PBT.Type.PAYOUT
+            note = f"Driver minimum-payout top-up ({kind}), platform-funded"
+        else:
+            new_balance = (_money(bal.balance) + amount).quantize(
+                _CENT, rounding=ROUND_HALF_UP)
+            tx_type = _PBT.Type.CAPTURE
+            note = f"Driver minimum-payout top-up ({kind}), restaurant-funded receivable"
+        bal.balance = new_balance
+        bal.save(update_fields=["balance", "updated_at"])
+        return _PBT.objects.create(
+            type=tx_type, amount=amount, balance_after=new_balance,
+            tenant_id=job.tenant_id, order_number=job.order_number,
+            idempotency_key=key,
+            reference=f"min-payout-topup:{job.id}",
+            note=note[:200], currency="MAD",
+        )
 
 
 @transaction.atomic

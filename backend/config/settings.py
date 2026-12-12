@@ -659,6 +659,19 @@ DRIVER_CASH_CAP_MAD = os.getenv("DRIVER_CASH_CAP_MAD", "1000").strip() or "1000"
 # Hand-in deadline is end-of-day in this timezone; cash collected before
 # today and still held reads as overdue on the driver + admin board.
 DRIVER_CASH_TIMEZONE = os.getenv("DRIVER_CASH_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"
+# Wave D-B delivery daily-fluidity config. Admin-editable live values live
+# on PlatformConfig (driver_min_payout etc.); these env values apply until
+# that row exists — see accounts/delivery_config.py. Defaults are FLAGGED
+# reversible defaults pending owner ruling (min payout 10 MAD funded by
+# the restaurant; no-show wait 10 min, fee-only payout; return pay 50%).
+DRIVER_MIN_PAYOUT_MAD = os.getenv("DRIVER_MIN_PAYOUT_MAD", "10").strip() or "10"
+DRIVER_MIN_PAYOUT_FUNDER = os.getenv("DRIVER_MIN_PAYOUT_FUNDER", "restaurant").strip() or "restaurant"
+DELIVERY_NOSHOW_WAIT_MINUTES = parse_int_env("DELIVERY_NOSHOW_WAIT_MINUTES", 10)
+DELIVERY_NOSHOW_PAYOUT_RULE = os.getenv("DELIVERY_NOSHOW_PAYOUT_RULE", "fee_only").strip() or "fee_only"
+DELIVERY_RETURN_PAYOUT_PCT = os.getenv("DELIVERY_RETURN_PAYOUT_PCT", "50").strip() or "50"
+DELIVERY_RELEASE_EXCLUSION_MINUTES = parse_int_env("DELIVERY_RELEASE_EXCLUSION_MINUTES", 10)
+DELIVERY_PICKUP_GPS_RADIUS_KM = os.getenv("DELIVERY_PICKUP_GPS_RADIUS_KM", "0.5").strip() or "0.5"
+DELIVERY_PICKUP_CODE_REQUIRED = parse_bool_env("DELIVERY_PICKUP_CODE_REQUIRED", True)
 PUBLIC_MENU_BASE_URL = os.getenv("PUBLIC_MENU_BASE_URL", "").strip()
 TENANT_DOMAIN_SUFFIX = hostname_from_url(os.getenv("TENANT_DOMAIN_SUFFIX", "")) or hostname_from_url(PUBLIC_MENU_BASE_URL)
 if TENANT_DOMAIN_SUFFIX:

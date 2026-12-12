@@ -97,6 +97,8 @@ from accounts.views import (
     DriverJobDeclineView,
     DriverJobListView,
     DriverJobStatusUpdateView,
+    DriverJobReleaseView,
+    DriverJobContactAttemptView,
     DriverPositionUpdateView,
     DriverRegisterView,
     DriverStatusView,
@@ -259,6 +261,9 @@ shared_api_urlpatterns = [
     path("api/driver/jobs/<int:job_id>/accept/", DriverJobAcceptView.as_view(), name="driver-job-accept"),
     path("api/driver/jobs/<int:job_id>/decline/", DriverJobDeclineView.as_view(), name="driver-job-decline"),
     path("api/driver/jobs/<int:job_id>/status/", DriverJobStatusUpdateView.as_view(), name="driver-job-status"),
+    # Wave D-B: release pre-pickup + contact-attempt evidence logging.
+    path("api/driver/jobs/<int:job_id>/release/", DriverJobReleaseView.as_view(), name="driver-job-release"),
+    path("api/driver/jobs/<int:job_id>/contact-attempt/", DriverJobContactAttemptView.as_view(), name="driver-job-contact-attempt"),
     # ── Ride-hailing ──────────────────────────────────────────────────────────────
     path("api/rides/estimate/", RideEstimateView.as_view(), name="ride-estimate"),
     path("api/rides/", RideCreateView.as_view(), name="ride-create"),

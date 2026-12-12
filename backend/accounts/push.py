@@ -378,6 +378,26 @@ _MILESTONE_MESSAGES = {
         "fr": {"title": "Livre", "body": "Votre commande de {r} est arrivee. Bon appetit !"},
         "ar": {"title": "تم التسليم", "body": "وصل طلبك من {r}. بالهناء!"},
     },
+    "arrived": {
+        "en": {"title": "Your driver is here", "body": "Your {r} driver has arrived — please meet them."},
+        "fr": {"title": "Votre livreur est arrive", "body": "Votre livreur {r} est arrive — merci de le rejoindre."},
+        "ar": {"title": "السائق وصل", "body": "سائق {r} وصل — المرجو مقابلته."},
+    },
+    "returning": {
+        "en": {"title": "Delivery problem", "body": "Your {r} order is being returned to the restaurant — we're on it."},
+        "fr": {"title": "Probleme de livraison", "body": "Votre commande {r} retourne au restaurant — nous nous en occupons."},
+        "ar": {"title": "مشكلة في التوصيل", "body": "طلبك من {r} يعود إلى المطعم — نحن نتابع الأمر."},
+    },
+    "returned": {
+        "en": {"title": "Order returned", "body": "Your {r} order was returned to the restaurant."},
+        "fr": {"title": "Commande retournee", "body": "Votre commande {r} a ete retournee au restaurant."},
+        "ar": {"title": "تم إرجاع الطلب", "body": "تم إرجاع طلبك من {r} إلى المطعم."},
+    },
+    "cancelled": {
+        "en": {"title": "Order cancelled", "body": "Your {r} order was cancelled."},
+        "fr": {"title": "Commande annulee", "body": "Votre commande {r} a ete annulee."},
+        "ar": {"title": "تم إلغاء الطلب", "body": "تم إلغاء طلبك من {r}."},
+    },
     "failed": {
         "en": {"title": "Delivery problem", "body": "There was a problem delivering your {r} order — we're on it."},
         "fr": {"title": "Probleme de livraison", "body": "Un probleme est survenu avec votre commande {r} — nous nous en occupons."},

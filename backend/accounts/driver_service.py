@@ -8,7 +8,8 @@ import logging
 from decimal import Decimal
 
 from django.db import connection, transaction
-from django.db.models import Sum
+from django.db.models import F, Sum
+from django.db.models.functions import Coalesce
 
 from .cache_fail_closed import (
     CacheUnavailable,
@@ -117,7 +118,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     earned = (
         DeliveryJob.objects
         .filter(driver_id=driver_id, status=DeliveryJob.Status.DELIVERED)
-        .aggregate(s=Sum("driver_payout"))["s"]
+        .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
     ) or Decimal("0")
     paid = (
         DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]
@@ -157,15 +158,15 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
             status=DeliveryJob.Status.DELIVERED,
             delivered_at__isnull=False,
             delivered_at__gte=now - _td(days=2),
-        ).values_list("tenant_id", "delivered_at", "driver_payout")
+        ).values_list("tenant_id", "delivered_at", "driver_payout", "driver_payout_effective")
     )
     earned_today_raw = Decimal("0")
     deliveries_today = 0
-    for _job_tenant_id, _delivered_at, _payout in today_rows:
+    for _job_tenant_id, _delivered_at, _payout, _payout_eff in today_rows:
         if _job_tenant_id not in _tz_cache:
             _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
         if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
-            earned_today_raw += _payout if _payout is not None else Decimal("0")
+            earned_today_raw += (_payout_eff if _payout_eff is not None else _payout) or Decimal("0")
             deliveries_today += 1
 
     earned = _money(earned)
@@ -236,7 +237,7 @@ def _owed(driver_id) -> Decimal:
     earned = (
         DeliveryJob.objects
         .filter(driver_id=driver_id, status=DeliveryJob.Status.DELIVERED)
-        .aggregate(s=Sum("driver_payout"))["s"]
+        .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
     ) or Decimal("0")
     paid = (
         DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]

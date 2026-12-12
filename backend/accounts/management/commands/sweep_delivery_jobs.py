@@ -874,10 +874,16 @@ class Command(BaseCommand):
 
         _order_done = order_is_terminal or _order_is_terminal
         alerted = 0
+        # Wave D-B: arrived/returning drivers can go silent too.
+        _post_pickup = (
+            DeliveryJob.Status.PICKED_UP,
+            DeliveryJob.Status.ARRIVED_AT_CUSTOMER,
+            DeliveryJob.Status.RETURNING,
+        )
         for job in DeliveryJob.objects.filter(
-            Q(status=DeliveryJob.Status.PICKED_UP,
+            Q(status__in=_post_pickup,
               picked_up_at__lte=now - SILENT_POSITION_AFTER)
-            | Q(status=DeliveryJob.Status.PICKED_UP,
+            | Q(status__in=_post_pickup,
                 picked_up_at__isnull=True),
         ).select_related("driver"):
             if _order_done(job.tenant_id, job.order_number):
@@ -885,7 +891,7 @@ class Command(BaseCommand):
             if not _is_silent(job, now):
                 continue
             claimed = DeliveryJob.objects.filter(
-                pk=job.id, status=DeliveryJob.Status.PICKED_UP,
+                pk=job.id, status__in=_post_pickup,
             ).filter(
                 Q(owner_alerted_at__isnull=True)
                 | Q(owner_alerted_at__lte=now - FAILED_REALERT_AFTER)
@@ -1189,6 +1195,7 @@ class Command(BaseCommand):
                                 "platform_commission": _dsplit["platform_commission"],
                                 "delivery_commission_rate_applied": _dsplit["commission_pct"],
                                 "business_type": getattr(profile, "business_type", "restaurant") or "restaurant",
+                                "pickup_handover_code": __import__("accounts.delivery_config", fromlist=["generate_pickup_handover_code"]).generate_pickup_handover_code(),
                             },
                         )
                         if not created:
