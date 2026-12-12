@@ -229,7 +229,7 @@ class PooledDriverDispatchCleanupTests(SimpleTestCase):
             return m
 
         sub_m.objects.filter.side_effect = sub_filter
-        send_m.side_effect = lambda endpoint, *a: "gone" if endpoint.endswith("/20") else "ok"
+        send_m.side_effect = lambda endpoint, *a, **k: "gone" if endpoint.endswith("/20") else "ok"  # Wave D-A: _send_one gained extra/ttl kwargs
 
         from accounts.push import notify_online_drivers_new_job_sync
         sent = notify_online_drivers_new_job_sync("Demo Diner")

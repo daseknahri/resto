@@ -31,15 +31,22 @@ export function useRealtimeChannel(buildPath, onEvent) {
     // Cap at 30 s, add jitter so multiple clients don't thunder-herd
     const delay = Math.min(30000, 1000 * 2 ** attempts) + Math.random() * 500;
     connectionState.value = "connecting";
-    reconnectTimer = setTimeout(connect, delay);
+    // Reconnect WITHOUT resetting attempts — connect() is the voluntary entry
+    // point and resets the sequence; routing the timer through it made every
+    // retry land at ~2 s regardless of how long the outage lasted.
+    reconnectTimer = setTimeout(() => openSocket(), delay);
   };
 
   function connect() {
+    // A fresh voluntary connect() starts a clean backoff sequence.
+    attempts = 0;
+    openSocket();
+  }
+
+  function openSocket() {
     if (typeof window === "undefined" || !("WebSocket" in window)) return;
     if (socket) return; // already connected/connecting
-    // A fresh voluntary connect() starts a clean backoff sequence.
     closedByUs = false;
-    attempts = 0;
     const url = buildPath();
     if (!url) {
       // No WS URL configured — stay in 'polling' mode permanently
@@ -68,10 +75,15 @@ export function useRealtimeChannel(buildPath, onEvent) {
         /* ignore malformed frames */
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       socket = null;
       if (closedByUs) {
         connectionState.value = "idle";
+      } else if (e && e.code === 4403) {
+        // Server rejected our identity (session gone / not authorised for
+        // this channel). Reconnecting cannot fix auth — stop and let polling
+        // surface the session state instead of hammering the socket forever.
+        connectionState.value = "polling";
       } else {
         connectionState.value = "connecting";
         scheduleReconnect();

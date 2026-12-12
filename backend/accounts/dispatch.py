@@ -119,19 +119,39 @@ def pick_nearest_driver(job, exclude_ids):
     return best
 
 
-def _do_push(action, tenant_id):
-    """Run the push decided under lock (after commit). Never raises."""
+def _do_push(action, tenant_id, job_id=None):
+    """Deliver the offer decided under lock (after commit). Never raises.
+
+    Wave D-A: the driver WebSocket (``ws/driver/``) is emitted FIRST, here in
+    the dispatching process, so a screen-on driver sees the offer in <3s
+    instead of at the next 15s poll; the web push follows as the screen-off
+    fallback, carrying the same payload (payout/COD/expiry/deep link). Both
+    are best-effort — polling remains the guaranteed fallback.
+    """
     try:
         if action is None:
             return
         kind = action[0]
         name = _tenant_name(tenant_id)
+        payload = None
+        if job_id:
+            from .driver_realtime import emit_offer_new, offer_payload_for_job
+
+            payload = offer_payload_for_job(job_id, restaurant_name=name)
+            if payload is not None:
+                emit_offer_new(action[1] if kind == "offer" else None, payload)
         if kind == "broadcast":
             from .push import push_new_job_to_drivers
-            push_new_job_to_drivers(name)
+            if payload is not None:
+                push_new_job_to_drivers(name, offer=payload)
+            else:
+                push_new_job_to_drivers(name)
         elif kind == "offer":
             from .push import push_job_offer_to_driver
-            push_job_offer_to_driver(action[1], name)
+            if payload is not None:
+                push_job_offer_to_driver(action[1], name, offer=payload)
+            else:
+                push_job_offer_to_driver(action[1], name)
     except Exception:
         # R13-G4 (M-20): a failed dispatch push used to vanish silently — the
         # driver was never offered and nothing recorded it. Log it (action
@@ -283,7 +303,7 @@ def offer_to_next_driver(job_id):
             action = ("offer", driver.id)
             chosen = driver
 
-    _do_push(action, tenant_id)
+    _do_push(action, tenant_id, job_id=job_id)
     return chosen
 
 
@@ -313,7 +333,12 @@ def decline_offer(job_id, driver_id):
         job.offered_to = None
         job.offer_expires_at = None
         job.save(update_fields=["declined_by", "offered_to", "offer_expires_at"])
+        order_number = getattr(job, "order_number", "")
 
+    # Wave D-A: dismiss the takeover on the driver's OTHER devices.
+    from .driver_realtime import emit_offer_cancelled
+
+    emit_offer_cancelled(driver_id, job_id=job_id, order_number=order_number, reason="declined")
     return offer_to_next_driver(job_id)
 
 
@@ -354,6 +379,12 @@ def expire_and_cascade_stale_offers():
                 job.offered_to = None
                 job.offer_expires_at = None
                 job.save(update_fields=["declined_by", "offered_to", "offer_expires_at"])
+                order_number = getattr(job, "order_number", "")
+            # Wave D-A: the lapsed driver's screen must drop the stale offer
+            # now, not at its next poll.
+            from .driver_realtime import emit_offer_cancelled
+
+            emit_offer_cancelled(drv_id, job_id=job_id, order_number=order_number, reason="expired")
             offer_to_next_driver(job_id)
             advanced += 1
         except Exception:

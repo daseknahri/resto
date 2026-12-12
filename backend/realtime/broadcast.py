@@ -63,3 +63,43 @@ def broadcast(schema_name, channel, event, payload=None):
     except Exception as exc:  # pragma: no cover - realtime must never break callers
         logger.debug("realtime broadcast skipped (%s/%s): %s", schema_name, channel, exc)
         return False
+
+
+def _group_send(group, event, payload):
+    from asgiref.sync import async_to_sync
+    from channels.layers import get_channel_layer
+
+    layer = get_channel_layer()
+    if layer is None:
+        return False
+    async_to_sync(layer.group_send)(
+        group,
+        {"type": "broadcast.message", "event": str(event), "payload": payload or {}},
+    )
+    return True
+
+
+def broadcast_driver_event(driver_id, event, payload=None):
+    """Send ``{event, payload}`` to ONE driver's group (``ws/driver/`` sockets
+    of that driver only — every device). Never raises. Payloads carry ids +
+    money the driver is entitled to see (payout/COD/expiry), never customer
+    name/phone/address; clients refetch the job over the authenticated API."""
+    try:
+        from .groups import driver_group
+
+        return _group_send(driver_group(driver_id), event, payload)
+    except Exception as exc:  # pragma: no cover - realtime must never break callers
+        logger.debug("driver broadcast skipped (%s): %s", event, exc)
+        return False
+
+
+def broadcast_drivers_pool_event(event, payload=None):
+    """Send ``{event, payload}`` to every connected approved driver (open-pool
+    offers). Never raises; same payload discipline as broadcast_driver_event."""
+    try:
+        from .groups import DRIVERS_POOL_GROUP
+
+        return _group_send(DRIVERS_POOL_GROUP, event, payload)
+    except Exception as exc:  # pragma: no cover
+        logger.debug("drivers-pool broadcast skipped (%s): %s", event, exc)
+        return False

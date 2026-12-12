@@ -1108,6 +1108,7 @@ import { useI18n } from '../composables/useI18n';
 import { useCustomerStore } from '../stores/customer';
 import { useToastStore } from '../stores/toast';
 import { useCustomerPush } from '../composables/useCustomerPush';
+import { useDriverRealtime } from '../composables/useDriverRealtime';
 import { useFocusTrap } from '../composables/useFocusTrap';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
@@ -1793,7 +1794,21 @@ const pollTick = () => {
   fetchCashout();
 };
 
-const _currentPollMs = () => (activeJob.value || activeRide.value ? POLL_ACTIVE_MS : POLL_IDLE_MS);
+// Wave D-A: with the driver socket live, offers/cancels arrive by push-frame
+// in <3s, so the idle poll relaxes to a 60s safety net (earnings/cash-out
+// echoes). Socket down (or auth-rejected) -> back to the 15s idle poll.
+// Active work keeps 5s: status echoes/rides are not on the socket yet.
+const POLL_IDLE_WS_MS = 60000;
+const driverRealtime = useDriverRealtime((event) => {
+  if (event === 'driver.connected') return; // hello/auth proof only
+  // offer_new / offer_cancelled / job_cancelled / hand_in_confirmed: refetch
+  // from the authenticated API — the frame is a ping, never rendered as-is.
+  pollTick();
+});
+const _currentPollMs = () => {
+  if (activeJob.value || activeRide.value) return POLL_ACTIVE_MS;
+  return driverRealtime.connected.value ? POLL_IDLE_WS_MS : POLL_IDLE_MS;
+};
 
 const restartPoll = (intervalMs) => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1805,7 +1820,7 @@ const ensurePoll = () => {
 };
 
 // Whenever the active-job / active-ride state changes, re-tune the poll interval.
-watch([activeJob, activeRide], () => {
+watch([activeJob, activeRide, driverRealtime.connected], () => {
   if (pollTimer) restartPoll(_currentPollMs());
 });
 
@@ -1825,6 +1840,7 @@ const becomeDriver = async () => {
     if (approved.value) {
       await fetchJobs();
       ensurePoll();
+      driverRealtime.connect();
     }
   } catch (err) {
     errorMsg.value = extractApiErrorMessage(err, t('driver.errorGeneric'));
@@ -1856,7 +1872,13 @@ const toggleOnline = async () => {
         }
       } catch { /* storage unavailable — non-fatal */ }
       // Subscribe to web push so new jobs reach the driver even when backgrounded.
-      driverPush.subscribe().catch(() => {});
+      // Wave D-A: failure is surfaced, not swallowed — a driver who believes
+      // push is armed but isn't would miss every screen-off offer.
+      driverPush.subscribe().then((res) => {
+        if (res && !res.ok && res.reason !== 'busy') {
+          toast.show(t('driver.pushUnavailable'), 'error', 5000);
+        }
+      }).catch(() => {});
       await fetchJobs();
       if (driverVehicleType.value === 'car') fetchRides();
     } else {
@@ -2289,6 +2311,7 @@ const bootstrapDriverDashboard = async () => {
     driverPush.autoRestore().catch(() => {}); // re-arm push if previously opted in
   }
   ensurePoll(); // idempotent — never double-starts the poll timer
+  driverRealtime.connect(); // Wave D-A offer socket; polling stays as fallback
 };
 
 // Mid-session approval (false→true) bootstraps the dashboard the same as a fresh
@@ -2337,6 +2360,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   clearCashoutCancelGuard();
+  driverRealtime.disconnect();
   if (pollTimer) clearInterval(pollTimer);
   if (offerCountdownTimer) clearInterval(offerCountdownTimer); // Item B cleanup
   stopGeo();

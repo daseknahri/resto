@@ -1668,6 +1668,7 @@ driver: {
   goOnline: "Passer en ligne",
   goOffline: "Passer hors ligne",
   nowOnline: "Vous etes en ligne — acceptez des missions",
+  pushUnavailable: "Notifications desactivees - les nouvelles offres peuvent ne pas vous parvenir ecran eteint. Activez les notifications pour cette application.",
   nowOffline: "Vous etes passe hors ligne",
   activeTitle: "Livraison en cours",
   order: "Commande",
