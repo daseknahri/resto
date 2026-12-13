@@ -235,12 +235,10 @@ def _reverse_delivery_commission_best_effort(job, *, reason="cancel"):
 
     The counter guard keeps this DB-free for jobs that never captured
     (including unit-test mock rows without the field)."""
-    try:
-        from decimal import Decimal as _D
-
-        if _D(str(getattr(job, "delivery_commission_captured", 0) or 0)) <= 0:
-            return None
-    except Exception:
+    # Journal-net reversal (P2-11): a zero counter no longer skips —
+    # reverse_delivery_commission reads the journal. Rows without the
+    # counter attribute (legacy mocks) stay DB-free.
+    if not hasattr(job, "delivery_commission_captured"):
         return None
     try:
         from accounts.wallet_service import reverse_delivery_commission

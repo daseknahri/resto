@@ -58,6 +58,13 @@ logger on any problem):
      us" list. Visibility only, no auto-action. The aged figure is a FIFO
      approximation (unsettled minus the net commission accrued in the last
      7 days), because settlements are tenant-level, not per-order.
+  12. DELIVERY-COMMISSION (daily-readiness): per DeliveryJob, counter vs
+     delivery-commission journal net (DRIFT, --fix sets counter := journal),
+     MISSING-DELIVERY-CAPTURE (commissionable order older than grace,
+     journal net < snapshot; --capture-missing repairs), MISSING-DELIVERY-
+     REVERSAL (cancelled/returned-refunded job or cancelled order with
+     journal net > 0; --fix-missing-reversal repairs), OVER-CAPTURED
+     delivery (journal net > snapshot, report-only).
   11. NEGATIVE-BALANCE (cancel-after-settle detector, settlement record
      §3): a platform balance below zero. A cancel that reverses commission
      already collected by a settlement drives the balance negative — the
@@ -172,6 +179,7 @@ class Command(BaseCommand):
         settled = self._check_settled()
         cash_backed = self._check_cash_backed()
         unsettled_aged = self._check_unsettled_aged()
+        delivery = self._check_delivery_commission()
 
         summary = (
             f"reconcile_platform_balance: "
@@ -185,7 +193,14 @@ class Command(BaseCommand):
             f"settled_drift={settled['count']} "
             f"cash_backed[receipt_orphans={cash_backed['receipt_orphans']} "
             f"wallet_orphans={cash_backed['wallet_orphans']} mismatch={cash_backed['mismatch']}] "
-            f"unsettled_aged={unsettled_aged['count']}"
+            f"unsettled_aged={unsettled_aged['count']} "
+            f"delivery[scanned={delivery['scanned']} ok={delivery['ok']} "
+            f"drift={delivery['drift']} fixed={delivery['fixed']} "
+            f"missing_capture={delivery['missing_capture']} "
+            f"captured_missing={delivery['captured_missing']} "
+            f"missing_reversal={delivery['missing_reversal']} "
+            f"fixed_missing_reversal={delivery['fixed_missing_reversal']} "
+            f"over_captured={delivery['over_captured']}]"
         )
         total_bad = (
             balance["drift"] + balance["orphan"] + balance["chain"] + balance["negative"]
@@ -194,6 +209,8 @@ class Command(BaseCommand):
             + settled["count"]
             + cash_backed["receipt_orphans"] + cash_backed["wallet_orphans"] + cash_backed["mismatch"]
             + unsettled_aged["count"]
+            + delivery["drift"] + delivery["missing_capture"]
+            + delivery["missing_reversal"] + delivery["over_captured"]
         )
         if total_bad:
             payments_logger.warning(
@@ -201,13 +218,16 @@ class Command(BaseCommand):
                 "(balance: drift=%s orphan=%s chain=%s negative=%s; per_order drift=%s; "
                 "missing_capture=%s missing_reversal=%s over_captured=%s non_mad=%s; "
                 "settled_drift=%s cash_backed receipt_orphans=%s wallet_orphans=%s mismatch=%s; "
-                "unsettled_aged=%s)",
+                "unsettled_aged=%s; delivery drift=%s missing_capture=%s "
+                "missing_reversal=%s over_captured=%s)",
                 balance["drift"], balance["orphan"], balance["chain"], balance["negative"],
                 per_order["drift"], missing["count"], missing_reversal["count"],
                 over_captured["count"], non_mad["count"],
                 settled["count"],
                 cash_backed["receipt_orphans"], cash_backed["wallet_orphans"], cash_backed["mismatch"],
                 unsettled_aged["count"],
+                delivery["drift"], delivery["missing_capture"],
+                delivery["missing_reversal"], delivery["over_captured"],
             )
         self.stdout.write(self.style.SUCCESS(summary) if total_bad == 0 else summary)
 
@@ -540,6 +560,151 @@ class Command(BaseCommand):
                 self.stdout.write(
                     f"CAPTURED-MISSING order={order.order_number} tenant_id={tenant['id']} amount={tx.amount}"
                 )
+
+    # ── check 12: DELIVERY-COMMISSION ───────────────────────────────────────
+    def _check_delivery_commission(self):
+        from accounts.models import DeliveryJob as _DJob
+        from accounts.models import PlatformBalanceTransaction as _PBT
+        from menu.models import Order
+
+        counts = {"scanned": 0, "ok": 0, "drift": 0, "fixed": 0,
+                  "missing_capture": 0, "captured_missing": 0,
+                  "missing_reversal": 0, "fixed_missing_reversal": 0,
+                  "over_captured": 0}
+        journal = {}
+        for r in _PBT.objects.filter(
+            currency="MAD",
+            reference__startswith="delivery-commission:",
+        ).values("reference").annotate(
+            captured=Sum("amount", filter=Q(type=_PBT.Type.CAPTURE)),
+            reversed_=Sum("amount", filter=Q(type=_PBT.Type.REVERSAL)),
+        ):
+            try:
+                _jid = int(str(r["reference"]).split(":", 1)[1])
+            except (ValueError, IndexError):
+                continue
+            journal[_jid] = (_money(r["captured"]) - _money(r["reversed_"])
+                             ).quantize(_CENT)
+        jobs = list(_DJob.objects.filter(
+            Q(platform_commission__gt=0)
+            | ~Q(delivery_commission_captured=0)
+            | Q(pk__in=list(journal)),
+        ).order_by("created_at"))
+        if self.limit:
+            jobs = jobs[: self.limit]
+        # Order status per (tenant, number) for commissionable/cancelled.
+        order_status = {}
+        by_tenant = {}
+        for job in jobs:
+            by_tenant.setdefault(job.tenant_id, []).append(job.order_number)
+        schema_by_id = {t["id"]: t["schema_name"]
+                        for t in self._tenants_with_schema()}
+        for tid, numbers in by_tenant.items():
+            schema = schema_by_id.get(tid)
+            if not schema:
+                continue
+            try:
+                with schema_context(schema):
+                    for num, st in Order.objects.filter(
+                        order_number__in=numbers,
+                    ).values_list("order_number", "status"):
+                        order_status[(tid, num)] = st
+            except Exception:
+                payments_logger.warning(
+                    "reconcile delivery order-status read failed tenant_id=%s",
+                    tid)
+        cutoff = timezone.now() - _MISSING_GRACE
+        _terminal_resolutions = {
+            _DJob.Resolution.RETURNED_REFUNDED,
+            _DJob.Resolution.REFUNDED_CANCELLED,
+            _DJob.Resolution.ADMIN_CANCELLED,
+        }
+        for job in jobs:
+            counts["scanned"] += 1
+            net = journal.get(job.id, Decimal("0.00"))
+            counter = _money(job.delivery_commission_captured)
+            snapshot = _money(job.platform_commission)
+            ostatus = order_status.get((job.tenant_id, job.order_number))
+            bad = False
+            if counter != net:
+                bad = True
+                counts["drift"] += 1
+                self.stdout.write(
+                    f"DELIVERY-DRIFT job={job.id} order={job.order_number} "
+                    f"tenant_id={job.tenant_id} counter={counter} "
+                    f"journal_net={net}")
+                if self.do_fix:
+                    if self.dry_run:
+                        self.stdout.write(
+                            f"DRY-RUN would fix delivery counter job={job.id} "
+                            f"{counter} -> {net}")
+                    else:
+                        _DJob.objects.filter(pk=job.pk).update(
+                            delivery_commission_captured=net)
+                        counts["fixed"] += 1
+                        self.stdout.write(
+                            f"FIXED delivery counter job={job.id} "
+                            f"{counter} -> {net}")
+            _should_reverse = (
+                job.status == _DJob.Status.CANCELLED
+                or job.resolution in _terminal_resolutions
+                or ostatus == Order.Status.CANCELLED
+            )
+            if _should_reverse and net > 0:
+                bad = True
+                counts["missing_reversal"] += 1
+                self.stdout.write(
+                    f"MISSING-DELIVERY-REVERSAL job={job.id} "
+                    f"order={job.order_number} tenant_id={job.tenant_id} "
+                    f"status={job.status} resolution={job.resolution} "
+                    f"journal_net={net}")
+                if self.fix_missing_reversal and not self.dry_run:
+                    try:
+                        from accounts.wallet_service import (
+                            reverse_delivery_commission)
+                        reverse_delivery_commission(job, reason="reconcile")
+                        counts["fixed_missing_reversal"] += 1
+                        self.stdout.write(
+                            f"FIXED-MISSING-DELIVERY-REVERSAL job={job.id} "
+                            f"order={job.order_number}")
+                    except Exception:
+                        payments_logger.exception(
+                            "reconcile delivery reversal failed job=%s", job.id)
+            elif net > snapshot and snapshot >= 0 and net > 0:
+                bad = True
+                counts["over_captured"] += 1
+                self.stdout.write(
+                    f"DELIVERY-OVER-CAPTURED job={job.id} "
+                    f"order={job.order_number} tenant_id={job.tenant_id} "
+                    f"snapshot={snapshot} journal_net={net}")
+            if (
+                not _should_reverse
+                and snapshot > 0 and net < snapshot
+                and job.created_at is not None and job.created_at < cutoff
+                and ostatus in COMMISSIONABLE_STATUSES
+            ):
+                bad = True
+                counts["missing_capture"] += 1
+                self.stdout.write(
+                    f"MISSING-DELIVERY-CAPTURE job={job.id} "
+                    f"order={job.order_number} tenant_id={job.tenant_id} "
+                    f"snapshot={snapshot} journal_net={net}")
+                if self.capture_missing and not self.dry_run:
+                    try:
+                        from accounts.wallet_service import (
+                            capture_delivery_commission)
+                        tx = capture_delivery_commission(job)
+                        if tx is not None:
+                            counts["captured_missing"] += 1
+                            self.stdout.write(
+                                f"CAPTURED-MISSING-DELIVERY job={job.id} "
+                                f"order={job.order_number}")
+                    except Exception:
+                        payments_logger.exception(
+                            "reconcile delivery capture failed job=%s", job.id)
+            if not bad:
+                counts["ok"] += 1
+        return counts
 
     # ── check 4 (extension): MISSING-REVERSAL ───────────────────────────────────
     def _check_missing_reversal(self):

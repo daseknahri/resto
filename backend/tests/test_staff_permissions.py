@@ -132,12 +132,12 @@ class SessionSerialization(SimpleTestCase):
 
     def test_owner_session_grants_all_permissions(self):
         data = serialize_user_session(self._user(owner=True, manage=False, revenue=False, menu=False, void=False))
-        self.assertEqual(data["permissions"], {"manage_orders": True, "view_revenue": True, "edit_menu": True, "void_orders": True})
+        self.assertEqual(data["permissions"], {"manage_orders": True, "view_revenue": True, "edit_menu": True, "void_orders": True, "kitchen": True})
         self.assertTrue(data["can_edit_tenant_menu"])
 
     def test_staff_session_reflects_flags(self):
         data = serialize_user_session(self._user(owner=False, manage=True, revenue=False, menu=False, void=True))
-        self.assertEqual(data["permissions"], {"manage_orders": True, "view_revenue": False, "edit_menu": False, "void_orders": True})
+        self.assertEqual(data["permissions"], {"manage_orders": True, "view_revenue": False, "edit_menu": False, "void_orders": True, "kitchen": True})
         self.assertFalse(data["can_edit_tenant_menu"])
 
     def test_staff_void_false_reflected(self):

@@ -11,7 +11,8 @@ from decimal import Decimal
 
 
 def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
-    """Return {wallet: Decimal, cash: Decimal} for a given paid-order queryset.
+    """Return {wallet, cash, card: Decimal} for a given paid-order queryset.
+    Card (TPE) is ledger-only recording — never drawer cash.
 
     Uses the two-path ledger-vs-legacy strategy:
       - Orders that have OrderPayment ledger rows → exact per-method SUM.
@@ -43,7 +44,7 @@ def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
                   are 48-bit random, as in _prior_wallet_refunds).
 
     Returns:
-        {"wallet": Decimal, "cash": Decimal}
+        {"wallet": Decimal, "cash": Decimal, "card": Decimal}
     """
     from django.db.models import Q, Sum
 
@@ -62,7 +63,8 @@ def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
     # without materialising PKs.  A COUNT(*) would also work but .exists() is
     # cheaper and sufficient here.
     if not order_qs.exists():
-        return {"wallet": Decimal("0.00"), "cash": Decimal("0.00")}
+        return {"wallet": Decimal("0.00"), "cash": Decimal("0.00"),
+                "card": Decimal("0.00")}
 
     # OPS-4 D: keep order PKs server-side — use a subquery for all filter/exclude
     # calls instead of materialising a Python set.  The subquery is constructed
@@ -83,12 +85,15 @@ def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
         ledger_agg = ledger_qs.aggregate(
             ledger_wallet=Sum("amount", filter=Q(method=OrderPayment.Method.WALLET)),
             ledger_cash=Sum("amount", filter=Q(method=OrderPayment.Method.CASH)),
+            ledger_card=Sum("amount", filter=Q(method=OrderPayment.Method.CARD)),
         )
         ledger_wallet = Decimal(str(ledger_agg["ledger_wallet"] or 0))
         ledger_cash = Decimal(str(ledger_agg["ledger_cash"] or 0))
+        ledger_card = Decimal(str(ledger_agg["ledger_card"] or 0))
     else:
         ledger_wallet = Decimal("0")
         ledger_cash = Decimal("0")
+        ledger_card = Decimal("0")
 
     if has_ledger:
         legacy_agg = order_qs.exclude(id__in=ledger_order_ids_sq).aggregate(
@@ -205,4 +210,7 @@ def split_revenue_for_orders(order_qs, tenant_id=None) -> dict:
     wallet = max(Decimal("0"), _raw_wallet)
     cash = max(Decimal("0"), _raw_cash)
 
-    return {"wallet": wallet.quantize(Decimal("0.01")), "cash": cash.quantize(Decimal("0.01"))}
+    card = max(Decimal("0"), ledger_card)
+    return {"wallet": wallet.quantize(Decimal("0.01")),
+            "cash": cash.quantize(Decimal("0.01")),
+            "card": card.quantize(Decimal("0.01"))}

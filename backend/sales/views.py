@@ -3274,6 +3274,7 @@ class OwnerDashboardView(APIView):
         payment_split = {
             "wallet": str(_split["wallet"]),
             "cash": str(_split["cash"]),
+            "card": str(_split.get("card", "0.00")),
         }
 
         # —─ Today payment split (POS-UX-11, Wave C) —─
@@ -3297,6 +3298,7 @@ class OwnerDashboardView(APIView):
         today_payment_split = {
             "wallet": str(_today_split["wallet"]),
             "cash": str(_today_split["cash"]),
+            "card": str(_today_split.get("card", "0.00")),
         }
 
         # ── Top 5 items by revenue (non-voided OrderItem subtotals) ───────────

@@ -72,6 +72,7 @@ def pick_nearest_driver(job, exclude_ids):
         Customer.objects.filter(
             is_driver=True,
             driver_approved=True,
+            is_suspended=False,
             is_driver_online=True,
             driver_position_updated_at__gte=fresh_since,
             driver_lat__isnull=False,

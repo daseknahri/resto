@@ -78,6 +78,7 @@ def load_config() -> dict:
             "support_phone": row.delivery_support_phone or "",
             "support_whatsapp": row.delivery_support_whatsapp or "",
             "zone_polygon_enforced": bool(row.delivery_zone_polygon_enforced),
+            "tip_to_driver": bool(getattr(row, "tip_to_driver", True)),
         }
     return {
         "driver_min_payout": driver_min_payout(),
@@ -101,6 +102,7 @@ def load_config() -> dict:
         "support_phone": support_phone(),
         "support_whatsapp": support_whatsapp(),
         "zone_polygon_enforced": zone_polygon_enforced(),
+        "tip_to_driver": tip_to_driver(),
     }
 
 
@@ -311,6 +313,13 @@ def zone_polygon_enforced(cfg=None) -> bool:
                                "DELIVERY_ZONE_POLYGON_ENFORCED", True), True)
 
 
+def tip_to_driver(cfg=None) -> bool:
+    """FLAGGED ruling default True: order tip is credited to the driver
+    on delivered (tip:{job.id}); False keeps it with the restaurant."""
+    return _as_bool(_cfg_value(cfg, "tip_to_driver", "tip_to_driver",
+                               "TIP_TO_DRIVER", True), True)
+
+
 def delivery_config_payload(cfg=None) -> dict:
     """Config block for driver/admin payloads (FE renders rules from this,
     never hard-codes them)."""
@@ -337,6 +346,7 @@ def delivery_config_payload(cfg=None) -> dict:
         "support_phone": support_phone(cfg),
         "support_whatsapp": support_whatsapp(cfg),
         "support_whatsapp_url": whatsapp_url(support_whatsapp(cfg) or support_phone(cfg)),
+        "tip_to_driver": tip_to_driver(cfg),
     }
 
 

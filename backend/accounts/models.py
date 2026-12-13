@@ -414,6 +414,9 @@ class DriverCashHandIn(models.Model):
         CONFIRMED = "confirmed", "Confirmed received"
         REJECTED = "rejected", "Rejected"
         CANCELLED = "cancelled", "Cancelled by driver"
+        # Daily-readiness: pending hand-ins expire (sweep, 2h) so a stale
+        # reservation never blocks the driver's cash forever.
+        EXPIRED = "expired", "Expired (not confirmed in time)"
 
     class WalletTopupStatus(models.TextChoices):
         NOT_ATTEMPTED = "not_attempted", "Not attempted"
@@ -756,6 +759,10 @@ class PlatformConfig(models.Model):
     # admin-confirmed hand-ins do (admin holds the cash, wallet is the
     # restaurant's claim on it). Set True to restore the old always-top-up.
     owner_confirm_handin_tops_up_wallet = models.BooleanField(default=False)
+    # Daily-readiness (FLAGGED ruling): order tip is paid to the DRIVER
+    # by default (wallet credit tip:{job.id} on delivered). Set False to
+    # keep tips with the restaurant (old behaviour: tip shown, not paid).
+    tip_to_driver = models.BooleanField(default=True)
     # Per-minute surcharge (0 = disabled — fully backward compatible).
     ride_per_minute = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     updated_at = models.DateTimeField(auto_now=True)
@@ -1097,11 +1104,21 @@ class User(AbstractUser):
         help_text="Staff can create, edit and delete menu items.",
     )
     perm_void = models.BooleanField(
-        default=True,
+        default=False,
         help_text=(
             "Staff can void order items and trigger the resulting partial wallet "
-            "refund. Default True preserves existing behaviour; set False for "
-            "waiters who should handle orders but not reverse them."
+            "refund. Default False for NEW staff (daily-readiness: void is "
+            "owner-granted; existing rows keep their stored value — the "
+            "migration changes only the default, never rewrites rows)."
+        ),
+    )
+    perm_kitchen = models.BooleanField(
+        default=False,
+        help_text=(
+            "Kitchen-only staff: KDS order list, kitchen status moves "
+            "(confirmed/preparing/ready), item-ready/fire-course and the "
+            "86 availability toggle — without owner rights, payments, "
+            "voids, revenue or menu editing."
         ),
     )
     # U4 — force password change on first login. Set True when a staff account is
@@ -1149,6 +1166,17 @@ class User(AbstractUser):
     def effective_perm_void(self) -> bool:
         """Owners always have this; staff respect the flag."""
         return self.is_tenant_owner or self.perm_void
+
+    def effective_perm_kitchen(self) -> bool:
+        """Owners always have this; staff respect the flag. Manage-orders
+        staff keep kitchen access too (back-compat: waiters already run
+        the KDS today), so kitchen = owner OR perm_kitchen OR
+        perm_manage_orders."""
+        return bool(
+            self.is_tenant_owner
+            or getattr(self, "perm_kitchen", False)
+            or self.perm_manage_orders
+        )
 
 
 class CustomerRating(models.Model):
@@ -1485,6 +1513,10 @@ class DeliveryJob(models.Model):
         DRIVER_REVOKED_UNPAID = "driver_revoked_unpaid", "Driver payout withheld (revoked)"
         # Wave D-B: driver returned the food to the restaurant.
         RETURNED = "returned", "Returned to restaurant"
+        # Daily-readiness P0: owner confirmed the return and closed it —
+        # refunded+cancelled, or redispatched as a fresh job cycle.
+        RETURNED_REFUNDED = "returned_refunded", "Returned, refunded & cancelled"
+        RETURNED_REDISPATCHED = "returned_redispatched", "Returned, re-dispatched"
 
     # Statuses where a driver is actively holding the job (assigned but not yet terminal).
     # Frozen counts as active for capacity: the (revoked) driver still
@@ -1601,6 +1633,17 @@ class DeliveryJob(models.Model):
         max_digits=8, decimal_places=2, null=True, blank=True)
     return_payout_amount = models.DecimalField(
         max_digits=8, decimal_places=2, null=True, blank=True)
+    # Daily-readiness: tip snapshot from the order at job creation (the
+    # driver-facing tip; credited tip:{job.id} on delivered when
+    # PlatformConfig.tip_to_driver). 0 on legacy jobs — the credit path
+    # falls back to reading the order tip for those.
+    tip_amount = models.DecimalField(
+        max_digits=8, decimal_places=2, default=0)
+    # Daily-readiness P0 audit stamp: owner confirmed the returned food
+    # and chose the closure (refund_cancel / redispatch). Null = the
+    # returned job still awaits a decision (sweep re-alerts hourly).
+    return_confirmed_at = models.DateTimeField(null=True, blank=True)
+    return_confirmed_by_user_id = models.IntegerField(null=True, blank=True)
     # Denormalized contact-attempt counter (rows in DeliveryContactAttempt
     # are the evidence; this keeps the driver payload N+1-free).
     contact_attempts_count = models.PositiveSmallIntegerField(default=0)
@@ -1662,7 +1705,7 @@ class DeliveryJob(models.Model):
     # How many times this job has been re-offered (bounds re-dispatch loops; audit).
     redispatch_count = models.PositiveSmallIntegerField(default=0)
     # How the owner/system resolved a failed job.
-    resolution = models.CharField(max_length=21, choices=Resolution.choices, blank=True)
+    resolution = models.CharField(max_length=24, choices=Resolution.choices, blank=True)
     # Proof-of-delivery code brute-force guard.
     code_attempts = models.PositiveSmallIntegerField(default=0)
     code_locked_until = models.DateTimeField(null=True, blank=True)
