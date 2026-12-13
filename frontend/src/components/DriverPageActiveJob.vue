@@ -9,7 +9,7 @@
         <p v-if="job.restaurant_name" class="truncate text-sm font-semibold text-slate-100">{{ job.restaurant_name }}</p>
         <p v-else class="text-xs text-slate-500">{{ t('driver.order') }} #{{ job.order_number }}</p>
       </div>
-      <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout) }}</span>
+      <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout_effective || job.driver_payout) }}</span>
     </div>
 
     <div class="p-4 space-y-3 bg-slate-950/60">
@@ -285,7 +285,7 @@
             <!-- Payout row -->
             <div class="flex items-center justify-between rounded-xl border border-emerald-700/30 bg-emerald-900/10 px-3 py-2.5">
               <span class="text-xs font-medium text-slate-400">{{ t('driver.payout') }}</span>
-              <span class="text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout) }}</span>
+              <span class="text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout_effective || job.driver_payout) }}</span>
             </div>
           </div>
         </template>

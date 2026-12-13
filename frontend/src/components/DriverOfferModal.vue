@@ -52,7 +52,7 @@
         </div>
 
         <!-- Payout — the number that decides the tap -->
-        <p class="text-3xl font-bold tabular-nums text-emerald-300">{{ fmtMoney(offer.driver_payout) }}</p>
+        <p class="text-3xl font-bold tabular-nums text-emerald-300">{{ fmtMoney(offer.driver_payout_effective || offer.driver_payout) }}</p>
 
         <!-- Route mini-map: amber pickup → emerald dropoff, straight-line fitBounds -->
         <div

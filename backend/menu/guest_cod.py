@@ -1,0 +1,212 @@
+"""Guest COD guards (hardening 12 Dec 2026).
+
+Cash-on-delivery without an account/OTP is the Morocco norm, but an
+unverified phone is a fraud surface: fake orders burn kitchen time and
+driver trips. The confirmation call is the main control (the order sits
+in ``confirmation_state=awaiting_call`` and never reaches the kitchen or
+a driver until staff phone the customer); this module is the cheap
+pre-filter in front of it:
+
+- per-phone daily cap + per-IP hourly cap (configurable on Profile, 0=off)
+- guest order-value cap (Profile.guest_cod_max_total, 0=off)
+- duplicate guard: identical cart, same phone, inside the window
+- blocklist / no-show reputation (GuestCodPhoneFlag)
+
+All limits are owner-configurable per restaurant; defaults are flagged
+in tenancy.models.Profile. Runs inside the tenant schema.
+"""
+import re
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db.models import Count, Q
+from django.utils import timezone
+
+
+def phone_digits(phone) -> str:
+    """Last 9 digits -- the same key Order.customer_phone_digits stores."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return digits[-9:] if len(digits) >= 9 else digits
+
+
+def valid_guest_phone(phone) -> bool:
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return 9 <= len(digits) <= 15
+
+
+def _items_fingerprint(items) -> tuple:
+    """(slug, qty, option-ids) multiset for duplicate detection.
+
+    ``items`` entries may be request dicts ({slug, qty, option_ids}) or
+    stored OrderItem-like objects/dicts ({dish_slug, qty, options:[{id}]}).
+    """
+    out = []
+    for it in items or []:
+        if isinstance(it, dict):
+            slug = it.get("slug") or it.get("dish_slug") or ""
+            qty = it.get("qty") or 1
+            option_ids = it.get("option_ids")
+            if option_ids is None:
+                option_ids = [
+                    o.get("id") for o in (it.get("options") or [])
+                    if isinstance(o, dict) and o.get("id") is not None
+                ]
+        else:
+            slug = getattr(it, "dish_slug", "") or ""
+            qty = getattr(it, "qty", 1) or 1
+            option_ids = [
+                o.get("id") for o in (getattr(it, "options", None) or [])
+                if isinstance(o, dict) and o.get("id") is not None
+            ]
+        out.append((str(slug), int(qty), tuple(sorted(int(o) for o in option_ids if o is not None))))
+    return tuple(sorted(out))
+
+
+def check_guest_cod(profile, *, phone, ip, total, items):
+    """Return an error dict {detail, code, ...} or None when allowed."""
+    from .models import GuestCodPhoneFlag, Order
+
+    digits = phone_digits(phone)
+    now = timezone.now()
+
+    flag = GuestCodPhoneFlag.objects.filter(phone_digits=digits).first() if digits else None
+    threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0)
+    if flag and (flag.blocked or (threshold > 0 and flag.no_show_count >= threshold)):
+        return {
+            "detail": "Cash on delivery is not available for this phone number. Please sign in or call the restaurant.",
+            "code": "guest_cod_blocked",
+        }
+
+    cap = Decimal(str(getattr(profile, "guest_cod_max_total", "300") or "0"))
+    if cap > 0 and Decimal(str(total)) > cap:
+        return {
+            "detail": f"Guest cash-on-delivery orders are limited to {cap}. Please sign in or reduce the order.",
+            "code": "guest_cod_cap_exceeded",
+            "cap": str(cap),
+            "total": str(total),
+        }
+
+    per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
+    if per_phone > 0 and digits:
+        count = Order.objects.filter(
+            is_guest_cod=True,
+            customer_phone_digits=digits,
+            created_at__gte=now - timedelta(days=1),
+        ).count()
+        if count >= per_phone:
+            return {
+                "detail": "Too many cash-on-delivery orders from this phone number today. Please call the restaurant.",
+                "code": "guest_cod_phone_rate_limited",
+            }
+
+    per_ip = int(getattr(profile, "guest_cod_max_orders_per_ip_per_hour", 5) or 0)
+    if per_ip > 0 and ip:
+        count = Order.objects.filter(
+            is_guest_cod=True,
+            guest_ip=ip,
+            created_at__gte=now - timedelta(hours=1),
+        ).count()
+        if count >= per_ip:
+            return {
+                "detail": "Too many cash-on-delivery orders from this connection. Please try again later or call the restaurant.",
+                "code": "guest_cod_ip_rate_limited",
+            }
+
+    window = int(getattr(profile, "guest_cod_duplicate_window_minutes", 10) or 0)
+    if window > 0 and digits:
+        recent = (
+            Order.objects.filter(
+                is_guest_cod=True,
+                customer_phone_digits=digits,
+                created_at__gte=now - timedelta(minutes=window),
+            )
+            .exclude(status=Order.Status.CANCELLED)
+            .prefetch_related("items")
+            .order_by("-created_at")[:5]
+        )
+        fingerprint = _items_fingerprint(items)
+        for prev in recent:
+            if Decimal(str(prev.total)) == Decimal(str(total)) and \
+                    _items_fingerprint(list(prev.items.all())) == fingerprint:
+                return {
+                    "detail": "This looks like the same order you just placed. We will call you to confirm it.",
+                    "code": "guest_cod_duplicate",
+                    "order_number": prev.order_number,
+                }
+    return None
+
+
+def record_guest_no_show(profile, *, phone, reason=""):
+    """Increment the no-show counter; auto-block at the threshold."""
+    from .models import GuestCodPhoneFlag
+
+    digits = phone_digits(phone)
+    if not digits:
+        return None
+    flag, _ = GuestCodPhoneFlag.objects.get_or_create(
+        phone_digits=digits, defaults={"phone": str(phone or "")[:30]}
+    )
+    flag.no_show_count = (flag.no_show_count or 0) + 1
+    if phone:
+        flag.phone = str(phone)[:30]
+    if reason:
+        flag.reason = str(reason)[:200]
+    threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0) if profile else 3
+    if threshold > 0 and flag.no_show_count >= threshold:
+        flag.blocked = True
+    flag.save(update_fields=["no_show_count", "phone", "reason", "blocked", "updated_at"])
+    return flag
+
+
+def guest_risk_map(orders):
+    """{order_id: risk dict} for guest COD orders, batched by phone.
+
+    Risk = this phone's history at this restaurant (prior guest orders,
+    completed, cancelled/rejected, no-shows, blocked). ``flagged`` is the
+    owner-UI cue to look twice before confirming.
+    """
+    from .models import GuestCodPhoneFlag, Order
+
+    guest_orders = [o for o in orders if getattr(o, "is_guest_cod", False)]
+    if not guest_orders:
+        return {}
+    digits_set = {
+        (getattr(o, "customer_phone_digits", "") or phone_digits(getattr(o, "customer_phone", "")))
+        for o in guest_orders
+    }
+    digits_set.discard("")
+    history = {}
+    if digits_set:
+        rows = (
+            Order.objects.filter(is_guest_cod=True, customer_phone_digits__in=digits_set)
+            .values("customer_phone_digits")
+            .annotate(
+                total=Count("id"),
+                completed=Count("id", filter=Q(status=Order.Status.COMPLETED)),
+                cancelled=Count("id", filter=Q(status=Order.Status.CANCELLED)),
+            )
+        )
+        history = {r["customer_phone_digits"]: r for r in rows}
+    flags = {
+        f.phone_digits: f
+        for f in GuestCodPhoneFlag.objects.filter(phone_digits__in=digits_set)
+    } if digits_set else {}
+    out = {}
+    for order in guest_orders:
+        digits = getattr(order, "customer_phone_digits", "") or phone_digits(
+            getattr(order, "customer_phone", "")
+        )
+        h = history.get(digits, {})
+        flag = flags.get(digits)
+        no_shows = int(getattr(flag, "no_show_count", 0) or 0)
+        blocked = bool(getattr(flag, "blocked", False))
+        cancelled = int(h.get("cancelled") or 0)
+        out[order.id] = {
+            "prior_orders": max(0, int(h.get("total") or 0) - 1),
+            "completed_orders": int(h.get("completed") or 0),
+            "cancelled_orders": cancelled,
+            "no_show_count": no_shows,
+            "blocked": blocked,
+            "flagged": bool(blocked or no_shows > 0 or cancelled >= 2),
+        }
+    return out

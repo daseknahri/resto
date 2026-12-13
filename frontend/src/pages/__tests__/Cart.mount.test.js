@@ -177,9 +177,10 @@ describe("Cart — mount smoke", () => {
     expect(wrapper.exists()).toBe(true);
     // The item v-for ran over the seeded cart.
     expect(wrapper.findAllComponents(CartLineItem).length).toBe(1);
-    // Own-template heading: the guest sign-in wall renders inside the order panel
-    // (proves the non-empty, non-browse-only main branch rendered).
-    expect(wrapper.text()).toContain("cartPage.orderAuthRequired");
+    // Guest COD (hardening): the guest cash panel renders instead of the
+    // old sign-in wall (proves the non-empty main branch rendered).
+    expect(wrapper.text()).toContain("cartPage.guestCodTitle");
+    expect(wrapper.text()).not.toContain("cartPage.orderAuthRequired");
   });
 });
 
@@ -347,8 +348,8 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
 
   const LUNCH_10 = { name: "Lunch 10%", promo_type: "percentage", discount_value: "10.00", min_order_amount: "50.00" };
 
-  // A signed-in pickup customer with a 100 MAD cart. The default 10% tip adds 10, so the
-  // charge is 100 - promo + 10.
+  // A signed-in pickup customer with a 100 MAD cart. Tip defaults to 0%
+  // (explicit opt-in), so the charge is 100 - promo.
   const mountPickup = async ({ wallet = "105.00", price = 100, customer = {} } = {}) => {
     seedOrderableTenant();
     useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: wallet, ...customer });
@@ -367,8 +368,8 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
     const summary = wrapper.findComponent(CartOrderSummary);
     expect(summary.props("promoDiscount")).toBe(10);
     expect(summary.props("promoLabel")).toBe("Lunch 10%");
-    expect(wrapper.vm.orderGrandTotal).toBe(100);
-    // 105 covers the real 100 charge — the old 110 preview wrongly demanded a top-up.
+    expect(wrapper.vm.orderGrandTotal).toBe(90);
+    // 105 covers the real 90 charge.
     expect(wrapper.vm.prepayShortfall).toBe(false);
     expect(wrapper.vm.validateForm()).toBe(true);
     // No code entered → no promo_code sent; the server auto-applies the same promo.
@@ -392,7 +393,7 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
 
     expect(wrapper.vm.promoDiscount).toBe(5); // the code's, not max(code, auto)
     expect(wrapper.findComponent(CartOrderSummary).props("promoLabel")).toBe("Save 5");
-    expect(wrapper.vm.orderGrandTotal).toBe(105);
+    expect(wrapper.vm.orderGrandTotal).toBe(95);
     expect(wrapper.text()).toContain('cartPage.promoReplacesAuto({"name":"Lunch 10%"})');
     expect(wrapper.vm.buildPayload().promo_code).toBe("SAVE5");
   });
@@ -466,15 +467,30 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
     expect(cart.items[0].qty).toBe(2);
   });
 
-  // ── U7 (R10-J): the tip selector is labelled optional; the 10% default is unchanged ──
-  it("U7: tip row reads 'Tip (optional)' and 10% is still the pre-selected default", async () => {
+  // Tip is explicit opt-in (hardening): labelled optional, default 0%.
+  it("tip row reads 'Tip (optional)' and 0% is the pre-selected default", async () => {
     await mountPickup({ wallet: "500.00" });
 
     expect(wrapper.text()).toContain("cartPage.tipLabelOptional");
-    expect(wrapper.vm.tipPercent).toBe(10);
-    const tenBtn = wrapper.findAll("button").find((b) => b.text().trim() === "10%");
-    expect(tenBtn).toBeTruthy();
-    expect(tenBtn.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.vm.tipPercent).toBe(0);
+    expect(wrapper.vm.tipAmount).toBe(0);
+    const zeroBtn = wrapper.findAll("button").find((b) => b.text().trim() === "0%");
+    expect(zeroBtn).toBeTruthy();
+    expect(zeroBtn.attributes("aria-pressed")).toBe("true");
+  });
+
+  it("auto promo is visible with an opt-out that restores the full total", async () => {
+    _routes["/promo-code-check/?auto=1"] = { data: { auto_promos: [LUNCH_10] } };
+    await mountPickup({ wallet: "500.00" });
+    expect(wrapper.find("[data-testid='auto-promo-banner']").exists()).toBe(true);
+    expect(wrapper.text()).toContain("cartPage.autoPromoApplied");
+    expect(wrapper.vm.promoDiscount).toBe(10);
+    wrapper.vm.promoOptOut = true;
+    await flushPromises();
+    expect(wrapper.vm.promoDiscount).toBe(0);
+    expect(wrapper.vm.orderGrandTotal).toBe(100);
+    expect(wrapper.vm.buildPayload().promo_opt_out).toBe(true);
+    expect(wrapper.text()).toContain("cartPage.autoPromoRestore");
   });
 });
 
@@ -803,5 +819,99 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
     await flushPromises();
     expect(knob().classes()).toContain("translate-x-4");
     expect(knob().classes()).toContain("rtl:-translate-x-4");
+  });
+});
+
+describe("Cart — guest COD hardening", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const mountGuest = async ({ price = 80, profile = {} } = {}) => {
+    useTenantStore().meta = {
+      plan: { can_checkout: true, currency: "MAD" },
+      profile: { guest_cod_enabled: true, guest_cod_max_total: "300.00", delivery_enabled: true, ...profile },
+    };
+    _routes["/order-eligibility/"] = { data: { cod_eligible: false, guest_cod_enabled: true, guest_cod_max_total: "300.00" } };
+    useCartStore().add({ slug: "tagine", name: "Tagine", price, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+  };
+
+  it("guest sees COD panel, no auth wall, and payload carries guest_cod + contact", async () => {
+    await mountGuest();
+    expect(wrapper.find("[data-testid='guest-cod-panel']").exists()).toBe(true);
+    expect(wrapper.vm.guestMode).toBe(true);
+    wrapper.vm.fulfillmentType = "delivery";
+    const cart = useCartStore();
+    cart.setCustomerName("Yassine");
+    cart.setCustomerPhone("+212612345678");
+    wrapper.vm.deliveryAddress = "Rue 1, Tanger";
+    wrapper.vm.deliveryLandmark = "Near the mosque";
+    await flushPromises();
+    expect(wrapper.find("[data-testid='guest-cod-payment']").exists()).toBe(true);
+    expect(wrapper.vm.codChosen).toBe(true);
+    expect(wrapper.vm.prepayShortfall).toBe(false);
+    expect(wrapper.vm.validateForm()).toBe(true);
+    const payload = wrapper.vm.buildPayload();
+    expect(payload.guest_cod).toBe(true);
+    expect(payload.payment_method).toBe("cash");
+    expect(payload.customer_name).toBe("Yassine");
+    expect(payload.customer_phone).toBe("+212612345678");
+    expect(payload.use_wallet).toBeUndefined();
+    expect(payload.scheduled_for).toBeUndefined();
+  });
+
+  it("guest validation requires name/phone and address+pin-or-landmark", async () => {
+    await mountGuest();
+    wrapper.vm.fulfillmentType = "delivery";
+    await flushPromises();
+    expect(wrapper.vm.validateForm()).toBe(false);
+    expect(wrapper.vm.fieldErrors.customer_name).toBeTruthy();
+    expect(wrapper.vm.fieldErrors.customer_phone).toBeTruthy();
+    expect(wrapper.vm.fieldErrors.delivery_address).toBeTruthy();
+    expect(wrapper.vm.fieldErrors.delivery_location_url).toBe("cartPage.pinRequiredError");
+  });
+
+  it("guest cap blocks an over-limit cart", async () => {
+    await mountGuest({ price: 350 });
+    wrapper.vm.fulfillmentType = "pickup";
+    const cart = useCartStore();
+    cart.setCustomerName("Yassine");
+    cart.setCustomerPhone("+212612345678");
+    await flushPromises();
+    expect(wrapper.vm.validateForm()).toBe(false);
+  });
+
+  it("guest COD disabled falls back to the sign-in wall", async () => {
+    useTenantStore().meta = {
+      plan: { can_checkout: true, currency: "MAD" },
+      profile: { guest_cod_enabled: false },
+    };
+    _routes["/order-eligibility/"] = { data: { cod_eligible: false, guest_cod_enabled: false, guest_cod_max_total: "300.00" } };
+    useCartStore().add({ slug: "tagine", name: "Tagine", price: 80, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(wrapper.vm.guestMode).toBe(false);
+    expect(wrapper.text()).toContain("cartPage.orderAuthRequired");
+  });
+
+  it("saved addresses refetch once auth resolves", async () => {
+    await mountGuest();
+    _routes["/customer/addresses/"] = { data: [{ id: 1, label: "Home", address: "Rue 1" }] };
+    useCustomerStore().setCustomer({ id: 9, name: "Ali", wallet_balance: "0.00" });
+    await flushPromises();
+    await flushPromises();
+    expect(api.get).toHaveBeenCalledWith("/customer/addresses/");
+    expect(wrapper.vm.savedAddresses).toHaveLength(1);
   });
 });

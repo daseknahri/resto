@@ -15,7 +15,7 @@
   <template v-else>
 
     <!-- Average score card -->
-    <div v-if="submittedReviews.length" class="relative overflow-hidden rounded-3xl border border-amber-500/20 bg-gradient-to-br from-amber-500/8 via-slate-900/95 to-slate-950 p-4">
+    <div v-if="submittedCount || submittedReviews.length" class="relative overflow-hidden rounded-3xl border border-amber-500/20 bg-gradient-to-br from-amber-500/8 via-slate-900/95 to-slate-950 p-4">
       <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(245,158,11,0.07),transparent_65%)]" />
       <div class="relative flex items-center gap-4">
         <div class="text-center">
@@ -32,8 +32,8 @@
             >★</span>
           </div>
           <p class="text-[11px] text-slate-400">
-            {{ t('customerAccount.reviewsSubmittedCount', { count: submittedReviews.length }) }}
-            <span v-if="pendingReviews.length" class="ms-1.5 text-amber-400">{{ t('customerAccount.reviewsPending', { count: pendingReviews.length }) }}</span>
+            {{ t('customerAccount.reviewsSubmittedCount', { count: submittedCount ?? submittedReviews.length }) }}
+            <span v-if="pendingCount ?? pendingReviews.length" class="ms-1.5 text-amber-400">{{ t('customerAccount.reviewsPending', { count: pendingCount ?? pendingReviews.length }) }}</span>
           </p>
         </div>
       </div>
@@ -193,6 +193,9 @@ const props = defineProps({
   pendingReviews: { type: Array, default: () => [] },
   /** Completed orders that already have a rating. */
   submittedReviews: { type: Array, default: () => [] },
+  /** Whole-history counts (server summary); null = fall back to list lengths. */
+  submittedCount: { type: Number, default: null },
+  pendingCount: { type: Number, default: null },
   /** Average of submittedReviews' rating_score. */
   reviewsAvgScore: { type: Number, default: 0 },
   /** Reactive map of orderNumber -> hovered star count (0-5), owned by the parent. */

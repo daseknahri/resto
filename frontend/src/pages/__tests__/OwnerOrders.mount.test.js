@@ -754,3 +754,52 @@ describe("OwnerOrders ─ S3-B follow-up (void reason codes localize)", () => {
     expect(wrapper.text()).toContain("ownerOrders.voidReason: Wrong item");
   });
 });
+
+describe("OwnerOrders — guest COD confirmation call", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const guestOrder = (overrides = {}) => order({
+    id: 7, order_number: "G100", status: "pending", fulfillment_type: "delivery",
+    customer_name: "Guest One", customer_phone: "+212612345678",
+    is_guest_cod: true, confirmation_state: "awaiting_call",
+    delivery_address: "Rue 1", delivery_landmark: "Near mosque",
+    guest_risk: { prior_orders: 2, completed_orders: 1, cancelled_orders: 2, no_show_count: 1, blocked: false, flagged: true },
+    ...overrides,
+  });
+
+  const mountGuest = async () => {
+    _routes = { "/owner/orders/": { data: { results: [guestOrder(), order({ id: 8, order_number: "A102", status: "pending" })], total: 2 } } };
+    wrapper = mountOrders();
+    await flushPromises(); await flushPromises();
+  };
+
+  it("shows badge, awaiting panel, risk flag; normal confirm hidden; bulk excludes it", async () => {
+    await mountGuest();
+    expect(wrapper.text()).toContain("ownerOrders.guestCodBadge");
+    expect(wrapper.find("[data-testid='awaiting-call-panel']").exists()).toBe(true);
+    expect(wrapper.text()).toContain("ownerOrders.awaitingCallTitle");
+    expect(wrapper.vm.pendingOrdersList.map((o) => o.id)).toEqual([8]);
+  });
+
+  it("confirm-call PATCHes confirmation_call=true; no-answer PATCHes outcome", async () => {
+    await mountGuest();
+    const o = wrapper.vm.order?.orders?.[0] || { id: 7 };
+    api.patch.mockResolvedValue({ data: { id: 7, status: "confirmed", confirmation_state: "confirmed" } });
+    await wrapper.vm.confirmGuestCall(o);
+    expect(api.patch).toHaveBeenCalledWith("/owner/orders/7/status/", { status: "confirmed", confirmation_call: true });
+    api.patch.mockResolvedValue({ data: { id: 7, status: "cancelled", confirmation_state: "rejected" } });
+    await wrapper.vm.rejectGuestCall(o, "unreachable");
+    expect(api.patch).toHaveBeenCalledWith("/owner/orders/7/status/", { status: "cancelled", confirmation_outcome: "unreachable" });
+  });
+});

@@ -158,3 +158,17 @@ describe("CustomerAccountReviews", () => {
     expect(w.text()).toContain("4.0");
   });
 });
+
+describe("CustomerAccountReviews — whole-history counts", () => {
+  it("uses server counts even when page lists are shorter", () => {
+    const w = mountComp({
+      completedOrders: [submittedOrder()],
+      submittedReviews: [submittedOrder()],
+      submittedCount: 6,
+      pendingCount: 2,
+      reviewsAvgScore: 4.5,
+    });
+    expect(w.text()).toContain('customerAccount.reviewsSubmittedCount:{"count":6}');
+    expect(w.text()).toContain('customerAccount.reviewsPending:{"count":2}');
+  });
+});

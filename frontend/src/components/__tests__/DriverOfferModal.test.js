@@ -149,3 +149,12 @@ describe("DriverOfferModal", () => {
     expect(stacked.textContent).toContain("$28.5");
   });
 });
+
+describe("DriverOfferModal — effective payout", () => {
+  it("shows the min-floored effective payout, not the raw payout", () => {
+    mountModal({ offer: { ...offer, driver_payout: "8.00", driver_payout_effective: "10.00" } });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.textContent).toContain("$10.00");
+    expect(dialog.textContent).not.toContain("$8.00");
+  });
+});

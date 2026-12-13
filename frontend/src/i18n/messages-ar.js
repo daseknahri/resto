@@ -2486,6 +2486,24 @@ const arabicMessages = {
     }
   },
   "cartPage": {
+    "guestCodTitle": "اطلب كضيف - ادفع نقدا",
+    "guestCodBody": "لا حاجة لحساب. سنتصل بك للتأكيد قبل بدء الطبخ.",
+    "guestCodName": "اسمك (مطلوب)",
+    "guestCodPhone": "الهاتف / واتساب (مطلوب)",
+    "guestCodCapNote": "طلبات الضيف النقدية محدودة بـ {amount}.",
+    "guestCodCapExceeded": "هذا الطلب يتجاوز حد الضيف النقدي {amount}. سجّل دخولك أو قلّل الطلب.",
+    "guestCodConfirmCallNote": "ادفع نقدا عند التوصيل. أبق هاتفك قريبا - سنتصل للتأكيد.",
+    "guestCodSignInInstead": "سجّل الدخول بدلا من ذلك (المحفظة / الدفع عبر الإنترنت)",
+    "guestCodContactRequired": "أضف اسمك ورقم هاتف صحيح حتى نتصل بك للتأكيد.",
+    "guestCodAddressRequired": "أضف عنوانك ودبوسا على الخريطة أو معلما قريبا.",
+    "guestCodDuplicate": "يبدو أن هذا هو نفس الطلب الذي أرسلته للتو. سنتصل بك لتأكيده.",
+    "guestCodBlocked": "الدفع عند التوصيل غير متاح لهذا الرقم. سجّل دخولك أو اتصل بالمطعم.",
+    "guestCodRateLimited": "طلبات نقدية كثيرة الآن. انتظر قليلا أو اتصل بالمطعم.",
+    "pinRequired": "دبوس الخريطة (مطلوب) - أو أضف معلما بالأسفل",
+    "pinRequiredError": "أضف دبوسا على الخريطة أو الصق رابط خريطة أو اكتب معلما قريبا.",
+    "autoPromoApplied": "تم تطبيق العرض التلقائي: {name} (-{amount})",
+    "autoPromoRemove": "إزالة العرض",
+    "autoPromoRestore": "استعادة العرض",
     "promoDiscount": "خصم ترويجي",
     "kicker": "اختياراتك",
     "plan": "الباقة: {plan}",
@@ -2913,6 +2931,15 @@ const arabicMessages = {
     "latestCapNote": "عرض أحدث {count} نتيجة."
   },
   "ownerOrders": {
+    "guestCodBadge": "ضيف نقدي",
+    "awaitingCallTitle": "بانتظار مكالمة التأكيد",
+    "awaitingCallBody": "طلب ضيف نقدي - اتصل بالعميل قبل التأكيد. المطبخ والسائق ينتظران تأكيدك.",
+    "confirmCall": "أكّد العميل عبر الهاتف",
+    "rejectNoAnswer": "لا رد",
+    "rejectDeclined": "رفض العميل",
+    "guestRiskFlagged": "تنبيه مخاطرة: {noShows} غياب، {cancelled} طلب ضيف ملغي",
+    "guestRiskHistory": "سجل الضيف: {prior} طلب سابق، {completed} مكتمل",
+    "awaitingCallRefused": "اتصل بالعميل أولا ثم استخدم زر التأكيد عبر الهاتف.",
     "kicker": "إدارة الطلبات",
     "title": "الطلبات",
     "description": "إدارة الطلبات الواردة وتحديث حالتها في الوقت الفعلي.",
@@ -3210,6 +3237,9 @@ const arabicMessages = {
     "daySun": "الأحد"
   },
   "orderStatus": {
+    "awaitingConfirmationTitle": "سنتصل بك للتأكيد",
+    "awaitingConfirmationBody": "تم استلام طلبك النقدي. أبق هاتفك قريبا - سيتصل المطعم للتأكيد قبل الطبخ. يمكنك أيضا مراسلته على واتساب.",
+    "whatsappRestaurant": "واتساب المطعم",
     "kicker": "تتبع الطلب",
     "loading": "جارٍ تحميل حالة الطلب...",
     "title": "طلبك",
@@ -5876,6 +5906,7 @@ Object.assign(arabicMessages, {
     "radiusPlaceholder": "5",
   },
   adminDrivers: {
+    "onlineStale": "{count} بموقع قديم",
     scaleBoardTitle: "الحوادث والدوام",
     incidentsTitle: "حوادث السائقين (نجدة / دعم)",
     incidentsEmpty: "لا حوادث.",

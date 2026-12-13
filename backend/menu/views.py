@@ -2135,10 +2135,15 @@ class OrderHandoffSerializer(serializers.Serializer):
         if fulfillment_type == "delivery":
             has_coords = attrs.get("delivery_lat") is not None and attrs.get("delivery_lng") is not None
             has_map_url = bool((attrs.get("delivery_location_url") or "").strip())
-            if not attrs.get("delivery_address"):
+            # Landmark-first addressing (wave D-C + guest COD): a nearby
+            # landmark substitutes for the map pin, and address/landmark/
+            # quarter any one anchors the dropoff.
+            has_landmark = bool((attrs.get("delivery_landmark") or "").strip())
+            if not attrs.get("delivery_address") and not has_landmark \
+                    and not (attrs.get("delivery_quarter") or "").strip():
                 errors["delivery_address"] = "Delivery address is required."
-            if not has_coords and not has_map_url:
-                errors["delivery_location_url"] = "Provide map link or use current location."
+            if not has_coords and not has_map_url and not has_landmark:
+                errors["delivery_location_url"] = "Provide a map pin or a nearby landmark."
             if (attrs.get("delivery_lat") is None) ^ (attrs.get("delivery_lng") is None):
                 errors["delivery_lat"] = "Latitude and longitude must be provided together."
                 errors["delivery_lng"] = "Latitude and longitude must be provided together."
@@ -3029,6 +3034,14 @@ class OrderEligibilityView(APIView):
                 and getattr(profile, "cod_min_paid_orders", 3) == 0
             ),
             "paid_orders": paid,
+            # Guest COD (hardening 12 Dec 2026): the cart offers the
+            # no-account cash path when this is on; cap is display + the
+            # server re-checks it at placement.
+            "guest_cod_enabled": bool(getattr(profile, "guest_cod_enabled", True)) if profile else False,
+            "guest_cod_max_total": (
+                str(getattr(profile, "guest_cod_max_total", "300.00"))
+                if profile else "300.00"
+            ),
         })
 
 
@@ -3506,8 +3519,52 @@ class PlaceOrderView(APIView):
         # _linked_customer was resolved up front (customer_or_none) alongside can_preview —
         # it's the signed-in Customer principal, or None for a guest / staff-preview request.
 
+        # Guest COD intent (hardening 12 Dec 2026): no signed-in customer,
+        # not staff preview, pickup/delivery, paying cash. Explicit
+        # guest_cod=true or payment_method=cash both count; the profile
+        # switch (default ON, flagged) decides whether it is honoured.
+        _pm_raw = str(request.data.get("payment_method") or "").strip().lower()
+        _guest_cod = bool(
+            _linked_customer is None
+            and not can_preview
+            and fulfillment_type in (Order.FulfillmentType.PICKUP, Order.FulfillmentType.DELIVERY)
+            and (_pm_raw == "cash" or request.data.get("guest_cod") is True)
+            and getattr(profile, "guest_cod_enabled", True)
+        )
+        if _guest_cod and _is_scheduled:
+            return Response(
+                {"detail": "Guest cash-on-delivery is for immediate orders. Please sign in to schedule ahead.",
+                 "code": "guest_cod_no_schedule"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if _guest_cod:
+            from menu.guest_cod import valid_guest_phone as _valid_guest_phone
+            _g_name = (validated.get("customer_name") or "").strip()
+            _g_phone = (validated.get("customer_phone") or "").strip()
+            if not _g_name or not _valid_guest_phone(_g_phone):
+                return Response(
+                    {"detail": "Please add your name and a valid phone number so we can call to confirm.",
+                     "code": "guest_cod_contact_required"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if fulfillment_type == Order.FulfillmentType.DELIVERY:
+                _g_addr = (validated.get("delivery_address") or "").strip()
+                _g_landmark = (validated.get("delivery_landmark") or "").strip()
+                _g_quarter = (validated.get("delivery_quarter") or "").strip()
+                _g_pin = (
+                    validated.get("delivery_lat") is not None
+                    and validated.get("delivery_lng") is not None
+                ) or bool((validated.get("delivery_location_url") or "").strip())
+                if not (_g_addr or _g_landmark or _g_quarter) or not (_g_pin or _g_landmark):
+                    return Response(
+                        {"detail": "Please add your address and a map pin or a nearby landmark.",
+                         "code": "guest_cod_address_required"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
         # Delivery orders require an authenticated, verified customer
-        if fulfillment_type == Order.FulfillmentType.DELIVERY:
+        # (guest COD is the one exception -- confirmation call instead).
+        if fulfillment_type == Order.FulfillmentType.DELIVERY and not _guest_cod:
             # Enforce the tenant's delivery toggle at placement — the UI hides the
             # option when off, but a direct API call must not bypass it.
             if not getattr(profile, "delivery_enabled", True):
@@ -3535,6 +3592,14 @@ class PlaceOrderView(APIView):
                     },
                     status=status.HTTP_403_FORBIDDEN,
                 )
+
+        if _guest_cod and fulfillment_type == Order.FulfillmentType.DELIVERY \
+                and not getattr(profile, "delivery_enabled", True):
+            return Response(
+                {"detail": "Delivery is not available for this business.",
+                 "code": "delivery_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         # Reject delivery orders below the restaurant's configured minimum order amount.
         if fulfillment_type == Order.FulfillmentType.DELIVERY:
@@ -3623,6 +3688,10 @@ class PlaceOrderView(APIView):
                     {"detail": "Promo code is not valid for this order.", "code": "promo_invalid"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+        elif request.data.get("promo_opt_out") is True:
+            # Customer explicitly declined the automatic offer in the cart
+            # (visible opt-in/out) -- charge full price.
+            pass
         else:
             # Auto-apply best currently-active promotion (code-based promos are excluded)
             for _promo in Promotion.objects.filter(is_active=True, code=""):
@@ -3689,6 +3758,32 @@ class PlaceOrderView(APIView):
         # menu.order_service (OrderService seam, slice 3). Returns the 4 downstream locals plus an
         # optional (detail, status) error the view surfaces as-is (403 auth_required / 402
         # wallet_insufficient). _cod_eligible stays patched at menu.views (function-local import there).
+        # Guest COD fraud guards (cap / rate / duplicate / blocklist) --
+        # after the final total so the cap sees tip + delivery fee.
+        _guest_ip = None
+        if _guest_cod:
+            from sales.audit import get_request_ip as _get_ip
+            from menu.guest_cod import check_guest_cod as _check_guest_cod
+            _guest_ip = _get_ip(request)
+            _guard_err = _check_guest_cod(
+                profile,
+                phone=validated.get("customer_phone") or "",
+                ip=_guest_ip,
+                total=total,
+                items=items_input,
+            )
+            if _guard_err is not None:
+                _guard_status = (
+                    status.HTTP_403_FORBIDDEN
+                    if _guard_err.get("code") == "guest_cod_blocked"
+                    else status.HTTP_429_TOO_MANY_REQUESTS
+                    if "rate_limited" in str(_guard_err.get("code"))
+                    else status.HTTP_409_CONFLICT
+                    if _guard_err.get("code") == "guest_cod_duplicate"
+                    else status.HTTP_400_BAD_REQUEST
+                )
+                return Response(_guard_err, status=_guard_status)
+
         from menu.order_service import resolve_prepay_and_wallet
         _requires_prepay, _cod_order, _use_wallet, _wallet_deduction, _pw_error = resolve_prepay_and_wallet(
             user=request.user,
@@ -3699,6 +3794,7 @@ class PlaceOrderView(APIView):
             is_scheduled=_is_scheduled,
             payment_method=request.data.get("payment_method"),
             use_wallet_flag=request.data.get("use_wallet"),
+            guest_cod=_guest_cod,
         )
         if _pw_error is not None:
             return Response(_pw_error[0], status=_pw_error[1])
@@ -3857,7 +3953,7 @@ class PlaceOrderView(APIView):
                 # untouched. Default OFF preserves the manual-confirm flow exactly.
                 _auto_accept = _auto_accept_now(
                     profile, is_scheduled=_is_scheduled, fulfillment_type=fulfillment_type
-                )
+                ) and not _guest_cod  # guest COD always waits for the call
                 # Up-front ETA: the busy-mode quote bump (default prep + bump while the
                 # kitchen is slammed) or the auto-accept quote — see _placement_eta_minutes.
                 # L7: a SCHEDULED order gets none. It isn't cooked until
@@ -3938,6 +4034,12 @@ class PlaceOrderView(APIView):
                     redeemed_loyalty_points=(_loyalty_points_spent or None),
                     estimated_ready_minutes=_est_ready_at_placement,
                     idempotency_key=_idem_key,
+                    confirmation_state=(
+                        Order.ConfirmationState.AWAITING_CALL if _guest_cod
+                        else Order.ConfirmationState.NONE
+                    ),
+                    is_guest_cod=_guest_cod,
+                    guest_ip=_guest_ip if _guest_cod else None,
                 )
 
                 # Debit redeemed loyalty points atomically. The conditional UPDATE only
@@ -4326,6 +4428,9 @@ class PlaceOrderView(APIView):
             "loyalty_discount": str(order.loyalty_discount),
             "redeemed_loyalty_points": order.redeemed_loyalty_points,
             "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+            "tracking_path": f"/orders/{order.order_number}",
         }, status=status.HTTP_201_CREATED)
 
 
@@ -4534,6 +4639,12 @@ class CustomerOrderStatusView(APIView):
         resp = {
             "order_number": order.order_number,
             "status": order.status,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+            # The per-order WS only accepts the owner / a guest order;
+            # telling the page up front stops a doomed socket attempt
+            # (browser console error + reconnect loop) for shared links.
+            "realtime_allowed": bool(_show_details),
             "fulfillment_type": order.fulfillment_type,
             "delivery": delivery_block,
             "table_label": order.table_label,
@@ -4618,6 +4729,7 @@ class CustomerOrderStatusView(APIView):
                 "order_number", "status", "fulfillment_type", "requires_prepayment",
                 "estimated_ready_minutes", "status_updated_at", "created_at",
                 "receipt_message", "tenant_phone",
+                "confirmation_state", "is_guest_cod", "realtime_allowed",
             }
             resp = {k: v for k, v in resp.items() if k in _allowed}
         return Response(resp)
@@ -9762,6 +9874,13 @@ class OwnerOrderListView(APIView):
         except Exception:
             section_by_slug = {}  # best-effort — never break the order list
 
+        # Guest COD risk flags (batched; {} when no guest orders).
+        try:
+            from menu.guest_cod import guest_risk_map as _guest_risk_map
+            _guest_risk = _guest_risk_map(all_orders)
+        except Exception:
+            _guest_risk = {}
+
         orders = []
         for order in all_orders:
             orders.append({
@@ -9781,10 +9900,17 @@ class OwnerOrderListView(APIView):
                 "customer_phone": order.customer_phone,
                 "customer_email": order.customer.email if order.customer else "",
                 "customer_note": order.customer_note,
+                "confirmation_state": getattr(order, "confirmation_state", "none"),
+                "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+                "guest_risk": _guest_risk.get(order.id),
                 "delivery_address": order.delivery_address,
                 "delivery_location_url": order.delivery_location_url,
                 "delivery_lat": order.delivery_lat,
                 "delivery_lng": order.delivery_lng,
+                "delivery_quarter": getattr(order, "delivery_quarter", "") or "",
+                "delivery_landmark": getattr(order, "delivery_landmark", "") or "",
+                "delivery_floor": getattr(order, "delivery_floor", "") or "",
+                "delivery_instructions": getattr(order, "delivery_instructions", "") or "",
                 "total": str(order.total),
                 "delivery_fee": str(order.delivery_fee),
                 "tip_amount": str(order.tip_amount),
@@ -9959,6 +10085,8 @@ class OwnerOrderDetailView(APIView):
             "customer_phone": order.customer_phone,
             "customer_email": order.customer.email if order.customer else "",
             "customer_note": order.customer_note,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
             "delivery_address": order.delivery_address,
             "delivery_location_url": order.delivery_location_url,
             "delivery_lat": order.delivery_lat,
@@ -11229,6 +11357,41 @@ class OwnerOrderStatusUpdateView(APIView):
                                 status=status.HTTP_409_CONFLICT,
                             )
 
+                # Guest COD confirmation call (hardening 12 Dec 2026): an
+                # awaiting_call order may only be CONFIRMED by staff who
+                # phoned the customer (confirmation_call=true from the
+                # owner UI). A plain confirm tap / API call is refused so
+                # the kitchen never starts on an unverified guest order.
+                # Cancelling is the reject path (outcome unreachable /
+                # no_show feeds the phone blocklist).
+                _awaiting_call = (
+                    getattr(order, "confirmation_state", "none")
+                    == Order.ConfirmationState.AWAITING_CALL
+                )
+                if _awaiting_call and new_status == Order.Status.CONFIRMED \
+                        and request.data.get("confirmation_call") is not True:
+                    return Response(
+                        {"detail": "Call the customer to confirm this guest cash order first.",
+                         "code": "awaiting_confirmation_call"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                if _awaiting_call and new_status in (
+                    Order.Status.CONFIRMED, Order.Status.CANCELLED,
+                ):
+                    order.confirmation_state = (
+                        Order.ConfirmationState.CONFIRMED
+                        if new_status == Order.Status.CONFIRMED
+                        else Order.ConfirmationState.REJECTED
+                    )
+                    order.confirmation_decided_at = timezone.now()
+                    order.confirmation_decided_by_user_id = getattr(request.user, "id", None)
+                    update_fields += [
+                        "confirmation_state", "confirmation_decided_at",
+                        "confirmation_decided_by_user_id",
+                    ]
+                    if new_status == Order.Status.CANCELLED and not _cancel_reason:
+                        _cancel_reason = Order.CancelReason.CONFIRMATION_FAILED
+
                 order.status = new_status
                 order.status_updated_at = timezone.now()
 
@@ -11262,6 +11425,21 @@ class OwnerOrderStatusUpdateView(APIView):
                 order.paid_at = None
                 update_fields += ["payment_status", "paid_at"]
                 order.save(update_fields=update_fields)
+                # Guest COD no-show reputation: only an unreachable /
+                # no-show outcome counts against the phone (a customer who
+                # answered and declined does not).
+                if getattr(order, "is_guest_cod", False) and str(
+                    request.data.get("confirmation_outcome") or ""
+                ).strip().lower() in ("unreachable", "no_show"):
+                    try:
+                        from menu.guest_cod import record_guest_no_show as _record_no_show
+                        _prof_ns = getattr(getattr(request, "tenant", None), "profile", None)
+                        _record_no_show(
+                            _prof_ns, phone=order.customer_phone,
+                            reason="confirmation call unreachable",
+                        )
+                    except Exception:
+                        pass
                 _ct = getattr(request, "tenant", None)
                 _refund_wallet_for_cancelled_order(order, tenant_id=_ct.id if _ct else None)
                 _reverse_loyalty_for_cancelled_order(order)
@@ -11490,6 +11668,8 @@ class OwnerOrderStatusUpdateView(APIView):
             "id": order.id,
             "order_number": order.order_number,
             "status": order.status,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
             "owner_note": order.owner_note,
             "estimated_ready_minutes": order.estimated_ready_minutes,
             "status_updated_at": order.status_updated_at.isoformat() if order.status_updated_at else None,
@@ -11585,6 +11765,10 @@ class OwnerOrderBulkStatusView(APIView):
                 # R11-15: cross-branch ids are skipped per order (they stay
                 # in `skipped` via len(order_ids) - updated_count below).
                 if _is_cross_branch_order(request, order):
+                    continue
+                # Guest COD: bulk confirm must never bypass the phone call.
+                if getattr(order, "confirmation_state", "none") == \
+                        Order.ConfirmationState.AWAITING_CALL:
                     continue
                 order.status = Order.Status.CONFIRMED
                 order.status_updated_at = now

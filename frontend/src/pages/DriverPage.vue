@@ -286,7 +286,7 @@
             {{ t('driver.stackedJobN', { n: index + 1, max: activeJobs.length }) }}
           </span>
           <span class="block truncate text-sm font-semibold">
-            {{ job.restaurant_name || ('#' + job.order_number) }} · {{ fmtMoney(job.driver_payout) }}
+            {{ job.restaurant_name || ('#' + job.order_number) }} · {{ fmtMoney(job.driver_payout_effective || job.driver_payout) }}
           </span>
         </button>
       </div>
@@ -402,7 +402,7 @@
                 <p class="truncate text-sm font-semibold text-slate-100" :title="job.restaurant_name || ('#' + job.order_number)">{{ job.restaurant_name || ('#' + job.order_number) }}</p>
                 <p class="text-[11px] text-slate-500">{{ t('driver.order') }} #{{ job.order_number }}</p>
               </div>
-              <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout) }}</span>
+              <span class="shrink-0 text-base font-bold tabular-nums text-emerald-300">{{ fmtMoney(job.driver_payout_effective || job.driver_payout) }}</span>
             </div>
             <!-- Meta: distance, items, payment type, offer countdown -->
             <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-400">

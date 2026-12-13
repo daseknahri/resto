@@ -470,6 +470,7 @@
                 <span class="font-mono text-base font-bold tracking-tight text-white">{{ o.order_number }}</span>
                 <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="statusClass(o.status)">{{ statusLabel(o.status) }}</span>
                 <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
+                <span v-if="o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('ownerOrders.guestCodBadge') }}</span>
               </div>
               <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}<span v-if="o.source === 'marketplace'" class="text-slate-500"> · {{ t('ownerOrders.sourceMarketplace') }}</span></p>
             </div>
@@ -583,6 +584,7 @@
                 {{ statusLabel(o.status) }}
               </span>
               <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
+              <span v-if="o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('ownerOrders.guestCodBadge') }}</span>
               <!-- Scheduled-for badge (advance orders) — POS-UX-18: turns amber
                    and carries the due-soon text when the fire time is near/past,
                    instead of a second badge stacking beside it. -->
@@ -692,6 +694,24 @@
             <p v-if="Number(o.amount_paid) > 0 && o.payment_status !== 'paid'" class="text-[10px] tabular-nums text-amber-400">
               {{ t('waiterPage.paidSoFar', { paid: formatCurrency(o.amount_paid, o.currency), left: formatCurrency(o.outstanding, o.currency) }) }}
             </p>
+          </div>
+        </div>
+
+        <!-- Guest COD confirmation call -->
+        <div v-if="o.confirmation_state === 'awaiting_call'" class="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-xs" data-testid="awaiting-call-panel">
+          <p class="font-semibold text-amber-200">{{ t('ownerOrders.awaitingCallTitle') }}</p>
+          <p class="text-slate-400">{{ t('ownerOrders.awaitingCallBody') }}</p>
+          <p v-if="o.guest_risk?.flagged" class="font-semibold text-red-300">{{ t('ownerOrders.guestRiskFlagged', { noShows: o.guest_risk.no_show_count || 0, cancelled: o.guest_risk.cancelled_orders || 0 }) }}</p>
+          <p v-else-if="o.guest_risk" class="text-slate-500">{{ t('ownerOrders.guestRiskHistory', { prior: o.guest_risk.prior_orders || 0, completed: o.guest_risk.completed_orders || 0 }) }}</p>
+          <p v-if="o.delivery_quarter || o.delivery_landmark || o.delivery_floor || o.delivery_instructions" class="text-slate-300">
+            {{ [o.delivery_quarter, o.delivery_landmark, o.delivery_floor, o.delivery_instructions].filter(Boolean).join(' · ') }}
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <a v-if="o.customer_phone" :href="`tel:${o.customer_phone}`" class="ui-btn-primary px-3 py-1.5 text-xs font-semibold">{{ o.customer_phone }}</a>
+            <a v-if="o.customer_phone" :href="orderWhatsappUrl(o.customer_phone)" target="_blank" rel="noopener noreferrer" class="ui-btn-outline px-3 py-1.5 text-xs font-semibold text-emerald-300">{{ t('ownerOrders.whatsapp') }}</a>
+            <button class="ui-btn-primary px-3 py-1.5 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="confirmGuestCall(o)">{{ t('ownerOrders.confirmCall') }}</button>
+            <button class="ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'unreachable')">{{ t('ownerOrders.rejectNoAnswer') }}</button>
+            <button class="ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'declined')">{{ t('ownerOrders.rejectDeclined') }}</button>
           </div>
         </div>
 
@@ -1128,7 +1148,7 @@
               {{ t("ownerOrders.releaseNow") }}
             </button>
           </template>
-          <template v-else-if="o.status === 'pending'">
+          <template v-else-if="o.status === 'pending' && o.confirmation_state !== 'awaiting_call'">
             <button class="ui-btn-primary ui-press px-4 py-2 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="updateStatus(o, 'confirmed')">
               {{ t("ownerOrders.confirm") }}
             </button>
@@ -1914,7 +1934,8 @@ const copyAddress = async (o) => {
 };
 
 const pendingOrdersList = computed(() =>
-  order.orders.filter((o) => o.status === "pending")
+  // Guest COD awaiting the confirmation call is never bulk-confirmed.
+  order.orders.filter((o) => o.status === "pending" && o.confirmation_state !== "awaiting_call")
 );
 
 const confirmAllPending = async () => {
@@ -2120,6 +2141,29 @@ const voidReasonLabel = (code) =>
 const cancelReasonPanel = ref(null);
 const cancellingOrderId = ref(null);
 
+const confirmGuestCall = async (o) => {
+  try {
+    await order.updateOrderStatus(o.id, { status: "confirmed", confirmation_call: true });
+    toast.show(t("ownerOrders.updated"), "success");
+    const fresh = order.orders.find((x) => x.id === o.id) || o;
+    openEdit(fresh);
+  } catch {
+    toast.show(t("ownerOrders.updateFailed"), "error");
+  }
+};
+
+const rejectGuestCall = async (o, outcome) => {
+  try {
+    await order.updateOrderStatus(o.id, {
+      status: "cancelled",
+      confirmation_outcome: outcome,
+    });
+    toast.show(t("ownerOrders.updated"), "success");
+  } catch {
+    toast.show(t("ownerOrders.updateFailed"), "error");
+  }
+};
+
 const updateStatus = async (o, newStatus) => {
   if (newStatus === "cancelled") {
     // Toggle: if already open for this order, close it
@@ -2139,8 +2183,12 @@ const updateStatus = async (o, newStatus) => {
       const fresh = order.orders.find((x) => x.id === o.id) || o;
       openEdit(fresh);
     }
-  } catch {
-    toast.show(t("ownerOrders.updateFailed"), "error");
+  } catch (err) {
+    if (err?.response?.data?.code === "awaiting_confirmation_call") {
+      toast.show(t("ownerOrders.awaitingCallRefused"), "error");
+    } else {
+      toast.show(t("ownerOrders.updateFailed"), "error");
+    }
   }
 };
 

@@ -420,6 +420,7 @@ class DriverCashHandIn(models.Model):
         CREDITED = "credited", "Partner wallet credited"
         SKIPPED_NO_PARTNER_LINK = "skipped_no_partner_link", "No linked partner wallet"
         SKIPPED_UNVERIFIED = "skipped_unverified_wallet", "Partner wallet unverified"
+        SKIPPED_OWNER_KEPT_CASH = "skipped_owner_kept_cash", "Owner kept the cash (no top-up)"
         FAILED = "failed", "Top-up failed"
 
     driver = models.ForeignKey(
@@ -748,6 +749,13 @@ class PlatformConfig(models.Model):
     # unassigned restaurants keep the radius rule. Default ON for
     # assigned zones only — FLAGGED.
     delivery_zone_polygon_enforced = models.BooleanField(default=True)
+    # P1-6 (hardening 12 Dec 2026): when the RESTAURANT OWNER confirms a
+    # driver cash hand-in, the owner physically keeps the cash -- topping up
+    # the partner wallet as well would pay the restaurant twice. Default
+    # False (FLAGGED): owner-confirmed hand-ins do NOT top up; only
+    # admin-confirmed hand-ins do (admin holds the cash, wallet is the
+    # restaurant's claim on it). Set True to restore the old always-top-up.
+    owner_confirm_handin_tops_up_wallet = models.BooleanField(default=False)
     # Per-minute surcharge (0 = disabled — fully backward compatible).
     ride_per_minute = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     updated_at = models.DateTimeField(auto_now=True)

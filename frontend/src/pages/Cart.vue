@@ -110,9 +110,25 @@
           </div>
 
           <!-- ── Fulfillment selector ── -->
-          <!-- Auth-first: guests on non-table orders see the sign-in CTA here
-               instead of filling an address/note/tip that they can't submit. -->
-          <div v-else-if="customerStore.isAuthenticated" class="space-y-3">
+          <!-- Signed-in customers, plus guests when this restaurant allows
+               guest cash-on-delivery (no OTP; staff confirm by phone). -->
+          <div v-else-if="customerStore.isAuthenticated || guestMode" class="space-y-3">
+            <!-- Guest COD identity: name + phone for the confirmation call -->
+            <div v-if="guestMode" class="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-panel">
+              <p class="text-xs font-semibold text-emerald-300">{{ t('cartPage.guestCodTitle') }}</p>
+              <p class="text-[11px] text-slate-400">{{ t('cartPage.guestCodBody') }}</p>
+              <label class="block space-y-1">
+                <span class="text-[11px] text-slate-400">{{ t('cartPage.guestCodName') }}</span>
+                <input v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" @input="clearFieldError('customer_name')" />
+                <p v-if="fieldErrors.customer_name" class="text-xs text-red-300">{{ fieldErrors.customer_name }}</p>
+              </label>
+              <label class="block space-y-1">
+                <span class="text-[11px] text-slate-400">{{ t('cartPage.guestCodPhone') }}</span>
+                <input v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" @input="clearFieldError('customer_phone')" />
+                <p v-if="fieldErrors.customer_phone" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
+              </label>
+              <button type="button" class="text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
+            </div>
             <div :class="['grid gap-2', deliveryEnabled ? 'grid-cols-2' : 'grid-cols-1']">
               <!-- Pickup pill -->
               <button
@@ -145,7 +161,7 @@
             <p v-if="fieldErrors.fulfillment_type" id="cart-fulfillment-error" role="alert" class="text-xs text-red-300">{{ fieldErrors.fulfillment_type }}</p>
 
             <!-- ── Express checkout (opt-in: remember fulfillment + address + payment) ── -->
-            <div class="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">
+            <div v-if="customerStore.isAuthenticated" class="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <p class="text-xs font-semibold text-slate-200">{{ t('cartPage.expressCheckoutTitle') }}</p>
@@ -283,6 +299,7 @@
               <!-- ── Delivery location ── -->
               <div class="space-y-2">
                 <p class="text-xs font-semibold text-slate-300">{{ t('cartPage.deliveryLocationTitle') }}</p>
+                <p class="text-[11px] text-amber-300/90">{{ t('cartPage.pinRequired') }}</p>
 
                 <!-- Primary: use current location (fastest path) -->
                 <button
@@ -344,7 +361,7 @@
                     <AppIcon name="link" class="h-3 w-3 shrink-0" />
                     {{ t('cartPage.openExternalMap') }}
                   </button>
-                  <span class="block text-[11px] text-slate-400">{{ t('cartPage.mapPinUrlOptional') }}</span>
+                  <span class="block text-[11px] text-slate-400">{{ t('cartPage.pinRequired') }}</span>
                   <div class="flex gap-1.5">
                     <input
                       ref="deliveryUrlInputRef"
@@ -355,7 +372,7 @@
                       :class="waitingForPaste ? 'ring-2 ring-[var(--color-secondary)]/40' : ''"
                       inputmode="url"
                       placeholder="https://maps.google.com/..."
-                      :aria-label="t('cartPage.mapPinUrlOptional')"
+                      :aria-label="t('cartPage.pinRequired')"
                       :aria-invalid="fieldErrors.delivery_location_url ? 'true' : undefined"
                       :aria-describedby="fieldErrors.delivery_location_url ? 'cart-map-url-error' : undefined"
                       @input="clearFieldError('delivery_location_url')"
@@ -491,7 +508,7 @@
 
           <!-- ── Note / Tip / Promo / Payment — hidden for unauthenticated guests
                on non-table orders; the sign-in wall above is the sole CTA. ── -->
-          <template v-if="isTableContextOrder || customerStore.isAuthenticated">
+          <template v-if="isTableContextOrder || customerStore.isAuthenticated || guestMode">
 
           <!-- ── Note ── -->
           <label class="block space-y-1">
@@ -506,9 +523,8 @@
           </label>
 
           <!-- ── Tip (compact row) ── -->
-          <!-- U7 (R10-J): labelled "Tip (optional)" — the 10% pre-select
-               (tipPercent ref(10)) is UNCHANGED; the default is the owner's
-               undecided call, this wave only labels it optional. -->
+          <!-- Tip is explicit opt-in: default 0% (hardening 12 Dec 2026,
+               flagged). No silent auto-tip. -->
           <div class="space-y-2">
             <div class="flex items-center gap-2">
               <span class="shrink-0 text-xs text-slate-400">{{ t('cartPage.tipLabelOptional') }}</span>
@@ -563,12 +579,25 @@
             @apply="applyPromoCode"
             @remove="removePromoCode"
           />
+          <div v-if="bestAutoPromo && !promoApplied && !promoOptOut" class="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2" data-testid="auto-promo-banner">
+            <p class="text-[11px] text-emerald-300">{{ t('cartPage.autoPromoApplied', { name: bestAutoPromo.promo?.name || promoLabel, amount: formatPrice(bestAutoPromo.discount) }) }}</p>
+            <button type="button" class="shrink-0 text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="promoOptOut = true">{{ t('cartPage.autoPromoRemove') }}</button>
+          </div>
+          <div v-else-if="bestAutoPromo && !promoApplied && promoOptOut" class="flex items-center justify-between gap-2 rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2">
+            <p class="text-[11px] text-slate-400">{{ bestAutoPromo.promo?.name }}</p>
+            <button type="button" class="shrink-0 text-[11px] font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200" @click="promoOptOut = false">{{ t('cartPage.autoPromoRestore') }}</button>
+          </div>
           <p v-if="supersededAutoPromo" class="text-[11px] text-amber-300/90 ps-1" role="note">
             {{ t('cartPage.promoReplacesAuto', { name: supersededAutoPromo.name }) }}
           </p>
 
           <!-- ── Pay now (pickup/delivery) ── -->
-          <div v-if="requiresPrepay && customerStore.isAuthenticated && orderGrandTotal > 0" class="space-y-2">
+          <div v-if="requiresPrepay && guestMode && orderGrandTotal > 0" class="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-payment">
+            <p class="text-xs font-semibold text-emerald-300">{{ t('cartPage.payCashOnHandoverTitle') }}</p>
+            <p class="mt-0.5 text-[11px] text-slate-400">{{ t('cartPage.guestCodConfirmCallNote') }}</p>
+            <p v-if="guestCodCap > 0" class="mt-0.5 text-[11px] text-slate-500">{{ t('cartPage.guestCodCapNote', { amount: formatPrice(guestCodCap) }) }}</p>
+          </div>
+          <div v-else-if="requiresPrepay && customerStore.isAuthenticated && orderGrandTotal > 0" class="space-y-2">
             <!-- Trusted customers: choose wallet or cash on handover -->
             <div v-if="codEligible && !scheduleBlocksCash" class="grid grid-cols-2 gap-2">
               <button
@@ -972,7 +1001,8 @@ const tableNudgeDismissed = ref(false);
 const useWallet = ref(false);
 
 // ── Tip ──────────────────────────────────────────────────────────────────────
-// 0% is placed last so drivers benefit from the positive default (10%).
+// Explicit opt-in (hardening 12 Dec 2026, flagged): default 0%, the
+// customer picks a tip themselves. No silent auto-tip.
 const TIP_OPTIONS = [
   { value: 5,        label: '5%' },
   { value: 10,       label: '10%' },
@@ -981,7 +1011,7 @@ const TIP_OPTIONS = [
   { value: 'custom', label: '…' },
   { value: 0,        label: '0%' },
 ];
-const tipPercent    = ref(10);
+const tipPercent    = ref(0);
 const customTipInput = ref('');
 
 const tipAmount = computed(() => {
@@ -1036,6 +1066,7 @@ const onPromoCodeInput = (value) => {
 // Code-less promotions checkout applies on its own (GET /promo-code-check/?auto=1 — live,
 // uncapped, in the server's order). Previewed below so the total isn't higher than the charge.
 const autoPromos = ref([]);
+const promoOptOut = ref(false); // explicit opt-out of the automatic offer
 const fetchAutoPromos = async () => {
   try {
     const res = await api.get('/promo-code-check/?auto=1');
@@ -1383,15 +1414,15 @@ const bestAutoPromo = computed(() => {
 });
 
 const promoDiscount = computed(() =>
-  promoApplied.value ? codePromoDiscount.value : (bestAutoPromo.value?.discount || 0),
+  promoApplied.value ? codePromoDiscount.value : (promoOptOut.value ? 0 : (bestAutoPromo.value?.discount || 0)),
 );
 const promoLabel = computed(() =>
-  promoApplied.value ? (promoApplied.value.name || '') : (bestAutoPromo.value?.promo?.name || ''),
+  promoApplied.value ? (promoApplied.value.name || '') : (promoOptOut.value ? '' : (bestAutoPromo.value?.promo?.name || '')),
 );
 // The typed code costs the customer an automatic offer worth more — say so (the server
 // would silently honour the code instead).
 const supersededAutoPromo = computed(() =>
-  promoApplied.value && bestAutoPromo.value && bestAutoPromo.value.discount > codePromoDiscount.value
+  promoApplied.value && !promoOptOut.value && bestAutoPromo.value && bestAutoPromo.value.discount > codePromoDiscount.value
     ? bestAutoPromo.value.promo
     : null,
 );
@@ -1480,7 +1511,7 @@ const isDelivery = computed(
 // Advance orders apply to pickup & delivery (not dine-in). The "Schedule for later"
 // toggle is offered once one of those is chosen.
 const canSchedule = computed(
-  () => !isTableContextOrder.value &&
+  () => !isTableContextOrder.value && customerStore.isAuthenticated &&
     (fulfillmentType.value === 'pickup' || fulfillmentType.value === 'delivery')
 );
 // Earliest selectable time = now + 30 min lead, formatted for <input type="datetime-local">
@@ -1500,13 +1531,28 @@ const walletCoversTotal = computed(() => walletBalance.value >= orderGrandTotal.
 // Trusted-customer cash-on-handover (COD): eligibility comes from the backend.
 const codEligible = ref(false);
 const codMinOrders = ref(3);
+// Guest COD (hardening 12 Dec 2026): eligibility endpoint is authoritative;
+// profile meta is the pre-fetch fallback. Default ON per restaurant (flagged).
+const guestCodEligibility = ref(null); // { enabled, cap } | null
+const guestCodEnabled = computed(() =>
+  guestCodEligibility.value ? guestCodEligibility.value.enabled : meta.value?.profile?.guest_cod_enabled !== false
+);
+const guestCodCap = computed(() => {
+  const raw = guestCodEligibility.value ? guestCodEligibility.value.cap : meta.value?.profile?.guest_cod_max_total;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+});
+const guestMode = computed(() =>
+  !customerStore.isAuthenticated && !isTableContextOrder.value && guestCodEnabled.value && !isBrowseOnlyPlan.value
+);
 const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
 // The server only honours cash-on-handover for IMMEDIATE orders — a scheduled
 // (advance) order silently falls back to the wallet. So while "Schedule for later"
 // is on, cash is not offered and never reported as chosen (the wallet panel shows).
 const scheduleBlocksCash = computed(() => canSchedule.value && scheduleEnabled.value);
 const codChosen = computed(
-  () => requiresPrepay.value && codEligible.value && !scheduleBlocksCash.value && paymentMethod.value === 'cash'
+  () => requiresPrepay.value && !scheduleBlocksCash.value &&
+    (guestMode.value || (codEligible.value && paymentMethod.value === 'cash'))
 );
 // Wallet is applied for prepay orders unless the customer picked cash-on-handover.
 const walletApplied = computed(
@@ -1549,17 +1595,22 @@ const closedNeedsSchedule = computed(() => closedOrderState.value === 'schedule'
 
 // Pull COD eligibility for the signed-in customer at this restaurant.
 const fetchCodEligibility = async () => {
-  if (!customerStore.isAuthenticated || isTableContextOrder.value) {
+  if (isTableContextOrder.value) {
     codEligible.value = false;
     return;
   }
   try {
     const res = await api.get('/order-eligibility/');
-    codEligible.value = res.data?.cod_eligible === true;
+    codEligible.value = customerStore.isAuthenticated && res.data?.cod_eligible === true;
     codMinOrders.value = Number(res.data?.cod_min_paid_orders) || 3;
+    guestCodEligibility.value = {
+      enabled: res.data?.guest_cod_enabled !== false,
+      cap: Number(res.data?.guest_cod_max_total) || 0,
+    };
     if (!codEligible.value && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
   } catch {
     codEligible.value = false;
+    // Keep the profile-meta fallback for guest COD visibility.
   }
 };
 const fetchLoyaltyConfig = async () => {
@@ -1803,13 +1854,16 @@ watch(canPayWithCredits, (val) => {
   if (!val) useWallet.value = false;
 });
 
-watch(() => customerStore.isAuthenticated, () => {
+watch(() => customerStore.isAuthenticated, (isAuth) => {
   fetchCodEligibility();
+  // Saved addresses load only when signed in; refetch once auth resolves
+  // (onMounted fires before fetchCustomer settles — QA P2).
+  if (isAuth) fetchSavedAddresses();
 });
 
 watch(fulfillmentType, (value) => {
   clearFieldError('fulfillment_type');
-  if (value && !isTableContextOrder.value && !customerStore.isAuthenticated) {
+  if (value && !isTableContextOrder.value && !customerStore.isAuthenticated && !guestMode.value) {
     showAuthModal.value = true;
   }
   if (value !== 'delivery') {
@@ -1965,7 +2019,7 @@ const validateForm = () => {
   // Closed-now + IMMEDIATE order: mirror the backend gate so we never blind-409.
   // Scheduled pickup/delivery (isScheduledOrder) is exempt — order-ahead is valid.
   if (closedNowImmediate.value) {
-    if (isTableContextOrder.value) {
+    if (isTableContextOrder.value || guestMode.value) {
       // Dine-in has no scheduling — closed means it cannot order at all.
       toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error');
     } else {
@@ -1988,24 +2042,29 @@ const validateForm = () => {
     return false;
   }
 
-  // All non-table orders require a signed-in customer
-  if (!customerStore.isAuthenticated) {
+  // Non-table orders require a signed-in customer, except guest COD
+  // (name + phone + confirmation call instead of OTP).
+  if (!customerStore.isAuthenticated && !guestMode.value) {
     showAuthModal.value = true;
     return false;
   }
-  // Delivery also requires a verified account
-  if (fulfillmentType.value === 'delivery' && !customerStore.isVerified) {
+  if (guestMode.value && guestCodCap.value > 0 && orderGrandTotal.value > guestCodCap.value) {
+    toast.show(t('cartPage.guestCodCapExceeded', { amount: formatPrice(guestCodCap.value) }), 'error');
+    return false;
+  }
+  // Delivery also requires a verified account (signed-in path)
+  if (customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.isVerified) {
     toast.show(t('cartPage.deliveryNotVerified'), 'error');
     return false;
   }
   // Delivery requires a phone number so the driver can reach the customer
-  if (fulfillmentType.value === 'delivery' && !customerStore.customer?.phone) {
+  if (customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.customer?.phone) {
     toast.show(t('cartPage.deliveryPhoneRequired'), 'error');
     return false;
   }
   // Pickup & delivery are pay-now: the wallet must cover the full total (unless the
   // customer chose trusted cash-on-handover).
-  if (requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && walletBalance.value < orderGrandTotal.value) {
+  if (customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && walletBalance.value < orderGrandTotal.value) {
     toast.show(t('cartPage.walletTopUpRequired', {
       balance: formatPrice(walletBalance.value),
       total: formatPrice(orderGrandTotal.value),
@@ -2017,6 +2076,15 @@ const validateForm = () => {
   if (!fulfillmentType.value) {
     errors.fulfillment_type = t('cartPage.selectPickupOrDelivery');
   }
+  if (guestMode.value) {
+    const digits = String(cart.customerPhone || '').replace(/\D/g, '');
+    if (!String(cart.customerName || '').trim()) {
+      errors.customer_name = t('cartPage.guestCodContactRequired');
+    }
+    if (digits.length < 9 || digits.length > 15) {
+      errors.customer_phone = t('cartPage.guestCodContactRequired');
+    }
+  }
   if (canSchedule.value && scheduleEnabled.value) {
     if (!scheduledFor.value) {
       errors.scheduled_for = t('cartPage.scheduleRequired');
@@ -2025,7 +2093,11 @@ const validateForm = () => {
     }
   }
   if (fulfillmentType.value === 'delivery') {
-    if (!deliveryAddress.value && !deliveryLocationUrl.value.trim()) {
+    if (guestMode.value) {
+      if (!deliveryAddress.value && !deliveryLandmark.value && !deliveryQuarter.value) {
+        errors.delivery_address = t('cartPage.guestCodAddressRequired');
+      }
+    } else if (!deliveryAddress.value && !deliveryLocationUrl.value.trim()) {
       errors.delivery_address = t('cartPage.deliveryAddressRequiredError');
     }
     const latValue = parseCoordinateValue(deliveryLat.value);
@@ -2042,10 +2114,8 @@ const validateForm = () => {
       errors.delivery_lat = t('cartPage.latLngTogetherError');
       errors.delivery_lng = t('cartPage.latLngTogetherError');
     }
-    if (!hasLocationCoords.value && !deliveryLocationUrl.value.trim()) {
-      errors.delivery_location_url = t(
-        'cartPage.provideMapLinkOrCurrentLocation'
-      );
+    if (!hasLocationCoords.value && !deliveryLocationUrl.value.trim() && !deliveryLandmark.value) {
+      errors.delivery_location_url = t('cartPage.pinRequiredError');
     }
   }
 
@@ -2106,6 +2176,13 @@ const buildPayload = () => {
     payload.use_wallet = true;
   }
   if (promoApplied.value) payload.promo_code = promoCode.value.trim().toUpperCase();
+  else if (promoOptOut.value) payload.promo_opt_out = true;
+  if (guestMode.value) {
+    payload.guest_cod = true;
+    payload.payment_method = 'cash';
+    payload.customer_name = String(cart.customerName || '').trim();
+    payload.customer_phone = String(cart.customerPhone || '').trim();
+  }
   // Loyalty redemption — send the full balance; the backend caps the discount to the
   // order and debits only the points actually consumed.
   if (useLoyalty.value && loyaltyAvailable.value && loyaltyPoints.value > 0) {
@@ -2204,6 +2281,22 @@ const mapOrderApiError = (err, fallback) => {
     // Never surface raw backend detail to the customer; use the localized message.
     return t('cartPage.promoInvalid');
   }
+  if (code === 'guest_cod_duplicate') {
+    if (data?.order_number) {
+      Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: data.order_number } })).catch(() => {});
+    }
+    return t('cartPage.guestCodDuplicate');
+  }
+  if (code === 'guest_cod_blocked') return t('cartPage.guestCodBlocked');
+  if (code === 'guest_cod_phone_rate_limited' || code === 'guest_cod_ip_rate_limited') {
+    return t('cartPage.guestCodRateLimited');
+  }
+  if (code === 'guest_cod_cap_exceeded') {
+    return t('cartPage.guestCodCapExceeded', { amount: formatPrice(Number(data?.cap) || guestCodCap.value) });
+  }
+  if (code === 'guest_cod_contact_required') return t('cartPage.guestCodContactRequired');
+  if (code === 'guest_cod_address_required') return t('cartPage.guestCodAddressRequired');
+  if (code === 'guest_cod_no_schedule') return t('cartPage.guestCodConfirmCallNote');
   if (code === 'auth_required') {
     showAuthModal.value = true;
     return t('cartPage.deliveryAuthRequired');
@@ -2485,7 +2578,8 @@ const placeInAppOrder = async () => {
         localStorage.setItem('lastOrderAt', String(Date.now()));
       } catch { /* best-effort: ignore failures */ }
       toast.show(t('cartPage_order.orderAlreadyPlacedEditsKept'), 'warning', 9000);
-      router.push({ name: 'order-status', params: { orderNumber: result.order_number } });
+      await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number } }))
+        .catch(() => { window.location.assign(`/orders/${result.order_number}`); });
       return;
     }
     // Save to recent orders BEFORE clearing the cart so we still have item data
@@ -2516,7 +2610,6 @@ const placeInAppOrder = async () => {
       delivery_lng: deliveryLng.value,
       payment_method: paymentMethod.value,
     });
-    cart.clear();
     // Persist the order number so the layout can show a "track order" banner
     try {
       localStorage.setItem('lastOrderNumber', result.order_number);
@@ -2543,7 +2636,11 @@ const placeInAppOrder = async () => {
     } else {
       toast.show(t('cartPage_order.placeOrderSuccess'), 'success');
     }
-    router.push({ name: 'order-status', params: { orderNumber: result.order_number } });
+    // Land on tracking BEFORE clearing the cart — clearing first flashed
+    // the empty-cart state and could swallow the navigation (QA P2).
+    await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number } }))
+      .catch(() => { window.location.assign(`/orders/${result.order_number}`); });
+    cart.clear();
   } catch (err) {
     const detail = mapOrderApiError(err, t('cartPage_order.placeOrderError'));
     placeOrderError.value = detail;
@@ -2559,6 +2656,7 @@ const placeInAppOrder = async () => {
 const onCustomerAuthenticated = (customer) => {
   customerStore.setCustomer(customer);
   fetchCodEligibility();
+  fetchSavedAddresses();
   fetchLoyaltyConfig();
   toast.show(t('cartPage.signedIn'), 'success');
 };

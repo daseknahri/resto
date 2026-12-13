@@ -707,3 +707,30 @@ describe("AdminDrivers — Run 8 G3b W7 (A2-21…A2-28)", () => {
     );
   });
 });
+
+describe("AdminDrivers — online stale sublabel", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("shows stale count from server stats under ONLINE NOW", async () => {
+    _routes = { "/admin/drivers/": { data: {
+      results: [driver({ id: 1, is_online: true })],
+      total: 1,
+      stats: { total: 10, online: 4, online_stale: 3, pending: 0, total_deliveries: 5 },
+    } } };
+    wrapper = mountDrivers();
+    await flushPromises();
+    expect(wrapper.vm.onlineStaleCount).toBe(3);
+    expect(wrapper.text()).toContain("adminDrivers.onlineStale");
+  });
+});

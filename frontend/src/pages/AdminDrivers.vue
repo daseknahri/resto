@@ -108,6 +108,7 @@
         <div class="ui-panel p-4 text-center">
           <p class="text-2xl font-bold tabular-nums text-emerald-400">{{ onlineCount }}</p>
           <p class="ui-stat-label mt-0.5">{{ t('adminDrivers.online') }}</p>
+          <p v-if="onlineStaleCount > 0" class="mt-0.5 text-[10px] font-semibold text-amber-300">{{ t('adminDrivers.onlineStale', { count: onlineStaleCount }) }}</p>
         </div>
         <div
           class="ui-panel p-4 text-center"
@@ -802,6 +803,7 @@ const setCarApproval = async (approve) => {
 const serverStats = ref(null);
 const driversTotal = ref(0);
 const onlineCount = computed(() => serverStats.value?.online ?? drivers.value.filter(d => d.is_online).length);
+const onlineStaleCount = computed(() => serverStats.value?.online_stale ?? drivers.value.filter(d => d.is_online && isPositionStale(d)).length);
 const pendingCount = computed(() => serverStats.value?.pending ?? drivers.value.filter(d => !d.approved).length);
 const totalDrivers = computed(() => serverStats.value?.total ?? drivers.value.length);
 const serverTotalDeliveries = computed(() => serverStats.value?.total_deliveries ?? drivers.value.reduce((sum, d) => sum + d.completed_jobs, 0));

@@ -28,7 +28,7 @@
               <p class="truncate text-sm text-slate-200" :title="d.restaurant_name || ('#' + d.order_number)">{{ d.restaurant_name || ('#' + d.order_number) }}</p>
               <p class="text-[11px] text-slate-500">{{ statusLabel(d.status) }} · {{ fmtDate(d.delivered_at || d.failed_at || d.created_at) }}</p>
             </div>
-            <span class="shrink-0 text-sm font-semibold tabular-nums" :class="d.status === 'delivered' ? 'text-emerald-300' : 'text-slate-500'">{{ fmtMoney(d.driver_payout) }}</span>
+            <span class="shrink-0 text-sm font-semibold tabular-nums" :class="d.status === 'delivered' ? 'text-emerald-300' : 'text-slate-500'">{{ fmtMoney(d.driver_payout_effective || d.driver_payout) }}</span>
           </li>
         </ul>
         <button

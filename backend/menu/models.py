@@ -499,6 +499,7 @@ class Order(models.Model):
         ITEM_UNAVAILABLE = "item_unavailable", "Item unavailable"
         ADDRESS_ISSUE = "address_issue", "Address issue"
         CUSTOMER_REQUEST = "customer_request", "Customer request"
+        CONFIRMATION_FAILED = "confirmation_failed", "Confirmation call failed"
         OTHER = "other", "Other"
 
     order_number = models.CharField(max_length=20, unique=True, db_index=True)
@@ -709,6 +710,25 @@ class Order(models.Model):
     # last advanced this order's status. Powers per-staff work stats and the waiter's
     # own shift view. Loose IntegerField (not FK) to avoid a tenant→public cross-app FK,
     # matching PushSubscription.user_id.
+    # Guest COD confirmation call (hardening 12 Dec 2026). A guest COD order
+    # is created PENDING + awaiting_call: the kitchen/dispatch must not start
+    # until staff phone the customer. Confirm -> confirmed + status CONFIRMED
+    # (the normal confirm side-effects run); reject -> rejected + CANCELLED.
+    # Non-guest orders stay "none" forever.
+    class ConfirmationState(models.TextChoices):
+        NONE = "none", "Not required"
+        AWAITING_CALL = "awaiting_call", "Awaiting confirmation call"
+        CONFIRMED = "confirmed", "Confirmed by phone"
+        REJECTED = "rejected", "Rejected on confirmation call"
+
+    confirmation_state = models.CharField(
+        max_length=16, choices=ConfirmationState.choices,
+        default=ConfirmationState.NONE, db_index=True,
+    )
+    is_guest_cod = models.BooleanField(default=False, db_index=True)
+    guest_ip = models.GenericIPAddressField(null=True, blank=True)
+    confirmation_decided_at = models.DateTimeField(null=True, blank=True)
+    confirmation_decided_by_user_id = models.IntegerField(null=True, blank=True)
     handled_by_user_id = models.IntegerField(
         null=True,
         blank=True,
@@ -806,6 +826,32 @@ class Order(models.Model):
             self.paid_at = _tz.now()
             if save:
                 self.save(update_fields=["payment_status", "paid_at", "updated_at"])
+
+
+class GuestCodPhoneFlag(models.Model):
+    """Per-restaurant guest-COD phone reputation (hardening 12 Dec 2026).
+
+    One row per phone (last-9-digits key, same normalisation as
+    Order.customer_phone_digits). ``no_show_count`` increments when staff
+    reject a guest order because the confirmation call was unreachable /
+    a no-show; reaching Profile.guest_cod_no_show_block_threshold flips
+    ``blocked`` and further guest COD orders from that phone are refused.
+    Staff can also block/unblock manually (Django admin / future UI).
+    """
+
+    phone_digits = models.CharField(max_length=9, unique=True, db_index=True)
+    phone = models.CharField(max_length=30, blank=True)
+    no_show_count = models.PositiveIntegerField(default=0)
+    blocked = models.BooleanField(default=False, db_index=True)
+    reason = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-updated_at",)
+
+    def __str__(self) -> str:
+        return f"guest-cod {self.phone_digits} no_show={self.no_show_count} blocked={self.blocked}"
 
 
 class OrderItem(models.Model):

@@ -42,10 +42,15 @@ REST_FRAMEWORK = {
         "staff_change_password": "10/hour",
         "auth_password_reset_request": "8/hour",
         "auth_password_reset_confirm": "20/hour",
-        "customer_otp_request": "6/hour",
-        "customer_otp_verify": "20/hour",
-        "customer_email_otp_request": "6/hour",
-        "customer_email_otp_verify": "20/hour",
+        # Shared-NAT raise (hardening 12 Dec 2026): 6/hour/IP blocked a
+        # whole restaurant WiFi / carrier NAT after a few sign-ins. The
+        # per-recipient cooldown + hourly cap in the OTP views is the real
+        # toll-fraud control; the IP bucket is now a coarse backstop and
+        # env-tunable per deployment.
+        "customer_otp_request": _os.getenv("OTP_REQUEST_RATE", "30/hour"),
+        "customer_otp_verify": _os.getenv("OTP_VERIFY_RATE", "60/hour"),
+        "customer_email_otp_request": _os.getenv("OTP_REQUEST_RATE", "30/hour"),
+        "customer_email_otp_verify": _os.getenv("OTP_VERIFY_RATE", "60/hour"),
         "customer_google_auth": "20/hour",
         "customer_profile_update": "30/hour",
         # OPS-5d: cap reservation-list reads (AllowAny, session customer_id keyed) so a

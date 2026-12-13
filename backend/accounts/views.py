@@ -1527,7 +1527,31 @@ class CustomerOrdersView(APIView):
                 ),
             })
 
-        return Response({"orders": result, "count": len(result), "has_more": has_more, "page": page})
+        # Reviews summary over the customer's WHOLE history at this
+        # restaurant -- the account page derived it from page 1 only, so
+        # a customer whose rated orders sat on page 2+ read "0 submitted"
+        # despite having reviews (QA P2, 12 Dec 2026).
+        from django.db.models import Avg as _Avg, Count as _Count, Q as _Q
+        _review_agg = Order.objects.filter(customer=customer).aggregate(
+            submitted=_Count("id", filter=_Q(rating__isnull=False)),
+            pending=_Count(
+                "id",
+                filter=_Q(status=Order.Status.COMPLETED, rating__isnull=True),
+            ),
+            avg=_Avg("rating__score"),
+        )
+        reviews_summary = {
+            "submitted": int(_review_agg["submitted"] or 0),
+            "pending": int(_review_agg["pending"] or 0),
+            "avg_score": (
+                round(float(_review_agg["avg"]), 1)
+                if _review_agg["avg"] is not None else None
+            ),
+        }
+        return Response({
+            "orders": result, "count": len(result), "has_more": has_more,
+            "page": page, "reviews_summary": reviews_summary,
+        })
 
 
 class CustomerMarketplaceOrdersView(APIView):
@@ -3728,7 +3752,11 @@ class AdminPlatformSettingsView(APIView):
         "driver_min_payout_funder": ("restaurant", "platform"),
         "delivery_noshow_payout_rule": ("fee_only", "partial", "full"),
     }
-    BOOL_FIELDS = ("delivery_pickup_code_required",)
+    BOOL_FIELDS = (
+        "delivery_pickup_code_required",
+        # P1-6: owner-confirmed hand-in tops up partner wallet (default off).
+        "owner_confirm_handin_tops_up_wallet",
+    )
 
     def _serialize(self, cfg):
         return {
@@ -3747,6 +3775,9 @@ class AdminPlatformSettingsView(APIView):
             "delivery_release_exclusion_minutes": cfg.delivery_release_exclusion_minutes,
             "delivery_pickup_gps_radius_km": str(cfg.delivery_pickup_gps_radius_km),
             "delivery_pickup_code_required": bool(cfg.delivery_pickup_code_required),
+            "owner_confirm_handin_tops_up_wallet": bool(
+                getattr(cfg, "owner_confirm_handin_tops_up_wallet", False)
+            ),
         }
 
     def get(self, request, *args, **kwargs):
@@ -11762,9 +11793,21 @@ class AdminDriverListView(APIView):
             order_by = ("-driver_position_updated_at", "-id")
         total = base_qs.count()
         drivers = list(base_qs.order_by(*order_by)[:200])
+        from datetime import timedelta as _td_online
+        from django.utils import timezone as _tz_online
+        _stale_cutoff = _tz_online.now() - _td_online(minutes=5)
         stats = {
             "total": total,
             "online": base_qs.filter(is_driver_online=True).count(),
+            # Online flag on but no fresh position (same 5-min window the
+            # board's stale badge uses) -- explains "online now" vs the
+            # stale badges in the list (QA P2, 12 Dec 2026).
+            "online_stale": base_qs.filter(
+                is_driver_online=True,
+            ).filter(
+                Q(driver_position_updated_at__isnull=True)
+                | Q(driver_position_updated_at__lt=_stale_cutoff)
+            ).count(),
             "pending": base_qs.filter(driver_approved=False).count(),
             "total_deliveries": DeliveryJob.objects.filter(
                 driver_id__in=base_qs.values("id"), status="delivered"

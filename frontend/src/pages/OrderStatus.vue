@@ -85,6 +85,24 @@
         </div>
       </Transition>
 
+      <!-- Guest COD: awaiting the restaurant confirmation call -->
+      <div
+        v-if="orderData.confirmation_state === 'awaiting_call'"
+        class="ui-reveal rounded-2xl border border-amber-400/50 bg-amber-500/12 p-5 text-center"
+        role="status"
+        data-testid="awaiting-confirmation"
+      >
+        <p class="text-lg font-bold text-amber-100">{{ t('orderStatus.awaitingConfirmationTitle') }}</p>
+        <p class="mt-1.5 text-sm leading-relaxed text-amber-100/80">{{ t('orderStatus.awaitingConfirmationBody') }}</p>
+        <a
+          v-if="orderData.tenant_phone"
+          :href="`https://wa.me/${String(orderData.tenant_phone).replace(/\D/g, '')}`"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-4 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+        >{{ t('orderStatus.whatsappRestaurant') }}</a>
+      </div>
+
       <!-- Poll-failure warning — shown after 2+ consecutive refresh failures -->
       <div
         v-if="pollFailures > 1 && isLiveStatus && !loading"
@@ -179,7 +197,7 @@
               <span class="ui-status-pill" :class="statusClass(orderData.status)">
                 {{ statusLabel(orderData.status) }}
               </span>
-              <ConnectionDot v-if="isLiveStatus" :state="realtimeState" show-label />
+              <ConnectionDot v-if="isLiveStatus && realtimeAllowed" :state="realtimeState" show-label />
               <span v-if="orderData.fulfillment_type" class="ui-chip">{{ fulfillmentLabel(orderData) }}</span>
               <span v-if="orderData.can_cancel" class="ui-chip border-red-400/30 bg-red-500/8 text-red-300 text-[11px]">{{ t('orderStatus.cancelAvailable') }}</span>
             </div>
@@ -843,6 +861,10 @@ const orderData = ref(null);
 // empty item list and a bogus "Payment due" pill. `items` is always an array in the
 // full payload.
 const detailsRestricted = computed(() => !!orderData.value && !Array.isArray(orderData.value.items));
+// Guest tracking of someone else's order must not open the WS: the server
+// rejects it pre-accept (4403) and the failed handshake logs a console
+// error + a permanent "reconnecting" cue. Poll quietly instead (QA P2).
+const realtimeAllowed = computed(() => orderData.value?.realtime_allowed !== false);
 const loading = ref(false);
 const notFound = ref(false);
 // First-load failure that is NOT a 404 (5xx / network / other 4xx) — retryable, so
@@ -1325,6 +1347,8 @@ const fetchStatus = async () => {
     }
     notFound.value = false;
     pollFailures.value = 0;  // reset consecutive-failure counter on success
+    if (realtimeAllowed.value) orderRealtime.connect();
+    else orderRealtime.disconnect();
   } catch (err) {
     // Wave D-C: guest signed link still renders tracking when the
     // order-status read itself is unavailable to a non-owner.
@@ -1471,8 +1495,8 @@ onMounted(() => {
       pushPrimingSheet.value?.maybeShow?.();
     }
   } catch { /* storage unavailable */ }
+  // Realtime connects from fetchStatus once realtime_allowed is known.
   fetchStatus();
-  orderRealtime.connect();
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onStatusPageVisible);
   }

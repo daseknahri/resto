@@ -78,13 +78,15 @@ vi.mock("../../lib/api", () => ({
 // { value } object: the page reads realtimeState.value (poll cadence + the stubbed
 // ConnectionDot). It's hoisted so a test can flip it to "live" BEFORE mounting, and
 // the page's onEvent callback is captured so a test can simulate a WS "status" push.
-const realtime = vi.hoisted(() => ({ state: { value: "polling" }, onEvent: null }));
+const realtime = vi.hoisted(() => ({ state: { value: "polling" }, onEvent: null, connect: null, disconnect: null }));
 vi.mock("../../composables/useOrderRealtime", () => ({
   useOrderRealtime: (_getOrderNumber, onEvent) => {
     realtime.onEvent = onEvent;
+    realtime.connect = vi.fn();
+    realtime.disconnect = vi.fn();
     return {
-      connect: vi.fn(),
-      disconnect: vi.fn(),
+      connect: realtime.connect,
+      disconnect: realtime.disconnect,
       connected: { value: false },
       connectionState: realtime.state,
     };
@@ -707,5 +709,46 @@ describe("OrderStatus W11-G (R11-06) — table banner hint follows order state",
     const text = await loadTable({ status: "ready" });
     expect(text).toContain("orderStatus.stepServed");
     expect(text).not.toContain("orderStatus.tableOrderHint");
+  });
+});
+
+describe("OrderStatus — guest COD awaiting + realtime gate", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    realtime.state.value = "polling";
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("awaiting_call shows call banner + WhatsApp link and connects realtime", async () => {
+    _routes = { "/order-status/": { data: {
+      order_number: "G1", status: "pending", fulfillment_type: "delivery",
+      confirmation_state: "awaiting_call", is_guest_cod: true, realtime_allowed: true,
+      tenant_phone: "+212612345678", items: [], items_count: 1, total: "80.00", currency: "MAD",
+    } } };
+    wrapper = mountPage("G1");
+    await flushPromises();
+    expect(wrapper.find("[data-testid='awaiting-confirmation']").exists()).toBe(true);
+    expect(wrapper.text()).toContain("orderStatus.awaitingConfirmationTitle");
+    expect(wrapper.html()).toContain("https://wa.me/212612345678");
+    expect(realtime.connect).toHaveBeenCalled();
+  });
+
+  it("realtime_allowed=false never connects (quiet polling, no WS error)", async () => {
+    _routes = { "/order-status/": { data: {
+      order_number: "R9", status: "preparing", fulfillment_type: "delivery",
+      realtime_allowed: false, tenant_phone: "",
+    } } };
+    wrapper = mountPage("R9");
+    await flushPromises();
+    expect(realtime.connect).not.toHaveBeenCalled();
+    expect(realtime.disconnect).toHaveBeenCalled();
+    expect(wrapper.vm.realtimeAllowed).toBe(false);
   });
 });

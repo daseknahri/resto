@@ -80,7 +80,8 @@ def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
 
 
 def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_type, total,
-                              is_scheduled, payment_method, use_wallet_flag):
+                              is_scheduled, payment_method, use_wallet_flag,
+                              guest_cod=False):
     """Resolve the prepay / cash-on-handover / wallet money-gate (RISK STRUCT-1, extracted from
     PlaceOrderView.post).
 
@@ -109,6 +110,11 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
 
     cod_order = False
     if requires_prepay and total > Decimal("0"):
+        # Guest COD (hardening 12 Dec 2026): no account/OTP, cash on
+        # handover, held for the confirmation call. The caller has already
+        # run the guest guards (cap/rate/duplicate/blocklist).
+        if guest_cod and linked_customer is None and not is_scheduled:
+            return requires_prepay, True, False, Decimal("0"), None
         if linked_customer is None:
             return requires_prepay, cod_order, False, Decimal("0"), (
                 {"detail": "Sign in and top up your wallet to place a pickup or delivery order.",

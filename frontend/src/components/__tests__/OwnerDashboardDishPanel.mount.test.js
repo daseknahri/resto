@@ -191,3 +191,31 @@ describe("OwnerDashboardDishPanel — G4b-D (B-28)", () => {
     expect(api.patch).toHaveBeenCalledWith("/dishes/13/", { stock_qty: 8 });
   });
 });
+
+describe("OwnerDashboardDishPanel — auto-open fetches dishes", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  it("sold-out count arriving after mount auto-opens AND loads the list", async () => {
+    api.get.mockResolvedValue({ data: dishes.map((d) => ({ ...d })) });
+    wrapper = mount(OwnerDashboardDishPanel, {
+      props: { initialSoldOutCount: 0, preloadedDishes: null },
+      global: { stubs: { AppIcon: { template: "<span />" } } },
+    });
+    await flushPromises();
+    expect(api.get).not.toHaveBeenCalled();
+    await wrapper.setProps({ initialSoldOutCount: 2 });
+    await flushPromises();
+    expect(api.get).toHaveBeenCalledWith("/dishes/", expect.anything());
+    expect(wrapper.text()).toContain("Soup");
+    expect(wrapper.text()).not.toContain("ownerHome.noDishesLoaded");
+  });
+});

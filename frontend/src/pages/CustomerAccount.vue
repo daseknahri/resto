@@ -191,17 +191,17 @@
             >
               <!-- Pending dot -->
               <span
-                v-if="!loadingOrders && pendingReviews.length"
+                v-if="!loadingOrders && pendingReviewsCount"
                 class="absolute end-2 top-2 h-1.5 w-1.5 rounded-full bg-amber-400"
                 aria-hidden="true"
               />
               <p
                 class="text-sm font-bold leading-tight"
-                :class="submittedReviews.length ? 'text-amber-400' : pendingReviews.length ? 'text-amber-400/60' : 'text-slate-500'"
+                :class="submittedReviewsCount ? 'text-amber-400' : pendingReviewsCount ? 'text-amber-400/60' : 'text-slate-500'"
               >
                 <template v-if="loadingOrders">…</template>
-                <template v-else-if="submittedReviews.length">{{ reviewsAvgScore.toFixed(1) }}<span class="text-xs">★</span></template>
-                <template v-else-if="pendingReviews.length">{{ pendingReviews.length }}</template>
+                <template v-else-if="submittedReviewsCount">{{ reviewsAvgScore.toFixed(1) }}<span class="text-xs">★</span></template>
+                <template v-else-if="pendingReviewsCount">{{ pendingReviewsCount }}</template>
                 <template v-else>—</template>
               </p>
               <p class="text-[10px] uppercase tracking-wider text-slate-500">{{ t('customerAccount.reviewsTabLabel') }}</p>
@@ -375,15 +375,15 @@
           >
             <div class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-amber-500/25 bg-amber-500/8 transition group-hover:bg-amber-500/15">
               <AppIcon name="chat" class="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span v-if="pendingReviews.length" class="absolute -end-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white" aria-hidden="true">{{ pendingReviews.length }}</span>
+              <span v-if="pendingReviewsCount" class="absolute -end-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white" aria-hidden="true">{{ pendingReviewsCount }}</span>
             </div>
             <div class="min-w-0 flex-1">
               <p class="text-xs font-semibold leading-tight text-slate-200">{{ t('customerAccount.reviewsTabLabel') }}</p>
-              <p class="mt-0.5 text-[10px]" :class="pendingReviews.length ? 'text-amber-400' : 'text-slate-500'">
+              <p class="mt-0.5 text-[10px]" :class="pendingReviewsCount ? 'text-amber-400' : 'text-slate-500'">
                 <span v-if="loadingOrders">{{ t('customerAccount.loading') }}</span>
                 <template v-else>
-                  <span>{{ t('customerAccount.reviewsSubmittedCount', { count: submittedReviews.length }) }}</span>
-                  <span v-if="pendingReviews.length" class="ms-1.5 font-semibold">{{ t('customerAccount.reviewsPending', { count: pendingReviews.length }) }}</span>
+                  <span>{{ t('customerAccount.reviewsSubmittedCount', { count: submittedReviewsCount }) }}</span>
+                  <span v-if="pendingReviewsCount" class="ms-1.5 font-semibold">{{ t('customerAccount.reviewsPending', { count: pendingReviewsCount }) }}</span>
                 </template>
               </p>
             </div>
@@ -1203,6 +1203,8 @@
             :completed-orders="completedOrders"
             :pending-reviews="pendingReviews"
             :submitted-reviews="submittedReviews"
+            :submitted-count="submittedReviewsCount"
+            :pending-count="pendingReviewsCount"
             :reviews-avg-score="reviewsAvgScore"
             :review-hover="reviewHover"
             :review-drafts="reviewDrafts"
@@ -1662,7 +1664,14 @@ const submittingReview = ref(new Set());
 const completedOrders  = computed(() => apiOrders.value.filter(o => o.status === 'completed'));
 const pendingReviews   = computed(() => completedOrders.value.filter(o => !o.has_rating));
 const submittedReviews = computed(() => completedOrders.value.filter(o => o.has_rating));
+// Whole-history counts from the server (page 1 alone under-counted — QA P2).
+const reviewsSummary = ref(null);
+const submittedReviewsCount = computed(() =>
+  reviewsSummary.value ? reviewsSummary.value.submitted : submittedReviews.value.length);
+const pendingReviewsCount = computed(() =>
+  reviewsSummary.value ? reviewsSummary.value.pending : pendingReviews.value.length);
 const reviewsAvgScore  = computed(() => {
+  if (reviewsSummary.value?.avg_score != null) return Number(reviewsSummary.value.avg_score) || 0;
   const rated = submittedReviews.value;
   if (!rated.length) return 0;
   return rated.reduce((sum, o) => sum + (o.rating_score || 0), 0) / rated.length;
@@ -2453,6 +2462,7 @@ const fetchOrders = async (page = 1) => {
     } else {
       apiOrders.value = [...apiOrders.value, ...incoming];
     }
+    if (res.data.reviews_summary) reviewsSummary.value = res.data.reviews_summary;
     ordersHasMore.value = Boolean(res.data.has_more);
     ordersCurrentPage.value = page;
   } catch (err) {

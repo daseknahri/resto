@@ -191,7 +191,12 @@ const soldOutCount = computed(() => {
   return dishes.value.filter((d) => d.is_published && !d.is_available).length;
 });
 
-// Auto-open when sold-out dishes appear (e.g. after first data load)
+// Auto-open when sold-out dishes appear (e.g. after first data load).
+// Fetch on ANY open (auto-open included) — otherwise the panel showed
+// "No dishes loaded" despite sold-out dishes (QA P2).
+watch(open, (isOpen) => {
+  if (isOpen) fetchDishes();
+});
 watch(soldOutCount, (n, o) => {
   if (n > 0 && o === 0) open.value = true;
 });

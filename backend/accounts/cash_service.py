@@ -74,6 +74,23 @@ def driver_cash_cap() -> Decimal:
         return Decimal("1000.00")
 
 
+def _owner_confirm_tops_up() -> bool:
+    """P1-6 setting: does an owner-confirmed hand-in top up the partner
+    wallet? Default False (owner kept the cash; top-up would double-pay).
+    PlatformConfig wins once the row exists."""
+    try:
+        from .models import PlatformConfig
+
+        row = PlatformConfig.objects.filter(pk=1).values_list(
+            "owner_confirm_handin_tops_up_wallet", flat=True
+        ).first()
+        if row is not None:
+            return bool(row)
+    except Exception:
+        payments_logger.debug("owner-confirm top-up config unreadable", exc_info=True)
+    return False
+
+
 def _cash_timezone():
     from zoneinfo import ZoneInfo
 
@@ -417,13 +434,34 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         # Decided model leg: cash in -> partner wallet top-up. A missing
         # link / unverified wallet never blocks recording the physical
         # hand-in; the status column + admin board carry the follow-up.
+        #
+        # P1-6 (hardening 12 Dec 2026): an OWNER-confirmed hand-in means the
+        # restaurant physically kept the cash, so topping up the partner
+        # wallet too would pay it twice. Default: owner confirm does NOT
+        # top up (PlatformConfig.owner_confirm_handin_tops_up_wallet=False,
+        # flagged); only an ADMIN confirm tops up (admin holds the cash,
+        # the wallet is the restaurant's claim on it). Both paths are
+        # journalled: credited -> WalletTransaction; owner-kept -> this
+        # row's wallet_topup_status + the payments log line below.
         partner = resolve_partner_customer(handin.tenant_id)
-        if partner is None:
+        if partner is not None:
+            handin.partner_customer_id = partner.id
+        if partner is not None and (actor_role or "") == "owner" \
+                and not _owner_confirm_tops_up():
+            handin.wallet_topup_status = (
+                DriverCashHandIn.WalletTopupStatus.SKIPPED_OWNER_KEPT_CASH
+            )
+            payments_logger.info(
+                "cash hand-in owner-kept-cash handin_id=%s tenant_id=%s "
+                "driver_id=%s amount=%s actor_user_id=%s (no wallet top-up, P1-6)",
+                handin.id, handin.tenant_id, handin.driver_id,
+                handin.amount, actor_user_id,
+            )
+        elif partner is None:
             handin.wallet_topup_status = (
                 DriverCashHandIn.WalletTopupStatus.SKIPPED_NO_PARTNER_LINK
             )
         else:
-            handin.partner_customer_id = partner.id
             try:
                 wallet_tx = credit_wallet(
                     partner.id, handin.amount,
@@ -437,6 +475,13 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
                 handin.wallet_transaction_id = wallet_tx.id
                 handin.wallet_topup_status = (
                     DriverCashHandIn.WalletTopupStatus.CREDITED
+                )
+                payments_logger.info(
+                    "cash hand-in partner top-up credited handin_id=%s "
+                    "tenant_id=%s driver_id=%s amount=%s actor_role=%s "
+                    "wallet_transaction_id=%s",
+                    handin.id, handin.tenant_id, handin.driver_id,
+                    handin.amount, actor_role, wallet_tx.id,
                 )
             except UnverifiedWallet:
                 handin.wallet_topup_status = (
@@ -565,7 +610,11 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
         for h in DriverCashHandIn.objects.filter(
             status=DriverCashHandIn.Status.CONFIRMED,
         ).exclude(
-            wallet_topup_status=DriverCashHandIn.WalletTopupStatus.CREDITED
+            wallet_topup_status__in=(
+                DriverCashHandIn.WalletTopupStatus.CREDITED,
+                # P1-6: owner kept the cash -- resolved by design.
+                DriverCashHandIn.WalletTopupStatus.SKIPPED_OWNER_KEPT_CASH,
+            )
         ).order_by("-confirmed_at")[:limit]
     ]
     return {

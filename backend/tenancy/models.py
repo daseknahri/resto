@@ -252,6 +252,35 @@ class Profile(models.Model):
         default=3,
         help_text="Number of completed & paid orders a customer must have before cash-on-handover is offered to them.",
     )
+    # Guest COD (hardening 12 Dec 2026): cash-on-delivery WITHOUT an account
+    # or OTP -- the Morocco COD norm. Default ON (FLAGGED reversible default:
+    # the owner can switch it off per restaurant). A guest order is held in
+    # confirmation_state=awaiting_call until staff phone the customer and
+    # confirm/reject; it never auto-accepts and never dispatches before that.
+    guest_cod_enabled = models.BooleanField(
+        default=True,
+        help_text="Allow guests (no account/OTP) to order cash-on-delivery/pickup. Staff confirm by phone before the kitchen starts. Default ON.",
+    )
+    guest_cod_max_total = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("300.00"),
+        help_text="Maximum order total for a guest COD order (MAD). 0 = no cap. Default 300 (flagged).",
+    )
+    guest_cod_max_orders_per_phone_per_day = models.PositiveSmallIntegerField(
+        default=3,
+        help_text="Max guest COD orders per phone number per day. 0 = unlimited. Default 3 (flagged).",
+    )
+    guest_cod_max_orders_per_ip_per_hour = models.PositiveSmallIntegerField(
+        default=5,
+        help_text="Max guest COD orders per IP address per hour. 0 = unlimited. Default 5 (flagged).",
+    )
+    guest_cod_duplicate_window_minutes = models.PositiveSmallIntegerField(
+        default=10,
+        help_text="Reject an identical guest COD order from the same phone within this many minutes as a duplicate. 0 = off. Default 10 (flagged).",
+    )
+    guest_cod_no_show_block_threshold = models.PositiveSmallIntegerField(
+        default=3,
+        help_text="Block a guest phone after this many no-show/unreachable confirmation calls. 0 = never auto-block. Default 3 (flagged).",
+    )
     auto_confirm_reservations = models.BooleanField(
         default=False,
         help_text="Automatically confirm (status → won) new reservation requests that are far enough in advance.",
