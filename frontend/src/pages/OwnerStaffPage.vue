@@ -353,6 +353,12 @@ const permDefs = computed(() => [
     params: { catalog: catalog.value, groups: groupPlural.value, items: itemPlural.value },
   },
   {
+    key: "kitchen",
+    labelKey: "dailyReady.permKitchen",
+    descKey: "dailyReady.permKitchenDesc",
+    params: {},
+  },
+  {
     key: "void_orders",
     labelKey: "ownerStaff.permVoidOrders",
     descKey: "ownerStaff.permVoidOrdersDesc",
@@ -426,7 +432,7 @@ const fmtRelative = (iso) => {
 // ── Staff list ─────────────────────────────────────────────────────────────────
 const mapStaff = (s) => ({
   ...s,
-  permissions: s.permissions ?? { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true },
+  permissions: { kitchen: false, ...(s.permissions ?? { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true }) },
 });
 
 const fetchStaff = async (force = false) => {

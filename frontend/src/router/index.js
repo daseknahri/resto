@@ -463,6 +463,11 @@ router.beforeEach(async (to) => {
     session.isPlatformAdmin || session.user?.is_superuser === true || session.user?.is_staff === true;
 
   if (ownerRoute && !session.isTenantOwner && !isAdminLevel) {
+    // Kitchen-only staff may open the KDS (owner-kitchen) and nothing else
+    // in the owner app (BE contract 4: permissions.kitchen).
+    if (session.isTenantStaff && to.name === "owner-kitchen" && session.canKitchen) {
+      return true;
+    }
     if (session.isTenantStaff) {
       // Send staff to their own app rather than a dead-end error.
       return { name: "waiter" };

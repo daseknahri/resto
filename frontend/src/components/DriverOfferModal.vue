@@ -52,7 +52,7 @@
         </div>
 
         <!-- Payout — the number that decides the tap -->
-        <p class="text-3xl font-bold tabular-nums text-emerald-300">{{ fmtMoney(offer.driver_payout_effective || offer.driver_payout) }}</p>
+        <p class="text-3xl font-bold tabular-nums text-emerald-300">{{ fmtMoney(amounts.effectivePayout !== null ? amounts.effectivePayout.toFixed(2) : offer.driver_payout) }}</p>
 
         <!-- Route mini-map: amber pickup → emerald dropoff, straight-line fitBounds -->
         <div
@@ -130,7 +130,7 @@
         <span
           v-if="paymentType === 'cash'"
           class="rounded-full bg-amber-500/15 px-3 py-1 text-sm font-bold text-amber-200"
-        ><span aria-hidden="true">💵</span> {{ t('driver.cashShort', { amount: fmtMoney(offer.amount_due ?? offer.order_total) }) }}</span>
+        ><span aria-hidden="true">💵</span> {{ t('driver.cashShort', { amount: fmtMoney(amounts.amountDue !== null ? amounts.amountDue.toFixed(2) : offer.order_total) }) }}</span>
         <span
           v-else-if="paymentType === 'prepaid'"
           class="rounded-full bg-emerald-500/12 px-3 py-1 text-sm font-bold text-emerald-200"
@@ -176,6 +176,7 @@ import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { offerFeeRows, offerPaymentType } from '../lib/deliveryWaveDc';
+import { offerAmounts } from '../lib/dailyReadiness';
 import { stackedOfferSummary } from '../lib/deliveryWaveDd';
 
 const props = defineProps({
@@ -200,6 +201,8 @@ const props = defineProps({
 });
 
 const feeRows = computed(() => offerFeeRows(props.offer));
+// Net COD due + effective (min-floored) payout (BE contract 7).
+const amounts = computed(() => offerAmounts(props.offer));
 const paymentType = computed(() => offerPaymentType(props.offer));
 const stacked = computed(() => stackedOfferSummary(props.activeJobs, props.offer));
 

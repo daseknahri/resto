@@ -11,6 +11,8 @@
       </div>
     </header>
 
+    <AdminCommissionSettle :tenants="fundTenants" @settled="fetch" />
+
     <!-- Search + filter bar -->
     <div class="ui-toolbar-band">
       <div class="flex flex-wrap items-center gap-3">
@@ -473,6 +475,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
+import AdminCommissionSettle from '../components/AdminCommissionSettle.vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useFocusTrap } from '../composables/useFocusTrap';

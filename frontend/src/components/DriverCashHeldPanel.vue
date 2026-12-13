@@ -103,7 +103,7 @@
         :aria-label="t('driver.cashHandInTenantLabel')"
       >
         <option v-for="row in cash.byTenant" :key="row.tenant_id" :value="row.tenant_id">
-          #{{ row.tenant_id }} · {{ fmtMoney(row.cash_held) }}
+          {{ row.restaurant_name || row.tenant_name || row.name || ('#' + row.tenant_id) }} · {{ fmtMoney(row.cash_held) }}
         </option>
       </select>
       <div class="flex gap-2">

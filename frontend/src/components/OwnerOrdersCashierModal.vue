@@ -26,6 +26,26 @@
             {{ t('ownerOrders.fulfillmentTable', { table: order.table_label }) }}
           </p>
           <p class="mt-1 text-sm text-slate-500">#{{ order.order_number }}</p>
+          <!-- Tender: cash into drawer vs card (TPE) recorded only -->
+          <div class="mt-6 grid grid-cols-2 gap-2" role="radiogroup" :aria-label="t('dailyReady.cardTender')">
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="method === 'cash'"
+              class="ui-press rounded-xl border px-3 py-2.5 text-sm font-semibold"
+              :class="method === 'cash' ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200' : 'border-slate-700 text-slate-300'"
+              @click="method = 'cash'"
+            >{{ t('ownerOrders.methodCash') }}</button>
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="method === 'card'"
+              class="ui-press rounded-xl border px-3 py-2.5 text-sm font-semibold"
+              :class="method === 'card' ? 'border-sky-500/60 bg-sky-500/15 text-sky-200' : 'border-slate-700 text-slate-300'"
+              @click="method = 'card'"
+            >{{ t('dailyReady.cardTender') }}</button>
+          </div>
+          <p v-if="method === 'card'" class="mt-2 text-xs text-slate-400">{{ t('dailyReady.cardTenderHint') }}</p>
           <label class="mt-6 block text-left">
             <span class="text-xs font-medium uppercase tracking-widest text-slate-400">{{ t('ownerOrders.cashierCashAmount') }}</span>
             <input
@@ -48,7 +68,7 @@
               type="button"
               class="ui-press flex-[2] rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-md hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               :disabled="settling"
-              @click="emit('settle', { order, cashAmount: cashAmount || null })"
+              @click="emit('settle', method === 'card' ? { order, cashAmount: cashAmount || null, method: 'card' } : { order, cashAmount: cashAmount || null })"
             >
               <span v-if="settling" class="inline-block animate-spin h-4 w-4 border-2 border-white/60 border-t-white rounded-full mr-2 align-middle" aria-hidden="true" />
               {{ t('ownerOrders.markPaid') }}
@@ -101,8 +121,10 @@ const paidSoFar = computed(() => {
   return Math.max(0, (Number(o.total) || 0) - (Number(outstandingAmount.value) || 0));
 });
 const cashAmount = ref('');
+const method = ref('cash');
 watch(() => props.order, (o) => {
   cashAmount.value = o ? String(outstandingAmount.value ?? '') : '';
+  method.value = 'cash';
 }, { immediate: true });
 
 // Focus the dialog when it opens so Esc-to-close fires and assistive tech lands

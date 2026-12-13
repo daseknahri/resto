@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { TABLE_CONTEXT_TTL_MS, CART_TTL_MS, isStaleTimestamp } from "../lib/dailyReadiness";
 
 const clampQty = (value) => {
   const parsed = Number(value);
@@ -59,6 +60,25 @@ const customerPhoneStorageKey = () =>
   typeof window === "undefined" ? "cart:customer-phone" : `cart:customer-phone:${window.location.hostname}`;
 
 const cartStorageKey = () => (typeof window === "undefined" ? "cart" : `cart:${window.location.hostname}`);
+const tableContextAtStorageKey = () =>
+  typeof window === "undefined" ? "cart:table-at" : `cart:table-at:${window.location.hostname}`;
+const cartSavedAtStorageKey = () =>
+  typeof window === "undefined" ? "cart:saved-at" : `cart:saved-at:${window.location.hostname}`;
+const loadStoredTimestamp = (keyFn) => {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") return null;
+  try {
+    const n = Number(localStorage.getItem(keyFn()));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+};
+const writeStoredTimestamp = (keyFn, value) => {
+  try {
+    if (value) localStorage.setItem(keyFn(), String(value));
+    else localStorage.removeItem(keyFn());
+  } catch { /* best-effort */ }
+};
 const recentOrdersStorageKey = () => (typeof window === "undefined" ? "cart:recent-orders" : `cart:recent-orders:${window.location.hostname}`);
 
 const loadRecentOrders = () => {
@@ -131,17 +151,73 @@ const loadStoredCustomerPhone = () => {
   }
 };
 
-export const useCartStore = defineStore("cart", {
-  state: () => ({
-    items: loadStoredCartItems(),
-    tableLabel: loadStoredTableLabel(),
-    tableSlug: loadStoredTableSlug(),
+// QR table context TTL (daily readiness P1-3): a scanned table expires
+// after TABLE_CONTEXT_TTL_MS; cart items after CART_TTL_MS. Legacy stored
+// table context with no timestamp (pre-TTL) gets one grace window stamped
+// now rather than dropping a possibly-live QR claim mid-visit; a
+// known-expired table clears table + cart together.
+const initialCartState = () => {
+  const now = Date.now();
+  let items = loadStoredCartItems();
+  let tableLabel = loadStoredTableLabel();
+  let tableSlug = loadStoredTableSlug();
+  let tableContextAt = loadStoredTimestamp(tableContextAtStorageKey);
+  let cartSavedAt = loadStoredTimestamp(cartSavedAtStorageKey);
+  let tableContextExpired = false;
+  let cartExpired = false;
+  if ((tableLabel || tableSlug) && tableContextAt === null) {
+    tableContextAt = now;
+    writeStoredTimestamp(tableContextAtStorageKey, now);
+  }
+  if ((tableLabel || tableSlug) && tableContextAt !== null
+      && isStaleTimestamp(tableContextAt, TABLE_CONTEXT_TTL_MS, now)) {
+    const knownAge = true;
+    tableLabel = "";
+    tableSlug = "";
+    tableContextAt = null;
+    tableContextExpired = true;
+    writeStoredTimestamp(tableContextAtStorageKey, null);
+    try {
+      localStorage.setItem(tableLabelStorageKey(), "");
+      localStorage.setItem(tableSlugStorageKey(), "");
+    } catch { /* best-effort */ }
+    if (knownAge && items.length) {
+      items = [];
+      cartExpired = true;
+      cartSavedAt = null;
+      writeStoredTimestamp(cartSavedAtStorageKey, null);
+      try { localStorage.setItem(cartStorageKey(), "[]"); } catch { /* best-effort */ }
+    }
+  }
+  if (items.length && cartSavedAt !== null && isStaleTimestamp(cartSavedAt, CART_TTL_MS, now)) {
+    items = [];
+    cartExpired = true;
+    cartSavedAt = null;
+    writeStoredTimestamp(cartSavedAtStorageKey, null);
+    try { localStorage.setItem(cartStorageKey(), "[]"); } catch { /* best-effort */ }
+  }
+  if (items.length && cartSavedAt === null) {
+    cartSavedAt = now;
+    writeStoredTimestamp(cartSavedAtStorageKey, now);
+  }
+  return {
+    items,
+    tableLabel,
+    tableSlug,
+    tableContextAt,
+    cartSavedAt,
+    tableContextExpired,
+    cartExpired,
     customerName: loadStoredCustomerName(),
     customerPhone: loadStoredCustomerPhone(),
     canCheckout: false,
     canWhatsapp: false,
     recentOrders: loadRecentOrders(),
-  }),
+  };
+};
+
+export const useCartStore = defineStore("cart", {
+  state: initialCartState,
   getters: {
     total(state) {
       return state.items.reduce((sum, item) => sum + item.price * item.qty, 0);
@@ -159,6 +235,35 @@ export const useCartStore = defineStore("cart", {
     },
     persist() {
       localStorage.setItem(cartStorageKey(), JSON.stringify(this.items));
+      this.cartSavedAt = this.items.length ? Date.now() : null;
+      writeStoredTimestamp(cartSavedAtStorageKey, this.cartSavedAt);
+    },
+    dismissExpiryNotice() {
+      this.tableContextExpired = false;
+      this.cartExpired = false;
+    },
+    // Re-check TTL in a long-lived SPA session (Menu/Cart mount).
+    expireStaleContext(now = Date.now()) {
+      if ((this.tableLabel || this.tableSlug)
+        && this.tableContextAt !== null
+        && isStaleTimestamp(this.tableContextAt, TABLE_CONTEXT_TTL_MS, now)) {
+        this.clearTableContext();
+        this.tableContextExpired = true;
+        if (this.items.length) {
+          this.items = [];
+          this.cartExpired = true;
+          this.persist();
+        }
+        return true;
+      }
+      if (this.items.length && this.cartSavedAt !== null
+        && isStaleTimestamp(this.cartSavedAt, CART_TTL_MS, now)) {
+        this.items = [];
+        this.cartExpired = true;
+        this.persist();
+        return true;
+      }
+      return false;
     },
     persistTableLabel() {
       const normalized = sanitizeTableLabel(this.tableLabel);
@@ -173,28 +278,41 @@ export const useCartStore = defineStore("cart", {
     setTableLabel(value) {
       this.tableLabel = sanitizeTableLabel(value);
       this.tableSlug = "";
+      this.tableContextAt = this.tableLabel ? Date.now() : null;
+      writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
       this.persistTableLabel();
       this.persistTableSlug();
     },
     setTableSlug(value) {
       this.tableSlug = sanitizeTableSlug(value);
+      if (this.tableSlug) {
+        this.tableContextAt = Date.now();
+        writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
+      }
       this.persistTableSlug();
     },
     setTableContext(label, slug = "") {
       this.tableLabel = sanitizeTableLabel(label);
       this.tableSlug = sanitizeTableSlug(slug);
+      this.tableContextAt = this.tableLabel || this.tableSlug ? Date.now() : null;
+      this.tableContextExpired = false;
+      writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
       this.persistTableLabel();
       this.persistTableSlug();
     },
     clearTableLabel() {
       this.tableLabel = "";
       this.tableSlug = "";
+      this.tableContextAt = null;
+      writeStoredTimestamp(tableContextAtStorageKey, null);
       this.persistTableLabel();
       this.persistTableSlug();
     },
     clearTableContext() {
       this.tableLabel = "";
       this.tableSlug = "";
+      this.tableContextAt = null;
+      writeStoredTimestamp(tableContextAtStorageKey, null);
       this.persistTableLabel();
       this.persistTableSlug();
     },
