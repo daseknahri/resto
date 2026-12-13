@@ -63,6 +63,11 @@
             :disabled="seatPayableAmount(seat) <= 0"
             @click="emit('payWalletForSeat', seat)"
           >{{ t('waiterPage.payWalletForSeat') }}</button>
+          <button
+            class="ui-press ui-touch-target shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-300 transition-colors hover:border-sky-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500/60 disabled:opacity-50"
+            :disabled="seatPayableAmount(seat) <= 0"
+            @click="emit('payCardForSeat', seat)"
+          >{{ t('dailyReady.payCard') }}</button>
         </div>
       </div>
     </div>
@@ -112,6 +117,13 @@
       <span class="text-xl" aria-hidden="true">💳</span>
       <span class="text-base font-bold">{{ t('waiterPage.payWalletMethod') }}</span>
     </button>
+    <!-- Card (TPE) — recording only, never enters the cash drawer -->
+    <button
+      class="ui-press ui-touch-target w-full flex items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-4 text-sky-300 transition-colors hover:border-sky-400 hover:bg-sky-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+      @click="emit('payCard', 'full')"
+    >
+      <span class="text-base font-bold">{{ t('dailyReady.payCard') }} · {{ fmtOrderPrice(settleOutstanding(order), order.currency) }}</span>
+    </button>
     <!-- Collapsible split section -->
     <div class="rounded-lg border border-slate-700/60 bg-slate-800/40">
       <button
@@ -148,7 +160,7 @@
           class="w-full rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-[var(--color-secondary)] focus:outline-none"
         />
         <p class="text-[11px] text-slate-500">{{ t('waiterPage.splitHint') }}</p>
-        <div class="grid grid-cols-2 gap-2 pt-1">
+        <div class="grid grid-cols-3 gap-2 pt-1">
           <button
             class="ui-press ui-touch-target flex flex-col items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-3 text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             @click="emit('payCash')"
@@ -162,6 +174,12 @@
           >
             <span class="text-xl" aria-hidden="true">💳</span>
             <span class="text-sm font-semibold">{{ t('waiterPage.payWalletMethod') }}</span>
+          </button>
+          <button
+            class="ui-press ui-touch-target flex flex-col items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-3 text-sky-300 transition-colors hover:border-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+            @click="emit('payCard')"
+          >
+            <span class="text-sm font-semibold">{{ t('dailyReady.payCard') }}</span>
           </button>
         </div>
       </div>
@@ -225,7 +243,7 @@ const splitSectionOpen = defineModel('splitSectionOpen', { type: Boolean, defaul
 const splitAmount = defineModel('splitAmount', { type: [String, Number], default: '' });
 
 const emit = defineEmits([
-  'close', 'loadSeatGroups', 'payCash', 'payWallet', 'payCashForSeat', 'payWalletForSeat',
+  'close', 'loadSeatGroups', 'payCash', 'payWallet', 'payCard', 'payCashForSeat', 'payWalletForSeat', 'payCardForSeat',
 ]);
 
 // R10-C / U2: a seat whose every line is comped bills 0.00 — mark it free

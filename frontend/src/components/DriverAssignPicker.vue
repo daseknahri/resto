@@ -40,6 +40,14 @@
         </li>
       </ul>
       <input
+        v-if="noteBodyField"
+        v-model="noteText"
+        maxlength="300"
+        class="ui-input"
+        :placeholder="notePlaceholder"
+        :aria-label="notePlaceholder"
+      />
+      <input
         v-if="needsOverride"
         v-model="overrideReason"
         maxlength="300"
@@ -51,7 +59,7 @@
       <div v-if="selected" class="flex gap-2">
         <button
           class="ui-touch-target min-h-[44px] flex-1 rounded-lg border border-emerald-500/50 bg-emerald-900/25 px-3 py-2 text-xs font-bold text-emerald-200 disabled:opacity-40"
-          :disabled="busy || (needsOverride && !overrideReason.trim())"
+          :disabled="busy || (needsOverride && !overrideReason.trim()) || Boolean(noteBodyField && !noteText.trim())"
           @click="confirmAssign"
         >{{ t('driverAssign.confirmCta', { name: selected.name }) }}</button>
         <button
@@ -83,6 +91,10 @@ const props = defineProps({
   /** Extra assign body fields (owner: {action:'assign_driver'}, admin: {action:'assign'}). */
   assignBody: { type: Object, default: () => ({}) },
   currentDriverId: { type: [String, Number], default: null },
+  /** Optional required note sent as body[noteBodyField] (frozen reassign:
+   *  'food_transfer_note'). Empty = no note field (existing behaviour). */
+  noteBodyField: { type: String, default: '' },
+  notePlaceholder: { type: String, default: '' },
   fmtMoney: { type: Function, required: true },
 });
 
@@ -97,6 +109,7 @@ const candidates = ref([]);
 const selectedId = ref(null);
 const selected = computed(() => candidates.value.find((c) => c.id === selectedId.value) || null);
 const overrideReason = ref('');
+const noteText = ref('');
 // BE: offline / stale-GPS assign needs a recorded override_reason.
 const needsOverride = computed(() => Boolean(selected.value && !selected.value.assignable));
 
@@ -128,15 +141,17 @@ const confirmAssign = async () => {
   try {
     const body = { ...props.assignBody, driver_id: selected.value.id };
     if (overrideReason.value.trim()) body.override_reason = overrideReason.value.trim();
+    if (props.noteBodyField) body[props.noteBodyField] = noteText.value.trim();
     const { data } = await api.post(props.assignUrl, body);
     open.value = false;
     selectedId.value = null;
     overrideReason.value = '';
+    noteText.value = '';
     emit('assigned', data);
   } catch (err) {
     error.value = isFeatureUnavailable(err)
       ? t('driverAssign.unavailable')
-      : t('driverAssign.failed');
+      : err?.response?.data?.detail || t('driverAssign.failed');
   } finally {
     busy.value = false;
   }

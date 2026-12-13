@@ -35,6 +35,17 @@
       </div>
     </div>
 
+    <!-- Driver COD hand-in (cash IN) + commission owed — daily readiness -->
+    <OwnerDriverCashHandIn :held-by-driver="heldByDriver" @confirmed="fetchCommission" />
+    <section v-if="commission" class="ui-panel ui-reveal space-y-1 p-4 md:p-5" style="--ui-delay:70ms">
+      <p class="ui-kicker">{{ t('dailyReady.commissionOwedTitle') }}</p>
+      <p class="text-2xl font-bold tabular-nums text-amber-300">{{ fmtBalance(commission.owed ?? 0) }}</p>
+      <p v-if="commission.accruedToday !== null" class="text-xs text-slate-400">
+        {{ t('dailyReady.commissionAccruedToday', { amount: fmtBalance(commission.accruedToday) }) }}
+      </p>
+      <p class="text-xs text-slate-500">{{ t('dailyReady.commissionOwedHint') }}</p>
+    </section>
+
     <!-- Driver cash-out — confirm you handed a driver cash; it credits your float -->
     <section class="ui-panel ui-reveal space-y-3 p-4 md:p-5" style="--ui-delay:80ms">
       <div class="space-y-0.5">
@@ -61,6 +72,9 @@
       <div v-else class="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-4">
         <p class="text-sm font-medium text-slate-200">
           {{ t('ownerWallet.driverCashoutConfirmLine', { name: cashoutPreview.driver_name, amount: fmtBalance(cashoutPreview.amount) }) }}
+        </p>
+        <p v-if="cashoutHeldAmount > 0" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200" role="alert">
+          {{ t('dailyReady.cashoutHeldWarning', { amount: fmtBalance(cashoutHeldAmount) }) }}
         </p>
         <div class="flex gap-2">
           <button class="ui-btn-primary ui-press flex-1 py-2 text-sm disabled:opacity-50" :disabled="cashoutBusy" @click="confirmCashout">
@@ -344,6 +358,8 @@
 import { computed, onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
+import OwnerDriverCashHandIn from '../components/OwnerDriverCashHandIn.vue';
+import { zReportExtras } from '../lib/dailyReadiness';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useToastStore } from '../stores/toast';
@@ -674,8 +690,31 @@ const doTopup = async () => {
   }
 };
 
+// ── Commission owed + driver-held cash (Z-report driver_cash/commission) ──
+const commission = ref(null);
+const heldByDriver = ref([]);
+const fetchCommission = async () => {
+  try {
+    const { data } = await api.get('/owner/z-report/');
+    const extras = zReportExtras(data);
+    heldByDriver.value = extras?.heldByDriver || [];
+    commission.value = extras?.hasCommission
+      ? { owed: extras.commissionOwed, accruedToday: extras.commissionAccruedToday }
+      : null;
+  } catch {
+    // Graceful: commission/held lines simply stay hidden on old backends.
+    commission.value = null;
+    heldByDriver.value = [];
+  }
+};
+// Cash-out preview may carry the driver's COD held (BE contract 7 net rule).
+const cashoutHeldAmount = computed(() =>
+  Number(cashoutPreview.value?.cash_held ?? cashoutPreview.value?.cod_held ?? cashoutPreview.value?.driver_cash_held ?? 0) || 0,
+);
+
 onMounted(() => {
   fetchFloat();
+  fetchCommission();
   const q = (route.query.q || '').toString().trim();
   if (q.length >= 2) {
     searchQuery.value = q;

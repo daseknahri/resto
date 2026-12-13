@@ -85,22 +85,22 @@
             <p class="text-sm font-semibold" :class="isOpen ? 'text-emerald-200' : 'text-amber-300'" aria-live="polite">
               {{ isOpen ? t("ownerHome.restaurantOpen") : t("ownerHome.restaurantClosed") }}
             </p>
-            <p class="text-[11px] text-slate-500">{{ t("ownerHome.openToggleHint") }}</p>
+            <p class="text-[11px] text-slate-500">{{ openReasonLine }}</p>
           </div>
         </div>
         <button
           class="ui-touch-target inline-flex shrink-0 items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
-          :class="isOpen
+          :class="manualOpen
             ? 'border-red-500/50 text-red-300 hover:bg-red-500/10'
             : 'border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/10'"
           :disabled="togglingOpen"
           :aria-busy="togglingOpen"
-          :aria-label="togglingOpen ? t('common.loading') : (isOpen ? t('ownerHome.closeNow') : t('ownerHome.openNow'))"
-          :aria-pressed="isOpen"
+          :aria-label="togglingOpen ? t('common.loading') : (manualOpen ? t('ownerHome.closeNow') : t('ownerHome.openNow'))"
+          :aria-pressed="manualOpen"
           @click="toggleOpen"
         >
           <svg v-if="togglingOpen" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3 w-3 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
-          {{ togglingOpen ? t("common.loading") : (isOpen ? t("ownerHome.closeNow") : t("ownerHome.openNow")) }}
+          {{ togglingOpen ? t("common.loading") : (manualOpen ? t("ownerHome.closeNow") : t("ownerHome.openNow")) }}
         </button>
       </div>
 
@@ -697,6 +697,7 @@ import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled } from "../lib/ownerLiveFocus";
+import { openState } from '../lib/dailyReadiness';
 import api from "../lib/api";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { bustCache } from "../lib/staleCache";
@@ -813,7 +814,24 @@ const fetchDashboardSummary = async () => {
 // ── Profile-derived state ─────────────────────────────────────────────────────
 const profile = computed(() => tenant.meta?.profile || {});
 const published = computed(() => profile.value?.is_menu_published === true);
-const isOpen = computed(() => profile.value?.is_open !== false);
+const openStateView = computed(() => openState(profile.value));
+const isOpen = computed(() => openStateView.value.isOpenNow);
+const manualOpen = computed(() => openStateView.value.manualOpen);
+const openReasonLine = computed(() => {
+  const st = openStateView.value;
+  if (st.reason === 'paused' && st.pausedUntil) {
+    let time = st.pausedUntil;
+    try {
+      time = new Intl.DateTimeFormat(currentLocale.value, { hour: '2-digit', minute: '2-digit' })
+        .format(new Date(st.pausedUntil));
+    } catch { /* keep raw */ }
+    return t('dailyReady.openPausedUntil', { time });
+  }
+  if (st.reason === 'hours') return t('dailyReady.openClosedHours');
+  if (st.reason === 'closure') return t('dailyReady.openClosedClosure');
+  if (st.reason === 'manual') return t('dailyReady.openClosedManual');
+  return t('ownerHome.openToggleHint');
+});
 const togglingOpen = ref(false);
 // Quick operational toggles (owner controls; delivery PRICING is admin-only).
 const acceptingDelivery = computed(() => profile.value?.delivery_enabled !== false);
@@ -871,7 +889,7 @@ const planModeLabel = computed(() => {
 // ── Open/Closed toggle ────────────────────────────────────────────────────────
 const toggleOpen = async () => {
   if (togglingOpen.value) return;
-  const newValue = !isOpen.value;
+  const newValue = !manualOpen.value;
   // Confirm only when taking the storefront offline; resuming needs no confirm.
   if (!newValue) {
     const ok = await confirm({

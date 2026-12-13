@@ -815,6 +815,8 @@
                   'bg-violet-500/15 border border-violet-500/30 text-violet-300': ['picked_up','arrived_at_customer','returning'].includes(o.delivery_job.status),
                   'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300': o.delivery_job.status === 'delivered',
                   'bg-red-500/15 border border-red-500/30 text-red-300': o.delivery_job.status === 'failed',
+                  'bg-amber-500/15 border border-amber-500/30 text-amber-300': ['returned','frozen'].includes(o.delivery_job.status),
+                  'bg-slate-500/15 border border-slate-500/30 text-slate-300': o.delivery_job.status === 'cancelled',
                 }"
               >{{ t(`ownerOrders.djStatus_${o.delivery_job.status}`) }}</span>
             </div>
@@ -906,6 +908,19 @@
                 <span aria-hidden="true">✓</span> {{ t(`ownerOrders.djResolution_${o.delivery_job.resolution}`) }}
               </p>
             </div>
+
+            <!-- Returned / frozen exception closure (daily readiness) -->
+            <DeliveryExceptionPanel
+              v-if="['returned','frozen'].includes(o.delivery_job.status)"
+              :job="o.delivery_job"
+              mode="owner"
+              :order-id="o.id"
+              :order="o"
+              :fmt-money="(v) => formatCurrency(v, o.currency)"
+              :acting="deliveryActing === o.id"
+              @action="(action, extra) => deliveryAction(o, action, extra)"
+              @assigned="order.fetchOrders()"
+            />
 
             <!-- Rate driver button (only when delivered and not yet rated) -->
             <div v-if="o.delivery_job.status === 'delivered' && !o.delivery_job.restaurant_driver_rating">
@@ -1382,6 +1397,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import DriverAssignPicker from '../components/DriverAssignPicker.vue';
+import DeliveryExceptionPanel from '../components/DeliveryExceptionPanel.vue';
 import OwnerOrdersTrackModal from "../components/OwnerOrdersTrackModal.vue";
 import OwnerOrders86Board from "../components/OwnerOrders86Board.vue";
 import OwnerOrdersFilterSheet from "../components/OwnerOrdersFilterSheet.vue";
@@ -1733,7 +1749,7 @@ const paymentLabel = (v) => (_PAYMENT_LABELS[v] ? t(_PAYMENT_LABELS[v]) : v);
 // joined with " + " when an order was split across methods). The full ledger
 // stays lazy-loaded behind "Load payment details".
 const paymentMethodsLabel = (o) => (o.payment_methods || [])
-  .map((m) => (m === "cash" ? t("ownerOrders.methodCash") : m === "wallet" ? t("ownerOrders.methodWallet") : m))
+  .map((m) => (m === "cash" ? t("ownerOrders.methodCash") : m === "wallet" ? t("ownerOrders.methodWallet") : m === "card" ? t("dailyReady.methodCard") : m))
   .join(" + ");
 
 // ── Status tabs ───────────────────────────────────────────────────────────────
@@ -2287,19 +2303,24 @@ const settlingOrderId = ref(null);
 const settleOrder = async (payload) => {
   const o = payload?.order ?? payload;
   const cashAmount = payload?.cashAmount ?? null;
+  const tenderMethod = payload?.method === 'card' ? 'card' : 'cash';
   if (settlingOrderId.value) return;
   settlingOrderId.value = o.id;
   try {
     // On a READY order, settling the bill also closes it out (dine-in "settle & close").
     const body = { complete: o.status === "ready" };
     const n = cashAmount !== null && cashAmount !== "" ? Number(cashAmount) : 0;
-    if (n > 0) body.cash_amount = cashAmount;
+    if (tenderMethod === 'card') {
+      body.payment_method = 'card';
+      if (n > 0) body.card_amount = cashAmount;
+    } else if (n > 0) body.cash_amount = cashAmount;
     const res = await api.post(`/owner/orders/${o.id}/mark-paid/`, body);
     o.payment_status = res.data.payment_status;
     if (res.data.completed) o.status = res.data.status;
-    if (res.data.cash_recorded) {
+    const recorded = res.data.cash_recorded ?? res.data.card_recorded;
+    if (recorded) {
       const prev = Number(o.amount_paid) || 0;
-      o.amount_paid = (prev + Number(res.data.cash_recorded)).toFixed(2);
+      o.amount_paid = (prev + Number(recorded)).toFixed(2);
       if (res.data.payment_status === "paid") o.outstanding = "0.00";
     }
     toast.show(t("ownerOrders.markedPaid"), "success");
@@ -2366,10 +2387,14 @@ const DJ_ACTION_TOASTS = {
   redispatched: "ownerOrders.djAction_redispatched",
   refunded_cancelled: "ownerOrders.djAction_refunded_cancelled",
   noshow_paid: "ownerOrders.djAction_noshow_paid",
+  returned_refunded: "ownerOrders.djAction_refunded_cancelled",
+  returned_redispatched: "ownerOrders.djAction_redispatched",
+  frozen_reassigned: "ownerOrders.djAction_redispatched",
+  frozen_failed: "ownerOrders.djActionDone",
 };
 const deliveryActing = ref(null);  // order id currently being resolved
 const djConfirmId = ref(null);     // order id awaiting refund_cancel inline confirm
-const deliveryAction = async (o, action) => {
+const deliveryAction = async (o, action, extra = {}) => {
   if (deliveryActing.value) return;
   // Paying the driver for a customer no-show is a money-out action — confirm it (its sibling
   // refund-cancel already gates behind the inline confirm; this one fired on a single tap).
@@ -2387,7 +2412,7 @@ const deliveryAction = async (o, action) => {
   }
   deliveryActing.value = o.id;
   try {
-    const { data } = await api.post(`/owner/orders/${o.id}/delivery-action/`, { action });
+    const { data } = await api.post(`/owner/orders/${o.id}/delivery-action/`, { action, ...extra });
     toast.show(t(DJ_ACTION_TOASTS[data.resolution] || "ownerOrders.djActionDone"), 'success');
     djConfirmId.value = null;
     await order.fetchOrders();

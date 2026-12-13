@@ -11,6 +11,18 @@
     />
 
     <!-- ── Status banners + empty state (RISK FE-2) ────────────────────────── -->
+    <div
+      v-if="cart.tableContextExpired || cart.cartExpired"
+      class="flex items-start justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
+      role="alert"
+    >
+      <span>
+        <span class="block font-semibold">{{ t('dailyReady.tableExpiredTitle') }}</span>
+        <span class="block text-xs text-amber-200/85">{{ cart.tableContextExpired ? t('dailyReady.tableExpiredBody') : t('dailyReady.cartExpiredBody') }}</span>
+      </span>
+      <button type="button" class="ui-touch-target shrink-0 rounded-xl border border-amber-400/50 px-3 text-xs font-semibold" @click="cart.dismissExpiryNotice()">{{ t('common.dismiss') }}</button>
+    </div>
+
     <CartClosedBanner v-if="!isRestaurantOpen && !isBrowseOnlyPlan" />
 
     <CartBrowseOnlyBanner v-if="isBrowseOnlyPlan" />
@@ -2692,6 +2704,7 @@ const applyExpressCheckout = () => {
 };
 
 onMounted(async () => {
+  cart.expireStaleContext();
   customerStore.fetchCustomer(); // no-op if layout already fetched it
   branchStore.load(); // Phase 3 (D3): branch list for the storefront picker
   fetchSavedAddresses();

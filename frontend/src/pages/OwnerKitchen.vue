@@ -123,6 +123,12 @@
 
     <!-- New-order flash banner (supplements audio alert in noisy kitchens) -->
     <OwnerKitchenNewOrderBanner :show="newOrderFlash" />
+    <button
+      v-if="kitchenSoundOn && !kitchenSoundPrimed"
+      type="button"
+      class="mx-3 mt-2 rounded-full border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
+      @click="primeKitchenSound"
+    >{{ t('dailyReady.kitchenSoundTap') }}</button>
 
     <!-- Station / prep-station filter bars -->
     <OwnerKitchenFilterBars
@@ -456,9 +462,20 @@ const _ensureAudioCtx = () => {
   }
   return _kitchenAudioCtx;
 };
+const kitchenSoundPrimed = ref(false);
+const primeKitchenSound = () => {
+  // Prime/resume on the first user gesture anywhere (autoplay policy):
+  // sound defaults ON, so without this the first beep after a reload is
+  // swallowed until someone toggles sound off/on.
+  const ctx = _ensureAudioCtx();
+  if (ctx && ctx.state === 'suspended') {
+    ctx.resume().then(() => { kitchenSoundPrimed.value = true; }).catch(() => {});
+  } else if (ctx) {
+    kitchenSoundPrimed.value = true;
+  }
+};
 const toggleKitchenSound = () => {
-  // Prime the AudioContext on the click that enables sound (autoplay policy).
-  if (!kitchenSoundOn.value) _ensureAudioCtx();
+  if (!kitchenSoundOn.value) primeKitchenSound();
   kitchenSoundOn.value = !kitchenSoundOn.value;
 };
 
@@ -808,6 +825,8 @@ onMounted(async () => {
   });
 
   waiter.setupConnectivityListeners();
+  document.addEventListener("pointerdown", primeKitchenSound, { once: true });
+  document.addEventListener("keydown", primeKitchenSound, { once: true });
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("visibilitychange", onKitchenPageVisible);
 
@@ -840,6 +859,8 @@ onUnmounted(() => {
   stopKitchenPolling();
   stopClock();
   clearTimeout(flashTimer);
+  document.removeEventListener("pointerdown", primeKitchenSound);
+  document.removeEventListener("keydown", primeKitchenSound);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   document.removeEventListener("visibilitychange", onKitchenPageVisible);
   waiter.teardownConnectivityListeners();
