@@ -503,6 +503,22 @@
             <span class="font-semibold text-slate-400">{{ t("ownerOrders.note") }}:</span> {{ o.customer_note }}
           </p>
 
+          <!-- Returned / frozen exception closure: returned orders are
+               CANCELLED, so they only appear here in history -- without
+               this panel the P0 closure was unreachable in owner UI
+               (verified live 13 Dec, RICH-123). -->
+          <DeliveryExceptionPanel
+            v-if="o.delivery_job && ['returned','frozen'].includes(o.delivery_job.status)"
+            :job="o.delivery_job"
+            mode="owner"
+            :order-id="o.id"
+            :order="o"
+            :fmt-money="(v) => formatCurrency(v, o.currency)"
+            :acting="deliveryActing === o.id"
+            @action="(action, extra) => deliveryAction(o, action, extra)"
+            @assigned="reloadHistory()"
+          />
+
           <!-- Print button for historical orders -->
           <div class="flex gap-2">
             <button class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" @click="printTicket(o)">
@@ -1588,7 +1604,7 @@ const orders86MarkAllUnavailable = async () => {
   }
 };
 
-// Open the 86 board; auto-open when sold-out items exist on first load.
+// Open the 86 board on demand (floating Sold-out button).
 const open86BoardFromOrders = () => {
   orders86BoardOpen.value = true;
   orders86Search.value = "";
@@ -1604,10 +1620,10 @@ const seed86Count = async () => {
   try {
     const { data } = await api.get("/dishes/", { timeout: 6000 });
     orders86Dishes.value = Array.isArray(data) ? data : [];
-    // Auto-open panel if there are sold-out items (spec: default open when soldOutCount>0)
-    if (orders86SoldOutCount.value > 0) {
-      orders86BoardOpen.value = true;
-    }
+    // Daily-readiness integration: do NOT auto-open the 86 modal on
+    // load -- it blocked the orders list every visit whenever any dish
+    // was sold out (verified live 13 Dec). The floating Sold-out badge
+    // button still surfaces the count and opens the board on demand.
   } catch { /* non-critical — badge stays at 0 */ }
 };
 
@@ -2416,6 +2432,9 @@ const deliveryAction = async (o, action, extra = {}) => {
     toast.show(t(DJ_ACTION_TOASTS[data.resolution] || "ownerOrders.djActionDone"), 'success');
     djConfirmId.value = null;
     await order.fetchOrders();
+    // Returned closure lives in history (cancelled orders): refresh it
+    // too so the exception panel clears after resolution.
+    if (activeTab.value === 'history') reloadHistory();
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('ownerOrders.djActionFailed'), 'error');
     djConfirmId.value = null;

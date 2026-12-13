@@ -11,7 +11,7 @@
        confirm_return/refund_cancel to the parent, which posts them to the
        admin action endpoint and surfaces the backend error gracefully. -->
   <div
-    v-if="job && (job.status === 'returned' || job.status === 'frozen')"
+    v-if="job && ((job.status === 'returned' && !returnResolved) || job.status === 'frozen')"
     class="space-y-2 rounded-lg border p-2"
     :class="age.level === 'critical'
       ? 'border-red-500/50 bg-red-900/25'
@@ -103,6 +103,12 @@ const { t } = useI18n();
 const { prompt } = usePromptModal();
 
 const age = computed(() => exceptionAge(props.job));
+// Returned job status stays 'returned' after closure (resolution carries
+// the outcome): hide the panel once resolved, else it reappears forever
+// in history after a successful confirm (verified live 13 Dec).
+const returnResolved = computed(() =>
+  Boolean(props.job?.return_confirmed_at) ||
+  ['returned_refunded', 'returned_redispatched'].includes(props.job?.resolution));
 const assignUrl = computed(() =>
   props.mode === 'admin'
     ? `/admin/delivery-jobs/${props.job?.id}/action/`
