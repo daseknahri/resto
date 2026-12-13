@@ -8874,6 +8874,34 @@ class OwnerDriverCashHandInView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
+        # Integration 13 Dec: owner reject (FE contract). Tenant-scoped,
+        # pending only; releases the reservation so the driver can
+        # re-initiate. No code needed -- rejecting takes no cash.
+        if request.path.rstrip("/").endswith("/reject"):
+            handin_id = request.data.get("handin_id")
+            if not handin_id:
+                return Response(
+                    {"detail": "handin_id is required.",
+                     "code": "missing_handin_id"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            from accounts.cash_service import (
+                CashHandInError as _CHIErr,
+                _serialize_handin as _ser_hi,
+                resolve_handin as _resolve_hi,
+            )
+            try:
+                handin = _resolve_hi(
+                    handin_id, action="reject", tenant_id=tenant.id)
+            except _CHIErr as e:
+                _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                         else status.HTTP_409_CONFLICT)
+                return Response({"detail": str(e), "code": e.code},
+                                status=_http)
+            row = _ser_hi(handin)
+            row.pop("code", None)
+            row["restaurant_name"] = getattr(tenant, "name", "") or ""
+            return Response({"ok": True, "handin": row})
         code = (request.data.get("code") or "").strip()
         handin_id = request.data.get("handin_id")
         # P1-7: the code is the physical-presence proof. ID-only confirm

@@ -604,18 +604,17 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         return handin
 
 
-def resolve_handin(handin_id, *, action, driver_id=None):
+def resolve_handin(handin_id, *, action, driver_id=None, tenant_id=None):
     """Reject (admin/owner) or cancel (owning driver) a pending hand-in."""
     from .models import DriverCashHandIn
 
     if action not in ("reject", "cancel"):
         raise CashHandInError("Unknown action.", code="bad_action")
     with transaction.atomic():
-        handin = (
-            DriverCashHandIn.objects.select_for_update()
-            .filter(pk=handin_id)
-            .first()
-        )
+        _qs = DriverCashHandIn.objects.select_for_update().filter(pk=handin_id)
+        if tenant_id is not None:
+            _qs = _qs.filter(tenant_id=tenant_id)
+        handin = _qs.first()
         if handin is None:
             raise CashHandInError("Hand-in not found.", code="not_found")
         if action == "cancel" and handin.driver_id != driver_id:

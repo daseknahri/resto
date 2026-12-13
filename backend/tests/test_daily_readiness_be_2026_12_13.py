@@ -825,3 +825,109 @@ class DailyReadinessPgTests(TransactionTestCase):
         self.assertEqual(data["driver_cash"]["handins_today_count"], 1)
         self.assertEqual(data["commission"]["owed_total"], "6.00")
         self.assertEqual(data["unresolved"]["returned"], 1)
+
+    # -- integration 13 Dec: owner reject + admin confirm_return --
+    def test_owner_handin_reject_tenant_scoped(self):
+        from accounts.cash_service import initiate_handin
+        from accounts.models import DeliveryJob, DriverCashHandIn
+        from menu.views import OwnerDriverCashHandInView
+
+        driver = self._driver()
+        order = self._order()
+        self._job(order, driver, status=DeliveryJob.Status.DELIVERED,
+                  cash_collected=Decimal("200.00"), returned_at=None)
+        handin, _dup = initiate_handin(
+            driver.id, Decimal("120.00"), tenant_id=self.tenant_row.id,
+            idempotency_key="daily-reject-1")
+        # Missing id -> 400.
+        resp = self._call(
+            OwnerDriverCashHandInView, "post",
+            "/api/owner/driver-cash-handin/reject/", {}, self.owner)
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data["code"], "missing_handin_id")
+        # Other tenant's hand-in is invisible (404), stays pending.
+        other = DriverCashHandIn.objects.create(
+            driver=driver, tenant_id=999999, amount=Decimal("50.00"),
+            code="999999", idempotency_key="daily-reject-2")
+        resp = self._call(
+            OwnerDriverCashHandInView, "post",
+            "/api/owner/driver-cash-handin/reject/",
+            {"handin_id": other.id}, self.owner)
+        self.assertEqual(resp.status_code, 404, resp.data)
+        other.refresh_from_db()
+        self.assertEqual(other.status, DriverCashHandIn.Status.PENDING)
+        # Own reject works, code never echoed, replay -> 409 not_pending.
+        resp = self._call(
+            OwnerDriverCashHandInView, "post",
+            "/api/owner/driver-cash-handin/reject/",
+            {"handin_id": handin.id}, self.owner)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data["handin"]["status"], "rejected")
+        self.assertNotIn("code", resp.data["handin"])
+        resp = self._call(
+            OwnerDriverCashHandInView, "post",
+            "/api/owner/driver-cash-handin/reject/",
+            {"handin_id": handin.id}, self.owner)
+        self.assertEqual(resp.status_code, 409, resp.data)
+        self.assertEqual(resp.data["code"], "not_pending")
+        # Kitchen-only staff cannot reject (no manage_orders).
+        resp = self._call(
+            OwnerDriverCashHandInView, "post",
+            "/api/owner/driver-cash-handin/reject/",
+            {"handin_id": other.id}, self.kitchen)
+        self.assertEqual(resp.status_code, 403, resp.data)
+
+    def test_admin_confirm_return_refund_and_errors(self):
+        import uuid as _uuid
+
+        from accounts.models import User
+        from accounts.views import AdminDeliveryJobActionView
+        from menu.models import Order
+
+        admin = User.objects.create_user(
+            username=f"daily-admin-{_uuid.uuid4().hex[:8]}",
+            password="x", is_superuser=True, is_staff=True)
+        customer = self._customer("0.00")
+        driver = self._driver()
+        order = self._order(customer=customer)
+        job = self._job(order, driver)
+        # Bad outcome surfaces the owner-view code.
+        resp = self._call(
+            AdminDeliveryJobActionView, "post",
+            f"/api/admin/delivery-jobs/{job.id}/action/",
+            {"action": "confirm_return", "outcome": "bogus"}, admin,
+            job_id=job.id)
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data["code"], "bad_outcome")
+        # Refund closure: order cancelled, wallet refunded, return pay.
+        resp = self._call(
+            AdminDeliveryJobActionView, "post",
+            f"/api/admin/delivery-jobs/{job.id}/action/",
+            {"action": "confirm_return", "outcome": "refund_cancel"},
+            admin, job_id=job.id)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data["resolution"], "returned_refunded")
+        self.assertIn("job", resp.data)
+        with schema_context(SCHEMA):
+            self.assertEqual(Order.objects.get(pk=order.pk).status,
+                             Order.Status.CANCELLED)
+        customer.refresh_from_db()
+        driver.refresh_from_db()
+        self.assertEqual(customer.wallet_balance, Decimal("120.00"))
+        self.assertEqual(driver.wallet_balance, Decimal("7.00"))
+        # Unknown job -> 404; non-returned job -> 409 not_returned.
+        resp = self._call(
+            AdminDeliveryJobActionView, "post",
+            "/api/admin/delivery-jobs/999999/action/",
+            {"action": "confirm_return"}, admin, job_id=999999)
+        self.assertEqual(resp.status_code, 404, resp.data)
+        o2 = self._order()
+        from accounts.models import DeliveryJob
+        j2 = self._job(o2, driver, status=DeliveryJob.Status.SEARCHING,
+                       returned_at=None)
+        resp = self._call(
+            AdminDeliveryJobActionView, "post",
+            f"/api/admin/delivery-jobs/{j2.id}/action/",
+            {"action": "confirm_return"}, admin, job_id=j2.id)
+        self.assertEqual(resp.status_code, 409, resp.data)
+        self.assertEqual(resp.data["code"], "not_returned")

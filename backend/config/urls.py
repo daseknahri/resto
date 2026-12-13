@@ -215,6 +215,7 @@ urlpatterns = [
     # Wave D-A COD cash hand-in: owner list + confirm (own tenant only).
     path("api/owner/driver-cash-handin/", OwnerDriverCashHandInView.as_view(), name="owner-driver-cash-handin"),
     path("api/owner/driver-cash-handin/confirm/", OwnerDriverCashHandInView.as_view(), name="owner-driver-cash-handin-confirm"),
+    path("api/owner/driver-cash-handin/reject/", OwnerDriverCashHandInView.as_view(), name="owner-driver-cash-handin-reject"),
     path("api/owner/orders/<int:order_id>/", OwnerOrderDetailView.as_view(), name="owner-order-detail"),
     path("api/owner/orders/<int:order_id>/status/", OwnerOrderStatusUpdateView.as_view(), name="owner-order-status"),
     path("api/owner/orders/<int:order_id>/delivery-action/", OwnerDeliveryJobActionView.as_view(), name="owner-delivery-action"),

@@ -143,8 +143,6 @@ def serialize_user_session(user):
     perm_void = bool(all_access or user.perm_void)
     perm_kitchen = bool(
         all_access or getattr(user, "perm_kitchen", False) or perm_manage_orders)
-    perm_kitchen = bool(
-        all_access or getattr(user, "perm_kitchen", False) or perm_manage_orders)
     return {
         "id": user.id,
         "username": user.username,
@@ -14177,7 +14175,7 @@ class AdminDeliveryJobActionView(APIView):
         from .models import DeliveryJob as _DJob
 
         action = (request.data.get("action") or "").strip()
-        if action not in ("redispatch", "cancel", "assign",
+        if action not in ("redispatch", "cancel", "assign", "confirm_return",
                           "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -14229,6 +14227,59 @@ class AdminDeliveryJobActionView(APIView):
                 "job": _serialize_delivery_job(
                     job, business_type=job.business_type or "restaurant"),
             })
+        # Integration 13 Dec: admin returned-order closure (FE contract).
+        # Delegates to the owner delivery-action view inside the job's
+        # tenant schema so refund/redispatch/return-pay logic exists once.
+        # Platform admins pass _can_edit_tenant_order/_staff_clocked_in.
+        if action == "confirm_return":
+            from django_tenants.utils import tenant_context as _tc_cr
+            from menu.models import Order as _OrderCR
+            from menu.views import OwnerDeliveryJobActionView as _OwnerAct
+            from tenancy.models import Tenant as _TenantCR
+
+            _job_cr = _DJob.objects.filter(pk=job_id).first()
+            if _job_cr is None:
+                return Response(
+                    {"detail": "Delivery job not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+            _tenant_cr = _TenantCR.objects.filter(
+                pk=_job_cr.tenant_id).first()
+            if _tenant_cr is None:
+                return Response(
+                    {"detail": "Restaurant not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+            _prev_tenant = getattr(request, "tenant", None)
+            try:
+                with _tc_cr(_tenant_cr):
+                    _order_cr = _OrderCR.objects.filter(
+                        order_number=_job_cr.order_number).first()
+                    if _order_cr is None:
+                        return Response(
+                            {"detail": "Order not found.",
+                             "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+                    request.tenant = _tenant_cr
+                    _resp_cr = _OwnerAct().post(
+                        request, order_id=_order_cr.id)
+            finally:
+                request.tenant = _prev_tenant
+            if _resp_cr.status_code == 200:
+                log_admin_action(
+                    action="delivery_job_return_confirmed",
+                    request=request,
+                    target_repr=f"job:{_job_cr.id}:{_job_cr.order_number}",
+                    metadata={"job_id": _job_cr.id,
+                              "tenant_id": _job_cr.tenant_id,
+                              "order_number": _job_cr.order_number,
+                              "outcome": (_resp_cr.data or {}).get("outcome")},
+                )
+                _job_cr.refresh_from_db()
+                _data_cr = dict(_resp_cr.data or {})
+                _data_cr["job"] = _serialize_delivery_job(
+                    _job_cr,
+                    business_type=_job_cr.business_type or "restaurant")
+                return Response(_data_cr, status=_resp_cr.status_code)
+            return _resp_cr
         _order_resolution = str(
             request.data.get("order_resolution") or "refund_cancel").strip()
         if action == "cancel" and _order_resolution not in ("refund_cancel", "rejob"):

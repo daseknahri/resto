@@ -194,7 +194,8 @@ const rejectHandIn = async (h) => {
   error.value = '';
   busy.value = true;
   try {
-    // Assumed contract (no owner reject in fix-be-record.md yet).
+    // Owner reject contract (integration 13 Dec): tenant-scoped,
+    // pending only; 404 = not this restaurant / already resolved.
     await api.post('/owner/driver-cash-handin/reject/', { handin_id: h.id });
     await fetchPending();
   } catch (err) {

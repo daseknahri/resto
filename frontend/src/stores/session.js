@@ -26,15 +26,13 @@ export const useSessionStore = defineStore("session", {
     canManageOrders: (state) => state.user?.permissions?.manage_orders !== false,
     canViewRevenue: (state) => state.user?.permissions?.view_revenue !== false,
     canEditMenu: (state) => state.user?.permissions?.edit_menu !== false,
-    // Kitchen-only staff (BE contract 4: permissions.kitchen, default
-    // False; owner always true). TODO(contract): once every backend
-    // sends permissions.kitchen, drop the manage_orders fallback for
-    // payloads that predate the flag.
+    // Kitchen-only staff (BE contract 4: permissions.kitchen is the
+    // EFFECTIVE flag -- owner OR perm_kitchen OR perm_manage_orders --
+    // and is always sent; integration 13 Dec dropped the pre-flag
+    // manage_orders fallback, which let kitchen=false staff into KDS).
     canKitchen: (state) => {
       if (state.user?.role === "tenant_owner") return true;
-      const perms = state.user?.permissions;
-      if (perms && typeof perms.kitchen === "boolean") return perms.kitchen;
-      return perms?.manage_orders !== false && state.user?.role === "tenant_staff";
+      return state.user?.permissions?.kitchen === true;
     },
   },
   actions: {

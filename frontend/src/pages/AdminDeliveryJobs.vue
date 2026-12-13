@@ -535,8 +535,8 @@ const doJobAction = async (j, action) => {
 };
 
 // Daily-readiness: frozen fail + returned closure via the admin action
-// endpoint (frozen actions are BE contract #3; returned confirm_return is
-// assumed admin parity — a 400 surfaces as the board action error).
+// endpoint (frozen = BE contract #3; confirm_return admin parity landed
+// in integration 13 Dec, delegating to the owner closure logic).
 const doExceptionAction = async (j, action, extra = {}) => {
   actingJobId.value = j.id;
   actionError.value = false;
