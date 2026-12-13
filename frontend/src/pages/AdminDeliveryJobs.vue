@@ -391,6 +391,12 @@ const RESOLUTION_LABELS = {
   redispatched: 'adminDeliveryJobs.resolutionRedispatched',
   refunded_cancelled: 'adminDeliveryJobs.resolutionRefundedCancelled',
   noshow_paid: 'adminDeliveryJobs.resolutionNoshowPaid',
+  fulfilled_by_owner: 'adminDeliveryJobs.resolutionFulfilledByOwner',
+  admin_cancelled: 'adminDeliveryJobs.resolutionAdminCancelled',
+  driver_revoked_unpaid: 'adminDeliveryJobs.resolutionDriverRevokedUnpaid',
+  returned: 'adminDeliveryJobs.resolutionReturned',
+  returned_refunded: 'adminDeliveryJobs.resolutionReturnedRefunded',
+  returned_redispatched: 'adminDeliveryJobs.resolutionReturnedRedispatched',
 };
 const resolutionLabel = (r) => t(RESOLUTION_LABELS[r] || 'adminDeliveryJobs.statusUnknown');
 
