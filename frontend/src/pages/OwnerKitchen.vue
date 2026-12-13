@@ -279,8 +279,6 @@
         @print-ticket="printTicket"
       />
     </div>
-  </div>
-
   <!-- 86 Board modal (contract 7) — RISK FE-2 -->
   <OwnerKitchen86Board
     v-model:search="eightySixSearch"
@@ -291,6 +289,7 @@
     @close="eightySixOpen = false"
     @toggle="toggle86Dish"
   />
+  </div>
 </template>
 
 <script setup>
