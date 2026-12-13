@@ -26,8 +26,11 @@ class P1PoolGuestTests(_Base):
         row = [j for j in resp.data["pending"] if j["id"] == job.id][0]
         self.assertTrue(row["pool_minimized"])
         self.assertEqual(row["amount_due_band"], "100-300")
+        # Daily-readiness: exact net amount due is shown in the pool
+        # (not PII; drivers decide on the real collect figure).
+        self.assertEqual(row["amount_due"], "150.00")
         for key in ("delivery_address", "delivery_lat", "dropoff_floor",
-                    "dropoff_instructions", "customer_note", "amount_due",
+                    "dropoff_instructions", "customer_note",
                     "restaurant_phone", "platform_commission"):
             self.assertNotIn(key, row)
         job.declined_by = [driver.id]

@@ -685,7 +685,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             resp = self.view(req, order_id=1)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data.get("order_status"), "cancelled")
-        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True,
+                                      allow_returned_picked_up=True)
 
     def test_redispatch_blocked_by_noshow_ledger_backstop(self):
         """Even if resolution was overwritten, a wallet noshow:{job.id} credit on the ledger
@@ -1071,9 +1072,11 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             reason="cancel", reference_suffix="cancel",
         )
         cancel_job_m.assert_called_once_with(1, "ORD-1")
-        dj_m.objects.filter.return_value.update.assert_called_once_with(
-            resolution=dj_m.Resolution.REFUNDED_CANCELLED
-        )
+        # Returned jobs keep their returned_* resolution: the stamp now
+        # excludes returned rows before updating.
+        (dj_m.objects.filter.return_value.exclude.return_value
+         .update.assert_called_once_with(
+             resolution=dj_m.Resolution.REFUNDED_CANCELLED))
 
     def test_refund_cancel_live_picked_up_job_returns_409(self):
         """R9-03(b): the owner view returns the helper's refusal honestly — a
@@ -1092,7 +1095,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             resp = self.view(req, order_id=1)
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data.get("code"), "already_picked_up")
-        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True,
+                                      allow_returned_picked_up=True)
 
     def test_refund_cancel_already_cancelled_order_replays_ok(self):
         """R9-03(b) replay carve-out: an already-CANCELLED order is the
@@ -1112,7 +1116,8 @@ class OwnerDeliveryActionGuardTests(SimpleTestCase):
             resp = self.view(req, order_id=1)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(resp.data.get("ok"))
-        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True)
+        helper.assert_called_once_with(order, 1, allow_failed_picked_up=True,
+                                      allow_returned_picked_up=True)
 
     def test_unassign_at_restaurant_job_with_pickup_stamp_is_rejected(self):
         """R9-15 (defence in depth): an AT_RESTAURANT row carrying a

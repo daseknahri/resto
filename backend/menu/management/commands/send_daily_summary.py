@@ -152,6 +152,7 @@ def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: dat
     split = split_revenue_for_orders(paid_qs, tenant_id=tenant_id)
     wallet_revenue = round(float(split["wallet"]), 2)
     cash_revenue = round(float(split["cash"]), 2)
+    card_revenue = round(float(split.get("card", 0)), 2)
 
     # Top 3 dishes by qty
     top_dishes = list(
@@ -169,6 +170,7 @@ def _compute_summary(schema_name: str, day_start_utc: datetime, day_end_utc: dat
         "total_revenue": round(total_revenue, 2),
         "wallet_revenue": wallet_revenue,
         "cash_revenue": cash_revenue,
+        "card_revenue": card_revenue,
         "top_dishes": top_dishes,
     }
 

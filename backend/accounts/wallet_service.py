@@ -901,6 +901,12 @@ def capture_delivery_commission(job):
         bal = _platform_balance_locked()
         captured, reversed_so_far, capture_count, _ = _delivery_journal_sums(job.id)
         net = (captured - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if net > amount:
+            # Snapshot decreased after capture (void/comp edit): reverse
+            # the excess so captured never exceeds the current snapshot
+            # (daily-readiness P2-11; reconcile also flags this).
+            return reverse_delivery_commission(
+                job, reason="snapshot_decrease", amount=net - amount)
         if net >= amount:
             # Replay / already captured this cycle — return the latest capture.
             return (
@@ -939,7 +945,7 @@ def capture_delivery_commission_for_order(tenant_id, order_number):
     return capture_delivery_commission(job)
 
 
-def reverse_delivery_commission(job, *, reason="cancel"):
+def reverse_delivery_commission(job, *, reason="cancel", amount=None):
     """Reverse the net captured delivery commission for a job (cancel /
     void / owner-fulfilled stand-down). Clamped to the journal net under
     the platform lock; replay returns the existing reversal. Returns the
@@ -949,18 +955,17 @@ def reverse_delivery_commission(job, *, reason="cancel"):
 
     if getattr(job, "id", None) is None:
         return None
-    # Cheap guard: the denormalized counter says nothing was captured.
-    # (Journal is re-read under the lock before any money moves.)
-    try:
-        counter = _money(getattr(job, "delivery_commission_captured", 0) or 0)
-    except Exception:
-        counter = Decimal("0")
-    if counter <= 0:
+    # Journal is the truth (daily-readiness P2-11): a zero/stale counter
+    # must not skip a reversal the journal still owes. Only a row with
+    # NO counter attribute at all (legacy mock) stays DB-free.
+    if not hasattr(job, "delivery_commission_captured"):
         return None
     with transaction.atomic():
         bal = _platform_balance_locked()
         captured, reversed_so_far, _, reversal_count = _delivery_journal_sums(job.id)
         net = (captured - reversed_so_far).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if amount is not None:
+            net = min(net, _money(amount))
         if net <= 0:
             _DJ.objects.filter(pk=job.pk).update(
                 delivery_commission_captured=Decimal("0"))
@@ -983,9 +988,14 @@ def reverse_delivery_commission(job, *, reason="cancel"):
             note=(f"Delivery-fee commission reversal ({reason})")[:200],
             currency="MAD",
         )
+        _remaining = max(
+            Decimal("0"),
+            (captured - reversed_so_far - net).quantize(
+                _CENT, rounding=ROUND_HALF_UP),
+        )
         _DJ.objects.filter(pk=job.pk).update(
-            delivery_commission_captured=Decimal("0"))
-        job.delivery_commission_captured = Decimal("0")
+            delivery_commission_captured=_remaining)
+        job.delivery_commission_captured = _remaining
         return tx
 
 

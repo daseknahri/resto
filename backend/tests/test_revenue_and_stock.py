@@ -38,6 +38,7 @@ def _build_split_mocks(order_ids, ledger_order_ids, ledger_wallet, ledger_cash, 
     MockPayment = MagicMock()
     MockPayment.Method.WALLET = "wallet"
     MockPayment.Method.CASH = "cash"
+    MockPayment.Method.CARD = "card"
 
     has_ledger = bool(ledger_order_ids)
 
@@ -50,6 +51,7 @@ def _build_split_mocks(order_ids, ledger_order_ids, ledger_wallet, ledger_cash, 
     ledger_qs.aggregate.return_value = {
         "ledger_wallet": Decimal(str(ledger_wallet)),
         "ledger_cash": Decimal(str(ledger_cash)),
+        "ledger_card": Decimal("0"),
     }
     MockPayment.objects.filter.return_value = ledger_qs
 

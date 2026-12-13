@@ -83,6 +83,11 @@ Rules (policy: re-dispatch + alert restaurant; refund only as a bounded last res
       or a swallowed error between the two can orphan a live job on a dead order; this
       pass is the defence-in-depth reconciler. PICKED_UP jobs are never touched here
       (the food is with the driver — R7-06, an owner decision).
+  (k) Daily-readiness: FROZEN jobs and RETURNED-but-unconfirmed jobs re-alert
+      hourly (same atomic owner_alerted_at claim) once past
+      FAILED_REALERT_AFTER — both are owner decisions that used to go
+      silent forever. Pending COD hand-ins older than the 2h TTL expire
+      (reservation released; driver re-initiates with a fresh code).
 Picked-up jobs are NEVER auto-touched or auto-refunded (the food is with the driver — that
 stays a `failed` case + owner decision).
 """
@@ -491,6 +496,16 @@ class Command(BaseCommand):
         except Exception:
             pass
 
+        # (k) Frozen / returned-unconfirmed hourly re-alert + hand-in expiry.
+        frozen_returned_realerted = self._realert_frozen_and_returned_jobs(
+            now, alert_owner)
+        try:
+            from accounts.cash_service import expire_stale_handins
+            handins_expired = expire_stale_handins(now)
+        except Exception:
+            logger.exception("sweep: hand-in expiry failed")
+            handins_expired = 0
+
         # (e) Expire stale PENDING cash-out requests (lazily expired on confirm, but a code
         #     that's never shown would otherwise linger as 'pending').
         from accounts.models import DriverCashoutRequest
@@ -509,7 +524,9 @@ class Command(BaseCommand):
             f"silent_alerted={silent_alerted} "
             f"delivered_reconciled={delivered_reconciled} refunded={refunded} "
             f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts} "
-            f"shift_reminders={shift_reminders} widened_reoffers={widened_reoffers}"
+            f"shift_reminders={shift_reminders} widened_reoffers={widened_reoffers} "
+            f"frozen_returned_realerted={frozen_returned_realerted} "
+            f"handins_expired={handins_expired}"
         ))
 
     def _alert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
@@ -811,6 +828,56 @@ class Command(BaseCommand):
             alert_owner(job.tenant_id, job.order_number, "Delivery still failed",
                         f"Order #{job.order_number} failed ({_reason}) and still needs a "
                         f"decision — re-dispatch or refund from Orders.")
+            realerted += 1
+        return realerted
+
+    def _realert_frozen_and_returned_jobs(self, now, alert_owner) -> int:
+        """Rule (k): hourly re-alert for FROZEN and RETURNED-unconfirmed
+        jobs past FAILED_REALERT_AFTER. Atomic owner_alerted_at claim,
+        same throttle as (f). No status/money change — resolution stays
+        an owner/admin decision."""
+        from django.db.models import Q
+        from accounts.models import DeliveryJob
+
+        realerted = 0
+        _stale = now - FAILED_REALERT_AFTER
+        _claim_q = Q(owner_alerted_at__isnull=True) | Q(
+            owner_alerted_at__lte=_stale)
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.FROZEN,
+        ).filter(
+            Q(frozen_at__lte=_stale)
+            | Q(frozen_at__isnull=True, created_at__lte=_stale)
+        ):
+            claimed = DeliveryJob.objects.filter(
+                pk=job.id, status=DeliveryJob.Status.FROZEN,
+            ).filter(_claim_q).update(owner_alerted_at=now)
+            if not claimed:
+                continue
+            alert_owner(
+                job.tenant_id, job.order_number, "Delivery frozen — action needed",
+                f"Order #{job.order_number} is frozen and still needs a "
+                "decision — reassign or fail it from Orders.")
+            realerted += 1
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.RETURNED,
+            return_confirmed_at__isnull=True,
+        ).filter(
+            Q(returned_at__lte=_stale)
+            | Q(returned_at__isnull=True, created_at__lte=_stale)
+        ):
+            claimed = DeliveryJob.objects.filter(
+                pk=job.id, status=DeliveryJob.Status.RETURNED,
+                return_confirmed_at__isnull=True,
+            ).filter(_claim_q).update(owner_alerted_at=now)
+            if not claimed:
+                continue
+            alert_owner(
+                job.tenant_id, job.order_number,
+                "Returned order — action needed",
+                f"Order #{job.order_number} was returned to the restaurant "
+                "and still needs a decision — refund or re-dispatch it "
+                "from Orders.")
             realerted += 1
         return realerted
 
@@ -1233,6 +1300,7 @@ class Command(BaseCommand):
                                 "dropoff_floor": getattr(order, "delivery_floor", "") or "",
                                 "dropoff_instructions": getattr(order, "delivery_instructions", "") or "",
                                 "delivery_fee": order.delivery_fee,
+                                "tip_amount": getattr(order, "tip_amount", 0) or 0,
                                 "driver_payout": _dsplit["driver_payout"],
                                 "platform_commission": _dsplit["platform_commission"],
                                 "delivery_commission_rate_applied": _dsplit["commission_pct"],

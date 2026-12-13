@@ -973,6 +973,25 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
     serializer_class = DishSerializer
     permission_classes = [IsTenantEditorOrReadOnly]
 
+    def _kitchen_86_patch(self):
+        return (self.request.method == "PATCH"
+                and set(self.request.data.keys()) == {"is_available"})
+
+    def partial_update(self, request, *args, **kwargs):
+        # Kitchen-only 86 toggle: is_available only, this tenant, clocked
+        # in. Menu editors keep the full PATCH surface.
+        if not _can_edit_menu(request):
+            if not (_can_kitchen(request)
+                    and set(request.data.keys()) == {"is_available"}):
+                return Response({"detail": "Access denied."},
+                                status=status.HTTP_403_FORBIDDEN)
+            if not _staff_clocked_in(request):
+                return Response(
+                    {"detail": "You are not clocked in. Clock in before handling orders.",
+                     "code": "not_clocked_in"},
+                    status=status.HTTP_409_CONFLICT)
+        return super().partial_update(request, *args, **kwargs)
+
     def get_queryset(self):
         qs = Dish.objects.select_related("category", "category__super_category").prefetch_related(
             "options", "option_groups__options", "combo_components__component"
@@ -999,6 +1018,9 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.request.method in ("GET", "HEAD", "OPTIONS"):
             return [AllowAny()]
+        if self._kitchen_86_patch():
+            # Kitchen-only 86 toggle; enforced in partial_update.
+            return [IsAuthenticated()]
         return super().get_permissions()
 
     def get_serializer_context(self):
@@ -4320,6 +4342,7 @@ class PlaceOrderView(APIView):
                     dropoff_floor=getattr(order, "delivery_floor", "") or "",
                     dropoff_instructions=getattr(order, "delivery_instructions", "") or "",
                     delivery_fee=_delivery_fee,
+                    tip_amount=getattr(order, "tip_amount", 0) or 0,
                     driver_payout=_dsplit["driver_payout"],
                     platform_commission=_dsplit["platform_commission"],
                     delivery_commission_rate_applied=_dsplit["commission_pct"],
@@ -5361,6 +5384,27 @@ def _can_void_order_item(request) -> bool:
             and user.effective_perm_void())
 
 
+def _can_kitchen(request) -> bool:
+    """Daily-readiness kitchen-only role: owner, perm_kitchen staff, or
+    (back-compat) perm_manage_orders staff of THIS tenant. Grants KDS
+    reads/transitions + 86 toggles only — never payments/revenue/menu."""
+    user = getattr(request, "user", None)
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_superuser", False) or getattr(user, "is_platform_admin", False):
+        return True
+    tenant = getattr(request, "tenant", None)
+    if tenant is None or getattr(user, "tenant_id", None) != getattr(tenant, "id", None):
+        return False
+    from accounts.models import User
+    return (user.role in {User.Roles.TENANT_OWNER, User.Roles.TENANT_STAFF}
+            and user.effective_perm_kitchen())
+
+
+def _is_kitchen_only(request) -> bool:
+    return _can_kitchen(request) and not _can_edit_tenant_order(request)
+
+
 def _can_edit_menu(request) -> bool:
     """Owner, or staff with the 'edit menu' permission, on this tenant."""
     user = getattr(request, "user", None)
@@ -5739,17 +5783,20 @@ class StaffShiftSummaryView(APIView):
         show_revenue = _can_view_revenue(request)
         collected_cash = None
         collected_wallet = None
+        collected_card = None
         if show_revenue:
             from menu.revenue import split_revenue_for_orders
             split = split_revenue_for_orders(qs, tenant_id=getattr(getattr(request, "tenant", None), "id", None))
             collected_cash = str(split["cash"])
             collected_wallet = str(split["wallet"])
+            collected_card = str(split.get("card", "0.00"))
 
         return Response({
             "orders_handled": orders_handled,
             "total_revenue": str(total_revenue) if show_revenue else None,
             "collected_cash": collected_cash,
             "collected_wallet": collected_wallet,
+            "collected_card": collected_card,
             "currency": currency if show_revenue else "",
             "show_revenue": show_revenue,
             "average_prep_time_minutes": avg_prep_minutes,
@@ -5772,7 +5819,7 @@ class StaffOrderItemReadyView(APIView):
     _TERMINAL_STATUSES = {Order.Status.COMPLETED, Order.Status.CANCELLED}
 
     def patch(self, request, item_id, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
         if not _staff_clocked_in(request):
             return Response(
@@ -7266,7 +7313,7 @@ class StaffFireCourseView(APIView):
     _TERMINAL_STATUSES = {Order.Status.COMPLETED, Order.Status.CANCELLED}
 
     def post(self, request, order_id, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
         if not _staff_clocked_in(request):
             return Response(
@@ -7378,7 +7425,7 @@ class StaffBulkReadyView(APIView):
     _TERMINAL_STATUSES = {Order.Status.COMPLETED, Order.Status.CANCELLED}
 
     def post(self, request, order_id, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
         if not _staff_clocked_in(request):
             return Response(
@@ -8168,7 +8215,8 @@ class StaffOrderPaymentView(APIView):
 
     Request body:
       {
-        "method": "wallet" | "cash",   # required
+        "method": "wallet" | "cash" | "card",   # required; card = TPE
+        # recording only (no gateway charge), excluded from drawer cash
         "amount": decimal,             # optional — omit/null for full outstanding
         "note":   str                  # optional, max 120 chars
       }
@@ -8214,9 +8262,9 @@ class StaffOrderPaymentView(APIView):
 
         # ── Parse body ────────────────────────────────────────────────────────
         method = str(request.data.get("method") or "").strip().lower()
-        if method not in {"wallet", "cash"}:
+        if method not in {"wallet", "cash", "card"}:
             return Response(
-                {"detail": "method must be 'wallet' or 'cash'.", "code": "bad_method"},
+                {"detail": "method must be 'wallet', 'cash' or 'card'.", "code": "bad_method"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -8807,6 +8855,7 @@ class OwnerDriverCashHandInView(APIView):
         for h in handins:
             row = _serialize_handin(h)
             row["driver_name"] = names.get(h.driver_id, "")
+            row["restaurant_name"] = getattr(tenant, "name", "") or ""
             # The code is the driver's to present; the owner list must not
             # become a code oracle for staff to confirm without the driver.
             row.pop("code", None)
@@ -8872,6 +8921,16 @@ class OwnerDriverCashHandInView(APIView):
             return Response({"detail": str(e), "code": e.code}, status=_http)
         row = _serialize_handin(handin)
         row.pop("code", None)
+        row["restaurant_name"] = getattr(tenant, "name", "") or ""
+        try:
+            from accounts.models import Customer as _CustHI
+            _drv = _CustHI.objects.filter(pk=handin.driver_id).only(
+                "id", "name", "phone").first()
+            row["driver_name"] = (
+                (_drv.name or _drv.phone or f"Driver #{_drv.id}")
+                if _drv else "")
+        except Exception:
+            row["driver_name"] = ""
         return Response({"ok": True, "handin": row})
 
 
@@ -8883,6 +8942,10 @@ class OwnerDeliveryJobActionView(APIView):
       - "redispatch"      → re-offer the SAME job to the driver pool (reuses the row).
       - "refund_cancel"   → cancel the order + refund wallet + reverse loyalty + restock.
       - "confirm_noshow"  → pay the driver for a customer-no-show failure (owner-confirmed).
+      - "confirm_return"  → food is back: credit return pay, then
+                            {outcome:"refund_cancel"} (default) refunds +
+                            cancels + reverses commission, or
+                            {outcome:"redispatch"} re-offers the job.
       - "assign_driver"   → manually assign/reassign to a named driver
                             {driver_id, override_reason?} (Wave D-B).
       - "unassign"        → stand down the assigned driver (pre-pickup only) and re-offer
@@ -8948,8 +9011,28 @@ class OwnerDeliveryJobActionView(APIView):
             # An already-CANCELLED order is the idempotent replay: the helper
             # already ran its keyed wallet credit + broadcast, so ok:true stands.
             _refunded = refund_and_cancel_delivery_order(
-                order, tenant.id, allow_failed_picked_up=True
+                order, tenant.id, allow_failed_picked_up=True,
+                allow_returned_picked_up=True,
             )
+            # Plain refund_cancel on a RETURNED job still owes the driver
+            # return pay (confirm_return is the preferred path; this
+            # keeps the money complete either way, idempotent).
+            try:
+                _rjob = _DJob.objects.filter(
+                    tenant_id=tenant.id, order_number=order.order_number,
+                    status=_DJob.Status.RETURNED).first()
+                if _rjob is not None and order.status == Order.Status.CANCELLED:
+                    from accounts.views import _credit_driver_return as _cdr
+                    _cdr(_rjob)
+                    if _rjob.return_confirmed_at is None:
+                        _rjob.return_confirmed_at = _tz.now()
+                        _rjob.return_confirmed_by_user_id = getattr(
+                            request.user, "id", None)
+                        _rjob.save(update_fields=[
+                            "return_confirmed_at",
+                            "return_confirmed_by_user_id"])
+            except Exception:
+                pass
             if not _refunded and order.status != Order.Status.CANCELLED:
                 return Response(
                     {"detail": "This order was already picked up — the food left "
@@ -8966,6 +9049,11 @@ class OwnerDeliveryJobActionView(APIView):
         # the tail block broadcasts only when a revert actually happened.
         _reverted = False
         _prev_driver_id = None
+        _return_outcome = str(
+            request.data.get("outcome") or "refund_cancel").strip().lower()
+        _return_refund_pending = False
+        _return_replay = False
+        _return_pay = None
         with _tx.atomic():
             job = (
                 _DJob.objects.select_for_update()
@@ -9131,6 +9219,12 @@ class OwnerDeliveryJobActionView(APIView):
                 from accounts.models import WalletTransaction as _WT
                 from accounts.verticals import DRIVER as _DRIVER
                 if _noshow_amount and _noshow_amount > 0:
+                    try:
+                        from accounts.views import (
+                            _journal_min_payout_topup as _jtop)
+                        _jtop(job, "noshow", _noshow_amount)
+                    except Exception:
+                        pass
                     credit_wallet(
                         job.driver_id, _noshow_amount, tx_type=_WT.Type.EARNING,
                         idempotency_key=f"noshow:{job.id}", reference=f"noshow:{order.order_number}",
@@ -9180,12 +9274,120 @@ class OwnerDeliveryJobActionView(APIView):
                     )
 
             elif action == "confirm_return":
-                # P1-4: restaurant confirms the food came back; only
-                # then does return pay credit (idempotent on job id).
-                if job.status != _DJob.Status.RETURNED:
+                # Daily-readiness P0 closure. Food is back; owner picks
+                # refund_cancel (default: refund prepaid, reverse food +
+                # delivery commission, order CANCELLED) or redispatch
+                # (re-offer, commission stays captured). Return pay
+                # credits either way (idempotent return:{job.id}).
+                if _return_outcome not in ("refund_cancel", "redispatch"):
+                    return Response(
+                        {"detail": "outcome must be 'refund_cancel' or 'redispatch'.",
+                         "code": "bad_outcome"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                if _fresh_status == Order.Status.COMPLETED:
+                    return Response(
+                        {"detail": "This order was already completed.",
+                         "code": "order_completed"},
+                        status=status.HTTP_409_CONFLICT)
+                if _fresh_status == Order.Status.CANCELLED and \
+                        _return_outcome == "redispatch":
+                    return Response(
+                        {"detail": "This order was already cancelled.",
+                         "code": "order_cancelled"},
+                        status=status.HTTP_409_CONFLICT)
+                _already = job.return_confirmed_at is not None
+                if job.status == _DJob.Status.SEARCHING and _already and \
+                        job.resolution == _DJob.Resolution.RETURNED_REDISPATCHED:
+                    if _return_outcome != "redispatch":
+                        return Response(
+                            {"detail": "This return was already redispatched.",
+                             "code": "already_redispatched"},
+                            status=status.HTTP_409_CONFLICT)
+                    _return_replay = True
+                    _return_pay = job.return_payout_amount
+                elif job.status != _DJob.Status.RETURNED:
                     return Response({"detail": "This job was not returned.", "code": "not_returned"}, status=status.HTTP_409_CONFLICT)
-                from accounts.views import _credit_driver_return as _credit_ret
-                _credit_ret(job)
+                else:
+                    if _already and _return_outcome == "redispatch":
+                        return Response(
+                            {"detail": "This return was already confirmed for refund.",
+                             "code": "already_confirmed"},
+                            status=status.HTTP_409_CONFLICT)
+                    if _return_outcome == "redispatch" and \
+                            (job.redispatch_count or 0) >= self.MAX_REDISPATCH:
+                        return Response({"detail": "Re-dispatched too many times — refund instead.", "code": "redispatch_limit"}, status=status.HTTP_409_CONFLICT)
+                    _return_replay = _already
+                    from accounts.delivery_config import return_payout as _ret_amt
+                    if job.return_payout_amount is None:
+                        job.return_payout_amount = _ret_amt(job.driver_payout or "0")
+                    _return_pay = job.return_payout_amount
+                    from accounts.views import _credit_driver_return as _credit_ret
+                    _credit_ret(job)
+                    if not _already:
+                        job.return_confirmed_at = _tz.now()
+                        job.return_confirmed_by_user_id = getattr(
+                            request.user, "id", None)
+                    if _return_outcome == "refund_cancel":
+                        job.resolution = _DJob.Resolution.RETURNED_REFUNDED
+                        job.save(update_fields=[
+                            "resolution", "return_confirmed_at",
+                            "return_confirmed_by_user_id",
+                            "return_payout_amount"])
+                        _return_refund_pending = True
+                    else:
+                        _prev_driver_id = job.driver_id
+                        job.driver = None
+                        job.status = _DJob.Status.SEARCHING
+                        job.assigned_at = None
+                        job.picked_up_at = None
+                        job.failed_at = None
+                        job.failure_reason = ""
+                        job.failure_note = ""
+                        job.owner_alerted_at = None
+                        job.code_attempts = 0
+                        job.code_locked_until = None
+                        job.redispatch_count = (job.redispatch_count or 0) + 1
+                        job.resolution = _DJob.Resolution.RETURNED_REDISPATCHED
+                        job.pickup_arrival_notified = False
+                        job.offered_to = None
+                        job.offer_expires_at = None
+                        # Previous driver is not re-offered this cycle.
+                        job.declined_by = (
+                            [_prev_driver_id] if _prev_driver_id else [])
+                        job.offer_round = 0
+                        job.is_open_pool = False
+                        job.arrived_at_customer_at = None
+                        job.contact_attempts_count = 0
+                        job.last_contact_attempt_at = None
+                        job.pickup_code_attempts = 0
+                        job.pickup_code_locked_until = None
+                        job.batch_id = ""
+                        job.at_restaurant_at = None
+                        job.returning_at = None
+                        job.returned_at = None
+                        job.save(update_fields=[
+                            "driver", "status", "assigned_at", "picked_up_at",
+                            "failed_at", "failure_reason", "failure_note",
+                            "owner_alerted_at", "code_attempts",
+                            "code_locked_until", "redispatch_count",
+                            "resolution", "offered_to", "offer_expires_at",
+                            "declined_by", "offer_round", "is_open_pool",
+                            "pickup_arrival_notified",
+                            "arrived_at_customer_at", "contact_attempts_count",
+                            "last_contact_attempt_at", "pickup_code_attempts",
+                            "pickup_code_locked_until", "batch_id",
+                            "at_restaurant_at", "returning_at", "returned_at",
+                            "return_confirmed_at",
+                            "return_confirmed_by_user_id",
+                            "return_payout_amount",
+                        ])
+                    import logging as _rlog
+                    _rlog.getLogger("payments").info(
+                        "confirm_return job=%s order=%s tenant=%s outcome=%s "
+                        "return_pay=%s actor=%s replay=%s",
+                        job.id, order.order_number, tenant.id,
+                        _return_outcome, _return_pay,
+                        getattr(request.user, "id", None), _return_replay)
 
             elif action == "unassign":
                 # D G5: the owner stands down an assigned-but-idle driver by hand (the
@@ -9306,7 +9508,10 @@ class OwnerDeliveryJobActionView(APIView):
             # be overwritten. Inside the atomic unit now, on the LOCKED
             # _fresh_order: the revert commits or rolls back with the
             # job transition. Only the broadcast stays outside (below).
-            if action in ("redispatch", "unassign"):
+            if action in ("redispatch", "unassign") or (
+                    action == "confirm_return"
+                    and _return_outcome == "redispatch"
+                    and not _return_replay):
                 _revert_target = _fresh_order if _fresh_order is not None else order
                 if _revert_target.status == Order.Status.OUT_FOR_DELIVERY:
                     _revert_target.status = Order.Status.READY
@@ -9376,6 +9581,53 @@ class OwnerDeliveryJobActionView(APIView):
                 "resolution": ("frozen_reassigned"
                                if action == "resolve_frozen_reassign"
                                else "frozen_failed"),
+            })
+        if action == "confirm_return":
+            if _return_outcome == "redispatch":
+                if not _return_replay:
+                    try:
+                        from accounts.dispatch import offer_to_next_driver
+                        offer_to_next_driver(job.id)
+                    except Exception:
+                        pass
+                    if _reverted:
+                        try:
+                            _broadcast_order_change(
+                                _fresh_order if _fresh_order is not None
+                                else order)
+                        except Exception:
+                            pass
+                _o = Order.objects.filter(pk=order.pk).first() or order
+                return Response({
+                    "ok": True, "resolution": "returned_redispatched",
+                    "outcome": "redispatch",
+                    "order_status": _o.status,
+                    "payment_status": _o.payment_status,
+                    "return_pay": (str(_return_pay)
+                                   if _return_pay is not None else None),
+                    "idempotent_replay": bool(_return_replay),
+                })
+            # refund_cancel closure (outside the job lock): refund prepaid
+            # wallet, reverse loyalty/restock + marketplace commission;
+            # cancel_delivery_job reverses delivery commission.
+            _refunded = refund_and_cancel_delivery_order(
+                order, tenant.id, allow_failed_picked_up=True,
+                allow_returned_picked_up=True)
+            _o = Order.objects.filter(pk=order.pk).first() or order
+            if not _refunded and _o.status != Order.Status.CANCELLED:
+                return Response(
+                    {"detail": "The returned order could not be refunded "
+                               "and cancelled — retry.",
+                     "code": "already_picked_up"},
+                    status=status.HTTP_409_CONFLICT)
+            return Response({
+                "ok": True, "resolution": "returned_refunded",
+                "outcome": "refund_cancel",
+                "order_status": _o.status,
+                "payment_status": _o.payment_status,
+                "return_pay": (str(_return_pay)
+                               if _return_pay is not None else None),
+                "idempotent_replay": bool(_return_replay),
             })
         return Response({"ok": True, "resolution": "noshow_paid"})
 
@@ -9558,7 +9810,7 @@ class OwnerOrderListView(APIView):
     MAX_LIMIT = 200
 
     def get(self, request, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         status_filter = request.query_params.get("status", "").strip().lower()
@@ -10910,7 +11162,29 @@ def _delivery_job_is_failed(tenant_id, order_number, *, locked=False) -> bool:
         return False
 
 
-def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=False) -> bool:
+def _delivery_job_is_returned(tenant_id, order_number, *, locked=False) -> bool:
+    """Daily-readiness P0: is the job RETURNED (food back at restaurant)?"""
+    from accounts.models import DeliveryJob as _DJob
+    try:
+        if locked:
+            _job = (
+                _DJob.objects.select_for_update()
+                .filter(tenant_id=tenant_id, order_number=order_number)
+                .first()
+            )
+            return _job is not None and _job.status == _DJob.Status.RETURNED
+        return (
+            _DJob.objects.filter(tenant_id=tenant_id, order_number=order_number)
+            .values_list("status", flat=True)
+            .first()
+            == _DJob.Status.RETURNED
+        )
+    except Exception:
+        return False
+
+
+def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=False,
+                                     allow_returned_picked_up=False) -> bool:
     """Refund + cancel a delivery order — the ONE idempotent implementation shared by
     the owner's manual "refund & cancel" action (OwnerDeliveryJobActionView) and the
     stuck-job auto-refund sweep (accounts.sweep_delivery_jobs).
@@ -10965,8 +11239,10 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         # disposition is theirs to decide). A live PICKED_UP job still refuses,
         # and an unreadable job row refuses too (fail closed).
         if not (
-            allow_failed_picked_up
-            and _delivery_job_is_failed(tenant_id, order.order_number)
+            (allow_failed_picked_up
+             and _delivery_job_is_failed(tenant_id, order.order_number))
+            or (allow_returned_picked_up
+                and _delivery_job_is_returned(tenant_id, order.order_number))
         ):
             return False
 
@@ -10991,8 +11267,10 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
             # a PICKED_UP commit landing between the pre-check and this lock is
             # caught here unless the job has since FAILED (terminal).
             if not (
-                allow_failed_picked_up
-                and _delivery_job_is_failed(tenant_id, order.order_number, locked=True)
+                (allow_failed_picked_up
+                 and _delivery_job_is_failed(tenant_id, order.order_number, locked=True))
+                or (allow_returned_picked_up
+                    and _delivery_job_is_returned(tenant_id, order.order_number, locked=True))
             ):
                 return False
         # R6-04: a COMPLETED order was fulfilled — return False without mutating
@@ -11049,9 +11327,16 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         _DJob.objects.filter(
             tenant_id=tenant_id, order_number=order.order_number,
             resolution__in=["", _DJob.Resolution.REDISPATCHED],
-        ).update(
+        ).exclude(status=_DJob.Status.RETURNED).update(
             resolution=_DJob.Resolution.REFUNDED_CANCELLED
         )
+        # Returned closure keeps its own resolution for audit.
+        _DJob.objects.filter(
+            tenant_id=tenant_id, order_number=order.order_number,
+            status=_DJob.Status.RETURNED,
+            resolution__in=["", _DJob.Resolution.REDISPATCHED,
+                            _DJob.Resolution.RETURNED],
+        ).update(resolution=_DJob.Resolution.RETURNED_REFUNDED)
     except Exception:
         pass
 
@@ -11095,8 +11380,19 @@ class OwnerOrderStatusUpdateView(APIView):
         return t.get(order.status, set())
 
     def patch(self, request, order_id, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        # Kitchen-only staff: forward kitchen transitions only — no
+        # cancel/complete/out-for-delivery, no reschedule, no note/ETA.
+        if _is_kitchen_only(request):
+            _k_status = (request.data.get("status") or "").strip().lower()
+            if request.data.get("scheduled_for") is not None or _k_status not in (
+                    "confirmed", "preparing", "ready"):
+                return Response(
+                    {"detail": "Kitchen staff can only confirm, prepare or "
+                               "mark ready.",
+                     "code": "kitchen_forbidden_transition"},
+                    status=status.HTTP_403_FORBIDDEN)
         # R10-01: staff callers must be clocked in - same gate as the Staff*
         # views (owners are exempt inside _staff_clocked_in).
         if not _staff_clocked_in(request):
@@ -12075,6 +12371,34 @@ class OwnerOrderMarkPaidView(APIView):
                 )
             if _cash_amount == 0:
                 _cash_amount = None
+        # Daily-readiness card/TPE tender (recording only, NO gateway):
+        # card_amount mirrors cash_amount; payment_method="card" makes
+        # the no-tracked-payment attestation a CARD row instead of cash,
+        # so drawer/Z never count TPE money as till cash.
+        _card_amount = None
+        _card_raw = request.data.get("card_amount", None)
+        if _card_raw is not None and str(_card_raw).strip() != "":
+            try:
+                _card_amount = Decimal(str(_card_raw))
+            except Exception:
+                return Response(
+                    {"detail": "Invalid card amount.", "code": "invalid_card_amount"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _card_amount < 0:
+                return Response(
+                    {"detail": "Invalid card amount.", "code": "invalid_card_amount"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _card_amount == 0:
+                _card_amount = None
+        _attest_method = str(request.data.get("payment_method") or "").strip().lower()
+        if _attest_method not in ("", "cash", "card"):
+            return Response(
+                {"detail": "payment_method must be 'cash' or 'card'.",
+                 "code": "bad_method"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if idempotency_key:
             from django.db import connection as _mark_paid_conn
             _idem_cache_key = f"mark_paid_idem:{_mark_paid_conn.schema_name}:{order_id}:{idempotency_key}"
@@ -12293,6 +12617,36 @@ class OwnerOrderMarkPaidView(APIView):
                 _collected = (_collected + _cash_amount).quantize(_CENT)
                 _has_tracked_payment = True
                 _cash_recorded = _cash_amount.quantize(_CENT)
+            _card_recorded = None
+            if _card_amount is not None:
+                _outstanding = (_order_total - _collected).quantize(_CENT)
+                if _card_amount > _outstanding:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Card amount {_card_amount} exceeds the outstanding "
+                                f"{_outstanding} by {(_card_amount - _outstanding).quantize(_CENT)}. "
+                                "Resolve the card overpay before settling."
+                            ),
+                            "code": "overpay_card",
+                            "overpay_card": str((_card_amount - _outstanding).quantize(_CENT)),
+                            "collected": str((_collected + _card_amount).quantize(_CENT)),
+                            "total": str(_order_total),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                _rec_id, _rec_name = _recorder_pair()
+                OrderPayment.objects.create(
+                    order=order,
+                    amount=_card_amount.quantize(_CENT),
+                    method=OrderPayment.Method.CARD,
+                    recorded_by_user_id=_rec_id,
+                    recorded_by_name=_rec_name,
+                    note="Card (TPE) collected at owner mark-paid",
+                )
+                _collected = (_collected + _card_amount).quantize(_CENT)
+                _has_tracked_payment = True
+                _card_recorded = _card_amount.quantize(_CENT)
             # R7-02: the guard was one-sided — an over-collected order (e.g. a
             # void-created cash overpay) sailed through Mark Paid and silently
             # closed the bill, keeping the excess. Mirror the void/comp
@@ -12334,20 +12688,27 @@ class OwnerOrderMarkPaidView(APIView):
             # attestation as an OrderPayment row — same shape the waiter settle
             # sheet writes — so the order appears in the Z-report cash/wallet
             # split, the per-order Payments ledger, and the by-staff breakdown.
-            # Only CASH is recorded here: a wallet settlement must go through
-            # the wallet-charge flow (which debits the wallet); recording a
-            # wallet row here would claim money that never moved. Card is not
-            # offered: there is no card tender (POS-UX-1, owner decision D2).
+            # Only CASH/CARD is recorded here: a wallet settlement must go
+            # through the wallet-charge flow (which debits the wallet);
+            # recording a wallet row here would claim money that never
+            # moved. Card (TPE) recording added daily-readiness round:
+            # payment_method="card" attests a TPE collection (no gateway
+            # charge is made by Rostoy).
             if not _has_tracked_payment:
                 _recorder_id, _recorder_name = _recorder_pair()
+                _is_card = _attest_method == "card"
                 OrderPayment.objects.create(
                     order=order,
                     amount=_order_total,
-                    method=OrderPayment.Method.CASH,
+                    method=(OrderPayment.Method.CARD if _is_card
+                            else OrderPayment.Method.CASH),
                     recorded_by_user_id=_recorder_id,
                     recorded_by_name=_recorder_name,
-                    note="Marked paid by owner (cash at till)",
+                    note=("Marked paid by owner (card/TPE at till)" if _is_card
+                          else "Marked paid by owner (cash at till)"),
                 )
+                if _is_card:
+                    _card_recorded = _order_total
 
             order.mark_paid()  # idempotent — sets payment_status=PAID + paid_at
 
@@ -12410,6 +12771,8 @@ class OwnerOrderMarkPaidView(APIView):
         }
         if _cash_recorded is not None:
             _resp["cash_recorded"] = str(_cash_recorded)
+        if _card_recorded is not None:
+            _resp["card_recorded"] = str(_card_recorded)
         return Response(_resp)
 
 
@@ -12671,7 +13034,9 @@ class OwnerZReportView(APIView):
         split = split_revenue_for_orders(collected_qs, tenant_id=tenant_id)
         collected_cash = split["cash"]
         collected_wallet = split["wallet"]
-        collected_total = (collected_cash + collected_wallet).quantize(Decimal("0.01"))
+        collected_card = split.get("card", Decimal("0.00"))
+        collected_total = (collected_cash + collected_wallet
+                           + collected_card).quantize(Decimal("0.01"))
 
         # ── Tips in window ────────────────────────────────────────────────────
         tips_agg = collected_qs.aggregate(tips=_Sum("tip_amount"))
@@ -12829,6 +13194,7 @@ class OwnerZReportView(APIView):
             .annotate(
                 cash_sum=_Sum("amount", filter=_Q(method=OrderPayment.Method.CASH)),
                 wallet_sum=_Sum("amount", filter=_Q(method=OrderPayment.Method.WALLET)),
+                card_sum=_Sum("amount", filter=_Q(method=OrderPayment.Method.CARD)),
                 order_count=_Count("order_id", distinct=True),
             )
         )
@@ -12842,6 +13208,9 @@ class OwnerZReportView(APIView):
                     ),
                     "collected_wallet": str(
                         Decimal(str(row["wallet_sum"] or 0)).quantize(Decimal("0.01"))
+                    ),
+                    "collected_card": str(
+                        Decimal(str(row.get("card_sum") or 0)).quantize(Decimal("0.01"))
                     ),
                 }
                 for row in staff_rows
@@ -12918,6 +13287,7 @@ class OwnerZReportView(APIView):
                         "orders": _count,
                         "collected_cash": "0.00",
                         "collected_wallet": str(_amount.quantize(Decimal("0.01"))),
+                        "collected_card": "0.00",
                     })
             by_staff = sorted(by_staff, key=lambda x: x["name"])
 
@@ -13110,6 +13480,115 @@ class OwnerZReportView(APIView):
         # was two identical COUNT(*) queries against the same unmodified collected_qs.
         collected_count = collected_qs.count()
 
+        # ── Daily-readiness Z lines: driver-held COD, hand-ins, cash-outs,
+        # commission owed/accrued, unresolved delivery jobs. Held and
+        # unresolved are CURRENT (the drawer question at close); hand-ins,
+        # cash-outs and accrued commission are service-day window figures.
+        # Best-effort: a read failure zeroes the lines, never breaks Z.
+        _z_driver_cash = {
+            "held_total": "0.00", "held_by_driver": [],
+            "handins_today_total": "0.00", "handins_today_count": 0,
+            "pending_handins_total": "0.00", "pending_handins_count": 0,
+            "cashouts_today_total": "0.00", "cashouts_today_count": 0,
+        }
+        _z_commission = {"owed_total": "0.00", "accrued_today_total": "0.00"}
+        _z_unresolved = {"returned": 0, "frozen": 0, "failed": 0}
+        if tenant_id is not None:
+            try:
+                from accounts.models import (
+                    Customer as _Cust,
+                    DeliveryJob as _DJob,
+                    DriverCashHandIn as _HandIn,
+                    DriverCashoutRequest as _Cashout,
+                    PlatformBalanceTransaction as _PBT,
+                )
+                _delivered = {
+                    _r["driver_id"]: Decimal(str(_r["_s"] or 0))
+                    for _r in _DJob.objects.filter(
+                        tenant_id=tenant_id,
+                        status=_DJob.Status.DELIVERED,
+                        driver_id__isnull=False,
+                    ).values("driver_id").annotate(_s=_Sum("cash_collected"))
+                }
+                _handed = {
+                    _r["driver_id"]: Decimal(str(_r["_s"] or 0))
+                    for _r in _HandIn.objects.filter(
+                        tenant_id=tenant_id,
+                        status=_HandIn.Status.CONFIRMED,
+                    ).values("driver_id").annotate(_s=_Sum("amount"))
+                }
+                _held = {}
+                for _did, _amt in _delivered.items():
+                    _net = (_amt - _handed.get(_did, Decimal("0"))).quantize(
+                        Decimal("0.01"))
+                    if _net > 0:
+                        _held[_did] = _net
+                _names = {
+                    _c.id: (_c.name or _c.phone or f"Driver #{_c.id}")
+                    for _c in _Cust.objects.filter(pk__in=list(_held))
+                    .only("id", "name", "phone")
+                }
+                _z_driver_cash["held_by_driver"] = [
+                    {"driver_id": _did,
+                     "driver_name": _names.get(_did, f"Driver #{_did}"),
+                     "amount": str(_amt)}
+                    for _did, _amt in sorted(
+                        _held.items(), key=lambda kv: -kv[1])
+                ]
+                _z_driver_cash["held_total"] = str(
+                    sum(_held.values(), Decimal("0")).quantize(Decimal("0.01")))
+                _hi_today = _HandIn.objects.filter(
+                    tenant_id=tenant_id, status=_HandIn.Status.CONFIRMED,
+                    confirmed_at__gte=window_start,
+                    confirmed_at__lt=window_end,
+                ).aggregate(_s=_Sum("amount"), _n=_Count("id"))
+                _z_driver_cash["handins_today_total"] = str(
+                    Decimal(str(_hi_today["_s"] or 0)).quantize(Decimal("0.01")))
+                _z_driver_cash["handins_today_count"] = int(_hi_today["_n"] or 0)
+                _hi_pend = _HandIn.objects.filter(
+                    tenant_id=tenant_id, status=_HandIn.Status.PENDING,
+                ).aggregate(_s=_Sum("amount"), _n=_Count("id"))
+                _z_driver_cash["pending_handins_total"] = str(
+                    Decimal(str(_hi_pend["_s"] or 0)).quantize(Decimal("0.01")))
+                _z_driver_cash["pending_handins_count"] = int(_hi_pend["_n"] or 0)
+                _co_today = _Cashout.objects.filter(
+                    tenant_id=tenant_id, status=_Cashout.Status.PAID,
+                    resolved_at__gte=window_start,
+                    resolved_at__lt=window_end,
+                ).aggregate(_s=_Sum("amount"), _n=_Count("id"))
+                _z_driver_cash["cashouts_today_total"] = str(
+                    Decimal(str(_co_today["_s"] or 0)).quantize(Decimal("0.01")))
+                _z_driver_cash["cashouts_today_count"] = int(_co_today["_n"] or 0)
+                from accounts.wallet_service import unsettled_commission
+                _z_commission["owed_total"] = str(
+                    Decimal(str(unsettled_commission(tenant_id)))
+                    .quantize(Decimal("0.01")))
+                _pbt = _PBT.objects.filter(
+                    tenant_id=tenant_id, currency="MAD",
+                    created_at__gte=window_start, created_at__lt=window_end)
+                _cap = Decimal(str(_pbt.filter(type=_PBT.Type.CAPTURE)
+                                   .aggregate(_s=_Sum("amount"))["_s"] or 0))
+                _rev = Decimal(str(
+                    _pbt.filter(type=_PBT.Type.REVERSAL)
+                    .exclude(reference__startswith="settlement-rev:")
+                    .aggregate(_s=_Sum("amount"))["_s"] or 0))
+                _z_commission["accrued_today_total"] = str(
+                    (_cap - _rev).quantize(Decimal("0.01")))
+                _z_unresolved = {
+                    "returned": _DJob.objects.filter(
+                        tenant_id=tenant_id, status=_DJob.Status.RETURNED,
+                        return_confirmed_at__isnull=True).count(),
+                    "frozen": _DJob.objects.filter(
+                        tenant_id=tenant_id, status=_DJob.Status.FROZEN).count(),
+                    "failed": _DJob.objects.filter(
+                        tenant_id=tenant_id, status=_DJob.Status.FAILED).count(),
+                }
+            except Exception:
+                import logging as _zlog
+                _zlog.getLogger("payments").warning(
+                    "Z-report driver/commission lines unreadable tenant=%s",
+                    tenant_id, exc_info=True)
+
         return {
             "window": {
                 "service_day": service_day_date.isoformat(),
@@ -13120,9 +13599,13 @@ class OwnerZReportView(APIView):
             "collected": {
                 "cash": str(collected_cash),
                 "wallet": str(collected_wallet),
+                "card": str(collected_card),
                 "total": str(collected_total),
                 "count": collected_count,
             },
+            "driver_cash": _z_driver_cash,
+            "commission": _z_commission,
+            "unresolved": _z_unresolved,
             # B7: OwnerShiftClose.vue's "Orders" stat reads report.collected_count
             # (top-level, sibling of "collected") — expose it there so the count
             # renders instead of the '—' placeholder. Mirrors collected.count above.
@@ -13240,7 +13723,26 @@ class OwnerZReportView(APIView):
         writer.writerow(["window", "cutover_hour", data["window"]["cutover_hour"]])
         writer.writerow(["collected", "cash", data["collected"]["cash"]])
         writer.writerow(["collected", "wallet", data["collected"]["wallet"]])
+        writer.writerow(["collected", "card", data["collected"].get("card", "0.00")])
         writer.writerow(["collected", "total", data["collected"]["total"]])
+        _dc = data.get("driver_cash") or {}
+        writer.writerow(["driver_cash", "held_total", _dc.get("held_total", "0.00")])
+        for _hrow in _dc.get("held_by_driver", []):
+            writer.writerow(["driver_cash_held", _csv_safe(_hrow.get("driver_name", "")),
+                             _hrow.get("amount", "0.00")])
+        writer.writerow(["driver_cash", "handins_today_total", _dc.get("handins_today_total", "0.00")])
+        writer.writerow(["driver_cash", "handins_today_count", _dc.get("handins_today_count", 0)])
+        writer.writerow(["driver_cash", "pending_handins_total", _dc.get("pending_handins_total", "0.00")])
+        writer.writerow(["driver_cash", "pending_handins_count", _dc.get("pending_handins_count", 0)])
+        writer.writerow(["driver_cash", "cashouts_today_total", _dc.get("cashouts_today_total", "0.00")])
+        writer.writerow(["driver_cash", "cashouts_today_count", _dc.get("cashouts_today_count", 0)])
+        _cm = data.get("commission") or {}
+        writer.writerow(["commission", "owed_total", _cm.get("owed_total", "0.00")])
+        writer.writerow(["commission", "accrued_today_total", _cm.get("accrued_today_total", "0.00")])
+        _un = data.get("unresolved") or {}
+        writer.writerow(["unresolved", "returned", _un.get("returned", 0)])
+        writer.writerow(["unresolved", "frozen", _un.get("frozen", 0)])
+        writer.writerow(["unresolved", "failed", _un.get("failed", 0)])
         writer.writerow(["refunds", "count", data["refunds"]["count"]])
         writer.writerow(["refunds", "total", data["refunds"]["total"]])
         writer.writerow(["refunds", "uncollected_total", data["refunds"]["uncollected_total"]])
@@ -13254,9 +13756,9 @@ class OwnerZReportView(APIView):
         writer.writerow([])
 
         # By-staff section
-        writer.writerow(["staff", "name", "orders", "collected_cash", "collected_wallet"])
+        writer.writerow(["staff", "name", "orders", "collected_cash", "collected_wallet", "collected_card"])
         for row in data["by_staff"]:
-            writer.writerow(["staff", row["name"], row["orders"], row["collected_cash"], row["collected_wallet"]])
+            writer.writerow(["staff", row["name"], row["orders"], row["collected_cash"], row["collected_wallet"], row.get("collected_card", "0.00")])
         writer.writerow([])
 
         # Voids section
@@ -13347,9 +13849,9 @@ class StaffPaymentMethodCorrectionView(APIView):
             )
 
         new_method = str(request.data.get("method") or "").strip().lower()
-        if new_method not in {"cash", "wallet"}:
+        if new_method not in {"cash", "wallet", "card"}:
             return Response(
-                {"detail": "method must be 'cash' or 'wallet'.", "code": "bad_method"},
+                {"detail": "method must be 'cash', 'wallet' or 'card'.", "code": "bad_method"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -13375,12 +13877,12 @@ class StaffPaymentMethodCorrectionView(APIView):
         # M-03: cash → wallet would fabricate a wallet payment (no wallet money
         # ever moved for a cash row). Reject; the waiter records a new wallet
         # payment and voids the cash row instead.
-        if payment.method == "cash" and new_method == "wallet":
+        if payment.method in ("cash", "card") and new_method == "wallet":
             return Response(
                 {
-                    "detail": "A cash payment cannot be corrected to wallet — no wallet money moved. "
-                              "Record a new wallet payment and void the cash row instead.",
-                    "code": "cash_to_wallet_not_allowed",
+                    "detail": f"A {payment.method} payment cannot be corrected to wallet — no wallet money moved. "
+                              f"Record a new wallet payment and void the {payment.method} row instead.",
+                    "code": f"{payment.method}_to_wallet_not_allowed",
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -13409,6 +13911,36 @@ class StaffPaymentMethodCorrectionView(APIView):
             )
             if locked_payment is None:
                 return Response({"detail": "Payment not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+            if locked_payment.method == new_method:
+                return Response(
+                    {"detail": "Payment method is already recorded as that value.", "code": "no_change"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if locked_payment.method in ("cash", "card") and new_method in ("cash", "card"):
+                # Pure tender relabel (till cash <-> TPE): no money moves,
+                # amount unchanged, audit fields written. Drawer/Z split
+                # follows the corrected method immediately.
+                _uf = ["method", "corrected_at", "corrected_by_name"]
+                if not locked_payment.original_method:
+                    locked_payment.original_method = locked_payment.method
+                    _uf.append("original_method")
+                locked_payment.method = new_method
+                locked_payment.corrected_at = timezone.now()
+                locked_payment.corrected_by_name = corrector_name[:80]
+                locked_payment.save(update_fields=_uf)
+                payment = locked_payment
+                return Response({
+                    "id": payment.id,
+                    "order_id": payment.order_id,
+                    "amount": str(payment.amount),
+                    "method": payment.method,
+                    "recorded_by_name": payment.recorded_by_name,
+                    "note": payment.note,
+                    "created_at": payment.created_at.isoformat(),
+                    "original_method": payment.original_method or None,
+                    "corrected_at": payment.corrected_at.isoformat() if payment.corrected_at else None,
+                    "corrected_by_name": payment.corrected_by_name or None,
+                })
             if locked_payment.method != "wallet":
                 return Response(
                     {"detail": "Payment method is already recorded as that value.", "code": "no_change"},
@@ -13439,7 +13971,7 @@ class StaffPaymentMethodCorrectionView(APIView):
                         tx_type=_WTx.Type.REFUND,
                         idempotency_key=f"correct:{_corr_conn.schema_name}:{payment_id}:wallet-reversal",
                         reference=locked_order.order_number,
-                        note="Wallet reversal: payment corrected to cash",
+                        note=f"Wallet reversal: payment corrected to {new_method}",
                         # Returning the customer's own money must not be gated
                         # on phone verification (same as void/comp refunds).
                         require_verified=False,
@@ -13495,7 +14027,7 @@ class DishBulkAvailabilityResetView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_menu(request):
+        if not (_can_edit_menu(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         clear_stock = bool(request.data.get("clear_stock", False))
@@ -13552,7 +14084,7 @@ class DishBulkResetAvailabilityView(APIView):
     _MAX = 500
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_menu(request):
+        if not (_can_edit_menu(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         dish_ids = request.data.get("dish_ids")
@@ -13603,7 +14135,7 @@ class DishBulkMarkUnavailableView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_menu(request):
+        if not (_can_edit_menu(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         marked_count = Dish.objects.filter(

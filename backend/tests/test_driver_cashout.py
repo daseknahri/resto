@@ -53,9 +53,11 @@ class CreateCashoutTests(SimpleTestCase):
             create_cashout_request(1, "200")
         self.assertEqual(ctx.exception.code, "bad_amount")
 
+    @patch("accounts.cash_service.driver_cash_summary",
+           return_value={"cash_held": Decimal("0")})
     @patch("accounts.models.DriverCashoutRequest")
     @patch("accounts.models.Customer")
-    def test_happy_path_creates_request(self, Cust, DCR):
+    def test_happy_path_creates_request(self, Cust, DCR, _summary):
         Cust.objects.select_for_update.return_value.filter.return_value.first.return_value = SimpleNamespace(
             wallet_balance=Decimal("150"), driver_approved=True)
         DCR.objects.filter.return_value.exists.return_value = False  # code is unique + no pending
@@ -70,10 +72,12 @@ class CreateCashoutTests(SimpleTestCase):
     def test_min_is_100(self):
         self.assertEqual(CASHOUT_MIN, Decimal("100"))
 
+    @patch("accounts.cash_service.driver_cash_summary",
+           return_value={"cash_held": Decimal("0")})
     @patch("accounts.models.DriverCashoutRequest")
     @patch("accounts.models.Customer")
     @patch("django.utils.crypto.get_random_string", side_effect=["111111", "222222"])
-    def test_create_retries_after_integrity_error(self, mock_rand, Cust, DCR):
+    def test_create_retries_after_integrity_error(self, mock_rand, Cust, DCR, _summary):
         """Wave M M-09: a lost code race (IntegrityError from the partial unique
         constraint) retries with a fresh code instead of 500ing."""
         from django.db import IntegrityError
@@ -95,8 +99,13 @@ class ConfirmCashoutTests(SimpleTestCase):
             "dcr": patch("accounts.models.DriverCashoutRequest"),
             "debit": patch("accounts.wallet_service.debit_wallet"),
             "credit": patch("accounts.wallet_service.credit_tenant_float"),
+            "summary": patch(
+                "accounts.cash_service.driver_cash_summary",
+                return_value={"cash_held": Decimal("0")}),
+            "cust": patch("accounts.models.Customer"),
         }
         self.m = {k: v.start() for k, v in self._p.items()}
+        self.m["cust"].objects.filter.return_value.values_list.return_value.first.return_value = Decimal("500")
 
     def tearDown(self):
         for v in self._p.values():

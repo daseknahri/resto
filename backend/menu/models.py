@@ -969,6 +969,9 @@ class OrderPayment(models.Model):
     class Method(models.TextChoices):
         WALLET = "wallet", "Wallet"
         CASH = "cash", "Cash"
+        # Daily-readiness: offline card terminal (TPE) recording only —
+        # no CMI/online processing; excluded from drawer expected cash.
+        CARD = "card", "Card (TPE)"
 
     order = models.ForeignKey(
         "Order", on_delete=models.CASCADE, related_name="payments"
