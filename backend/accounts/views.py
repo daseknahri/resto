@@ -7821,7 +7821,13 @@ def _order_summary_dict(o, include_contact: bool = False, tenant_id=None) -> dic
     # R9-07: the order status rides along so DriverJobListView can hide
     # SCHEDULED jobs (an advance order occupies nothing yet) from the
     # pending list without a per-job schema read.
-    out["status"] = str(getattr(o, "status", "") or "")
+    # Daily-readiness integration (verified live 13 Dec): this summary is
+    # merged OVER the serialized job (d.update(summary)), so a bare
+    # "status" key overwrote the JOB status with the ORDER status
+    # (arrived_at_customer -> out_for_delivery) and the driver app lost
+    # its next-action button. Order status rides as order_status, the
+    # same key the admin board already uses.
+    out["order_status"] = str(getattr(o, "status", "") or "")
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -9072,11 +9078,11 @@ class DriverJobListView(APIView):
             # fail-open toward the live behaviour, mirroring rule (d).
             # Active jobs are untouched: an assigned driver keeps their own job.
             _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
-            if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+            if str(_summ.get("order_status") or "") == "scheduled":  # Order.Status.SCHEDULED
                 continue
             # Wave D-B dispatch-after-confirm: an unconfirmed (PENDING)
             # order's job is not offered/listed yet.
-            if str(_summ.get("status") or "") == "pending":
+            if str(_summ.get("order_status") or "") == "pending":
                 continue
             # Wave D-B: the driver who just released this job does not
             # see it again during their exclusion window.

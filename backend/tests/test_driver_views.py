@@ -423,7 +423,7 @@ class DriverJobListViewTests(SimpleTestCase):
         job_sched = _make_job(pk=2, status_val="searching", driver=None, order_number="ORD-SCHED")
         job_live = _make_job(pk=3, status_val="searching", driver=None, order_number="ORD-LIVE")
         resp = self._list_with_summaries(customer, [job_sched, job_live], {
-            "ORD-SCHED": {"status": "scheduled", "order_total": "50.00"},
+            "ORD-SCHED": {"order_status": "scheduled", "order_total": "50.00"},
             "ORD-LIVE": {"status": "confirmed", "order_total": "50.00"},
         })
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -466,7 +466,10 @@ class OrderSummaryDictTests(SimpleTestCase):
         o.delivery_address = "123 St"
         o.status = "scheduled"
         d = _order_summary_dict(o)
-        self.assertEqual(d["status"], "scheduled")
+        self.assertEqual(d["order_status"], "scheduled")
+        # The summary merges over the serialized job: a bare "status"
+        # would overwrite the job status with the order status.
+        self.assertNotIn("status", d)
 
 
 # ── DriverDeliveriesView ──────────────────────────────────────────────────────
