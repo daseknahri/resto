@@ -294,7 +294,7 @@ export function sanitizeNext(raw) {
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "../composables/useI18n";
-import { currentHostname, isPlatformPublicHost } from "../lib/runtimeHost";
+import { currentHostname, getPlatformAdminHost, isPlatformPublicHost } from "../lib/runtimeHost";
 import { useSessionStore } from "../stores/session";
 import api from "../lib/api";
 
@@ -336,6 +336,19 @@ const forgotPasswordLink = computed(() => {
   return next ? { name: "forgot-password", query: { next } } : { name: "forgot-password" };
 });
 
+// Admin sign-in must happen on the platform host (bare localhost in dev) so
+// the host-only session cookie matches the admin console host. Bounce before
+// credentials are entered, not after.
+if (typeof window !== "undefined" && currentHostname().endsWith(".localhost")) {
+  const nextParam = typeof route.query.next === "string" ? route.query.next : "";
+  if (nextParam.startsWith("/admin-") || nextParam === "/admin-console") {
+    const port = window.location.port ? `:${window.location.port}` : "";
+    window.location.assign(
+      `${window.location.protocol}//localhost${port}/signin?next=${encodeURIComponent(sanitizeNext(nextParam))}`,
+    );
+  }
+}
+
 const fallbackRoute = () => {
   if (session.isPlatformAdmin) return { name: "admin-console" };
   if (session.isTenantStaff) return { name: "waiter" };
@@ -356,6 +369,28 @@ const redirectOwnerToTenantHost = (user) => {
 };
 
 const doPostLoginRedirect = (user) => {
+  // Platform admin wins over the owner-tenant redirect: an admin account can
+  // also carry tenant-menu rights, and bouncing it to the tenant host strands
+  // the admin session (host-only cookie) off the platform host.
+  if (session.isPlatformAdmin && typeof window !== "undefined") {
+    const rawNextAdmin = typeof route.query.next === "string" ? route.query.next : "";
+    const targetPath = rawNextAdmin.startsWith("/admin-") || rawNextAdmin === "/admin-console"
+      ? sanitizeNext(rawNextAdmin)
+      : "/admin-console";
+    const host = currentHostname();
+    const adminHost = getPlatformAdminHost();
+    if (host.endsWith(".localhost")) {
+      const port = window.location.port ? `:${window.location.port}` : "";
+      window.location.assign(`${window.location.protocol}//localhost${port}${targetPath}`);
+      return;
+    }
+    if (adminHost && host !== adminHost) {
+      window.location.assign(`${window.location.protocol}//${adminHost}${targetPath}`);
+      return;
+    }
+    router.push(targetPath);
+    return;
+  }
   if (session.canEditTenantMenu && redirectOwnerToTenantHost(user)) {
     return;
   }

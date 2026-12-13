@@ -5803,6 +5803,10 @@ class MarketplaceMenuView(APIView):
                 _mkt_menu_customer = customer_or_none(request)
                 _mkt_menu_cust_id = _mkt_menu_customer.id if _mkt_menu_customer else None
                 out["cod_eligible"] = bool(_mkt_menu_cod_eligible(profile, _mkt_menu_cust_id))
+                # Guest COD parity with direct checkout (per-request: profile
+                # opt-in/cap must never be served stale from the menu cache).
+                out["guest_cod_enabled"] = bool(getattr(profile, "guest_cod_enabled", True))
+                out["guest_cod_max_total"] = str(getattr(profile, "guest_cod_max_total", "300.00") or "300.00")
                 # ── PER-CUSTOMER: loyalty first-order-bonus eligibility (L6) — same trap as
                 # cod_eligible (derived from THIS customer's order history here), so it is set on
                 # the per-request copy, never in the {slug}-keyed body.
@@ -5959,7 +5963,19 @@ class MarketplacePlaceOrderView(APIView):
         delivery_lat = _parse_coord(request.data.get("delivery_lat"), -90, 90)
         delivery_lng = _parse_coord(request.data.get("delivery_lng"), -180, 180)
 
-        if fulfillment_type == "delivery" and _linked_customer is None:
+        # Guest COD parity with the direct checkout: cash intent from a
+        # signed-out customer is allowed through to the profile/guards below
+        # (confirmation call before kitchen/driver). No cash intent = the
+        # old sign-in wall for delivery.
+        _mkt_guest_cod_intent = (
+            _linked_customer is None
+            and fulfillment_type in ("pickup", "delivery")
+            and (
+                str(request.data.get("payment_method") or "").strip().lower() == "cash"
+                or request.data.get("guest_cod") in (True, "true", "1", 1)
+            )
+        )
+        if fulfillment_type == "delivery" and _linked_customer is None and not _mkt_guest_cod_intent:
             return Response(
                 {"detail": "Delivery orders require a signed-in account.", "code": "auth_required"},
                 status=status.HTTP_403_FORBIDDEN,
@@ -6342,8 +6358,55 @@ class MarketplacePlaceOrderView(APIView):
                 # wallet — exactly like the direct PlaceOrderView path. Such orders are
                 # created UNPAID and settled at handover (driver collects for delivery).
                 _mkt_cod_order = False
+                _mkt_guest_cod = False
+                _mkt_guest_ip = None
                 _requires_prepay = fulfillment_type in ("pickup", "delivery")
-                if _requires_prepay and total > Decimal("0"):
+                if _requires_prepay and total > Decimal("0") and _mkt_guest_cod_intent:
+                    # Guest COD: same opt-in, contact/address requirements and
+                    # fraud guards as PlaceOrderView; born awaiting_call, unpaid,
+                    # no dispatch until staff confirm the call (dispatch gates
+                    # pending orders; commission captures at confirm).
+                    if not bool(getattr(profile, "guest_cod_enabled", True)):
+                        return Response(
+                            {"detail": "Cash on delivery is not available for guest orders here.",
+                             "code": "guest_cod_disabled"},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+                    if _wants_schedule:
+                        return Response(
+                            {"detail": "Guest cash orders cannot be scheduled.",
+                             "code": "guest_cod_no_schedule"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    from menu.guest_cod import check_guest_cod as _check_guest_cod
+                    from menu.guest_cod import valid_guest_phone as _valid_guest_phone
+                    from sales.audit import get_request_ip as _get_request_ip
+                    if not customer_name or not _valid_guest_phone(customer_phone):
+                        return Response(
+                            {"detail": "Your name and a valid phone number are required.",
+                             "code": "guest_cod_contact_required"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    if fulfillment_type == "delivery" and (
+                        not delivery_address
+                        or (not (delivery_lat and delivery_lng) and not delivery_landmark)
+                    ):
+                        return Response(
+                            {"detail": "A delivery address and a map pin or landmark are required.",
+                             "code": "guest_cod_address_required"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    _mkt_guest_ip = _get_request_ip(request)
+                    _guest_err = _check_guest_cod(
+                        profile, phone=customer_phone, ip=_mkt_guest_ip,
+                        total=total, items=items_raw,
+                    )
+                    if _guest_err:
+                        return Response(_guest_err, status=status.HTTP_429_TOO_MANY_REQUESTS)
+                    _mkt_guest_cod = True
+                    _mkt_cod_order = True
+                    use_wallet = False
+                elif _requires_prepay and total > Decimal("0"):
                     if _linked_customer is None:
                         return Response(
                             {"detail": "Sign in and top up your wallet to place this order.",
@@ -6569,7 +6632,7 @@ class MarketplacePlaceOrderView(APIView):
                         from menu.views import _auto_accept_now as _mkt_auto_accept_now
                         _mkt_auto_accept = _mkt_auto_accept_now(
                             profile, is_scheduled=_is_scheduled, fulfillment_type=fulfillment_type
-                        )
+                        ) and not _mkt_guest_cod  # awaiting confirmation call first
                         if _mkt_auto_accept and _mkt_est_ready is None:
                             _mkt_base = getattr(profile, "default_prep_minutes", None) or 20
                             try:
@@ -6631,6 +6694,9 @@ class MarketplacePlaceOrderView(APIView):
                             loyalty_discount=_loyalty_discount,
                             redeemed_loyalty_points=(_loyalty_points_spent or None),
                             estimated_ready_minutes=_mkt_est_ready,
+                            confirmation_state=("awaiting_call" if _mkt_guest_cod else "none"),
+                            is_guest_cod=_mkt_guest_cod,
+                            guest_ip=(_mkt_guest_ip if _mkt_guest_cod else None),
                             idempotency_key=_mkt_idem_key,
                         )
                         # Insert all order lines in a single round-trip (mirrors the
@@ -6992,6 +7058,8 @@ class MarketplacePlaceOrderView(APIView):
             "currency": order.currency,
             "restaurant_slug": tenant.slug,
             "restaurant_name": tenant.name,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
         }, status=status.HTTP_201_CREATED)
 
 
@@ -7099,6 +7167,8 @@ class MarketplaceOrderStatusView(APIView):
                 "restaurant_slug": slug,
                 "restaurant_name": tenant.name,
                 "tenant_phone": tenant_phone,
+                "confirmation_state": getattr(order, "confirmation_state", "none"),
+                "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
             })
 
         # Owner-only from here down — full financial body + ownership affordances.
@@ -7127,6 +7197,8 @@ class MarketplaceOrderStatusView(APIView):
             "order_number": order.order_number,
             "status": order.status,
             "can_cancel": can_cancel,
+            "confirmation_state": getattr(order, "confirmation_state", "none"),
+            "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
             "delivery_code": delivery_code,
             "payment_status": order.payment_status,
             "fulfillment_type": order.fulfillment_type,

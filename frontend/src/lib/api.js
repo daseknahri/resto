@@ -1,5 +1,6 @@
 import axios from "axios";
 import {
+  isAdminRoutePath,
   isLocalTenantHost,
   isPlatformPublicHost,
 } from "./runtimeHost";
@@ -15,21 +16,37 @@ const runtimeApiBase = () => {
   return `${protocol}://${host}/api`;
 };
 
-export const resolveBaseURL = (envValue) => {
+export const resolveBaseURL = (envValue, options = {}) => {
   const runtime = runtimeApiBase();
   if (!envValue || envValue === "auto") return runtime;
-  if (typeof window !== "undefined") {
+  const currentHost = options.currentHost
+    || (typeof window !== "undefined" ? window.location.hostname : "");
+  if (currentHost) {
     try {
-      const currentHost = window.location.hostname;
-      const envHost = new URL(envValue).hostname;
-      // In local multi-tenant dev, keep tenant subdomains first-party.
-      // But when frontend runs on plain localhost, respect explicit env host.
-      if (
-        currentHost.endsWith(".localhost") &&
-        isLocalTenantHost(envHost) &&
-        envHost !== currentHost
-      ) {
-        return runtime;
+      const envUrl = new URL(envValue);
+      const envHost = envUrl.hostname;
+      // Local multi-tenant dev: keep the explicit env PORT (scratch stacks
+      // run the backend on :8004, not :8000) and put calls on the host that
+      // owns the session cookie. Tenant page + bare-localhost admin env ->
+      // tenant host, env port. Bare localhost admin page + bare env, while
+      // the tenant API env names a *.localhost host -> that tenant host,
+      // env port (login POST went there, so the cookie lives there).
+      if (isLocalTenantHost(currentHost) && isLocalTenantHost(envHost)) {
+        if (currentHost.endsWith(".localhost")) {
+          envUrl.hostname = currentHost;
+          return envUrl.toString().replace(/\/$/, "");
+        }
+        // Bare-localhost admin page: API must stay on bare localhost so the
+        // host-only session cookie set at login is the one admin calls send.
+        const pathname = options.pathname
+          || (typeof window !== "undefined" ? window.location.pathname : "");
+        const search = options.search
+          || (typeof window !== "undefined" ? window.location.search : "");
+        if (isAdminRoutePath(pathname, search)) {
+          envUrl.hostname = "localhost";
+          return envUrl.toString().replace(/\/$/, "");
+        }
+        return envValue;
       }
       // In production, tenant hosts must stay first-party because backend tenant
       // resolution is driven by the request host. Public/admin hosts can still

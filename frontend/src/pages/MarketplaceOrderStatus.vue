@@ -148,6 +148,15 @@
           <p class="mt-1 text-xs text-slate-400">{{ t('mktOrderStatus.trackingHint') }}</p>
         </header>
 
+        <div
+          v-if="order.confirmation_state === 'awaiting_call'"
+          class="ui-reveal rounded-2xl border border-amber-400/50 bg-amber-500/12 p-5 text-center"
+          role="status"
+        >
+          <p class="text-lg font-bold text-amber-100">{{ t('orderStatus.awaitingConfirmationTitle') }}</p>
+          <p class="mt-1.5 text-sm leading-relaxed text-amber-100/80">{{ t('orderStatus.awaitingConfirmationBody') }}</p>
+        </div>
+
         <!-- Order-ready celebration banner -->
         <div
           v-if="order.status === 'ready'"

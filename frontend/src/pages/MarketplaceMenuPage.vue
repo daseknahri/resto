@@ -740,7 +740,15 @@
                sign-in up front instead of promising a pay-in-person option that doesn't exist.
                (Guest + delivery gets the same prompt from MarketplaceCheckoutWarnings below.) -->
           <div
-            v-if="!customerStore.isAuthenticated && form.fulfillment_type === 'pickup' && orderTotal > 0"
+            v-if="guestCodChosen && orderTotal > 0"
+            class="rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2.5"
+            role="status"
+          >
+            <p class="text-xs font-semibold text-emerald-200">{{ t('cartPage.guestCodTitle') }}</p>
+            <p class="mt-0.5 text-xs text-emerald-200/80">{{ t('cartPage.guestCodConfirmCallNote') }}</p>
+          </div>
+          <div
+            v-else-if="!customerStore.isAuthenticated && form.fulfillment_type === 'pickup' && orderTotal > 0"
             class="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/8 px-3 py-2.5"
             role="status"
           >
@@ -785,6 +793,7 @@
             :delivery-min-gap="deliveryMinGap"
             :is-closed="closedNeedsSchedule"
             :is-authenticated="customerStore.isAuthenticated"
+            :guest-cod="guestCodChosen"
             :fmt-price="fmtPrice"
             @sign-in="showAuthModal = true"
           />
@@ -1758,14 +1767,24 @@ const walletCoversTotal = computed(() => walletBalanceNum.value >= orderTotal.va
 // Trusted-customer cash-on-handover (COD): eligibility comes from the marketplace
 // menu payload (backend reports cod_eligible for the signed-in customer).
 const codEligible = computed(() => restaurant.value?.cod_eligible === true);
+// Guest COD parity: signed-out customers may pay cash (confirmation call)
+// when the restaurant opted in — no wallet/sign-in wall on the hub.
+const guestCodEligible = computed(
+  () => !customerStore.isAuthenticated && restaurant.value?.guest_cod_enabled === true
+);
 const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
 // The server only honours cash-on-handover for IMMEDIATE orders — a scheduled (advance)
 // order silently falls back to the wallet. So while "Schedule for later" is on, cash is
 // not offered and never reported as chosen (the wallet panel + shortfall gate apply).
 const scheduleBlocksCash = computed(() => scheduleEnabled.value);
 const codChosen = computed(
-  () => codEligible.value && !scheduleBlocksCash.value && paymentMethod.value === 'cash'
+  () => (codEligible.value || guestCodEligible.value) && !scheduleBlocksCash.value && paymentMethod.value === 'cash'
 );
+const guestCodChosen = computed(() => guestCodEligible.value && codChosen.value);
+// Default guests to cash when guest COD is on (only rail they have).
+watch(guestCodEligible, (ok) => {
+  if (ok && paymentMethod.value !== 'cash') paymentMethod.value = 'cash';
+}, { immediate: true });
 // If eligibility drops (e.g. a different restaurant), fall back to wallet.
 watch(codEligible, (ok) => {
   if (!ok && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
@@ -1996,6 +2015,7 @@ const placeOrder = async () => {
     };
     if (codChosen.value) {
       payload.payment_method = 'cash';
+      if (guestCodChosen.value) payload.guest_cod = true;
     } else if (customerStore.isAuthenticated) {
       // Wallet is a signed-in-only rail — a guest (pickup) order has no wallet to draw
       // on, so never send use_wallet for an unauthenticated customer.
@@ -2070,7 +2090,22 @@ const placeOrder = async () => {
     router.push({ name: 'marketplace-order-status', params: { slug, orderNumber: res.data.order_number } });
   } catch (err) {
     const code = err?.response?.data?.code;
-    if (code === 'auth_required') {
+    const guestCodErrors = {
+      guest_cod_duplicate: 'cartPage.guestCodDuplicate',
+      guest_cod_blocked: 'cartPage.guestCodBlocked',
+      guest_cod_phone_rate_limited: 'cartPage.guestCodRateLimited',
+      guest_cod_ip_rate_limited: 'cartPage.guestCodRateLimited',
+      guest_cod_contact_required: 'cartPage.guestCodContactRequired',
+      guest_cod_address_required: 'cartPage.guestCodAddressRequired',
+      guest_cod_no_schedule: 'mktMenu.cashNotForScheduled',
+      guest_cod_disabled: 'mktMenu.guestSignInToOrder',
+    };
+    if (code === 'guest_cod_cap_exceeded') {
+      const cap = err?.response?.data?.cap ? fmtPrice(Number(err.response.data.cap)) : fmtPrice(Number(restaurant.value?.guest_cod_max_total || 0));
+      checkoutError.value = t('cartPage.guestCodCapExceeded', { amount: cap });
+    } else if (guestCodErrors[code]) {
+      checkoutError.value = t(guestCodErrors[code]);
+    } else if (code === 'auth_required') {
       // Don't leave the customer stuck with an error — open the sign-in modal so
       // they can sign in inline and retry without losing their cart.
       showAuthModal.value = true;

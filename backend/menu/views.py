@@ -1576,6 +1576,7 @@ ANALYTICS_EVENT_TYPES = (
     "cart_view",
     "order_handoff_click",
     "checkout_click",
+    "place_order_click",
     "owner_publish",
     "lead_submit",
     "contact_click",
@@ -5569,6 +5570,12 @@ class StaffOrderListView(APIView):
                 "table_slug": order.table_slug,
                 "section_name": section_name_by_slug.get(order.table_slug, "") if order.table_slug else "",
                 "customer_name": order.customer_name,
+                "customer_phone": order.customer_phone,
+                # Guest COD: kitchen/waiter must see an order still awaiting
+                # its confirmation call (Accept would 409) instead of a
+                # normal pending ticket they might start cooking.
+                "confirmation_state": getattr(order, "confirmation_state", "none"),
+                "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
                 # Customer-rating affordance: only the server who handled this
                 # order may rate the linked customer.
                 "customer_id": order.customer_id,
@@ -5920,6 +5927,9 @@ def _staff_order_payload(order, tenant_id=None):
         # auto-dirty working (R7-20) instead of degrading to the label.
         "table_slug": order.table_slug,
         "customer_name": order.customer_name,
+        "customer_phone": order.customer_phone,
+        "confirmation_state": getattr(order, "confirmation_state", "none"),
+        "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
         "customer_id": order.customer_id,
         "customer_note": order.customer_note,
         "owner_note": order.owner_note,

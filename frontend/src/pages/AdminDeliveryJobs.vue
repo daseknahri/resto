@@ -137,7 +137,7 @@
                 <p v-if="j.resolution" class="mt-0.5 max-w-[220px] text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.resolutionLine', { resolution: resolutionLabel(j.resolution) }) }}</p>
                 <p v-if="j.order_status" class="mt-0.5 max-w-[220px] text-[11px] leading-snug text-slate-400">{{ t('adminDeliveryJobs.orderStatusLine', { status: j.order_status }) }}</p>
               </td>
-              <td class="px-4 py-3 text-end tabular-nums" :class="j.status === 'delivered' ? 'text-emerald-300' : 'text-slate-400'">{{ fmtMoney(j.driver_payout) }}<span v-if="j.status !== 'delivered'" class="block text-[10px] font-normal text-slate-500">{{ t('adminDeliveryJobs.payoutIfDelivered') }}</span></td>
+              <td class="px-4 py-3 text-end tabular-nums" :class="j.status === 'delivered' ? 'text-emerald-300' : 'text-slate-400'">{{ fmtMoney(j.driver_payout_effective ?? j.driver_payout) }}<span v-if="!isTerminal(j.status)" class="block text-[10px] font-normal text-slate-500">{{ t('adminDeliveryJobs.payoutIfDelivered') }}</span></td>
               <td class="px-4 py-3 text-end text-xs text-slate-500 tabular-nums">{{ fmtDate(j.created_at) }}</td>
               <td class="px-4 py-3 text-end">
                 <button
@@ -211,7 +211,7 @@
               </p>
             </div>
             <div class="shrink-0 text-end">
-              <p class="font-semibold tabular-nums text-sm" :class="j.status === 'delivered' ? 'text-emerald-300' : 'text-slate-400'">{{ fmtMoney(j.driver_payout) }}<span v-if="j.status !== 'delivered'" class="block text-[10px] font-normal text-slate-500">{{ t('adminDeliveryJobs.payoutIfDelivered') }}</span></p>
+              <p class="font-semibold tabular-nums text-sm" :class="j.status === 'delivered' ? 'text-emerald-300' : 'text-slate-400'">{{ fmtMoney(j.driver_payout_effective ?? j.driver_payout) }}<span v-if="!isTerminal(j.status)" class="block text-[10px] font-normal text-slate-500">{{ t('adminDeliveryJobs.payoutIfDelivered') }}</span></p>
               <p class="mt-0.5 text-[10px] text-slate-600 tabular-nums">{{ fmtDate(j.created_at) }}</p>
             </div>
           </div>
@@ -372,6 +372,10 @@ const RESOLUTION_LABELS = {
   redispatched: 'adminDeliveryJobs.resolutionRedispatched',
   refunded_cancelled: 'adminDeliveryJobs.resolutionRefundedCancelled',
   noshow_paid: 'adminDeliveryJobs.resolutionNoshowPaid',
+  fulfilled_by_owner: 'adminDeliveryJobs.resolutionFulfilledByOwner',
+  admin_cancelled: 'adminDeliveryJobs.resolutionAdminCancelled',
+  driver_revoked_unpaid: 'adminDeliveryJobs.resolutionDriverRevokedUnpaid',
+  returned: 'adminDeliveryJobs.resolutionReturned',
 };
 const resolutionLabel = (r) => t(RESOLUTION_LABELS[r] || 'adminDeliveryJobs.statusUnknown');
 

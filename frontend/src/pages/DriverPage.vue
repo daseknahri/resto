@@ -6,14 +6,14 @@
         <p class="ui-kicker">{{ t('driver.kicker') }}</p>
         <h1 class="ui-display text-2xl font-semibold leading-tight text-white">{{ t('driver.title') }}</h1>
       </div>
-      <div class="flex shrink-0 items-center gap-2">
+      <div class="flex flex-wrap items-center justify-end gap-2">
         <!-- Wave D-C: in-screen driver language switcher (Darija one tap). -->
-        <div class="flex overflow-hidden rounded-full border border-slate-600/60" role="group" :aria-label="t('driver.languageLabel')" data-testid="driver-lang-switcher">
+        <div dir="ltr" class="flex overflow-hidden rounded-full border border-slate-600/60" role="group" :aria-label="t('driver.languageLabel')" data-testid="driver-lang-switcher">
           <button
             v-for="opt in DRIVER_LOCALE_OPTIONS"
             :key="opt.code"
             type="button"
-            class="min-h-[48px] px-2.5 text-xs font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
+            class="min-h-[48px] min-w-[48px] px-2.5 text-xs font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
             :class="currentLocale === opt.code ? 'bg-emerald-600 text-white' : 'bg-slate-900/60 text-slate-300 hover:text-white'"
             :aria-pressed="currentLocale === opt.code"
             @click="setDriverLocale(opt.code)"
@@ -1320,7 +1320,7 @@ const toggleLowBandwidth = () => {
 const localeStore = useLocaleStore();
 const setDriverLocale = async (code) => {
   setDriverLang(code);
-  if (typeof setLocale === 'function') await setLocale(code);
+  if (typeof setLocale === 'function') await setLocale(code, { persist: false, userOverride: false });
 };
 // Reversible default (spec decision 6 pending): a driver who never chose a
 // language gets French on driver home; Darija is one tap. A stored driver
@@ -1329,11 +1329,11 @@ const applyDriverLanguageDefault = async () => {
   if (typeof setLocale !== 'function') return;
   const stored = getDriverLang();
   if (stored) {
-    if (currentLocale.value !== stored) await setLocale(stored);
+    if (currentLocale.value !== stored) await setLocale(stored, { persist: false, userOverride: false });
     return;
   }
   if (!localeStore.userOverridden && currentLocale.value !== DRIVER_DEFAULT_LOCALE) {
-    await setLocale(DRIVER_DEFAULT_LOCALE);
+    await setLocale(DRIVER_DEFAULT_LOCALE, { persist: false, userOverride: false });
   }
 };
 // Active-job supporting detail (addresses / items / call links) is collapsed

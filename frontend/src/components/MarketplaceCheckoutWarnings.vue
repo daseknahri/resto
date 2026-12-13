@@ -21,7 +21,7 @@
 
   <!-- Guest + delivery warning — shown before submit so customer knows to sign in -->
   <div
-    v-if="fulfillmentType === 'delivery' && !isAuthenticated"
+    v-if="fulfillmentType === 'delivery' && !isAuthenticated && !guestCod"
     class="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/8 px-3 py-2.5"
     role="status"
   >
@@ -60,6 +60,8 @@ defineProps({
   isClosed: { type: Boolean, default: false },
   /** Whether a customer is signed in (customerStore.isAuthenticated). */
   isAuthenticated: { type: Boolean, default: false },
+  /** Guest COD chosen — cash + confirmation call, no sign-in prompt. */
+  guestCod: { type: Boolean, default: false },
   /** Price formatter (fmtPrice) for the minimum-order copy. */
   fmtPrice: { type: Function, required: true },
 });

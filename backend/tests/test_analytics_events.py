@@ -19,6 +19,14 @@ class AnalyticsEventSerializerTests(SimpleTestCase):
         self.assertFalse(serializer.is_valid())
         self.assertIn("dish_slug", serializer.errors)
 
+    def test_place_order_click_event_is_valid(self):
+        # Cart.vue fires place_order_click on every in-app order; it must be
+        # an accepted choice or checkout logs a 400 on the money path.
+        serializer = AnalyticsEventInputSerializer(
+            data={"event_type": "place_order_click", "source": "cart_in_app"}
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
     def test_contact_click_event_is_valid(self):
         serializer = AnalyticsEventInputSerializer(
             data={"event_type": "contact_click", "source": "customer_landing"}

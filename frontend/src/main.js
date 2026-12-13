@@ -6,11 +6,12 @@ import { useLocaleStore } from "./stores/locale";
 import { primeOwnerTheme } from "./composables/useOwnerTheme";
 import { initSentry } from "./lib/sentry";
 import { ensureLocale } from "./i18n/localeLoader";
+import { shouldNormalizeDevHost } from "./lib/runtimeHost";
 import "./styles/tailwind.css";
 
 const normalizeDevHost = () => {
   if (typeof window === "undefined") return;
-  if (window.location.hostname !== "localhost") return;
+  if (!shouldNormalizeDevHost(window.location)) return;
   const apiBase = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_ADMIN_API_BASE_URL;
   if (!apiBase) return;
   try {

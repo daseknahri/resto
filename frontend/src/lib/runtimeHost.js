@@ -64,3 +64,20 @@ export const getPrimaryPublicHost = () =>
   firstMatchingHost((host) => !isPlatformAdminHost(host) && !isPlatformApiHost(host));
 
 export const hasPublicDemoTenant = () => Boolean(publicDemoTenantSlug);
+
+// Admin routes must stay on the platform host in local dev: bouncing
+// localhost/admin-console to the tenant host strands the admin session
+// (host-only cookie) and points admin API calls at the tenant host.
+export const isAdminRoutePath = (pathname, search = "") => {
+  const path = String(pathname || "");
+  if (path.startsWith("/admin-") || path === "/admin-console") return true;
+  if (path === "/signin") {
+    try {
+      const next = new URLSearchParams(String(search || "")).get("next") || "";
+      return next.startsWith("/admin-") || next === "/admin-console";
+    } catch { return false; }
+  }
+  return false;
+};
+export const shouldNormalizeDevHost = ({ hostname, pathname, search } = {}) =>
+  hostname === "localhost" && !isAdminRoutePath(pathname, search);

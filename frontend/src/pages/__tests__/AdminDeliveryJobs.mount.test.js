@@ -379,14 +379,18 @@ describe("AdminDeliveryJobs — W6 gaps (A2-14/A2-16/A2-17/A2-18/A2-19/A2-20)", 
     expect(wrapper.text()).toContain("adminDeliveryJobs.statusUnknown");
   });
 
-  it("A2-16: payout is green only for delivered jobs; other statuses are neutral + labelled if-delivered", async () => {
+  it("A2-16: payout is green only for delivered; live jobs show effective payout + if-delivered, terminal jobs do not", async () => {
     await mountWithJobs([
       w6job({ id: 9001, status: "delivered", driver_payout: "18.50" }),
       w6job({ id: 9002, order_number: "1043", status: "failed", driver_payout: "12.00" }),
+      w6job({ id: 9003, order_number: "1044", status: "searching", driver_payout: "8.00", driver_payout_effective: "10.00" }),
     ]);
     expect(payoutCell("18.50").classes()).toContain("text-emerald-300");
     expect(payoutCell("12.00").classes()).toContain("text-slate-400");
-    expect(wrapper.text()).toContain("adminDeliveryJobs.payoutIfDelivered");
+    expect(payoutCell("12.00").text()).not.toContain("adminDeliveryJobs.payoutIfDelivered");
+    // Effective (min-payout floor) amount wins over the raw payout.
+    expect(payoutCell("10.00")).toBeTruthy();
+    expect(payoutCell("10.00").text()).toContain("adminDeliveryJobs.payoutIfDelivered");
   });
 
   it("A2-16: a delivered-only board never shows the if-delivered label", async () => {

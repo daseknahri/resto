@@ -2561,6 +2561,11 @@ const reload = () => waiter.fetchOrders();
 
 // ── Actions ────────────────────────────────────────────────────────────────────
 const advance = async (orderId) => {
+  const order = waiter.orders.find((o) => o.id === orderId);
+  if (order?.confirmation_state === 'awaiting_call') {
+    toast.show(t('ownerOrders.awaitingCallTitle'), 'warning');
+    return;
+  }
   const ok = await waiter.advanceStatus(orderId);
   if (!ok) {
     // R10-07: advanceStatus does not enqueue a 409 not_clocked_in -- the
@@ -2737,6 +2742,7 @@ const timeUrgencyClass = (iso, status) => {
 };
 
 const actionLabel = (order) => {
+  if (order.confirmation_state === 'awaiting_call') return t("ownerOrders.awaitingCallTitle");
   const isDelivery = order.fulfillment_type === "delivery";
   switch (order.status) {
     case "pending": return t("waiterPage.actionAccept");

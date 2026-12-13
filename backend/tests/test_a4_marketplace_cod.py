@@ -279,6 +279,56 @@ class MarketplaceCodPlaceOrderTests(SimpleTestCase):
         ]
         self.assertEqual(_paid_saves, [], "COD order must not be settled PAID at placement")
 
+    def test_guest_cash_pickup_places_awaiting_call(self):
+        """Guest COD parity: signed-out cash order places awaiting_call, unpaid."""
+        profile = _profile(cod_enabled=True)
+        profile.guest_cod_enabled = True
+        created_order = MagicMock()
+        created_order.order_number = "ORD-GUEST1"
+        created_order.status = "pending"
+        created_order.total = Decimal("10.00")
+        created_order.delivery_fee = Decimal("0")
+        created_order.currency = "MAD"
+        created_order.wallet_amount_paid = Decimal("0")
+        created_order.scheduled_for = None
+        created_order.confirmation_state = "awaiting_call"
+        created_order.is_guest_cod = True
+        payload = {
+            "restaurant": "bistro",
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "pickup",
+            "payment_method": "cash",
+            "guest_cod": True,
+            "customer_name": "Guest Diner",
+            "customer_phone": "+212600971099",
+        }
+        with patch("menu.guest_cod.check_guest_cod", return_value=None):
+            resp, order_cls, _wtx = self._run_order(
+                cod_eligible=False, profile=profile, customer=None, payload=payload,
+                created_order=created_order,
+            )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["confirmation_state"], "awaiting_call")
+        self.assertTrue(resp.data["is_guest_cod"])
+        create_kwargs = order_cls.objects.create.call_args.kwargs
+        self.assertEqual(create_kwargs["confirmation_state"], "awaiting_call")
+        self.assertTrue(create_kwargs["is_guest_cod"])
+
+    def test_guest_delivery_without_cash_still_requires_signin(self):
+        profile = _profile(cod_enabled=True)
+        profile.guest_cod_enabled = True
+        payload = {
+            "restaurant": "bistro",
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "delivery",
+            "delivery_address": "Rue Test",
+        }
+        resp, _o, _w = self._run_order(
+            cod_eligible=False, profile=profile, customer=None, payload=payload,
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "auth_required")
+
     def test_cash_without_cod_eligibility_still_requires_wallet(self):
         """Choosing cash when NOT COD-eligible falls back to the wallet prepay gate:
         402 wallet_insufficient when the balance is short."""

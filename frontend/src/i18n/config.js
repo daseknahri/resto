@@ -12,8 +12,8 @@ export const LOCALE_OPTIONS = [
 // catalog exists. Reversible default (spec decision 6 pending): French
 // first on driver home, Darija one tap away.
 export const DRIVER_LOCALE_OPTIONS = [
-  { code: "ary", label: "Darija", nativeLabel: "الدارجة", dir: "rtl" },
   { code: "fr", label: "French", nativeLabel: "FR", dir: "ltr" },
+  { code: "ary", label: "Darija", nativeLabel: "الدارجة", dir: "rtl" },
   { code: "ar", label: "Arabic", nativeLabel: "عربي", dir: "rtl" },
   { code: "en", label: "English", nativeLabel: "EN", dir: "ltr" },
 ];

@@ -273,9 +273,8 @@
         @print-ticket="printTicket"
       />
     </div>
-  </div>
-
-  <!-- 86 Board modal (contract 7) — RISK FE-2 -->
+  <!-- 86 Board modal (contract 7) — inside the shell so the page has a
+       single root (Vue Transition warning otherwise). -->
   <OwnerKitchen86Board
     v-model:search="eightySixSearch"
     :open="eightySixOpen"
@@ -285,6 +284,7 @@
     @close="eightySixOpen = false"
     @toggle="toggle86Dish"
   />
+  </div>
 </template>
 
 <script setup>
@@ -895,6 +895,10 @@ const fireCourse = async (order) => {
 
 const advance = async (orderId) => {
   const order = waiter.orders.find((o) => o.id === orderId);
+  if (order?.confirmation_state === 'awaiting_call') {
+    toast.show(t('ownerOrders.awaitingCallTitle'), 'warning');
+    return;
+  }
   if (order && lowestHeldCourse(order) !== null) {
     const proceed = await confirm({
       title: t('kitchen.heldCourseWarningTitle'),
@@ -994,7 +998,9 @@ const formatScheduledFor = (iso) => {
 // fire time has passed) — the line should start it now. Drives the DUE SOON badge.
 const kitchenDueSoon = (order) => Boolean(order.scheduled_for) && isDueSoon(order, tickerNow.value);
 
-const actionLabel = (order) => ({
+const actionLabel = (order) => order.confirmation_state === 'awaiting_call'
+  ? t("ownerOrders.awaitingCallTitle")
+  : ({
   pending: t("kitchen.actionAccept"),
   confirmed: t("kitchen.actionPreparing"),
   preparing: t("kitchen.actionReady"),

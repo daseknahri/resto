@@ -64,7 +64,7 @@ export const useI18n = () => {
    * Switch locale: lazy-load the catalog if needed, then set it.
    * Returns a Promise so callers can await the load before switching.
    */
-  const setLocale = async (value) => {
+  const setLocale = async (value, options = {}) => {
     const resolved = normalizeLocale(value);
     try {
       await ensureLocale(resolved);
@@ -75,7 +75,7 @@ export const useI18n = () => {
       // evicts its cache on failure, so a later attempt can retry.
       return false;
     }
-    locale.setLocale(resolved);
+    locale.setLocale(resolved, options);
     return true;
   };
 

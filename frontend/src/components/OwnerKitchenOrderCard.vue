@@ -151,6 +151,7 @@
       </li>
     </ul>
 
+    <p v-if="order.confirmation_state === 'awaiting_call'" class="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200" role="status">{{ t('ownerOrders.awaitingCallTitle') }}<span v-if="order.customer_phone"> · {{ order.customer_phone }}</span></p>
     <!-- Notes -->
     <div v-if="order.customer_note || order.owner_note" class="mt-3 space-y-1.5 border-t border-slate-700/40 px-4 pt-3 text-xs">
       <p v-if="order.customer_note" class="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-amber-200">
