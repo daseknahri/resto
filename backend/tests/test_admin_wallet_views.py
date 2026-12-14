@@ -572,8 +572,6 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        from django.db import connection as _conn_h1
-
         with _conn_h1.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
             cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
@@ -598,9 +596,7 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
     @classmethod
     def tearDownClass(cls):
         try:
-            from django.db import connection as _conn_h1
-
-            with _conn_h1.cursor() as cur:
+                with _conn_h1.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
                 cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
             cls.tenant_row.delete()
@@ -617,8 +613,6 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
         # QuerySet.delete(): the ORM collector follows FKs into tenant-app
         # tables (menu_waitercall.acknowledged_by) that do not exist in the
         # public schema and raises UndefinedTable.
-        from django.db import connection as _conn_h1
-
         # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
         # missed FK children left by earlier files (CustomerOrderRef,
         # DriverPayout, ...) and failed in other chunk orders.
