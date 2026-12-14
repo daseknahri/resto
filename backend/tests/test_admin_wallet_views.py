@@ -572,6 +572,8 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        from django.db import connection as _conn_h1
+
         with _conn_h1.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
             cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
@@ -596,7 +598,9 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
     @classmethod
     def tearDownClass(cls):
         try:
-                with _conn_h1.cursor() as cur:
+            from django.db import connection as _conn_h1
+
+            with _conn_h1.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
                 cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA_B}" CASCADE')
             cls.tenant_row.delete()
