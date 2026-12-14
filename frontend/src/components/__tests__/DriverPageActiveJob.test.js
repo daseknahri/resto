@@ -75,6 +75,12 @@ describe("DriverPageActiveJob", () => {
     expect(w.text()).toContain("$18.00");
   });
 
+  it("hero is not sticky on mobile (wallet must scroll into view), sticky from sm up", () => {
+    const classes = mountHero().find("div").classes();
+    expect(classes).toContain("sm:sticky");
+    expect(classes).not.toContain("sticky");
+  });
+
   it("shows the pickup address before pickup and the dropoff after", () => {
     expect(mountHero({ job: job({ status: "assigned" }) }).text()).toContain("1 Pickup St");
     expect(mountHero({ job: job({ status: "picked_up" }) }).text()).toContain("9 Dropoff Ave");

@@ -145,7 +145,7 @@
                    (min-height 44px) — these were px-2 py-1 text-[10px]
                    (~24px) tap targets on mobile. Same buttons also render
                    in the list-view group header below; fixed there too. -->
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <button
                   v-if="expandedFloorTileData.tableId && expandedFloorTileData.tableStatus !== 'dirty' && canManageOrders"
                   :disabled="markingTableId === expandedFloorTileData.tableId"
@@ -382,7 +382,7 @@
                 :class="tableStatusBadgeClass(group.tableStatus)"
               >{{ t(`waiterPage.tableStatus_${group.tableStatus}`) }}</span>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <!-- Mark-dirty / mark-clean quick actions -->
               <button
                 v-if="group.tableId && group.tableStatus !== 'dirty' && canManageOrders"
@@ -590,7 +590,7 @@
       >
         <div
           ref="ratingDialogRef"
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('ownerOrders.customerRatingTitle')"
@@ -625,7 +625,7 @@
       >
         <div
           ref="settleDialogRef"
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.settleTitle')"
@@ -904,7 +904,7 @@
         @keydown.esc="overflowOrder = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-2 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-2 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="waiter-overflow-title"
@@ -953,7 +953,7 @@
         @keydown.esc="voidSheet = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.voidItem')"
@@ -1019,7 +1019,7 @@
         @keydown.esc="compSheet = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.compItem')"

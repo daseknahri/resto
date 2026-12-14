@@ -1730,7 +1730,15 @@ class AnalyticsEventIngestView(APIView):
             )
 
         serializer = AnalyticsEventInputSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            # Telemetry is fire-and-forget (the FE already swallows errors);
+            # a malformed event must never surface as a 400 console error on
+            # a money path (guest place-order, daily-readiness deferred).
+            # Accept-and-drop, same shape as the public-host ignores above.
+            return Response(
+                {"detail": "Analytics event ignored.", "code": "invalid_event_ignored"},
+                status=status.HTTP_202_ACCEPTED,
+            )
         payload = serializer.validated_data
         event = AnalyticsEvent.objects.create(
             event_type=payload["event_type"],

@@ -1,5 +1,9 @@
 <template>
-  <div class="sticky top-0 z-30 ui-panel p-0 overflow-hidden ui-reveal border-emerald-600/40">
+  <!-- Sticky only from sm up: on a 390px phone the tall hero pinned over
+       the wallet/earnings below it while scrolling (daily-readiness
+       deferred overlap). On mobile it scrolls away like any panel; the
+       next-action button is still first on screen on load. -->
+  <div class="sm:sticky sm:top-0 z-30 ui-panel p-0 overflow-hidden ui-reveal border-emerald-600/40">
     <!-- Hero header: status pill + payout always visible at a glance -->
     <div class="flex items-center justify-between gap-2 border-b border-slate-700/40 bg-slate-950/90 px-4 py-3 backdrop-blur-sm">
       <div class="flex items-center gap-2 min-w-0">

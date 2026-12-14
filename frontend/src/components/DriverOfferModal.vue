@@ -14,7 +14,7 @@
     <div
       v-if="offer"
       ref="dialogRef"
-      class="fixed inset-0 z-[3000] flex flex-col items-center justify-between bg-slate-950/97 px-5 py-8 backdrop-blur-md safe-b"
+      class="fixed inset-0 z-[3000] flex flex-col items-center gap-6 overflow-y-auto bg-slate-950/97 px-5 py-8 backdrop-blur-md safe-b"
       role="dialog"
       aria-modal="true"
       :aria-label="t('driverOffer.title')"
@@ -26,7 +26,7 @@
       </div>
 
       <!-- Countdown ring + payout in the centre -->
-      <div class="flex flex-col items-center gap-5">
+      <div class="flex flex-1 flex-col items-center justify-center gap-5">
         <div class="relative flex h-44 w-44 items-center justify-center">
           <svg viewBox="0 0 120 120" class="h-44 w-44 -rotate-90" aria-hidden="true">
             <circle

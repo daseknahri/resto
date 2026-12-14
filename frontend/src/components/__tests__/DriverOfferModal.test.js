@@ -76,6 +76,13 @@ describe("DriverOfferModal", () => {
     expect(dialog.textContent).toContain("10 Rue X");
   });
 
+  it("dialog scrolls on short phones so Accept is never clipped (390px)", () => {
+    mountModal();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.className).toContain("overflow-y-auto");
+    expect(findButton("driverOffer.accept")).toBeTruthy();
+  });
+
   it("ring is full (no offset) when the whole window remains", () => {
     mountModal({ secondsLeft: 30, totalSeconds: 30 });
     expect(Number(progressRing().getAttribute("stroke-dashoffset"))).toBeCloseTo(0, 3);

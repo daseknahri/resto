@@ -12,7 +12,7 @@
         role="dialog"
         aria-modal="true"
         :aria-label="t('driver.enterDeliveryCode')"
-        class="w-full max-w-sm space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+        class="max-h-[92dvh] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
       >
         <div>
           <p class="text-sm font-semibold text-white">{{ t('driver.enterDeliveryCode') }}</p>

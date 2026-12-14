@@ -47,8 +47,14 @@ export const trackEvent = (eventType, payload = {}, options = {}) => {
   if (isPublicDemoHost()) return;
   const once = options.once !== false;
   const path = toShortString(payload.path || window.location.pathname, 320);
-  const categorySlug = toShortString(payload.category_slug, 160);
-  const dishSlug = toShortString(payload.dish_slug, 210);
+  // Backend SlugField rejects anything outside [-a-zA-Z0-9_]; a slug with
+  // other characters would 400 the whole event. Drop the slug, keep the event.
+  const safeSlug = (value, maxLen) => {
+    const slug = toShortString(value, maxLen);
+    return /^[a-zA-Z0-9_-]*$/.test(slug) ? slug : "";
+  };
+  const categorySlug = safeSlug(payload.category_slug, 160);
+  const dishSlug = safeSlug(payload.dish_slug, 210);
   const key = options.onceKey || `${eventType}|${categorySlug}|${dishSlug}|${path}`;
   if (once && seenEventKeys.has(key)) return;
   if (once) seenEventKeys.add(key);

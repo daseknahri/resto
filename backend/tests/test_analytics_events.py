@@ -74,3 +74,28 @@ class AnalyticsEventIngestViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.data["code"], "public_schema_ignored")
         create_mock.assert_not_called()
+
+    @patch("menu.views.AnalyticsEvent.objects.create")
+    def test_invalid_event_is_accepted_and_dropped_not_400(self, create_mock):
+        # Telemetry must never 400 on a money path (guest place-order).
+        req = self.factory.post(
+            "/api/analytics/events/",
+            {"event_type": "not_a_real_event", "dish_slug": "bad slug!"},
+            format="json",
+        )
+        req.tenant = SimpleNamespace(id=1, slug="demo", name="Demo")
+        response = AnalyticsEventIngestView.as_view()(req)
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(response.data["code"], "invalid_event_ignored")
+        create_mock.assert_not_called()
+
+    @patch("menu.views.AnalyticsEvent.objects.create")
+    def test_category_view_without_slug_is_dropped_not_400(self, create_mock):
+        req = self.factory.post(
+            "/api/analytics/events/", {"event_type": "category_view"}, format="json"
+        )
+        req.tenant = SimpleNamespace(id=1, slug="demo", name="Demo")
+        response = AnalyticsEventIngestView.as_view()(req)
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(response.data["code"], "invalid_event_ignored")
+        create_mock.assert_not_called()
