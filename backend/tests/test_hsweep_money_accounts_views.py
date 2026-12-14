@@ -223,6 +223,7 @@ class MarketplacePromoCapLoyaltyTests(SimpleTestCase):
 
         profile = MagicMock()
         profile.is_menu_published = True
+        profile.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
         profile.platform_delivery_enabled = False
         profile.timezone = "UTC"
         profile.marketplace_commission_pct = Decimal("0.10")  # explicit 10% so commission is deterministic
@@ -416,6 +417,7 @@ class MarketplaceFlashSaleRedemptionRaceTests(SimpleTestCase):
 
         profile = MagicMock()
         profile.is_menu_published = True
+        profile.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
         profile.platform_delivery_enabled = False
         profile.timezone = "UTC"
         profile.marketplace_commission_pct = Decimal("0.10")

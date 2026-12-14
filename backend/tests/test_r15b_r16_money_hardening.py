@@ -340,6 +340,7 @@ def _sc_mock():
 def _mkt_profile():
     p = MagicMock()
     p.is_menu_published = True
+    p.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
     p.cod_enabled = False
     p.cod_min_paid_orders = 3
     p.lat = None

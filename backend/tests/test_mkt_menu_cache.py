@@ -66,6 +66,7 @@ def _make_profile(cod_enabled=True):
     (the cached body is pickled by LocMemCache on set, so MagicMock auto-attrs would break it)."""
     p = MagicMock()
     p.is_menu_published = True
+    p.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
     p.cod_enabled = cod_enabled
     p.cod_min_paid_orders = 3
     p.tagline = ""

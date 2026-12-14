@@ -126,6 +126,7 @@ class MarketplaceOptionBindingTests(SimpleTestCase):
 
         profile = MagicMock()
         profile.is_menu_published = True
+        profile.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
         profile.platform_delivery_enabled = False
         prof_qs = MagicMock()
         prof_qs.first.return_value = profile
