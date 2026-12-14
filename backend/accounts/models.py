@@ -25,6 +25,11 @@ class Customer(models.Model):
     email = models.EmailField(blank=True, db_index=True)
     name = models.CharField(max_length=80, blank=True)
     locale = models.CharField(max_length=10, default="en")
+    # Driver language option C (user decision 14 Dec 2026): ask once on the
+    # driver home, remember on the account (blank = never asked). Push offer
+    # templates resolve from this first, so offers never arrive in English
+    # by default.
+    driver_locale = models.CharField(max_length=10, blank=True, default="")
     wallet_balance = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     loyalty_points = models.PositiveIntegerField(
         default=0,

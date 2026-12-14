@@ -1914,6 +1914,8 @@ driver: {
   pushFailedHint: "Without notifications you may miss offers while the screen is off. Turn them on to be alerted instantly.",
   pushRetry: "Turn on notifications",
   languageLabel: "Language",
+  langAskTitle: "Which language do you prefer?",
+  langAskNote: "We will remember your choice on your account. Delivery offers will arrive in this language.",
   navAppLabel: "Navigation app",
   navGoogleMaps: "Google Maps",
   navWaze: "Waze",

@@ -3242,9 +3242,20 @@ class OrderEligibilityView(APIView):
                 ).count()
             except Exception:
                 paid = 0
+        _trusted_cod = bool(profile and _cod_eligible(profile, cust_id))
+        # A3: signed-in COD-with-confirmation under the guest-COD switch/cap.
+        _confirmation_cod = bool(
+            profile and cust_id and not _trusted_cod
+            and getattr(profile, "guest_cod_enabled", True)
+        )
         return Response({
             "cod_enabled": bool(getattr(profile, "cod_enabled", False)),
-            "cod_eligible": bool(profile and _cod_eligible(profile, cust_id)),
+            "cod_eligible": _trusted_cod or _confirmation_cod,
+            "cod_confirmation_required": _confirmation_cod,
+            "cod_max_total": (
+                str(getattr(profile, "guest_cod_max_total", "300.00"))
+                if _confirmation_cod else None
+            ),
             "cod_min_paid_orders": (
                 3 if getattr(profile, "cod_min_paid_orders", 3) is None
                 else int(getattr(profile, "cod_min_paid_orders", 3))
@@ -3990,16 +4001,32 @@ class PlaceOrderView(APIView):
         # menu.order_service (OrderService seam, slice 3). Returns the 4 downstream locals plus an
         # optional (detail, status) error the view surfaces as-is (403 auth_required / 402
         # wallet_insufficient). _cod_eligible stays patched at menu.views (function-local import there).
+        # A3 signed-in COD-with-confirmation: cash chosen by a signed-in
+        # customer who is not trusted-COD eligible, under the same switch,
+        # cap and guards as guest COD; the order is held for the call.
+        _confirmation_cod = bool(
+            _linked_customer is not None
+            and not can_preview
+            and fulfillment_type in (Order.FulfillmentType.PICKUP, Order.FulfillmentType.DELIVERY)
+            and _pm_raw == "cash"
+            and not _is_scheduled
+            and getattr(profile, "guest_cod_enabled", True)
+            and not _cod_eligible(profile, _linked_customer.id)
+        )
+        _cod_phone = (
+            (validated.get("customer_phone") or "").strip()
+            or (getattr(_linked_customer, "phone", "") or "")
+        )
         # Guest COD fraud guards (cap / rate / duplicate / blocklist) --
         # after the final total so the cap sees tip + delivery fee.
         _guest_ip = None
-        if _guest_cod:
+        if _guest_cod or _confirmation_cod:
             from sales.audit import get_request_ip as _get_ip
             from menu.guest_cod import check_guest_cod as _check_guest_cod
             _guest_ip = _get_ip(request)
             _guard_err = _check_guest_cod(
                 profile,
-                phone=validated.get("customer_phone") or "",
+                phone=_cod_phone,
                 ip=_guest_ip,
                 total=total,
                 items=items_input,
@@ -4033,6 +4060,7 @@ class PlaceOrderView(APIView):
             payment_method=request.data.get("payment_method"),
             use_wallet_flag=request.data.get("use_wallet"),
             guest_cod=_guest_cod,
+            confirmation_cod=_confirmation_cod,
         )
         if _pw_error is not None:
             return Response(_pw_error[0], status=_pw_error[1])
@@ -4080,17 +4108,17 @@ class PlaceOrderView(APIView):
 
         try:
             with transaction.atomic():
-                if _guest_cod:
+                if _guest_cod or _confirmation_cod:
                     # Race-safe guard: lock phone/IP, then re-check inside
                     # the transaction (pre-check above is only a fast path).
                     from menu.guest_cod import check_guest_cod as _recheck_guest_cod
                     from menu.guest_cod import lock_guest_cod as _lock_guest_cod
                     _lock_guest_cod(
-                        phone=validated.get("customer_phone") or "", ip=_guest_ip,
+                        phone=_cod_phone, ip=_guest_ip,
                     )
                     _guard_err = _recheck_guest_cod(
                         profile,
-                        phone=validated.get("customer_phone") or "",
+                        phone=_cod_phone,
                         ip=_guest_ip, total=total, items=items_input,
                     )
                     if _guard_err is not None:
@@ -4212,7 +4240,7 @@ class PlaceOrderView(APIView):
                 # untouched. Default OFF preserves the manual-confirm flow exactly.
                 _auto_accept = _auto_accept_now(
                     profile, is_scheduled=_is_scheduled, fulfillment_type=fulfillment_type
-                ) and not _guest_cod  # guest COD always waits for the call
+                ) and not _guest_cod and not _confirmation_cod  # COD-with-confirmation waits for the call
                 # Up-front ETA: the busy-mode quote bump (default prep + bump while the
                 # kitchen is slammed) or the auto-accept quote — see _placement_eta_minutes.
                 # L7: a SCHEDULED order gets none. It isn't cooked until
@@ -4294,7 +4322,8 @@ class PlaceOrderView(APIView):
                     estimated_ready_minutes=_est_ready_at_placement,
                     idempotency_key=_idem_key,
                     confirmation_state=(
-                        Order.ConfirmationState.AWAITING_CALL if _guest_cod
+                        Order.ConfirmationState.AWAITING_CALL
+                        if (_guest_cod or _confirmation_cod)
                         else Order.ConfirmationState.NONE
                     ),
                     is_guest_cod=_guest_cod,

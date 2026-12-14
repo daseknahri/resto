@@ -518,6 +518,7 @@ def _serialize_customer(customer: Customer) -> dict:
         "lifetime_loyalty_points": customer.lifetime_loyalty_points or 0,
         "birthday": customer.birthday.isoformat() if customer.birthday else None,
         "locale": customer.locale or "en",
+        "driver_locale": getattr(customer, "driver_locale", "") or "",
         "is_driver": bool(customer.is_driver),
         # driver_approved gates going online / accepting jobs — the role switcher
         # uses it to decide whether to offer the "Drive" mode as ready vs pending.
@@ -2047,6 +2048,13 @@ class CustomerProfileUpdateView(APIView):
         if locale in ("en", "fr", "ar"):
             customer.locale = locale
             update_fields.append("locale")
+
+        # Driver language C: the ask-once choice syncs to the account.
+        if "driver_locale" in request.data:
+            driver_locale = (request.data.get("driver_locale") or "").strip()[:10]
+            if driver_locale in ("fr", "ary", "ar", "en"):
+                customer.driver_locale = driver_locale
+                update_fields.append("driver_locale")
 
         # Notification preferences (customer opt-outs).
         for _pref in ("notify_order_updates", "notify_review_prompts", "notify_promotions"):

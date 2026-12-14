@@ -280,6 +280,8 @@ driver: {
   pushFailedHint: "بلا إشعارات يمكن تفوّت عروض والشاشة طافية. فعّلهم باش يوصلك التنبيه فوراً.",
   pushRetry: "فعّل الإشعارات",
   languageLabel: "اللغة",
+  langAskTitle: "شنو هي اللغة اللي كتفضل؟",
+  langAskNote: "غادي نحفظو الاختيار ديالك فالحساب. عروض التوصيل غادي يوصلوك بهاد اللغة.",
   navAppLabel: "تطبيق الملاحة",
   navGoogleMaps: "Google Maps",
   navWaze: "Waze",

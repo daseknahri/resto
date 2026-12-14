@@ -86,7 +86,21 @@ _NEW_JOB_MESSAGES = {
     "en": {"title": "New delivery available", "body": "A delivery from {r} is ready to claim — tap to view."},
     "fr": {"title": "Nouvelle livraison disponible", "body": "Une livraison de {r} est a prendre — touchez pour voir."},
     "ar": {"title": "توصيل جديد متاح", "body": "هناك توصيل من {r} متاح — اضغط للعرض."},
+    "ary": {"title": "كاينة توصيلة جديدة", "body": "كاينة توصيلة من {r} واجدة — ضغط باش تشوفها."},
 }
+
+
+def _driver_push_locale(customer, messages):
+    """Driver push language (option C, 14 Dec 2026): the account-synced
+    ask-once choice first, then the customer locale; a driver who never
+    chose gets French (the driver-home default), never English."""
+    loc = (getattr(customer, "driver_locale", "") or "").strip()
+    if loc in messages:
+        return loc
+    loc = (getattr(customer, "locale", "") or "").strip()
+    if loc in messages and loc != "en":
+        return loc
+    return "fr" if "fr" in messages else "en" 
 
 
 # ── Wave D-A: offer payload shared by WS + push ──────────────────────────────
@@ -202,7 +216,11 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
         free_ids = [i for i in online_ids if i not in busy_ids]
         if not free_ids:
             return 0
-        locales = dict(Customer.objects.filter(id__in=free_ids).values_list("id", "locale"))
+        locales = {
+            row["id"]: _driver_push_locale(
+                type("C", (), row)(), _NEW_JOB_MESSAGES)
+            for row in Customer.objects.filter(id__in=free_ids).values("id", "locale", "driver_locale")
+        }
         subs = list(CustomerPushSubscription.objects.filter(customer_id__in=free_ids))
     if not subs:
         return 0
@@ -210,9 +228,9 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
     _suffix, _extra, _ttl, _url = _offer_push_bits(offer)
 
     def _send(s):
-        loc = locales.get(s.customer_id, "en")
+        loc = locales.get(s.customer_id, "fr")
         if loc not in _NEW_JOB_MESSAGES:
-            loc = "en"
+            loc = "fr"
         msg = _NEW_JOB_MESSAGES[loc]
         body = msg["body"].format(r=restaurant_name or "a restaurant") + _suffix
         return _send_one(s.endpoint, s.p256dh, s.auth, msg["title"], body, _url,
@@ -247,6 +265,7 @@ _JOB_OFFER_MESSAGES = {
     "en": {"title": "Delivery offered to you", "body": "A delivery from {r} is yours to grab first — tap to accept."},
     "fr": {"title": "Livraison proposee", "body": "Une livraison de {r} vous est proposee en priorite — touchez pour accepter."},
     "ar": {"title": "عرض توصيل لك", "body": "توصيل من {r} معروض عليك أولاً — اضغط للقبول."},
+    "ary": {"title": "عرض توصيلة ليك", "body": "توصيلة من {r} معروضة عليك نتا اللول — ضغط باش تقبلها."},
 }
 
 
@@ -264,9 +283,7 @@ def notify_driver_job_offer_sync(driver_id, restaurant_name=None, offer=None) ->
         subs = list(CustomerPushSubscription.objects.filter(customer_id=driver_id))
     if not subs:
         return 0
-    loc = (getattr(cust, "locale", "") or "en")
-    if loc not in _JOB_OFFER_MESSAGES:
-        loc = "en"
+    loc = _driver_push_locale(cust, _JOB_OFFER_MESSAGES)
     if offer is None:
         offer = _live_offer_for_driver(driver_id)
     seconds = _offer_seconds_left(offer)
@@ -308,6 +325,7 @@ _JOB_CANCELLED_MESSAGES = {
     "en": {"title": "Delivery cancelled", "body": "Order {n} was cancelled — you can stop. Thanks!"},
     "fr": {"title": "Livraison annulee", "body": "La commande {n} a ete annulee — vous pouvez arreter. Merci !"},
     "ar": {"title": "أُلغيت عملية التوصيل", "body": "أُلغي الطلب {n} — يمكنك التوقف. شكراً!"},
+    "ary": {"title": "تلغات التوصيلة", "body": "الطلب {n} تلغى — تقدر توقف. شكراً!"},
 }
 
 
@@ -323,9 +341,7 @@ def notify_driver_job_cancelled_sync(driver_id, order_number) -> int:
     if not subs:
         return 0
 
-    loc = (getattr(cust, "locale", "") or "en")
-    if loc not in _JOB_CANCELLED_MESSAGES:
-        loc = "en"
+    loc = _driver_push_locale(cust, _JOB_CANCELLED_MESSAGES)
     msg = _JOB_CANCELLED_MESSAGES[loc]
     title = msg["title"]
     body = msg["body"].format(n=order_number)

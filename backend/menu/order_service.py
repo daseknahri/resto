@@ -97,7 +97,7 @@ def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
 
 def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_type, total,
                               is_scheduled, payment_method, use_wallet_flag,
-                              guest_cod=False):
+                              guest_cod=False, confirmation_cod=False):
     """Resolve the prepay / cash-on-handover / wallet money-gate (RISK STRUCT-1, extracted from
     PlaceOrderView.post).
 
@@ -141,6 +141,14 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
         # Function-local so the patch target stays `menu.views._cod_eligible` (tests patch it there).
         from menu.views import _cod_eligible
         if pm == "cash" and not is_scheduled and _cod_eligible(profile, linked_customer.id):
+            cod_order = True
+        elif pm == "cash" and not is_scheduled and confirmation_cod:
+            # A3 (user decision 14 Dec 2026): a signed-in customer who is not
+            # yet trusted-COD eligible gets COD-with-confirmation — the same
+            # discipline as guest COD (cap/blocklist/rate guards already run
+            # by the caller, order held awaiting the confirmation call)
+            # instead of the wallet dead-end. Signing in must never make a
+            # customer worse off than a guest.
             cod_order = True
         else:
             wallet_avail = Decimal(str(linked_customer.wallet_balance or "0"))

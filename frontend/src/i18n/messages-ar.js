@@ -4489,6 +4489,8 @@ Object.assign(arabicMessages, {
     pushFailedHint: "بدون الإشعارات قد تفوتك العروض أثناء إطفاء الشاشة. فعّلها ليصلك التنبيه فوراً.",
     pushRetry: "تفعيل الإشعارات",
     "languageLabel": "اللغة",
+    "langAskTitle": "ما هي اللغة التي تفضلها؟",
+    "langAskNote": "سنحفظ اختيارك في حسابك. ستصلك عروض التوصيل بهذه اللغة.",
     "navAppLabel": "تطبيق الملاحة",
     "navGoogleMaps": "Google Maps",
     "navWaze": "Waze",

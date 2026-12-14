@@ -32,6 +32,10 @@ class Command(BaseCommand):
                 "can_whatsapp_order": True,
                 "max_languages": 3,
                 "is_active": True,
+                # Founding price (user decision 14 Dec 2026, reversible
+                # config only — no billing launch): menu-only 99 MAD/mo.
+                "price_monthly": "99.00",
+                "currency": "MAD",
             },
         )
         growth, _ = Plan.objects.get_or_create(
@@ -54,6 +58,10 @@ class Command(BaseCommand):
                 "can_whatsapp_order": True,
                 "max_languages": 4,
                 "is_active": False,
+                # Founding price (user decision 14 Dec 2026, reversible
+                # config only — no billing launch): full Rostoy 249 MAD/mo.
+                "price_monthly": "249.00",
+                "currency": "MAD",
             },
         )
         self.stdout.write(self.style.SUCCESS("Plans ensured."))

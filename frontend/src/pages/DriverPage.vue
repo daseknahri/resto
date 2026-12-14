@@ -40,6 +40,26 @@
       </div>
     </header>
 
+    <!-- Driver language C: ask once, remember on the account -->
+    <div v-if="showDriverLangAsk" class="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" role="dialog" aria-modal="true" :aria-label="t('driver.langAskTitle')" data-testid="driver-lang-ask">
+      <div class="w-full max-w-sm rounded-3xl border border-slate-700 bg-slate-900 p-5 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-white">{{ t('driver.langAskTitle') }}</h2>
+          <p class="mt-1 text-sm text-slate-400">{{ t('driver.langAskNote') }}</p>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            v-for="opt in DRIVER_LOCALE_OPTIONS"
+            :key="opt.code"
+            type="button"
+            class="min-h-[56px] rounded-2xl border border-slate-600 px-3 text-base font-bold text-slate-100 transition-colors hover:border-emerald-400 hover:bg-emerald-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400"
+            :data-testid="`driver-lang-ask-${opt.code}`"
+            @click="chooseDriverLang(opt.code)"
+          >{{ opt.nativeLabel }}</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Loading -->
     <div v-if="!customerStore.loaded" class="ui-skeleton h-28" aria-busy="true" :aria-label="t('common.loading')" />
 
@@ -1346,9 +1366,23 @@ const toggleLowBandwidth = () => {
   if (pollTimer) restartPoll(_currentPollMs());
 };
 const localeStore = useLocaleStore();
+const showDriverLangAsk = ref(false);
+const syncDriverLocaleToAccount = async (code) => {
+  try {
+    const { data } = await api.patch('/customer/profile/', { driver_locale: code });
+    if (data?.customer && customerStore.customer) {
+      customerStore.setCustomer({ ...customerStore.customer, driver_locale: data.customer.driver_locale });
+    }
+  } catch { /* local choice still remembered; next visit re-syncs */ }
+};
 const setDriverLocale = async (code) => {
   setDriverLang(code);
   if (typeof setLocale === 'function') await setLocale(code, { persist: false, userOverride: false });
+  if (customerStore.isAuthenticated) syncDriverLocaleToAccount(code);
+};
+const chooseDriverLang = async (code) => {
+  showDriverLangAsk.value = false;
+  await setDriverLocale(code);
 };
 // Reversible default (spec decision 6 pending): a driver who never chose a
 // language gets French on driver home; Darija is one tap. A stored driver
@@ -2908,6 +2942,19 @@ onMounted(async () => {
   await applyDriverLanguageDefault();
   await customerStore.fetchCustomer();
   if (!customerStore.isAuthenticated) return;
+  // Option C: account choice wins and is remembered locally; never asked
+  // (blank on the account and nothing stored) -> ask once.
+  const accountDriverLang = customerStore.customer?.driver_locale || '';
+  if (accountDriverLang) {
+    if (getDriverLang() !== accountDriverLang) setDriverLang(accountDriverLang);
+    if (currentLocale.value !== accountDriverLang && typeof setLocale === 'function') {
+      await setLocale(accountDriverLang, { persist: false, userOverride: false });
+    }
+  } else if (!getDriverLang() && customerStore.customer?.is_driver) {
+    showDriverLangAsk.value = true;
+  } else if (getDriverLang()) {
+    syncDriverLocaleToAccount(getDriverLang());
+  }
   await fetchStatus();
   await bootstrapDriverDashboard();
 });

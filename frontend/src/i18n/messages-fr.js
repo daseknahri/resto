@@ -1913,6 +1913,8 @@ driver: {
   pushFailedHint: "Sans notifications, vous pouvez manquer des offres écran éteint. Activez-les pour être alerte immediatement.",
   pushRetry: "Activer les notifications",
   languageLabel: "Langue",
+  langAskTitle: "Quelle langue preferez-vous ?",
+  langAskNote: "Nous retiendrons votre choix sur votre compte. Les offres de livraison arriveront dans cette langue.",
   navAppLabel: "Application de navigation",
   navGoogleMaps: "Google Maps",
   navWaze: "Waze",

@@ -632,9 +632,10 @@
             <p v-else-if="codEligible" class="text-[11px] text-slate-400">{{ t('cartPage.cashNotForScheduled') }}</p>
 
             <!-- Cash on handover panel -->
-            <div v-if="codChosen" class="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+            <div v-if="codChosen" class="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="cod-payment-panel">
               <p class="text-xs font-semibold text-emerald-300">{{ t('cartPage.payCashOnHandoverTitle') }}</p>
-              <p class="mt-0.5 text-[11px] text-slate-400">{{ t('cartPage.payCashOnHandoverNote') }}</p>
+              <p class="mt-0.5 text-[11px] text-slate-400">{{ codConfirmationRequired ? t('cartPage.guestCodConfirmCallNote') : t('cartPage.payCashOnHandoverNote') }}</p>
+              <p v-if="codConfirmationRequired && codMaxTotal > 0" class="mt-0.5 text-[11px] text-slate-500">{{ t('cartPage.guestCodCapNote', { amount: formatPrice(codMaxTotal) }) }}</p>
             </div>
 
             <!-- Wallet panel -->
@@ -1555,6 +1556,10 @@ const walletCoversTotal = computed(() => walletBalance.value >= orderGrandTotal.
 // Trusted-customer cash-on-handover (COD): eligibility comes from the backend.
 const codEligible = ref(false);
 const codMinOrders = ref(3);
+// A3 (14 Dec 2026): signed-in COD-with-confirmation — same call discipline
+// and cap as guest COD until the customer is trusted-COD eligible.
+const codConfirmationRequired = ref(false);
+const codMaxTotal = ref(0);
 // Guest COD (hardening 12 Dec 2026): eligibility endpoint is authoritative;
 // profile meta is the pre-fetch fallback. Default ON per restaurant (flagged).
 const guestCodEligibility = ref(null); // { enabled, cap } | null
@@ -1632,7 +1637,14 @@ const fetchCodEligibility = async () => {
   try {
     const res = await api.get('/order-eligibility/');
     codEligible.value = customerStore.isAuthenticated && res.data?.cod_eligible === true;
+    codConfirmationRequired.value = res.data?.cod_confirmation_required === true;
+    codMaxTotal.value = Number(res.data?.cod_max_total) || 0;
     codMinOrders.value = Number(res.data?.cod_min_paid_orders) || 3;
+    // Wallet can't cover it and cash is available: preselect cash so the
+    // signed-in customer is never parked on the top-up dead-end.
+    if (codEligible.value && !walletCoversTotal.value && orderGrandTotal.value > 0) {
+      paymentMethod.value = 'cash';
+    }
     guestCodEligibility.value = {
       enabled: res.data?.guest_cod_enabled !== false,
       cap: Number(res.data?.guest_cod_max_total) || 0,
@@ -1640,6 +1652,7 @@ const fetchCodEligibility = async () => {
     if (!codEligible.value && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
   } catch {
     codEligible.value = false;
+    codConfirmationRequired.value = false;
     // Keep the profile-meta fallback for guest COD visibility.
   }
 };
