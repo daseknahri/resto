@@ -4,14 +4,14 @@
       ref="triggerRef"
       type="button"
       class="ui-press ui-touch-target inline-flex items-center justify-center rounded-full border border-[var(--color-border)] bg-slate-950/70 font-semibold text-slate-100 transition hover:border-[var(--color-secondary)] hover:text-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
-      :class="compact ? 'w-8 text-[11px]' : 'w-9 text-xs'"
+      :class="compact ? 'h-11 w-11 text-[11px] font-bold' : 'h-11 w-11 text-xs font-bold'"
       :aria-expanded="open ? 'true' : 'false'"
       aria-haspopup="menu"
       aria-controls="lang-menu"
       :aria-label="t('common.language')"
       @click.stop="toggle"
     >
-      <span class="text-sm leading-none" aria-hidden="true">{{ localeFlag(currentLocaleValue) }}</span>
+      <span class="leading-none" aria-hidden="true">{{ currentLocaleLabel }}</span>
     </button>
 
     <Transition name="ui-fade">
@@ -36,7 +36,7 @@
             :class="currentLocaleValue === option.code ? 'bg-slate-800/70 font-semibold text-[var(--color-secondary)]' : ''"
             @click="selectLocale(option.code)"
           >
-            <span class="text-sm leading-none" aria-hidden="true">{{ localeFlag(option.code) }}</span>
+            <span class="w-7 shrink-0 text-center text-[10px] font-bold leading-none" aria-hidden="true">{{ option.code.toUpperCase() }}</span>
             <span class="truncate">{{ option.nativeLabel }}</span>
           </button>
         </li>
@@ -81,20 +81,15 @@ const props = defineProps({
 
 const { currentLocale, localeOptions, setLocale, t } = useI18n();
 const currentLocaleValue = computed(() => currentLocale.value);
+const currentLocaleLabel = computed(() => {
+  const opt = localeOptions.find((o) => o.code === currentLocale.value);
+  return opt ? opt.nativeLabel : String(currentLocale.value || "").toUpperCase();
+});
 const open = ref(false);
 const rootRef = ref(null);
 const triggerRef = ref(null);
 const menuRef = ref(null);
 const optionRefs = ref([]);
-
-const localeFlag = (code) => {
-  const map = {
-    en: "🇬🇧",
-    fr: "🇫🇷",
-    ar: "🇲🇦",
-  };
-  return map[String(code || "").toLowerCase()] || "🌐";
-};
 
 const selectLocale = async (code) => {
   await setLocale(code);

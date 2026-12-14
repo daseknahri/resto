@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="space-y-3 px-3 py-2 pb-28 sm:space-y-4 sm:px-4 sm:py-4 sm:pb-6 ui-safe-bottom">
 
     <!-- ── Header (RISK FE-2) ──────────────────────────────────────────────── -->
@@ -127,24 +127,24 @@
           <div v-else-if="customerStore.isAuthenticated || guestMode || whatsappGuestMode" class="space-y-3">
             <!-- Guest COD identity: name + phone for the confirmation call -->
             <div v-if="guestMode || whatsappGuestMode" class="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-panel">
-              <p class="text-xs font-semibold text-emerald-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyTitle') : t('cartPage.guestCodTitle') }}</p>
-              <p class="text-[11px] text-slate-400">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t('cartPage.guestCodBody') }}</p>
+              <p class="text-sm font-semibold text-emerald-200">{{ isMenuOnlyMode ? t('cartPage.menuOnlyTitle') : t('cartPage.guestCodTitle') }}</p>
+              <p class="text-[13px] leading-relaxed text-slate-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t('cartPage.guestCodBody') }}</p>
               <label class="block space-y-1">
-                <span class="text-[11px] text-slate-400">{{ t('cartPage.guestCodName') }}</span>
+                <span class="text-xs font-medium text-slate-300">{{ t('cartPage.guestCodName') }}</span>
                 <input v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" @input="clearFieldError('customer_name')" />
                 <p v-if="fieldErrors.customer_name" class="text-xs text-red-300">{{ fieldErrors.customer_name }}</p>
               </label>
               <label class="block space-y-1">
-                <span class="text-[11px] text-slate-400">{{ t('cartPage.guestCodPhone') }}</span>
+                <span class="text-xs font-medium text-slate-300">{{ t('cartPage.guestCodPhone') }}</span>
                 <input v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" @input="clearFieldError('customer_phone')" />
                 <p v-if="fieldErrors.customer_phone" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
               </label>
-              <button v-if="!isMenuOnlyMode" type="button" class="text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
+              <button v-if="!isMenuOnlyMode" type="button" class="ui-touch-target inline-flex items-center text-[13px] font-semibold text-slate-200 underline underline-offset-2 hover:text-white" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
             </div>
             <div :class="['grid gap-2', deliveryEnabled ? 'grid-cols-2' : 'grid-cols-1']">
               <!-- Pickup pill -->
               <button
-                class="relative flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                class="relative flex items-center gap-2 min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                 :aria-pressed="fulfillmentType === 'pickup'"
                 :class="fulfillmentType === 'pickup'
                   ? 'border-[var(--color-secondary)]/55 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]'
@@ -158,7 +158,7 @@
               <!-- Delivery pill -->
               <button
                 v-if="deliveryEnabled"
-                class="relative flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                class="relative flex items-center gap-2 min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                 :aria-pressed="fulfillmentType === 'delivery'"
                 :class="fulfillmentType === 'delivery'
                   ? 'border-[var(--color-secondary)]/55 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]'
@@ -184,13 +184,13 @@
                   role="switch"
                   :aria-checked="expressCheckout"
                   :aria-label="t('cartPage.expressCheckoutTitle')"
-                  class="relative h-5 w-9 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
+                  class="ui-tap-expand relative h-6 w-11 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
                   :class="expressCheckout ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/30' : 'border-slate-600 bg-slate-800'"
                   @click="toggleExpressCheckout"
                 >
                   <span
-                    class="absolute top-0.5 h-4 w-4 rounded-full transition-transform"
-                    :class="expressCheckout ? 'translate-x-4 rtl:-translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 rtl:-translate-x-0.5 bg-slate-500'"
+                    class="absolute top-[1px] h-5 w-5 rounded-full transition-transform"
+                    :class="expressCheckout ? 'translate-x-5 rtl:-translate-x-5 bg-[var(--color-secondary)]' : 'translate-x-[1px] rtl:-translate-x-[1px] bg-slate-500'"
                   />
                 </button>
               </div>
@@ -206,7 +206,7 @@
               <div class="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  class="rounded-xl border px-3 py-2 text-xs font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                  class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                   :aria-pressed="!scheduleEnabled"
                   :class="!scheduleEnabled
                     ? 'border-[var(--color-secondary)]/55 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]'
@@ -217,7 +217,7 @@
                 </button>
                 <button
                   type="button"
-                  class="rounded-xl border px-3 py-2 text-xs font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                  class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                   :aria-pressed="scheduleEnabled"
                   :class="scheduleEnabled
                     ? 'border-[var(--color-secondary)]/55 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]'
@@ -391,7 +391,7 @@
                     />
                     <button
                       type="button"
-                      class="shrink-0 rounded-xl border px-3 py-2 text-xs font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                      class="shrink-0 min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-all focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                       :class="waitingForPaste
                         ? 'border-[var(--color-secondary)]/70 bg-[var(--color-secondary)]/15 text-[var(--color-secondary)]'
                         : 'border-slate-600 bg-slate-800/60 text-slate-400 hover:border-slate-500 hover:text-slate-200'"
@@ -545,7 +545,7 @@
                   v-for="opt in TIP_OPTIONS"
                   :key="opt.value"
                   type="button"
-                  class="ui-press flex-1 rounded-lg border py-1 text-[11px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                  class="ui-press min-h-[2.75rem] flex-1 rounded-lg border text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                   :class="tipPercent === opt.value
                     ? 'border-[var(--color-secondary)]/70 bg-[var(--color-secondary)]/15 text-[var(--color-secondary)]'
                     : 'border-slate-700 bg-slate-800/50 text-slate-400 hover:border-slate-600 hover:text-slate-200'"
@@ -615,14 +615,14 @@
             <div v-if="codEligible && !scheduleBlocksCash" class="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                class="rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                 :class="paymentMethod === 'wallet' ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : 'border-slate-700 text-slate-300 hover:border-slate-500'"
                 :aria-pressed="paymentMethod === 'wallet'"
                 @click="paymentMethod = 'wallet'"
               >{{ t('cartPage.payMethodWallet') }}</button>
               <button
                 type="button"
-                class="rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
+                class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
                 :class="paymentMethod === 'cash' ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : 'border-slate-700 text-slate-300 hover:border-slate-500'"
                 :aria-pressed="paymentMethod === 'cash'"
                 @click="paymentMethod = 'cash'"
@@ -686,13 +686,13 @@
                 role="switch"
                 :aria-checked="useWallet"
                 :aria-label="t('cartPage.payWithCredits')"
-                class="relative h-5 w-9 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
+                class="ui-tap-expand relative h-6 w-11 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
                 :class="useWallet ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/30' : 'border-slate-600 bg-slate-800'"
                 @click="useWallet = !useWallet"
               >
                 <span
-                  class="absolute top-0.5 h-4 w-4 rounded-full transition-transform"
-                  :class="useWallet ? 'translate-x-4 rtl:-translate-x-4 bg-[var(--color-secondary)]' : 'translate-x-0.5 rtl:-translate-x-0.5 bg-slate-500'"
+                  class="absolute top-[1px] h-5 w-5 rounded-full transition-transform"
+                  :class="useWallet ? 'translate-x-5 rtl:-translate-x-5 bg-[var(--color-secondary)]' : 'translate-x-[1px] rtl:-translate-x-[1px] bg-slate-500'"
                 />
               </button>
             </div>

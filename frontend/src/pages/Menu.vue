@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div :class="['relative', cart.count ? 'ui-menu-dock-clearance--with-cart' : 'ui-menu-dock-clearance']">
     <!-- W10-L (P3-A): bottom clearance for the fixed mobile dock — see
          .ui-menu-dock-clearance in styles/tailwind.css for the derivation
@@ -11,7 +11,7 @@
          template a fragment and break root-class assertions.) -->
 
     <!-- ══ Full-bleed hero ══ -->
-    <header data-theme-dark class="relative overflow-hidden bg-slate-950" style="min-height:240px; height:min(72vw,420px)">
+    <header data-theme-dark class="relative overflow-hidden bg-slate-950" :style="heroImage ? 'min-height:240px; height:min(72vw,420px)' : ''">
       <img
         v-if="heroImage"
         :src="heroImage"
@@ -24,9 +24,10 @@
       />
       <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-slate-950/10" />
       <div class="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(20,184,166,0.10),transparent_32%),radial-gradient(circle_at_bottom_left,rgba(245,158,11,0.10),transparent_30%)]" />
+      <div v-if="!heroImage" class="pointer-events-none absolute inset-0" style="background-image: radial-gradient(rgba(245,158,11,0.14) 1px, transparent 1px); background-size: 14px 14px; mask-image: linear-gradient(180deg, black, transparent 85%); -webkit-mask-image: linear-gradient(180deg, black, transparent 85%)" aria-hidden="true" />
 
-      <div class="relative flex h-full flex-col justify-end p-4 pb-5 sm:p-6 sm:pb-6">
-        <div class="flex items-end gap-3.5">
+      <div class="relative flex h-full flex-col justify-end p-4 pb-5 sm:p-6 sm:pb-6" :class="heroImage ? '' : 'pt-7 sm:pt-9'">
+        <div class="flex items-start gap-3.5">
           <img
             v-if="logoImage"
             :src="logoImage"
@@ -37,9 +38,12 @@
             decoding="async"
             @error="handleLogoImageError"
           />
+          <div v-if="!logoImage" class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 shadow-2xl shadow-black/60 sm:h-16 sm:w-16" aria-hidden="true">
+            <span class="ui-display text-2xl font-bold" style="color:var(--color-secondary)">{{ tenantInitial }}</span>
+          </div>
           <div class="min-w-0 space-y-1">
             <h1 class="ui-display text-2xl font-semibold tracking-tight text-white sm:text-3xl drop-shadow-lg">{{ tenantName }}</h1>
-            <p v-if="tenantDescription" class="line-clamp-1 text-xs text-slate-300/75 leading-relaxed" :title="tenantDescription">{{ tenantDescription }}</p>
+            <p v-if="tenantDescription" class="line-clamp-2 text-[13px] text-slate-300/85 leading-relaxed" :title="tenantDescription">{{ tenantDescription }}</p>
           </div>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
@@ -82,16 +86,16 @@
                chip next to "Closed" contradicts them. -->
           <span
             v-if="prepEta && isRestaurantOpen"
-            class="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-semibold text-sky-200 backdrop-blur-sm"
+            class="inline-flex items-center gap-1 rounded-full border border-slate-600/50 bg-slate-900/55 px-2.5 py-1.5 text-xs font-semibold text-slate-200 backdrop-blur-sm"
             :title="t('common.estimate')"
           >
-            <AppIcon name="clock" class="h-3 w-3 shrink-0 text-sky-300/80" aria-hidden="true" />
-            {{ t('menu.etaReadyIn', { min: prepEta.min, max: prepEta.max }) }}
+            <AppIcon name="clock" class="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+            <span dir="ltr">{{ t('menu.etaReadyIn', { min: prepEta.min, max: prepEta.max }) }}</span>
           </span>
           <RouterLink
             v-if="tenant.capabilities.reservations"
             :to="{ name: 'reserve' }"
-            class="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-300 backdrop-blur-sm hover:border-violet-400/60 hover:bg-violet-500/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+            class="ui-touch-target inline-flex items-center gap-1.5 rounded-full border border-[var(--color-secondary)]/45 bg-[var(--color-secondary)]/10 px-3.5 text-xs font-semibold text-[var(--color-secondary)] backdrop-blur-sm hover:bg-[var(--color-secondary)]/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3 w-3 shrink-0" aria-hidden="true"><rect x="1.75" y="3.75" width="12.5" height="10.5" rx="1.5"/><path d="M1.75 7h12.5M5.5 3.75V1.75M10.5 3.75V1.75"/></svg>
             {{ t('menu.bookTable') }}
@@ -148,14 +152,14 @@
 
     <!-- ══ Table context banner ══ -->
     <div v-if="tableContextBanner" class="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3 text-sm text-emerald-100 shadow-sm shadow-black/20">
-      <span class="flex min-w-0 items-center gap-2 truncate font-medium" :title="tableContextBanner">
-        <AppIcon name="check" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+      <span class="flex min-w-0 items-start gap-2 font-medium leading-snug" :title="tableContextBanner">
+        <AppIcon name="check" class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
         {{ tableContextBanner }}
       </span>
       <button
         v-if="tenant.capabilities.waiter !== false"
         type="button"
-        class="ui-touch-target shrink-0 rounded-xl border px-3.5 text-xs font-semibold transition active:scale-95 disabled:opacity-50"
+        class="ui-touch-target shrink-0 whitespace-nowrap rounded-xl border px-3.5 text-xs font-semibold transition active:scale-95 disabled:opacity-50"
         :class="waiterCooldown > 0
           ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
           : 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'"
@@ -229,12 +233,12 @@
             type="search"
             :placeholder="t('menu.dishSearchPlaceholder')"
             :aria-label="t('menu.search')"
-            class="ui-input ps-8 pe-8"
+            class="ui-input ps-8 pe-11 text-base"
           />
           <button
             v-if="isSearchActive"
             type="button"
-            class="absolute end-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-500 transition-colors hover:text-slate-300"
+            class="absolute end-1 top-1/2 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full text-slate-500 transition-colors hover:text-slate-300"
             :aria-label="t('menu.searchClear')"
             @click="menuSearchQuery = ''"
           >
@@ -253,7 +257,7 @@
             v-for="cat in visibleCategories"
             :key="cat.slug"
             :data-cat-pill="cat.slug"
-            class="ui-pill-nav inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-3.5 py-1.5 text-xs font-medium"
+            class="ui-pill-nav inline-flex min-h-[2.75rem] shrink-0 items-center gap-1 whitespace-nowrap px-4 text-[13px] font-medium"
             :class="selectedAllergenFilter.length && filteredCountBySlug.get(cat.slug) === 0 ? 'opacity-40' : ''"
             :data-active="activeCategorySlug === cat.slug"
             :aria-current="activeCategorySlug === cat.slug ? 'page' : undefined"
@@ -274,7 +278,7 @@
             <span class="mx-1 w-px shrink-0 self-stretch bg-slate-700/50" aria-hidden="true" />
             <button
               ref="catSheetTriggerEl"
-              class="ui-pill-nav shrink-0 px-3 py-1.5 text-xs font-bold tracking-widest"
+              class="ui-pill-nav min-h-[2.75rem] shrink-0 px-3.5 text-xs font-bold tracking-widest"
               :data-active="catSheetOpen"
               :aria-expanded="catSheetOpen"
               :aria-label="t('menu.allCategories', { groupPlural })"
@@ -290,7 +294,7 @@
               :aria-pressed="allergenSheetOpen || selectedAllergenFilter.length > 0"
               :aria-expanded="allergenSheetOpen"
               :aria-label="t('menu.allergenFilter')"
-              class="ui-pill-nav inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-1.5 text-xs font-medium"
+              class="ui-pill-nav inline-flex min-h-[2.75rem] shrink-0 items-center gap-1.5 whitespace-nowrap px-4 text-[13px] font-medium"
               :data-active="allergenSheetOpen || selectedAllergenFilter.length > 0"
               @click="allergenSheetOpen = !allergenSheetOpen"
             >
@@ -317,7 +321,7 @@
               <button
                 v-for="cat in visibleCategories"
                 :key="`sheet-${cat.slug}`"
-                class="ui-pill-nav inline-flex items-center gap-1 whitespace-nowrap px-3.5 py-1.5 text-xs font-medium"
+                class="ui-pill-nav inline-flex min-h-[2.75rem] items-center gap-1 whitespace-nowrap px-4 text-[13px] font-medium"
                 :class="selectedAllergenFilter.length && filteredCountBySlug.get(cat.slug) === 0 ? 'opacity-40' : ''"
                 :data-active="activeCategorySlug === cat.slug"
                 @click="scrollToSection(cat.slug); catSheetOpen = false"
@@ -362,63 +366,20 @@
       </div>
     </nav>
 
-    <!-- ══ Loyalty programme teaser ══ -->
-    <div
-      v-if="loyaltyConfig?.enabled && !isBrowseOnly"
-      class="ui-reveal mx-3 mt-3 flex items-center gap-2.5 rounded-xl border border-violet-500/25 bg-violet-500/8 px-4 py-2 sm:mx-4"
-      :style="{ '--ui-delay': '50ms' }"
-      role="note"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true">
-        <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.75.75 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z" />
-      </svg>
-      <div class="min-w-0 flex-1">
-        <p class="text-[12px] font-semibold leading-tight text-violet-200">
-          {{ customerStore.isAuthenticated && loyaltyPoints > 0
-              ? t('menu.loyaltyTeaserPts', { points: loyaltyPoints })
-              : t('menu.loyaltyTeaserEarn') }}
-        </p>
-        <p v-if="loyaltyAvailable" class="mt-0.5 text-[10px] leading-tight text-violet-400/80">{{ t('menu.loyaltyTeaserRedeem') }}</p>
-        <RouterLink
-          v-else-if="!customerStore.isAuthenticated"
-          :to="{ name: 'customer-account' }"
-          class="mt-0.5 block text-[10px] leading-tight text-violet-400/80 underline hover:text-violet-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-400/40 rounded"
-        >{{ t('menu.loyaltySignIn') }}</RouterLink>
-      </div>
-      <span
-        v-if="customerStore.isAuthenticated && loyaltyPoints > 0"
-        class="shrink-0 rounded-full border border-violet-500/20 bg-violet-500/15 px-2 py-0.5 text-[11px] font-bold tabular-nums text-violet-300"
-        :aria-label="`${loyaltyPoints} ${t('menu.loyaltyTeaserPts', { points: '' }).trim()}`"
-      >{{ loyaltyPoints }}</span>
+    <!-- ══ Menu loading / empty (no categories yet) ══ -->
+    <div v-if="!visibleCategories.length && menu.loading" class="px-3 sm:px-4 mt-4 space-y-4" aria-busy="true" :aria-label="t('menu.loadingDishes')">
+      <div class="ui-skeleton h-11 rounded-full" />
+      <div class="ui-skeleton h-7 w-44 rounded-xl" />
+      <div v-for="n in 3" :key="n" class="ui-skeleton h-[7rem] rounded-2xl" />
     </div>
-
-    <!-- ══ Recent customer reviews ══ -->
     <div
-      v-if="recentReviews.length"
-      class="ui-reveal mt-3 space-y-2"
-      :style="{ '--ui-delay': '80ms' }"
+      v-else-if="!visibleCategories.length && !menu.error"
+      class="mx-3 sm:mx-4 mt-4 flex flex-col items-center gap-2 rounded-2xl border border-slate-800/60 bg-slate-900/40 px-4 py-12 text-center"
+      role="status"
     >
-      <p class="ui-kicker px-3 sm:px-4">{{ t('mktMenu.reviewsTitle') }}</p>
-      <div
-        ref="reviewsCarouselRef"
-        role="group"
-        tabindex="0"
-        :aria-label="t('mktMenu.reviewsCarouselLabel')"
-        class="flex gap-2.5 overflow-x-auto px-3 pb-1 sm:px-4 snap-x rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
-        style="scrollbar-width: none; -webkit-overflow-scrolling: touch;"
-        @keydown="onReviewsCarouselKeydown"
-      >
-        <div
-          v-for="(review, idx) in recentReviews"
-          :key="idx"
-          class="w-56 shrink-0 snap-start rounded-xl border border-slate-800/70 bg-slate-900/50 px-3 py-2.5 space-y-1"
-        >
-          <div class="flex items-center gap-0.5 text-amber-400 text-[11px]">
-            <span :aria-label="review.score === 1 ? t('common.starsAria_one', { count: review.score }) : t('common.starsAria_other', { count: review.score })">{{ '★'.repeat(review.score) }}<span class="opacity-25">{{ '★'.repeat(5 - review.score) }}</span></span>
-          </div>
-          <p class="line-clamp-3 text-[11px] leading-relaxed text-slate-300">{{ review.comment }}</p>
-        </div>
-      </div>
+      <p class="ui-display text-lg font-semibold text-white">{{ t('menu.emptyTitle') }}</p>
+      <p class="max-w-xs text-sm leading-relaxed text-slate-400">{{ t('menu.emptyBody') }}</p>
+      <button type="button" class="ui-btn-outline ui-touch-target mt-2 px-5 text-sm font-semibold" @click="menu.fetchCategories(true)">{{ t('common.retry') }}</button>
     </div>
 
     <!-- ══ Sections ══ -->
@@ -571,6 +532,65 @@
 
     </div>
 
+    <!-- ══ Loyalty programme teaser ══ -->
+    <div
+      v-if="loyaltyConfig?.enabled && !isBrowseOnly"
+      class="ui-reveal mx-3 mt-6 flex items-center gap-2.5 rounded-xl border border-violet-500/25 bg-violet-500/8 px-4 py-2 sm:mx-4"
+      :style="{ '--ui-delay': '50ms' }"
+      role="note"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true">
+        <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.75.75 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z" />
+      </svg>
+      <div class="min-w-0 flex-1">
+        <p class="text-[12px] font-semibold leading-tight text-violet-200">
+          {{ customerStore.isAuthenticated && loyaltyPoints > 0
+              ? t('menu.loyaltyTeaserPts', { points: loyaltyPoints })
+              : t('menu.loyaltyTeaserEarn') }}
+        </p>
+        <p v-if="loyaltyAvailable" class="mt-0.5 text-[10px] leading-tight text-violet-400/80">{{ t('menu.loyaltyTeaserRedeem') }}</p>
+        <RouterLink
+          v-else-if="!customerStore.isAuthenticated"
+          :to="{ name: 'customer-account' }"
+          class="mt-0.5 block text-[10px] leading-tight text-violet-400/80 underline hover:text-violet-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-400/40 rounded"
+        >{{ t('menu.loyaltySignIn') }}</RouterLink>
+      </div>
+      <span
+        v-if="customerStore.isAuthenticated && loyaltyPoints > 0"
+        class="shrink-0 rounded-full border border-violet-500/20 bg-violet-500/15 px-2 py-0.5 text-[11px] font-bold tabular-nums text-violet-300"
+        :aria-label="`${loyaltyPoints} ${t('menu.loyaltyTeaserPts', { points: '' }).trim()}`"
+      >{{ loyaltyPoints }}</span>
+    </div>
+
+    <!-- ══ Recent customer reviews ══ -->
+    <div
+      v-if="recentReviews.length"
+      class="ui-reveal mt-6 space-y-2"
+      :style="{ '--ui-delay': '80ms' }"
+    >
+      <p class="ui-kicker px-3 sm:px-4">{{ t('mktMenu.reviewsTitle') }}</p>
+      <div
+        ref="reviewsCarouselRef"
+        role="group"
+        tabindex="0"
+        :aria-label="t('mktMenu.reviewsCarouselLabel')"
+        class="flex gap-2.5 overflow-x-auto px-3 pb-1 sm:px-4 snap-x rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
+        style="scrollbar-width: none; -webkit-overflow-scrolling: touch;"
+        @keydown="onReviewsCarouselKeydown"
+      >
+        <div
+          v-for="(review, idx) in recentReviews"
+          :key="idx"
+          class="w-56 shrink-0 snap-start rounded-xl border border-slate-800/70 bg-slate-900/50 px-3 py-2.5 space-y-1"
+        >
+          <div class="flex items-center gap-0.5 text-amber-400 text-[11px]">
+            <span :aria-label="review.score === 1 ? t('common.starsAria_one', { count: review.score }) : t('common.starsAria_other', { count: review.score })">{{ '★'.repeat(review.score) }}<span class="opacity-25">{{ '★'.repeat(5 - review.score) }}</span></span>
+          </div>
+          <p class="line-clamp-3 text-[11px] leading-relaxed text-slate-300">{{ review.comment }}</p>
+        </div>
+      </div>
+    </div>
+
     <!-- ── Sticky cart bar — full-width on mobile, floating pill bottom-right on desktop ── -->
     <Transition name="cart-bar">
       <RouterLink
@@ -666,7 +686,8 @@ const props = defineProps({
 })
 
 // ── Table QR context ─────────────────────────────────────────────────────────
-const tableContextBanner = ref('')
+const tableContextLabel = ref('')
+const tableContextBanner = computed(() => tableContextLabel.value ? t('menu.tableContextSet', { table: tableContextLabel.value }) : '')
 // QR-2: persistent dead-QR state — the scanned table code no longer works
 // (unknown slug or disabled table). A toast alone is too easy to miss.
 const tableContextDead = ref(false)
@@ -704,7 +725,7 @@ const resolveTableContext = async () => {
     const { data } = await api.get(`/table-context/${tableSlug}/`)
     if (data?.label && data?.slug) {
       cart.setTableContext(data.label, data.slug)
-      tableContextBanner.value = t('menu.tableContextSet', { table: data.label })
+      tableContextLabel.value = data.label
     }
   } catch (err) {
     if (err?.response?.status === 404) {
@@ -795,6 +816,7 @@ const fetchLoyaltyConfig = async () => {
   }
 }
 const tenantName       = computed(() => meta.value?.name || t('customerLayout.fallbackTenantName'))
+const tenantInitial    = computed(() => (tenantName.value || '?').trim().charAt(0).toUpperCase() || '?')
 const tenantDescription = computed(() => String(profile.value?.description || profile.value?.tagline || '').trim() || t('customerLeadPage.fallbackDescription'))
 const heroImage        = computed(() => String(profile.value?.hero_url || '').trim())
 const logoImage        = computed(() => String(profile.value?.logo_url || '').trim())
@@ -807,8 +829,8 @@ const cardLayout = computed(() => profile.value?.menu_card_layout || 'row')
 /** CSS grid/flex class applied to every dish list, adapts to the chosen layout */
 const dishGridClass = computed(() => {
   if (cardLayout.value === 'card')    return 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3'
-  if (cardLayout.value === 'compact') return 'space-y-2'
-  return 'space-y-3'   // row (default)
+  if (cardLayout.value === 'compact') return 'grid gap-2 lg:grid-cols-2'
+  return 'grid gap-3 lg:grid-cols-2'   // row (default): two columns on desktop, no cavernous rows
 })
 
 // ── Open/status ──────────────────────────────────────────────────────────────

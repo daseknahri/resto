@@ -11,7 +11,6 @@
         </div>
         <div v-if="hasItems" class="flex items-center gap-1.5">
           <span class="ui-chip">{{ countLabel }}</span>
-          <span class="ui-chip">{{ planLabel }}</span>
           <span v-if="tableLabel" class="ui-chip">{{ t('cartPage.table', { table: tableLabel }) }}</span>
         </div>
       </div>

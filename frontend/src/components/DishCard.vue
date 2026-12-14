@@ -7,7 +7,7 @@
     v-if="layout === 'row'"
     class="ui-dish-row ui-reveal group relative flex overflow-hidden rounded-2xl border bg-slate-950/80 transition-all duration-200 active:scale-[0.99] cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
     :class="[
-      isSoldOut || isScheduleUnavailable ? 'opacity-55' : '',
+      isSoldOut || isScheduleUnavailable ? 'border-slate-800/50' : '',
       qtyInCart > 0
         ? 'border-[var(--color-secondary)]/40 shadow-[0_0_0_1px_rgba(245,158,11,0.07)_inset]'
         : 'border-slate-800/70',
@@ -34,7 +34,7 @@
     <!-- Left: text -->
     <div class="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col justify-between gap-2 py-3 ps-3.5 pe-2.5">
       <div class="space-y-1">
-        <h3 class="line-clamp-2 text-sm font-semibold leading-snug text-white" :title="dish.name">{{ dish.name }}</h3>
+        <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-white" :title="dish.name">{{ dish.name }}</h3>
         <p v-if="dish.attributes?.brand || dish.attributes?.unit" class="text-[11px] text-slate-500">{{ [dish.attributes?.brand, dish.attributes?.unit].filter(Boolean).join(' · ') }}</p>
         <p v-if="dish.description" class="line-clamp-2 text-[12px] leading-relaxed text-slate-400/90" :title="dish.description">{{ dish.description }}</p>
       </div>
@@ -74,9 +74,9 @@
       <p
         v-if="dish.allergens?.length"
         class="text-[10px] leading-tight text-amber-500/60 mt-0.5"
-        :title="dish.allergens.map(a => t(`menu.allergen_${a}`)).join(', ')"
+        :title="dish.allergens.map(a => allergenLabel(a)).join(', ')"
       >
-        ⚠ {{ dish.allergens.slice(0, 3).map(a => t(`menu.allergen_${a}`)).join(' · ') }}<template v-if="dish.allergens.length > 3"> +{{ dish.allergens.length - 3 }}</template>
+        ⚠ {{ dish.allergens.slice(0, 3).map(a => allergenLabel(a)).join(' · ') }}<template v-if="dish.allergens.length > 3"> +{{ dish.allergens.length - 3 }}</template>
       </p>
     </div>
 
@@ -89,6 +89,7 @@
         :src="dish.image_url"
         :alt="dish.name"
         class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+        :class="isSoldOut || isScheduleUnavailable ? 'grayscale opacity-60' : ''"
         loading="lazy"
         decoding="async"
         @error="onImgError"
@@ -116,14 +117,14 @@
           style="border-color: rgba(245,158,11,0.50); box-shadow: 0 4px 12px rgba(0,0,0,0.5), 0 0 0 1px rgba(245,158,11,0.08) inset"
         >
           <button
-            class="ui-press ui-touch-target flex h-8 w-8 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
+            class="ui-press ui-touch-target flex h-11 w-11 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
             style="color:var(--color-secondary)"
             :aria-label="t('common.decreaseQty')"
             @click.stop="handleDecrement"
           ><AppIcon name="minus" class="h-3 w-3" /></button>
           <span class="min-w-[1.1rem] text-center text-xs font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
           <button
-            class="ui-press ui-touch-target flex h-8 w-8 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
+            class="ui-press ui-touch-target flex h-11 w-11 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
             style="color:var(--color-secondary)"
             :aria-label="t('common.increaseQty')"
             @click.stop="handleAdd"
@@ -132,7 +133,7 @@
         <!-- plain + button -->
         <button
           v-else
-          class="ui-press flex h-8 w-8 items-center justify-center rounded-full shadow-xl ring-[3px] ring-[var(--color-secondary)]/15 transition hover:brightness-110 hover:ring-[var(--color-secondary)]/28 focus-visible:outline-none focus-visible:ring-[var(--color-secondary)]/60"
+          class="ui-press flex h-11 w-11 items-center justify-center rounded-full shadow-xl ring-[3px] ring-[var(--color-secondary)]/15 transition hover:brightness-110 hover:ring-[var(--color-secondary)]/28 focus-visible:outline-none focus-visible:ring-[var(--color-secondary)]/60"
           style="background-color:var(--color-secondary)"
           :aria-label="t('dishPage.addToCart')"
           @click.stop="handleAdd"
@@ -148,7 +149,7 @@
     v-else-if="layout === 'card'"
     class="ui-reveal group ui-menu-dish-card relative overflow-hidden rounded-[1.8rem] border bg-slate-950/82 transition-all duration-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
     :class="[
-      isSoldOut || isScheduleUnavailable ? 'opacity-60' : '',
+      isSoldOut || isScheduleUnavailable ? '' : '',
       qtyInCart > 0
         ? 'border-[var(--color-secondary)]/40 shadow-[0_20px_50px_rgba(2,6,23,0.42),0_0_0_1px_rgba(245,158,11,0.06)_inset]'
         : 'border-slate-800/80 shadow-[0_20px_50px_rgba(2,6,23,0.36)] hover:border-slate-700/70 hover:shadow-[0_24px_60px_rgba(2,6,23,0.48)]',
@@ -225,8 +226,8 @@
         <p
           v-if="dish.allergens?.length"
           class="text-[10px] leading-tight text-amber-500/60 mt-0.5"
-          :title="dish.allergens.map(a => t(`menu.allergen_${a}`)).join(', ')"
-        >⚠ {{ dish.allergens.slice(0, 3).map(a => t(`menu.allergen_${a}`)).join(' · ') }}<template v-if="dish.allergens.length > 3"> +{{ dish.allergens.length - 3 }}</template></p>
+          :title="dish.allergens.map(a => allergenLabel(a)).join(', ')"
+        >⚠ {{ dish.allergens.slice(0, 3).map(a => allergenLabel(a)).join(' · ') }}<template v-if="dish.allergens.length > 3"> +{{ dish.allergens.length - 3 }}</template></p>
       </div>
       <!-- Qty stepper or Add -->
       <template v-if="canOrder">
@@ -244,7 +245,7 @@
             <AppIcon name="plus" class="h-3.5 w-3.5" />
           </button>
         </div>
-        <button v-else class="ui-btn-primary pointer-events-auto w-full justify-center gap-2 py-2 text-sm" @click.stop="handleAdd">
+        <button v-else class="ui-btn-primary pointer-events-auto min-h-[2.75rem] w-full justify-center gap-2 py-2 text-sm" @click.stop="handleAdd">
           <AppIcon name="plus" class="h-4 w-4" />
           {{ t('dishPage.add') }}
         </button>
@@ -265,7 +266,7 @@
   <div
     v-else
     class="ui-reveal group relative flex w-full cursor-pointer items-center gap-3 rounded-xl border border-slate-800/60 bg-slate-950/70 px-3 py-2.5 text-start transition-colors duration-150 hover:border-slate-700/60 active:scale-[0.99] select-none focus-within:ring-2 focus-within:ring-[var(--color-secondary)]/60"
-    :class="{ 'opacity-60': isSoldOut || isScheduleUnavailable }"
+    :class="{ 'opacity-75': isSoldOut || isScheduleUnavailable }"
     @click="handleOpen"
   >
     <!-- Proper "open dish" control: a real button gives an accessible name
@@ -295,8 +296,8 @@
       <p
         v-if="dish.allergens?.length"
         class="truncate text-[9px] text-amber-500/55"
-        :title="dish.allergens.map(a => t(`menu.allergen_${a}`)).join(', ')"
-      >⚠ {{ dish.allergens.slice(0, 2).map(a => t(`menu.allergen_${a}`)).join(' · ') }}<template v-if="dish.allergens.length > 2"> +{{ dish.allergens.length - 2 }}</template></p>
+        :title="dish.allergens.map(a => allergenLabel(a)).join(', ')"
+      >⚠ {{ dish.allergens.slice(0, 2).map(a => allergenLabel(a)).join(' · ') }}<template v-if="dish.allergens.length > 2"> +{{ dish.allergens.length - 2 }}</template></p>
     </div>
     <!-- Compact qty controls -->
     <div class="relative z-10 shrink-0" @click.stop>
@@ -315,7 +316,7 @@
       </div>
       <button
         v-else-if="canOrder"
-        class="ui-press ui-tap-expand flex h-7 w-7 items-center justify-center rounded-full shadow-sm transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
+        class="ui-press flex h-11 w-11 items-center justify-center rounded-full shadow-sm transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
         style="background-color:var(--color-secondary)"
         :aria-label="t('dishPage.addToCart')"
         @click.stop="handleAdd"
@@ -355,6 +356,8 @@ const toast  = useToastStore()
 const { t, formatPrice } = useI18n()
 // Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
 const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); return v === k ? String(tag).replace(/_/g, ' ') : v; };
+// Unknown allergen codes (owner-entered) fall back to the raw code, never the i18n key.
+const allergenLabel = (a) => { const k = `menu.allergen_${a}`; const v = t(k); return v === k ? String(a).replace(/_/g, ' ') : v; };
 
 // ── Dietary tag badge colours ────────────────────────────────────────────────
 const TAG_COLOURS = {

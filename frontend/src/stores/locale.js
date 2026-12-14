@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { DEFAULT_LOCALE, detectBrowserLocale, getLocaleDirection, normalizeLocale } from "../i18n/config";
+import { ensureLocale } from "../i18n/localeLoader";
 
 const storageKey = () => {
   if (typeof window === "undefined") return "resto.locale";
@@ -63,6 +64,7 @@ export const useLocaleStore = defineStore("locale", {
       this.userOverridden = Boolean(stored);
       this.hydrated = true;
       applyDocumentLocale(this.current);
+      ensureLocale(this.current).catch(() => {});
     },
     setTenantDefault(locale) {
       const next = normalizeLocale(locale || DEFAULT_LOCALE);
@@ -70,6 +72,7 @@ export const useLocaleStore = defineStore("locale", {
       if (!this.userOverridden) {
         this.current = next;
         applyDocumentLocale(this.current);
+        ensureLocale(this.current).catch(() => {});
       }
     },
     setLocale(locale, options = {}) {

@@ -34,7 +34,7 @@
       <div
         data-theme-dark
         class="relative overflow-hidden bg-slate-950"
-        style="height:min(70vw,400px)"
+        :style="dish.image_url ? 'height:min(70vw,400px)' : 'height:min(44vw,240px)'"
       >
         <DishImage
           :src="dish.image_url"
@@ -53,7 +53,7 @@
 
         <!-- Back -->
         <button
-          class="ui-touch-target absolute start-3 top-3 flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/50 text-white backdrop-blur-md transition hover:bg-black/70 active:scale-95"
+          class="ui-touch-target absolute start-3 top-3 flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/50 text-white backdrop-blur-md transition hover:bg-black/70 active:scale-95"
           :aria-label="t('common.goBack')"
           @click="goBack"
         >
@@ -65,7 +65,7 @@
           v-if="cart.count"
           :to="{ name: 'cart' }"
           :aria-label="t('dishPage.cartWithCount', { count: cart.count })"
-          class="absolute end-3 top-3 flex h-10 items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-3.5 text-xs font-bold text-white backdrop-blur-md transition hover:bg-black/70"
+          class="ui-touch-target absolute end-3 top-3 flex h-11 items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-3.5 text-xs font-bold text-white backdrop-blur-md transition hover:bg-black/70"
         >
           <AppIcon name="cart" class="h-3.5 w-3.5" />
           {{ cart.count }}
@@ -146,7 +146,7 @@
                 :data-active="groupIsSelected(group.id, opt.id)"
                 :data-warning="group.min_select > 0 && groupSelectedCount(group.id) < group.min_select"
               >
-                <label class="flex w-full cursor-pointer items-center gap-3 py-0.5">
+                <label class="flex min-h-[2.75rem] w-full cursor-pointer items-center gap-3 py-1">
                   <input
                     v-if="group.max_select === 1"
                     type="radio"
@@ -188,7 +188,7 @@
               :data-active="isOptionSelected(opt.id)"
               :data-warning="opt.is_required && !isOptionSelected(opt.id)"
             >
-              <label class="flex w-full cursor-pointer items-center gap-3 py-0.5">
+              <label class="flex min-h-[2.75rem] w-full cursor-pointer items-center gap-3 py-1">
                 <input
                   v-model="selectedOptionIds"
                   type="checkbox"
