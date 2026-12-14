@@ -590,7 +590,7 @@
       >
         <div
           ref="ratingDialogRef"
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('ownerOrders.customerRatingTitle')"
@@ -625,7 +625,7 @@
       >
         <div
           ref="settleDialogRef"
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.settleTitle')"
@@ -904,7 +904,7 @@
         @keydown.esc="overflowOrder = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-2 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-2 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="waiter-overflow-title"
@@ -953,7 +953,7 @@
         @keydown.esc="voidSheet = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.voidItem')"
@@ -1019,7 +1019,7 @@
         @keydown.esc="compSheet = null"
       >
         <div
-          class="ui-panel w-full max-w-sm space-y-3 p-4"
+          class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.compItem')"

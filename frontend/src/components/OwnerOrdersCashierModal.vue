@@ -14,7 +14,7 @@
         @keydown.esc="emit('close')"
       >
         <div class="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" aria-hidden="true" @click="emit('close')" />
-        <div class="relative z-10 w-full max-w-sm rounded-t-3xl border border-slate-700/60 bg-slate-900 px-6 pb-8 pt-6 text-center shadow-2xl sm:rounded-2xl">
+        <div class="relative z-10 max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-t-3xl border border-slate-700/60 bg-slate-900 px-6 pb-8 pt-6 text-center shadow-2xl sm:rounded-2xl">
           <p class="text-sm font-medium uppercase tracking-widest text-slate-400">{{ t('ownerOrders.cashierModalTitle') }}</p>
           <p class="mt-2 font-mono text-6xl font-extrabold tabular-nums text-emerald-300 sm:text-7xl">
             {{ formatCurrency(outstandingAmount, order.currency) }}
