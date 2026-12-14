@@ -388,6 +388,12 @@
           <AppIcon name="user" class="h-3.5 w-3.5" aria-hidden="true" />
           {{ t("orderStatus.restrictedSignIn") }}
         </button>
+        <RouterLink
+          :to="{ name: 'find-my-order' }"
+          class="ui-btn-outline inline-flex w-full items-center justify-center gap-2 py-2.5 text-sm"
+        >
+          {{ t("orderStatus.findMyOrderTitle") }}
+        </RouterLink>
       </div>
 
       <!-- Items -->
@@ -798,6 +804,7 @@ import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
 import { getNumberFormat } from "../lib/intlFormatters";
+import { readTrackingToken, storeTrackingToken } from "../lib/trackingToken";
 
 const props = defineProps({
   orderNumber: { type: String, required: true },
@@ -1326,7 +1333,14 @@ const fetchStatus = async () => {
   loading.value = true;
   fetchError.value = false;
   try {
-    const res = await api.get(`/order-status/${props.orderNumber}/`);
+    // Audit A1: guest orders unlock their full body only with the signed
+    // tracking token — from the ?t= link (persist it for refresh/banner
+    // visits) or from storage (placed on this device).
+    const trackingToken = route.query.t || readTrackingToken(props.orderNumber);
+    if (route.query.t) storeTrackingToken(props.orderNumber, route.query.t);
+    const res = await api.get(
+      `/order-status/${props.orderNumber}/${trackingToken ? `?t=${encodeURIComponent(trackingToken)}` : ""}`,
+    );
     const prev = orderData.value?.status;
     orderData.value = res.data;
     // Wave D-C guest signed link (?t=&restaurant=): merge live tracking

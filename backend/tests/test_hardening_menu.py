@@ -213,8 +213,8 @@ def _status_order(items):
     order = MagicMock()
     order.order_number = "ORD123"
     order.status = "pending"
-    order.fulfillment_type = "pickup"
-    order.table_label = ""
+    order.fulfillment_type = "table"  # audit A1: anonymous full body = table bill
+    order.table_label = "T1"
     order.customer_name = "Sara"
     order.delivery_address = ""
     order.total = Decimal("60.00")
@@ -232,7 +232,7 @@ def _status_order(items):
     order.delivery_code = None
     order.points_earned = 0
     order.rating = None
-    order.customer_id = None  # anonymous → full body (no PII gate)
+    order.customer_id = None  # anonymous table bill → full body, name stripped
     order.created_at = MagicMock()
     order.created_at.isoformat.return_value = "2026-05-15T12:00:00+00:00"
     order.status_updated_at = None

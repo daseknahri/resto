@@ -995,6 +995,7 @@ import { addTileLayer } from '../lib/mapTiles';
 import { isRestaurantOpenNow, classifyClosedOrderState } from '../lib/businessHours';
 import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../lib/promoPreview';
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
+import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 
 const router = useRouter();
 const cart = useCartStore();
@@ -2295,7 +2296,11 @@ const mapOrderApiError = (err, fallback) => {
   }
   if (code === 'guest_cod_duplicate') {
     if (data?.order_number) {
-      Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: data.order_number } })).catch(() => {});
+      // Audit A1: the duplicate response carries the tracking token (same
+      // phone + identical cart) — persist + carry it so the guest lands on
+      // the full tracking page, not the minimal anonymous payload.
+      storeTrackingToken(data.order_number, data.tracking_token);
+      Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: data.order_number }, query: trackingQuery(data.order_number, data.tracking_token) })).catch(() => {});
     }
     return t('cartPage.guestCodDuplicate');
   }
@@ -2590,8 +2595,9 @@ const placeInAppOrder = async () => {
         localStorage.setItem('lastOrderAt', String(Date.now()));
       } catch { /* best-effort: ignore failures */ }
       toast.show(t('cartPage_order.orderAlreadyPlacedEditsKept'), 'warning', 9000);
-      await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number } }))
-        .catch(() => { window.location.assign(`/orders/${result.order_number}`); });
+      storeTrackingToken(result.order_number, result.tracking_token);
+      await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number }, query: trackingQuery(result.order_number, result.tracking_token) }))
+        .catch(() => { window.location.assign(result.tracking_token ? `/orders/${result.order_number}?t=${encodeURIComponent(result.tracking_token)}` : `/orders/${result.order_number}`); });
       return;
     }
     // Save to recent orders BEFORE clearing the cart so we still have item data
@@ -2650,8 +2656,9 @@ const placeInAppOrder = async () => {
     }
     // Land on tracking BEFORE clearing the cart — clearing first flashed
     // the empty-cart state and could swallow the navigation (QA P2).
-    await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number } }))
-      .catch(() => { window.location.assign(`/orders/${result.order_number}`); });
+    storeTrackingToken(result.order_number, result.tracking_token);
+    await Promise.resolve(router.push({ name: 'order-status', params: { orderNumber: result.order_number }, query: trackingQuery(result.order_number, result.tracking_token) }))
+      .catch(() => { window.location.assign(result.tracking_token ? `/orders/${result.order_number}?t=${encodeURIComponent(result.tracking_token)}` : `/orders/${result.order_number}`); });
     cart.clear();
   } catch (err) {
     const detail = mapOrderApiError(err, t('cartPage_order.placeOrderError'));

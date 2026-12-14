@@ -16,6 +16,20 @@
 
     <!-- Search form -->
     <form class="ui-panel space-y-3 p-4" novalidate @submit.prevent="search">
+      <div>
+        <label for="order-number-input" class="sr-only">{{ t('orderStatus.findMyOrderOrderNumber') }}</label>
+        <input
+          id="order-number-input"
+          v-model="orderNumber"
+          type="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          :placeholder="t('orderStatus.findMyOrderOrderNumberPlaceholder')"
+          :disabled="loading"
+          class="ui-input w-full disabled:opacity-50"
+          @keydown.enter.prevent="search"
+        />
+      </div>
       <div class="flex gap-2">
         <label for="phone-input" class="sr-only">{{ t('orderStatus.findMyOrderPhone') }}</label>
         <input
@@ -81,14 +95,16 @@
     <ul v-else-if="results.length" class="space-y-2">
       <li
         v-for="(order, index) in results"
-        :key="order.order_number"
+        :key="order.order_number || index"
         class="ui-reveal"
         :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
       >
-        <RouterLink
-          :to="{ name: 'order-status', params: { orderNumber: order.order_number } }"
-          :aria-label="t('orderStatus.findMyOrderCardLabel', { number: order.order_number, status: statusLabel(order.status) })"
+        <component
+          :is="order.order_number ? 'RouterLink' : 'div'"
+          :to="order.order_number ? { name: 'order-status', params: { orderNumber: order.order_number }, query: trackingQuery(order.order_number, order.tracking_token) } : undefined"
+          :aria-label="order.order_number ? t('orderStatus.findMyOrderCardLabel', { number: order.order_number, status: statusLabel(order.status) }) : undefined"
           class="ui-panel ui-surface-lift group relative flex items-center justify-between gap-3 overflow-hidden p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)] hover:border-[var(--color-secondary)]/30 hover:bg-slate-900/70 sm:p-4"
+          @click="order.order_number && storeTrackingToken(order.order_number, order.tracking_token)"
         >
           <!-- inline-start accent on hover (RTL-safe) -->
           <div
@@ -96,7 +112,8 @@
             style="background: linear-gradient(to bottom, rgba(245,158,11,0.6), rgba(245,158,11,0.1))"
           />
           <div class="min-w-0 space-y-1 ps-1">
-            <p class="text-sm font-bold text-slate-100 tabular-nums">#{{ order.order_number }}</p>
+            <p v-if="order.order_number" class="text-sm font-bold text-slate-100 tabular-nums">#{{ order.order_number }}</p>
+            <p v-else class="text-sm font-bold text-slate-100">{{ fulfillmentLabel(order.fulfillment_type) }}</p>
             <p class="text-xs text-slate-500 tabular-nums">{{ formatDate(order.created_at) }}</p>
             <p class="text-xs text-slate-400">
               {{ fulfillmentLabel(order.fulfillment_type) }}
@@ -108,9 +125,9 @@
               class="rounded-full px-2.5 py-0.5 text-xs font-semibold"
               :class="statusClass(order.status)"
             >{{ statusLabel(order.status) }}</span>
-            <span class="text-sm font-semibold tabular-nums text-[var(--color-secondary)]">{{ formatTotal(order) }}</span>
+            <span v-if="order.total" class="text-sm font-semibold tabular-nums text-[var(--color-secondary)]">{{ formatTotal(order) }}</span>
           </div>
-        </RouterLink>
+        </component>
       </li>
     </ul>
   </div>
@@ -120,10 +137,12 @@
 import { ref } from "vue";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { storeTrackingToken, trackingQuery } from "../lib/trackingToken";
 
 const { t, formatPrice, currentLocale } = useI18n();
 
 const phone = ref("");
+const orderNumber = ref("");
 const loading = ref(false);
 const searched = ref(false);
 const results = ref([]);
@@ -138,7 +157,12 @@ const search = async () => {
   errorMsg.value = "";
   results.value = [];
   try {
-    const res = await api.get(`/orders/by-phone/?phone=${encodeURIComponent(phone.value)}`);
+    // Audit A1: phone alone returns a stripped status list (no order
+    // numbers/totals); phone + order number verifies and returns the
+    // order with a fresh tracking token.
+    const num = orderNumber.value.trim();
+    const qs = num ? `&order_number=${encodeURIComponent(num)}` : "";
+    const res = await api.get(`/orders/by-phone/?phone=${encodeURIComponent(phone.value)}${qs}`);
     results.value = res.data?.results || [];
     searched.value = true;
   } catch (err) {

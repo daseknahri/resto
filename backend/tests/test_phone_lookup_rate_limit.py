@@ -234,6 +234,8 @@ class ByPhoneGetTests(SimpleTestCase):
             order_patcher.stop()
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["count"], 1)
-        self.assertEqual(resp.data["results"][0]["order_number"], "A-1001")
+        # Audit A1: phone-only lookup must not enumerate order numbers/totals.
+        self.assertNotIn("order_number", resp.data["results"][0])
+        self.assertNotIn("total", resp.data["results"][0])
         # The full phone number is never echoed back.
         self.assertNotIn("0612345678", str(resp.data))

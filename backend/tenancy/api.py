@@ -57,17 +57,62 @@ VARIANT_SPECS = {
 
 
 def _can_edit_tenant(request) -> bool:
+    """Owner or any same-tenant staff — READ access to the tenant profile.
+
+    Audit A2 (14 Dec 2026): this used to also gate profile/settings WRITES,
+    so any waiter could rewrite open/closed, menu-published, guest-COD caps,
+    public phone/WhatsApp, VAT and auto-accept (live-proven). Writes now go
+    through the stricter gates below; this stays the staff-read rule.
+    """
     user = request.user
     tenant = getattr(request, "tenant", None)
-    if not user or not user.is_authenticated:
+    if not user or not getattr(user, "is_authenticated", False):
         return False
     # OPS-5b: is_staff (Django /admin/ flag) dropped — it granted cross-tenant
     # profile/settings write to any Django staff user. Real admins have is_superuser.
-    if user.is_superuser or user.is_platform_admin:
+    if getattr(user, "is_superuser", False) or getattr(user, "is_platform_admin", False):
         return True
-    if tenant is None or user.tenant_id != tenant.id:
+    if tenant is None or getattr(user, "tenant_id", None) != tenant.id:
         return False
-    return user.role in {User.Roles.TENANT_OWNER, User.Roles.TENANT_STAFF}
+    return getattr(user, "role", None) in {User.Roles.TENANT_OWNER, User.Roles.TENANT_STAFF}
+
+
+def _can_manage_tenant_settings(request) -> bool:
+    """Profile/settings WRITE: tenant owner (or platform admin) only.
+
+    No staff permission flag grants this today (audit A2) — a future
+    explicit manage-settings permission would slot in here, defaulting to
+    owner-only. Operational busy-pause therefore also needs the owner
+    until that permission exists (documented launch trade-off).
+    """
+    user = request.user
+    tenant = getattr(request, "tenant", None)
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_superuser", False) or getattr(user, "is_platform_admin", False):
+        return True
+    if tenant is None or getattr(user, "tenant_id", None) != tenant.id:
+        return False
+    return getattr(user, "role", None) == User.Roles.TENANT_OWNER
+
+
+def _can_edit_tenant_menu(request) -> bool:
+    """Menu-asset WRITE (image upload/delete, translate): owner, or staff
+    the owner granted perm_edit_menu — the same rule as dish editing."""
+    user = request.user
+    tenant = getattr(request, "tenant", None)
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_superuser", False) or getattr(user, "is_platform_admin", False):
+        return True
+    if tenant is None or getattr(user, "tenant_id", None) != tenant.id:
+        return False
+    if getattr(user, "role", None) == User.Roles.TENANT_OWNER:
+        return True
+    return (
+        getattr(user, "role", None) == User.Roles.TENANT_STAFF
+        and bool(getattr(user, "perm_edit_menu", False))
+    )
 
 
 def _safe_extension(upload_name: str) -> str:
@@ -403,25 +448,40 @@ class ProfileView(generics.RetrieveUpdateAPIView):
         if tenant is None:
             # R13-G4 (L-13): never get_or_create a null-tenant profile on the
             # public host — a profile with tenant=None is not a real business.
-            # (The write path is already gated via update() + _can_edit_tenant;
-            # GET returns public business info, so only the null-tenant case
-            # is gated here. The full AUTHZ-1 migration is out of scope.)
+            # (Writes are owner-gated in update(); reads are same-tenant
+            # gated in retrieve(); only the null-tenant case is gated here.)
             raise Http404("No tenant profile on this host.")
         profile, _ = Profile.objects.get_or_create(tenant=tenant)
         return profile
 
+    def retrieve(self, request, *args, **kwargs):
+        # Staff read stays (waiter/kitchen surfaces read profile state), but
+        # only for THIS tenant's owner/staff (or platform admin) — the full
+        # settings payload (guest-COD caps, VAT, contact numbers) is not for
+        # any authenticated account that wanders onto the tenant host.
+        # Null tenant falls through to get_object()'s 404 (public host).
+        if getattr(request, "tenant", None) is not None and not _can_edit_tenant(request):
+            return Response({"detail": "Tenant access required.", "code": "tenant_access_required"}, status=403)
+        return super().retrieve(request, *args, **kwargs)
+
     def update(self, request, *args, **kwargs):
-        # Defense-in-depth: gate the write path with the same explicit tenant/role check the
-        # sibling settings-write endpoints (ImageUploadView, ImageDeleteView) use, instead of
-        # relying on the middleware backstop alone. Covers PUT and PATCH (partial_update()
-        # dispatches through update()). Read (GET/retrieve) stays available to any authenticated
-        # user, so same-tenant behaviour is unchanged.
-        if not _can_edit_tenant(request):
-            return Response({"detail": "Menu editor access required."}, status=403)
+        # Audit A2: profile/settings WRITE is owner-only (see
+        # _can_manage_tenant_settings). Covers PUT and PATCH
+        # (partial_update() dispatches through update()).
+        if not _can_manage_tenant_settings(request):
+            return Response({"detail": "Owner access required.", "code": "owner_only"}, status=403)
         return super().update(request, *args, **kwargs)
 
     def perform_update(self, serializer):
         super().perform_update(serializer)
+        # Audit A2: profile changes are owner-only now; log WHO changed WHAT
+        # (field names only — values carry phone/WhatsApp/VAT) for forensics.
+        logger.info(
+            "profile updated tenant_id=%s user_id=%s fields=%s",
+            getattr(getattr(self.request, "tenant", None), "id", None),
+            getattr(getattr(self.request, "user", None), "id", None),
+            sorted(getattr(serializer, "validated_data", None) or {}),
+        )
         # Evict every cached locale variant so the next /api/meta/ read is fresh.
         tenant = getattr(self.request, "tenant", None)
         _bust_tenant_meta_cache(getattr(tenant, "slug", ""))
@@ -443,8 +503,8 @@ class ImageUploadView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_tenant(request):
-            return Response({"detail": "Menu editor access required."}, status=403)
+        if not _can_edit_tenant_menu(request):
+            return Response({"detail": "Menu editor access required.", "code": "menu_editor_required"}, status=403)
 
         upload = request.FILES.get("image")
         if upload is None:
@@ -539,8 +599,8 @@ class TranslateView(APIView):
         return data["choices"][0]["message"]["content"].strip()
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_tenant(request):
-            return Response({"detail": "Menu editor access required."}, status=403)
+        if not _can_edit_tenant_menu(request):
+            return Response({"detail": "Menu editor access required.", "code": "menu_editor_required"}, status=403)
 
         from django.conf import settings as _settings
         if not getattr(_settings, "OPENROUTER_API_KEY", "").strip():
@@ -596,8 +656,8 @@ class ImageDeleteView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_tenant(request):
-            return Response({"detail": "Menu editor access required."}, status=403)
+        if not _can_edit_tenant_menu(request):
+            return Response({"detail": "Menu editor access required.", "code": "menu_editor_required"}, status=403)
 
         value = request.data.get("value") or request.data.get("url") or request.data.get("path")
         rel_path = _extract_relative_media_path(value)

@@ -107,6 +107,49 @@ from accounts.throttles import (
 )
 
 
+# ── Guest order-tracking token (audit A1, 14 Dec 2026) ───────────────────────
+# Guest-COD / guest pickup orders have no linked customer, so the order number
+# alone must NOT unlock the full order body (name, address, items, totals):
+# order numbers leak via by-phone lookup, receipts and shared links. The
+# unguessable signed token minted at placement (same token family as the
+# Wave D-C guest delivery-tracking link, accounts.views) is the credential:
+# it rides the tracking link (?t=...), is stored by the SPA, and can be
+# re-minted by the phone+order-number verified lookup. Anonymous callers
+# without it get the minimal status payload only.
+
+def _tracking_token_for(tenant, order_number):
+    """Mint a signed tracking token for (tenant, order); None if unmintable."""
+    tenant_id = getattr(tenant, "id", None)
+    if tenant_id is None or not order_number:
+        return None
+    try:
+        from accounts.views import make_guest_tracking_token
+        return make_guest_tracking_token(tenant_id, order_number)
+    except Exception:
+        return None
+
+
+def _tracking_token_ok(request, order_number) -> bool:
+    """True iff the request carries a valid signed tracking token for this order."""
+    tenant = getattr(request, "tenant", None)
+    tenant_id = getattr(tenant, "id", None)
+    if tenant_id is None:
+        return False
+    params = getattr(request, "query_params", None) or {}
+    token = ""
+    try:
+        token = params.get("t") or params.get("tracking_token") or ""
+    except Exception:
+        token = ""
+    if not token:
+        return False
+    try:
+        from accounts.views import _guest_tracking_token_ok
+        return bool(_guest_tracking_token_ok(token, tenant_id, order_number))
+    except Exception:
+        return False
+
+
 # ── Menu cache helpers ────────────────────────────────────────────────────────
 # Public list responses (unauthenticated customers) are cached per-tenant,
 # per-viewset, and per-query-params for _MENU_CACHE_TTL seconds.  Any write
@@ -3353,6 +3396,7 @@ class PlaceOrderView(APIView):
                     _existing.refresh_from_db(fields=["points_earned"])
                     return Response({
                         "order_number": _existing.order_number,
+                        "tracking_token": _tracking_token_for(tenant, _existing.order_number),
                         "status": _existing.status,
                         "total": str(_existing.total),
                         "delivery_fee": str(_existing.delivery_fee),
@@ -3543,6 +3587,17 @@ class PlaceOrderView(APIView):
                     {"detail": "Dine-in ordering is not available for this business.",
                      "code": "dine_in_unavailable"},
                     status=status.HTTP_403_FORBIDDEN,
+                )
+            # Audit B3 (14 Dec 2026): a bare table_label from the public
+            # internet opened fake dine-in tabs (stock depletion + staff
+            # spam). Anonymous / customer table orders must carry a valid
+            # active QR table slug (validated above); a bare custom label
+            # is staff-only (waiter new-order screen, can_preview).
+            if not table_slug and not can_preview:
+                return Response(
+                    {"detail": "Please scan the table QR code to order at your table.",
+                     "code": "table_slug_required"},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
         # Advance/scheduled order — validate the requested fulfilment time (pickup/delivery
@@ -3822,6 +3877,12 @@ class PlaceOrderView(APIView):
                 items=items_input,
             )
             if _guard_err is not None:
+                # Duplicate = same phone + identical cart inside the window:
+                # that caller is the guest who just placed it, so hand back
+                # the tracking token with the order number (audit A1).
+                if _guard_err.get("code") == "guest_cod_duplicate" and _guard_err.get("order_number"):
+                    _guard_err = {**_guard_err, "tracking_token": _tracking_token_for(
+                        tenant, _guard_err["order_number"])}
                 _guard_status = (
                     status.HTTP_403_FORBIDDEN
                     if _guard_err.get("code") == "guest_cod_blocked"
@@ -4290,6 +4351,9 @@ class PlaceOrderView(APIView):
 
         except _GuestCodRejected as _e:
             _err = _e.err
+            if _err.get("code") == "guest_cod_duplicate" and _err.get("order_number"):
+                _err = {**_err, "tracking_token": _tracking_token_for(
+                    tenant, _err["order_number"])}
             _st = (
                 status.HTTP_403_FORBIDDEN
                 if _err.get("code") == "guest_cod_blocked"
@@ -4349,6 +4413,7 @@ class PlaceOrderView(APIView):
                         _race_winner.refresh_from_db(fields=["points_earned"])
                         return Response({
                             "order_number": _race_winner.order_number,
+                            "tracking_token": _tracking_token_for(tenant, _race_winner.order_number),
                             "status": _race_winner.status,
                             "total": str(_race_winner.total),
                             "delivery_fee": str(_race_winner.delivery_fee),
@@ -4498,8 +4563,10 @@ class PlaceOrderView(APIView):
                 pass
 
         order.refresh_from_db(fields=["points_earned"])
+        _tracking_token = _tracking_token_for(tenant, order.order_number)
         return Response({
             "order_number": order.order_number,
+            "tracking_token": _tracking_token,
             "status": order.status,
             "total": str(order.total),
             "delivery_fee": str(order.delivery_fee),
@@ -4513,7 +4580,10 @@ class PlaceOrderView(APIView):
             "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
-            "tracking_path": f"/orders/{order.order_number}",
+            "tracking_path": (
+                f"/orders/{order.order_number}?t={_tracking_token}"
+                if _tracking_token else f"/orders/{order.order_number}"
+            ),
         }, status=status.HTTP_201_CREATED)
 
 
@@ -4541,20 +4611,29 @@ class CustomerOrderStatusView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Ownership gate. This endpoint is AllowAny and order numbers are 48-bit
-        # random (token_hex(6), ~2.8×10^14 space), so the full order body — items, prices, customer name, delivery
-        # address, financials, rating text — is exposed ONLY to the order's own signed-in
-        # customer, or when the order has no linked customer at all (anonymous dine-in /
-        # cash tab: no account PII to protect, and the table-QR viewer needs their bill).
-        # Delivery/pickup are wallet-only pay-now so they always carry a customer_id and
-        # are always protected here. Any other caller gets a minimal status-only payload
-        # (whitelisted at the return below).
+        # Ownership gate (audit A1, 14 Dec 2026). This endpoint is AllowAny, so
+        # the full order body — items, prices, customer name, delivery address,
+        # financials, rating text — is exposed ONLY to (a) the order's own
+        # signed-in customer, (b) the holder of the signed tracking token
+        # minted at placement (?t=..., the guest-COD / guest-pickup credential),
+        # or (c) an anonymous TABLE order's bill viewer (table-QR flow; name /
+        # address are still stripped below). Guest-COD broke the old assumption
+        # that delivery/pickup always carry a customer_id: a no-customer
+        # delivery/pickup order is PRIVATE, and the by-phone lookup no longer
+        # enumerates its order number, so neither half of the old leak chain
+        # (phone -> order numbers -> full details) works anonymously. Any other
+        # caller gets a minimal status-only payload (whitelisted below).
         # IsOrderOwner is the single home for this customer_id comparison (it fails closed
         # on a missing/unparseable id on either side, and on a non-Customer principal). Used
         # as a plain predicate, not via permission_classes, so this view keeps its
         # degrade-to-minimal-payload behavior instead of raising DRF's generic 403.
         _owns = IsOrderOwner().has_object_permission(request, self, order)
-        _show_details = _owns or not order.customer_id
+        _token_ok = _tracking_token_ok(request, order.order_number)
+        _table_bill = (
+            not order.customer_id
+            and order.fulfillment_type == Order.FulfillmentType.TABLE
+        )
+        _show_details = _owns or _token_ok or _table_bill
 
         items = [
             {
@@ -4691,14 +4770,15 @@ class CustomerOrderStatusView(APIView):
                 except Exception:
                     pass  # balance lookup is best-effort; never breaks order status
 
-        # Delivery tracking — the order owner can see + contact their assigned driver
-        # (name, phone, vehicle, rating) and watch the live position. Owner-gated like
-        # the delivery code, since this endpoint is AllowAny (delivery orders always
-        # have a signed-in owner, so this never hides a driver from a legit customer).
+        # Delivery tracking — the order owner (or the guest holding the signed
+        # tracking token: they are the delivery recipient) can see + contact
+        # their assigned driver (name, phone, vehicle, rating) and watch the
+        # live position. Gated like the delivery code, since this endpoint is
+        # AllowAny — an anonymous order-number holder never sees the driver.
         delivery_block = None
         if (
             order.fulfillment_type == Order.FulfillmentType.DELIVERY
-            and _owns
+            and (_owns or _token_ok)
         ):
             try:
                 _dtenant = getattr(request, "tenant", None)
@@ -4712,10 +4792,13 @@ class CustomerOrderStatusView(APIView):
                 )
                 if _djob is not None:
                     delivery_block = _ser_job(_djob, include_driver_position=True)
-                    # Wave D-C: owner mints the guest tracking signed link.
-                    from accounts.views import make_guest_tracking_token as _guest_tok
-                    delivery_block["guest_tracking_token"] = _guest_tok(
-                        _dtid, order.order_number)
+                    # Wave D-C: only the signed-in owner mints a FRESH guest
+                    # tracking link; a token holder re-minting on every poll
+                    # would keep their own token alive forever (audit A1).
+                    if _owns:
+                        from accounts.views import make_guest_tracking_token as _guest_tok
+                        delivery_block["guest_tracking_token"] = _guest_tok(
+                            _dtid, order.order_number)
             except Exception:
                 delivery_block = None
 
@@ -4769,15 +4852,16 @@ class CustomerOrderStatusView(APIView):
             "estimated_ready_at": order.estimated_ready_at.isoformat() if order.estimated_ready_at else None,
             # Advance/scheduled fulfilment time (ISO 8601, null for ASAP orders).
             "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
-            # Proof-of-delivery code — shown ONLY to the signed-in owner of an active
-            # delivery order (they read it to the driver). Gated so guessing an order
+            # Proof-of-delivery code — shown ONLY to the signed-in owner or the
+            # signed-tracking-token holder (the guest recipient reads it to the
+            # driver) of an active delivery order. Gated so guessing an order
             # number can't leak it.
             "delivery_code": (
                 order.delivery_code
                 if (order.delivery_code
                     and order.fulfillment_type == Order.FulfillmentType.DELIVERY
                     and order.status not in (Order.Status.COMPLETED, Order.Status.CANCELLED)
-                    and _owns)
+                    and (_owns or _token_ok))
                 else None
             ),
             # Exclude voided lines so the customer header count matches the owner/staff
@@ -4804,13 +4888,19 @@ class CustomerOrderStatusView(APIView):
             # VAT breakdown (empty/zero unless the owner set a VAT rate; prices are VAT-inclusive).
             **vat_fields,
         }
+        if _table_bill and not (_owns or _token_ok):
+            # Anonymous table-bill viewer needs items/total, never whoever
+            # typed a name into the QR order (audit A1).
+            resp["customer_name"] = ""
+            resp["delivery_address"] = ""
         if not _show_details:
             # Non-owner (someone enumerating order numbers, or a shared tracking link):
             # strip PII, items, and financials — leave only status, timing, and the
             # restaurant's own public contact info so a "track my order" link still works.
             _allowed = {
                 "order_number", "status", "fulfillment_type", "requires_prepayment",
-                "estimated_ready_minutes", "status_updated_at", "created_at",
+                "estimated_ready_minutes", "estimated_ready_at",
+                "status_updated_at", "created_at",
                 "receipt_message", "tenant_phone",
                 "confirmation_state", "is_guest_cod", "realtime_allowed",
             }
@@ -4963,14 +5053,21 @@ class CustomerOrderCancelView(APIView):
 
 
 class CustomerOrdersByPhoneView(APIView):
-    """GET /api/orders/by-phone/?phone=<number> — unauthenticated guest lookup.
+    """GET /api/orders/by-phone/?phone=<number>[&order_number=<n>] — guest lookup.
 
-    Returns a brief list (max 20, last 90 days) of orders matching the given
-    phone number at this tenant.  Only safe, non-PII fields are returned —
-    the full phone number is *not* echoed back.  The caller must supply their
-    full national number (at least 9 digits); the stored lookup key is the
-    last 9 digits.  Rate-limited 10 requests / minute per client IP
-    (trusted-proxy-aware IP, atomic counter, fail-closed 503 on cache outage).
+    Audit A1 (14 Dec 2026): phone alone must NOT enumerate order numbers or
+    totals — that was the first half of the guest-COD privacy leak (phone ->
+    order numbers -> full order details). Phone-only answers a stripped
+    status list (status / fulfillment / item count / timing; no order
+    number, no total, no payment state). Supplying the order number TOO
+    (both halves the guest was given at placement / by the confirmation
+    call) verifies the lookup: that single order comes back WITH its number,
+    total and a fresh signed tracking token, so a guest who lost the
+    tracking link can recover it. The full phone number is never echoed.
+    The caller must supply their full national number (at least 9 digits);
+    the stored lookup key is the last 9 digits. Rate-limited 10 requests /
+    minute per client IP (trusted-proxy-aware IP, atomic counter,
+    fail-closed 503 on cache outage).
     """
     permission_classes = [AllowAny]
     _RATE_LIMIT = 10  # requests per window
@@ -5027,27 +5124,40 @@ class CustomerOrdersByPhoneView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Phone + order number = verified recovery; phone alone = stripped.
+        _order_number = (request.query_params.get("order_number") or "").strip().upper()
+        _verified = bool(_order_number)
+
         since = timezone.now() - timedelta(days=90)
+        _filters = {"customer_phone_digits": digits[-9:], "created_at__gte": since}
+        if _verified:
+            _filters["order_number"] = _order_number
         orders = (
             Order.objects
-            .filter(customer_phone_digits=digits[-9:], created_at__gte=since)
+            .filter(**_filters)
             .prefetch_related("items")
             .order_by("-created_at")[:20]
         )
 
         results = []
         for order in orders:
-            results.append({
-                "order_number": order.order_number,
+            row = {
                 "status": order.status,
-                "payment_status": order.payment_status,
                 "fulfillment_type": order.fulfillment_type,
-                "total": str(order.total),
-                "currency": order.currency,
                 "items_count": sum(i.qty for i in order.items.all() if not i.is_voided),
                 "created_at": order.created_at.isoformat(),
                 "status_updated_at": order.status_updated_at.isoformat() if order.status_updated_at else None,
-            })
+            }
+            if _verified:
+                row.update({
+                    "order_number": order.order_number,
+                    "payment_status": order.payment_status,
+                    "total": str(order.total),
+                    "currency": order.currency,
+                    "tracking_token": _tracking_token_for(
+                        getattr(request, "tenant", None), order.order_number),
+                })
+            results.append(row)
 
         return Response({"results": results, "count": len(results)})
 
@@ -16836,8 +16946,42 @@ class PromoCodeCheckView(APIView):
 
     GET /api/promo-code-check/?auto=1 returns ``{"auto_promos": [...]}`` — the code-less promos
     checkout would auto-apply right now (see _live_auto_promos), so the cart can preview them.
+
+    Audit B4 (14 Dec 2026): this was an unthrottled validity/discount oracle
+    (15 guessed codes, all 200) and owner-chosen codes are predictable.
+    Invalid attempts now count per tenant+IP (mirroring the voucher-redeem
+    lockout): 10 invalid checks inside 15 minutes locks further code checks
+    from that IP with 429; a valid code clears the counter, so an honest
+    customer who mistypes once or twice never notices. ?auto=1 is exempt
+    (it only lists code-less promos the cart would apply anyway).
     """
     permission_classes = [AllowAny]
+
+    _MAX_INVALID = 10
+    _LOCK_SECONDS = 900
+
+    def _fail_key(self, request) -> str:
+        from sales.audit import get_request_ip
+        tenant_id = getattr(getattr(request, "tenant", None), "id", None) or 0
+        ip = get_request_ip(request) or "unknown"
+        return f"promo_check_fail:{tenant_id}:{ip}"
+
+    def _invalid_count(self, request) -> int:
+        from accounts.cache_fail_closed import cache_counter
+        return cache_counter(cache, self._fail_key(request), where="promo_check_limit")
+
+    def _record_invalid(self, request) -> None:
+        from accounts.cache_fail_closed import cache_incr_fixed_window
+        cache_incr_fixed_window(
+            cache, self._fail_key(request), self._LOCK_SECONDS,
+            where="promo_check_limit",
+        )
+
+    def _clear_invalid(self, request) -> None:
+        try:
+            cache.delete(self._fail_key(request))
+        except Exception:
+            pass
 
     @staticmethod
     def _tenant_now_local(request):
@@ -16862,21 +17006,47 @@ class PromoCodeCheckView(APIView):
         if not code:
             return Response({"valid": False, "detail": "No code provided."}, status=status.HTTP_400_BAD_REQUEST)
 
+        from accounts.cache_fail_closed import CacheUnavailable
+        try:
+            if self._invalid_count(request) >= self._MAX_INVALID:
+                return Response(
+                    {"valid": False,
+                     "detail": "Too many invalid promo codes — try again shortly.",
+                     "code": "promo_rate_limited"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+        except CacheUnavailable:
+            # Fail closed: an uncountable oracle is worse than a paused
+            # preview (placing the order with the code still works).
+            return Response(
+                {"valid": False, "detail": "Service temporarily unavailable. Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        def _invalid(detail):
+            try:
+                self._record_invalid(request)
+            except CacheUnavailable:
+                pass  # the pre-check above already failed closed on outage
+            return Response({"valid": False, "detail": detail})
+
         # filter().first() (NOT .get) — a duplicate active code (no DB unique constraint) would
         # raise MultipleObjectsReturned here and 500 the pre-checkout code validation.
         promo = Promotion.objects.filter(code__iexact=code, is_active=True).order_by("id").first()
         if promo is None:
-            return Response({"valid": False, "detail": "Promo code not found."})
+            return _invalid("Promo code not found.")
 
         # Check usage cap
         if promo.max_uses is not None and promo.use_count >= promo.max_uses:
-            return Response({"valid": False, "detail": "Promo code has reached its usage limit."})
+            return _invalid("Promo code has reached its usage limit.")
 
         # Check schedule — evaluated in the tenant's local wall-clock time.
         _now_local = self._tenant_now_local(request)
         if not _is_promo_active_now(promo, now_local=_now_local):
-            return Response({"valid": False, "detail": "Promo code is not active at this time."})
+            return _invalid("Promo code is not active at this time.")
 
+        self._clear_invalid(request)
         return Response({
             "valid": True,
             "name": promo.name,
