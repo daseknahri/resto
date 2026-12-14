@@ -124,11 +124,11 @@
           <!-- ── Fulfillment selector ── -->
           <!-- Signed-in customers, plus guests when this restaurant allows
                guest cash-on-delivery (no OTP; staff confirm by phone). -->
-          <div v-else-if="customerStore.isAuthenticated || guestMode" class="space-y-3">
+          <div v-else-if="customerStore.isAuthenticated || guestMode || whatsappGuestMode" class="space-y-3">
             <!-- Guest COD identity: name + phone for the confirmation call -->
-            <div v-if="guestMode" class="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-panel">
-              <p class="text-xs font-semibold text-emerald-300">{{ t('cartPage.guestCodTitle') }}</p>
-              <p class="text-[11px] text-slate-400">{{ t('cartPage.guestCodBody') }}</p>
+            <div v-if="guestMode || whatsappGuestMode" class="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-panel">
+              <p class="text-xs font-semibold text-emerald-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyTitle') : t('cartPage.guestCodTitle') }}</p>
+              <p class="text-[11px] text-slate-400">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t('cartPage.guestCodBody') }}</p>
               <label class="block space-y-1">
                 <span class="text-[11px] text-slate-400">{{ t('cartPage.guestCodName') }}</span>
                 <input v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" @input="clearFieldError('customer_name')" />
@@ -139,7 +139,7 @@
                 <input v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" @input="clearFieldError('customer_phone')" />
                 <p v-if="fieldErrors.customer_phone" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
               </label>
-              <button type="button" class="text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
+              <button v-if="!isMenuOnlyMode" type="button" class="text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
             </div>
             <div :class="['grid gap-2', deliveryEnabled ? 'grid-cols-2' : 'grid-cols-1']">
               <!-- Pickup pill -->
@@ -173,7 +173,7 @@
             <p v-if="fieldErrors.fulfillment_type" id="cart-fulfillment-error" role="alert" class="text-xs text-red-300">{{ fieldErrors.fulfillment_type }}</p>
 
             <!-- ── Express checkout (opt-in: remember fulfillment + address + payment) ── -->
-            <div v-if="customerStore.isAuthenticated" class="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">
+            <div v-if="customerStore.isAuthenticated && !isMenuOnlyMode" class="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <p class="text-xs font-semibold text-slate-200">{{ t('cartPage.expressCheckoutTitle') }}</p>
@@ -309,7 +309,7 @@
               </div>
 
               <!-- ── Delivery location ── -->
-              <div class="space-y-2">
+              <div v-if="!isMenuOnlyMode" class="space-y-2">
                 <p class="text-xs font-semibold text-slate-300">{{ t('cartPage.deliveryLocationTitle') }}</p>
                 <p class="text-[11px] text-amber-300/90">{{ t('cartPage.pinRequired') }}</p>
 
@@ -520,7 +520,7 @@
 
           <!-- ── Note / Tip / Promo / Payment — hidden for unauthenticated guests
                on non-table orders; the sign-in wall above is the sole CTA. ── -->
-          <template v-if="isTableContextOrder || customerStore.isAuthenticated || guestMode">
+          <template v-if="isTableContextOrder || customerStore.isAuthenticated || guestMode || whatsappGuestMode">
 
           <!-- ── Note ── -->
           <label class="block space-y-1">
@@ -537,7 +537,7 @@
           <!-- ── Tip (compact row) ── -->
           <!-- Tip is explicit opt-in: default 0% (hardening 12 Dec 2026,
                flagged). No silent auto-tip. -->
-          <div class="space-y-2">
+          <div v-if="!isMenuOnlyMode" class="space-y-2">
             <div class="flex items-center gap-2">
               <span class="shrink-0 text-xs text-slate-400">{{ t('cartPage.tipLabelOptional') }}</span>
               <div class="flex flex-1 gap-1">
@@ -581,6 +581,7 @@
 
           <!-- ── Promo code (collapsible) ── -->
           <CartPromoCode
+            v-if="!isMenuOnlyMode"
             :promo-applied="promoApplied"
             :promo-open="promoOpen"
             :promo-code="promoCode"
@@ -609,7 +610,7 @@
             <p class="mt-0.5 text-[11px] text-slate-400">{{ t('cartPage.guestCodConfirmCallNote') }}</p>
             <p v-if="guestCodCap > 0" class="mt-0.5 text-[11px] text-slate-500">{{ t('cartPage.guestCodCapNote', { amount: formatPrice(guestCodCap) }) }}</p>
           </div>
-          <div v-else-if="requiresPrepay && customerStore.isAuthenticated && orderGrandTotal > 0" class="space-y-2">
+          <div v-else-if="!isMenuOnlyMode && requiresPrepay && customerStore.isAuthenticated && orderGrandTotal > 0" class="space-y-2">
             <!-- Trusted customers: choose wallet or cash on handover -->
             <div v-if="codEligible && !scheduleBlocksCash" class="grid grid-cols-2 gap-2">
               <button
@@ -732,7 +733,7 @@
 
           <!-- ── Auth status (non-table, authenticated) ── -->
           <!-- Guest case is handled by the sign-in wall inside the fulfillment block. -->
-          <template v-if="!isTableContextOrder && customerStore.isAuthenticated">
+          <template v-if="!isTableContextOrder && customerStore.isAuthenticated && !isMenuOnlyMode">
             <div v-if="isDelivery && !customerStore.isVerified" class="rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2 space-y-1">
               <p class="text-xs font-semibold text-amber-300">{{ t('cartPage.deliveryNotVerified') }}</p>
               <button class="text-[11px] text-slate-400 hover:text-slate-200 underline" @click="showAuthModal = true">{{ t('cartPage.deliveryAuthButton') }}</button>
@@ -786,13 +787,14 @@
             class="flex items-start gap-2 rounded-xl border border-slate-700/50 bg-slate-900/40 px-3 py-2.5 text-[11px] text-slate-400 leading-relaxed"
           >
             <AppIcon name="info" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-500" />
-            <span v-if="isTableContextOrder">{{ t('cartPage.payAtEndNote') }}</span>
+            <span v-if="isMenuOnlyMode">{{ t('cartPage.menuOnlyNote') }}</span>
+            <span v-else-if="isTableContextOrder">{{ t('cartPage.payAtEndNote') }}</span>
             <span v-else>{{ t('cartPage.payNowNote') }}</span>
           </p>
 
           <!-- Phase 3 (D3): storefront branch picker — pickup/delivery only;
                dine-in (table) orders resolve their branch from the table. -->
-          <BranchPicker v-if="!isTableContextOrder" />
+          <BranchPicker v-if="!isTableContextOrder && !isMenuOnlyMode" />
 
           <!-- ── CTA buttons ── -->
           <div class="space-y-2.5">
@@ -800,7 +802,7 @@
                  child; placeInAppOrder + the disabled condition + the label expression
                  all stay here in the parent, passed in verbatim. -->
             <CartPlaceOrderButton
-              v-if="!isBrowseOnlyPlan"
+              v-if="!isBrowseOnlyPlan && !isMenuOnlyMode"
               :busy="placingOrder"
               :disabled="placingOrder || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
               :label="placingOrder ? t('cartPage_order.placing') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t('cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder'))))))"
@@ -808,7 +810,7 @@
             />
             <!-- WhatsApp handoff CTA (RISK FE-2) — dumb button; openWhatsApp + state stay here. -->
             <CartWhatsAppButton
-              v-if="cart.canWhatsapp && isBrowseOnlyPlan"
+              v-if="cart.canWhatsapp && (isBrowseOnlyPlan || isMenuOnlyMode)"
               variant="primary"
               :busy="sendingWhatsapp"
               :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : t('cartPage.sendViaWhatsApp')"
@@ -1419,7 +1421,7 @@ const codePromoDiscount = computed(() => {
 // The auto promo checkout would pick for this cart (ignoring any typed code). Promotions
 // only apply to an in-app order — the WhatsApp handoff of a browse-only plan has none.
 const bestAutoPromo = computed(() => {
-  if (tenant.isBrowseOnlyPlan === true) return null;
+  if (tenant.isBrowseOnlyPlan === true || tenant.isMenuOnlyMode === true) return null;
   return pickBestAutoPromo(autoPromos.value, {
     subtotal: Number(cart.total) || 0,
     deliveryFee: promoDeliveryFee.value,
@@ -1427,7 +1429,9 @@ const bestAutoPromo = computed(() => {
 });
 
 const promoDiscount = computed(() =>
-  promoApplied.value ? codePromoDiscount.value : (promoOptOut.value ? 0 : (bestAutoPromo.value?.discount || 0)),
+  tenant.isMenuOnlyMode === true
+    ? 0
+    : promoApplied.value ? codePromoDiscount.value : (promoOptOut.value ? 0 : (bestAutoPromo.value?.discount || 0)),
 );
 const promoLabel = computed(() =>
   promoApplied.value ? (promoApplied.value.name || '') : (promoOptOut.value ? '' : (bestAutoPromo.value?.promo?.name || '')),
@@ -1446,6 +1450,7 @@ const loyaltyConfig = ref(null);
 const useLoyalty = ref(false);
 const loyaltyPoints = computed(() => Number(customerStore.customer?.loyalty_points) || 0);
 const loyaltyAvailable = computed(() =>
+  tenant.isMenuOnlyMode !== true &&
   customerStore.isAuthenticated &&
   !!loyaltyConfig.value?.enabled &&
   loyaltyPoints.value >= (Number(loyaltyConfig.value?.redeem_threshold) || 0) &&
@@ -1495,7 +1500,7 @@ const walletBalance = computed(() => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
 const canPayWithCredits = computed(() =>
-  customerStore.isAuthenticated && walletBalance.value > 0 && !isBrowseOnlyPlan.value
+  customerStore.isAuthenticated && walletBalance.value > 0 && !isBrowseOnlyPlan.value && tenant.isMenuOnlyMode !== true
 );
 const walletDeduction = computed(() => Math.min(walletBalance.value, orderGrandTotal.value));
 
@@ -1507,6 +1512,10 @@ const planLabel = computed(
   () => meta.value?.plan?.tier_name || meta.value?.plan?.name || 'Basic'
 );
 const isBrowseOnlyPlan = computed(() => tenant.isBrowseOnlyPlan === true);
+// Menu-only product: WhatsApp is the only ordering channel (no in-system
+// order, wallet, promo, tip or loyalty). Minimal gating hooks only — the
+// cart visuals are shared with the full product.
+const isMenuOnlyMode = computed(() => tenant.isMenuOnlyMode === true);
 // Display-only "restaurant closed" notice (it does NOT gate checkout here), so it
 // uses the shared server-authoritative verdict to agree with Menu/MenuSelect.
 const isRestaurantOpen = computed(() => isRestaurantOpenNow(meta.value?.profile));
@@ -1524,7 +1533,7 @@ const isDelivery = computed(
 // Advance orders apply to pickup & delivery (not dine-in). The "Schedule for later"
 // toggle is offered once one of those is chosen.
 const canSchedule = computed(
-  () => !isTableContextOrder.value && customerStore.isAuthenticated &&
+  () => !isMenuOnlyMode.value && !isTableContextOrder.value && customerStore.isAuthenticated &&
     (fulfillmentType.value === 'pickup' || fulfillmentType.value === 'delivery')
 );
 // Earliest selectable time = now + 30 min lead, formatted for <input type="datetime-local">
@@ -1556,7 +1565,12 @@ const guestCodCap = computed(() => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
 const guestMode = computed(() =>
-  !customerStore.isAuthenticated && !isTableContextOrder.value && guestCodEnabled.value && !isBrowseOnlyPlan.value
+  !customerStore.isAuthenticated && !isTableContextOrder.value && guestCodEnabled.value && !isBrowseOnlyPlan.value && !isMenuOnlyMode.value
+);
+// Menu-only guest: no account, no COD confirmation call — name/phone/address
+// ride in the WhatsApp message and the restaurant confirms in the chat.
+const whatsappGuestMode = computed(() =>
+  isMenuOnlyMode.value && !customerStore.isAuthenticated && !isTableContextOrder.value
 );
 const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
 // The server only honours cash-on-handover for IMMEDIATE orders — a scheduled
@@ -2032,7 +2046,7 @@ const validateForm = () => {
   // Closed-now + IMMEDIATE order: mirror the backend gate so we never blind-409.
   // Scheduled pickup/delivery (isScheduledOrder) is exempt — order-ahead is valid.
   if (closedNowImmediate.value) {
-    if (isTableContextOrder.value || guestMode.value) {
+    if (isTableContextOrder.value || guestMode.value || whatsappGuestMode.value) {
       // Dine-in has no scheduling — closed means it cannot order at all.
       toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error');
     } else {
@@ -2057,7 +2071,7 @@ const validateForm = () => {
 
   // Non-table orders require a signed-in customer, except guest COD
   // (name + phone + confirmation call instead of OTP).
-  if (!customerStore.isAuthenticated && !guestMode.value) {
+  if (!customerStore.isAuthenticated && !guestMode.value && !whatsappGuestMode.value) {
     showAuthModal.value = true;
     return false;
   }
@@ -2066,18 +2080,18 @@ const validateForm = () => {
     return false;
   }
   // Delivery also requires a verified account (signed-in path)
-  if (customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.isVerified) {
+  if (!isMenuOnlyMode.value && customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.isVerified) {
     toast.show(t('cartPage.deliveryNotVerified'), 'error');
     return false;
   }
   // Delivery requires a phone number so the driver can reach the customer
-  if (customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.customer?.phone) {
+  if (!isMenuOnlyMode.value && customerStore.isAuthenticated && fulfillmentType.value === 'delivery' && !customerStore.customer?.phone) {
     toast.show(t('cartPage.deliveryPhoneRequired'), 'error');
     return false;
   }
   // Pickup & delivery are pay-now: the wallet must cover the full total (unless the
   // customer chose trusted cash-on-handover).
-  if (customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && walletBalance.value < orderGrandTotal.value) {
+  if (!isMenuOnlyMode.value && customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && walletBalance.value < orderGrandTotal.value) {
     toast.show(t('cartPage.walletTopUpRequired', {
       balance: formatPrice(walletBalance.value),
       total: formatPrice(orderGrandTotal.value),
@@ -2089,13 +2103,20 @@ const validateForm = () => {
   if (!fulfillmentType.value) {
     errors.fulfillment_type = t('cartPage.selectPickupOrDelivery');
   }
-  if (guestMode.value) {
+  if (guestMode.value || whatsappGuestMode.value) {
     const digits = String(cart.customerPhone || '').replace(/\D/g, '');
+    const contactError = isMenuOnlyMode.value
+      ? t('cartPage.menuOnlyContactRequired')
+      : t('cartPage.guestCodContactRequired');
     if (!String(cart.customerName || '').trim()) {
-      errors.customer_name = t('cartPage.guestCodContactRequired');
+      errors.customer_name = contactError;
     }
-    if (digits.length < 9 || digits.length > 15) {
-      errors.customer_phone = t('cartPage.guestCodContactRequired');
+    // Menu-only pickup: phone optional (WhatsApp itself carries the number).
+    const phoneRequired = guestMode.value || fulfillmentType.value === 'delivery';
+    if (phoneRequired && (digits.length < 9 || digits.length > 15)) {
+      errors.customer_phone = contactError;
+    } else if (digits.length > 0 && (digits.length < 9 || digits.length > 15)) {
+      errors.customer_phone = contactError;
     }
   }
   if (canSchedule.value && scheduleEnabled.value) {
@@ -2106,7 +2127,11 @@ const validateForm = () => {
     }
   }
   if (fulfillmentType.value === 'delivery') {
-    if (guestMode.value) {
+    if (whatsappGuestMode.value || (isMenuOnlyMode.value && customerStore.isAuthenticated)) {
+      if (!deliveryAddress.value && !deliveryLandmark.value && !deliveryQuarter.value) {
+        errors.delivery_address = t('cartPage.menuOnlyAddressRequired');
+      }
+    } else if (guestMode.value) {
       if (!deliveryAddress.value && !deliveryLandmark.value && !deliveryQuarter.value) {
         errors.delivery_address = t('cartPage.guestCodAddressRequired');
       }
@@ -2127,7 +2152,7 @@ const validateForm = () => {
       errors.delivery_lat = t('cartPage.latLngTogetherError');
       errors.delivery_lng = t('cartPage.latLngTogetherError');
     }
-    if (!hasLocationCoords.value && !deliveryLocationUrl.value.trim() && !deliveryLandmark.value) {
+    if (!isMenuOnlyMode.value && !hasLocationCoords.value && !deliveryLocationUrl.value.trim() && !deliveryLandmark.value) {
       errors.delivery_location_url = t('cartPage.pinRequiredError');
     }
   }
@@ -2183,13 +2208,18 @@ const buildPayload = () => {
   };
 
   if (customerNote.value) payload.customer_note = customerNote.value;
-  if (codChosen.value) {
+  if (isMenuOnlyMode.value) {
+    // WhatsApp-only: no payment/wallet/promo/loyalty/tip fields ever ride
+    // the handoff; identity fields do (the restaurant confirms in chat).
+    if (String(cart.customerName || '').trim()) payload.customer_name = String(cart.customerName).trim();
+    if (String(cart.customerPhone || '').trim()) payload.customer_phone = String(cart.customerPhone).trim();
+  } else if (codChosen.value) {
     payload.payment_method = 'cash';
   } else if (requiresPrepay.value || (useWallet.value && canPayWithCredits.value)) {
     payload.use_wallet = true;
   }
-  if (promoApplied.value) payload.promo_code = promoCode.value.trim().toUpperCase();
-  else if (promoOptOut.value) payload.promo_opt_out = true;
+  if (!isMenuOnlyMode.value && promoApplied.value) payload.promo_code = promoCode.value.trim().toUpperCase();
+  else if (!isMenuOnlyMode.value && promoOptOut.value) payload.promo_opt_out = true;
   if (guestMode.value) {
     payload.guest_cod = true;
     payload.payment_method = 'cash';
@@ -2198,16 +2228,16 @@ const buildPayload = () => {
   }
   // Loyalty redemption — send the full balance; the backend caps the discount to the
   // order and debits only the points actually consumed.
-  if (useLoyalty.value && loyaltyAvailable.value && loyaltyPoints.value > 0) {
+  if (!isMenuOnlyMode.value && useLoyalty.value && loyaltyAvailable.value && loyaltyPoints.value > 0) {
     payload.redeem_points = loyaltyPoints.value;
   }
-  if (tipAmount.value > 0) payload.tip_amount = tipAmount.value;
+  if (!isMenuOnlyMode.value && tipAmount.value > 0) payload.tip_amount = tipAmount.value;
   if (cart.tableLabel) payload.table_label = cart.tableLabel;
   if (cart.tableSlug) payload.table_slug = cart.tableSlug;
   // Phase 3 (D3): the picker's branch slug — the backend's
   // resolve_order_branch honours it first for storefront orders. Table
   // orders omit it: their branch comes from the table's section.
-  if (!isTableContextOrder.value && branchStore.selectedSlug) {
+  if (!isMenuOnlyMode.value && !isTableContextOrder.value && branchStore.selectedSlug) {
     payload.branch = branchStore.selectedSlug;
   }
   // customer_name: only for table context (optional)
@@ -2513,7 +2543,7 @@ const placeInAppOrder = async () => {
   checkoutError.value = '';
   unavailableSlugs.value = [];
   fieldErrors.value = {};
-  if (isBrowseOnlyPlan.value) return;
+  if (isBrowseOnlyPlan.value || isMenuOnlyMode.value) return;
   if (!cart.items.length) {
     toast.show(t('cartPage.cartEmpty'), 'error');
     return;

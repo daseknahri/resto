@@ -260,12 +260,15 @@ const tabs = computed(() => [
     icon: "settings",
     component: StepBrand,
   },
-  {
+  // Menu-only product: no in-system order handling (auto-accept/SLA) —
+  // orders arrive on WhatsApp. Profile (WhatsApp number), theme, publish,
+  // billing and security remain.
+  ...(tenant.isMenuOnlyMode ? [] : [{
     key: "orders",
     label: t("orderHandling.tabLabel"),
     icon: "bell",
     component: StepBrand,
-  },
+  }]),
   {
     key: "theme",
     label: t("stepTheme.title"),

@@ -281,6 +281,26 @@ class Profile(models.Model):
         default=3,
         help_text="Block a guest phone after this many no-show/unreachable confirmation calls. 0 = never auto-block. Default 3 (flagged).",
     )
+    # ── Menu-only product mode (14 Dec 2026, user direction) ────────────────
+    # Bottom-layer product for clients who already have their own POS and
+    # will not pay for ours: a simple online (QR) menu, orders taken over
+    # WhatsApp, nothing else. Default OFF = the current full product,
+    # unchanged. When ON: capabilities collapse to none (no tables / dine-in
+    # / waiter / kitchen / reservations), entitlements become WhatsApp-only
+    # (no in-system checkout / guest COD / marketplace order), and the
+    # POS/staff/dispatch API surfaces are backend-guarded (tenancy.menu_only).
+    # Set by the platform (admin / seed / provisioning), read-only for the
+    # owner — flipping it is a product/billing change, not a preference.
+    # Price is NOT encoded here (owner ruling pending; full Rostoy was
+    # recommended at 249 MAD/mo, menu-only price undecided).
+    menu_only_mode = models.BooleanField(
+        default=False,
+        help_text=(
+            "Menu-only product: online QR menu + WhatsApp ordering only. "
+            "Hides and backend-blocks POS/waiter/kitchen/driver/dispatch "
+            "surfaces. Default off = full product."
+        ),
+    )
     auto_confirm_reservations = models.BooleanField(
         default=False,
         help_text="Automatically confirm (status → won) new reservation requests that are far enough in advance.",
@@ -468,6 +488,11 @@ class Profile(models.Model):
         Always returns the full restaurant set for unknown/blank types so the
         default behaviour can never silently disable an existing restaurant.
         """
+        if getattr(self, "menu_only_mode", False):
+            # Menu-only tenants get NO restaurant-service capabilities,
+            # whatever their business_type: the menu + WhatsApp handoff is
+            # the whole product.
+            return dict(self._SHOP_CAPABILITIES)
         return dict(self._CAPABILITIES_BY_TYPE.get(self.business_type, self._FULL_CAPABILITIES))
 
     # ── Delivery zone & radius ─────────────────────────────────────────────────

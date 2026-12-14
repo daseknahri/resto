@@ -29,3 +29,14 @@ def tenant_capability_enabled(tenant, key: str) -> bool:
         return bool(profile.capabilities.get(key, True))
     except Exception:
         return True
+
+
+def tenant_menu_only_mode(tenant) -> bool:
+    """True when the tenant is on the menu-only product (see tenancy.menu_only).
+
+    Fail-open (False) for a missing tenant/profile, like the capability
+    check above: unknown = full product, never silently restricted.
+    """
+    from .menu_only import tenant_menu_only_mode as _check
+
+    return _check(tenant)

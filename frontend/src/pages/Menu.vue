@@ -153,6 +153,7 @@
         {{ tableContextBanner }}
       </span>
       <button
+        v-if="tenant.capabilities.waiter !== false"
         type="button"
         class="ui-touch-target shrink-0 rounded-xl border px-3.5 text-xs font-semibold transition active:scale-95 disabled:opacity-50"
         :class="waiterCooldown > 0

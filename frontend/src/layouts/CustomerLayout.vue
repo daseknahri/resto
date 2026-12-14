@@ -252,7 +252,10 @@ const navItems = computed(() => [
   ...(tenant.capabilities.reservations !== false
     ? [{ key: "reserve", icon: "calendar", label: t("customerLayout.navReserve"), to: { name: "reserve" }, badge: "" }]
     : []),
-  { key: "account", icon: "user", label: t("customerLayout.navAccount"), to: { name: "customer-account" }, badge: customerStore.isAuthenticated ? "●" : "" },
+  // Menu-only product: no account/wallet surface — menu, cart, WhatsApp.
+  ...(tenant.isMenuOnlyMode
+    ? []
+    : [{ key: "account", icon: "user", label: t("customerLayout.navAccount"), to: { name: "customer-account" }, badge: customerStore.isAuthenticated ? "●" : "" }]),
 ]);
 
 const navItemClass = (key) =>

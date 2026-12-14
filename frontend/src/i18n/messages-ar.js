@@ -2486,6 +2486,11 @@ const arabicMessages = {
     }
   },
   "cartPage": {
+    "menuOnlyTitle": "اطلب عبر واتساب",
+    "menuOnlyBody": "لا حاجة لحساب. يفتح طلبك في واتساب - يؤكد المطعم هناك التوفر والتوصيل والدفع.",
+    "menuOnlyNote": "يؤكد المطعم الطلبات عبر واتساب. يتم ترتيب الدفع مع المطعم.",
+    "menuOnlyContactRequired": "أضف اسمك (وهاتفك للتوصيل) حتى يؤكد المطعم عبر واتساب.",
+    "menuOnlyAddressRequired": "أضف عنوان التوصيل.",
     "guestCodTitle": "اطلب كضيف - ادفع نقدا",
     "guestCodBody": "لا حاجة لحساب. سنتصل بك للتأكيد قبل بدء الطبخ.",
     "guestCodName": "اسمك (مطلوب)",

@@ -1,0 +1,173 @@
+"""Menu-only product mode: single backend guard (14 Dec 2026).
+
+Product: a simple online (QR) menu with orders taken over WhatsApp, for
+clients who already have their own POS. ``Profile.menu_only_mode`` (default
+off) switches a tenant to that bottom layer. This module is the server-side
+enforcement point so the mode is not just hidden navigation:
+
+* ``menu_only_blocked(path, method)`` — pure path/method classifier for the
+  POS / waiter / kitchen / dispatch / in-system-ordering API surfaces.
+* ``MenuOnlyModeMiddleware`` — applies it per request. It only touches the
+  DB when the path is a blocked surface AND a tenant was resolved, so the
+  full product (mode off, the default) pays one string check per request
+  and nothing else.
+* ``tenant_menu_only_mode(tenant)`` / ``profile_menu_only_mode(profile)`` —
+  fail-open helpers (unknown tenant/profile = full product), mirroring
+  ``tenancy.capabilities``.
+
+What stays available in menu-only mode: the public menu + cart, the
+WhatsApp order handoff (``/api/order-handoff/``), tenant meta/profile,
+menu management (categories/dishes/options/sections/import/template),
+image upload, owner profile/billing/security, and read-only owner order
+history (GET list/detail — a tenant downgraded from full keeps sight of
+its historical orders; every mutation is blocked).
+
+What is blocked: in-system order creation (place-order, checkout-intent,
+guest-COD eligibility, promo check), staff/kitchen/waiter surfaces,
+waiter calls + staff chat, tables management, reservations/waitlist,
+owner order mutations, driver cash-out/hand-in + driver list, delivery
+zone/radius admin, cash drawer + Z report, owner wallet/loyalty/
+customers/promotions/ingredients/recipes/branches/flash-sales/campaigns,
+staff account management, and POS analytics exports. Marketplace
+in-system orders for a menu-only tenant are refused in the marketplace
+view itself (it runs on the public host, keyed by slug, so this
+tenant-host middleware cannot see it), and menu-only tenants are excluded
+from the marketplace listing.
+"""
+from __future__ import annotations
+
+import re
+
+from django.http import JsonResponse
+
+# Exact paths (after /api/v1/ -> /api/ normalisation) blocked for every method.
+_BLOCKED_EXACT = {
+    "/api/place-order/",
+    "/api/checkout-intent/",
+    "/api/order-eligibility/",
+    "/api/promo-code-check/",
+    "/api/waiter-call/",
+    "/api/availability/",
+    "/api/waitlist/",
+    "/api/owner/waitlist/",
+    "/api/owner/chat/",
+    "/api/owner/z-report/",
+    "/api/owner/z-report.csv",
+    "/api/owner/orders/bulk-status/",
+    "/api/owner/orders/export/",
+    "/api/analytics/summary/",
+}
+
+# Path prefixes blocked for every method.
+_BLOCKED_PREFIXES = (
+    "/api/owner/waiter-calls/",
+    "/api/owner/reservations/",
+    "/api/owner/driver-cashout/",
+    "/api/owner/driver-cash-handin/",
+    "/api/owner/drivers/",
+    "/api/owner/delivery-zone/",
+    "/api/owner/delivery-radius/",
+    "/api/owner/drawer/",
+    "/api/owner/wallet/",
+    "/api/owner/loyalty/",
+    "/api/owner/customers/",
+    "/api/owner/promotions/",
+    "/api/owner/ingredients/",
+    "/api/owner/recipe-lines/",
+    "/api/owner/branches/",
+    "/api/owner/flash-sales/",
+    "/api/owner/campaigns/",
+    "/api/owner/staff/",
+    "/api/owner/analytics/",
+    "/api/owner/repeat-analytics/",
+    "/api/owner/revenue-chart/",
+    "/api/owner/best-sellers/",
+    "/api/owner/data-export/",
+    "/api/owner/commission-statement/",
+    "/api/tables/",
+)
+
+# Staff (kitchen/waiter POS) surface: everything under /api/staff/ except
+# the password change a staff account needs to stay safe.
+_STAFF_ALLOWED = {"/api/staff/change-password/"}
+
+# Owner order mutations: /api/owner/orders/<id>/<action>/ — GET list/detail
+# stay readable (historical orders after a downgrade), actions do not.
+_OWNER_ORDER_ACTION_RE = re.compile(
+    r"^/api/owner/orders/\d+/(status|delivery-action|delivery-track|mark-paid|customer-rating)/$"
+)
+# Dish recipe management is POS/inventory, not menu management.
+_DISH_RECIPE_RE = re.compile(r"^/api/owner/dishes/\d+/recipe/$")
+
+
+def normalize_api_path(path: str) -> str:
+    """Collapse the additive /api/v1/ alias onto /api/ for classification."""
+    raw = str(path or "")
+    if raw.startswith("/api/v1/"):
+        return "/api/" + raw[len("/api/v1/"):]
+    return raw
+
+
+def menu_only_blocked(path: str, method: str = "GET") -> bool:
+    """True if ``path`` is a surface a menu-only tenant must not reach.
+
+    Pure function (no DB) so the surface list is unit-testable and the
+    middleware can skip the profile lookup for allowed paths entirely.
+    """
+    normalized = normalize_api_path(path)
+    if normalized in _BLOCKED_EXACT:
+        return True
+    if normalized.startswith("/api/staff/"):
+        return normalized not in _STAFF_ALLOWED
+    if normalized.startswith(_BLOCKED_PREFIXES):
+        return True
+    if _OWNER_ORDER_ACTION_RE.match(normalized):
+        return True
+    if _DISH_RECIPE_RE.match(normalized):
+        return True
+    return False
+
+
+def profile_menu_only_mode(profile) -> bool:
+    return bool(getattr(profile, "menu_only_mode", False))
+
+
+def tenant_menu_only_mode(tenant) -> bool:
+    """Fail-open: a missing tenant/profile means the full product."""
+    if tenant is None:
+        return False
+    try:
+        from .models import Profile
+
+        profile = Profile.objects.filter(tenant=tenant).only("menu_only_mode").first()
+    except Exception:
+        return False
+    return profile_menu_only_mode(profile)
+
+
+class MenuOnlyModeMiddleware:
+    """Backend guard for menu-only tenants (see module docstring).
+
+    Runs after tenant resolution + auth. OPTIONS preflight is never
+    blocked (CORS), and allowed paths never trigger a DB query.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.method != "OPTIONS" and menu_only_blocked(request.path, request.method):
+            tenant = getattr(request, "tenant", None)
+            if tenant is not None and tenant_menu_only_mode(tenant):
+                return JsonResponse(
+                    {
+                        "detail": (
+                            "This restaurant uses the menu-only product "
+                            "(online menu + WhatsApp ordering). This surface "
+                            "is part of the full POS product."
+                        ),
+                        "code": "menu_only_mode",
+                    },
+                    status=403,
+                )
+        return self.get_response(request)

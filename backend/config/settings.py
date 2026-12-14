@@ -195,6 +195,10 @@ MIDDLEWARE = [
     # to anonymous on a foreign tenant's host so forgotten per-view tenant
     # checks fail closed instead of leaking. See config/middleware.py.
     "config.middleware.CrossTenantSessionGuardMiddleware",
+    # Menu-only product mode: backend-blocks POS/waiter/kitchen/dispatch
+    # surfaces for tenants with Profile.menu_only_mode on (default off =
+    # no-op; only blocked paths ever query the profile). See tenancy/menu_only.py.
+    "tenancy.menu_only.MenuOnlyModeMiddleware",
     "config.middleware.RequestLoggingMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
