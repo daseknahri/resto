@@ -91,6 +91,39 @@ class ComputeOrderDeliveryFeeTests(SimpleTestCase):
         self.assertEqual(fee, Decimal("0"))
 
 
+class FulfillmentValuePinTests(SimpleTestCase):
+    """Chunk-pollution fix 14 Dec 2026: order_service compares fulfillment
+    by VALUE, not by a menu.models.Order binding captured at first import
+    (marketplace tests inject a fake menu.models; the first import there
+    bound a MagicMock Order and every later delivery fee computed as 0).
+    Pin the raw strings to the live enum so they cannot drift."""
+
+    def test_raw_strings_match_enum_values(self):
+        self.assertEqual(Order.FulfillmentType.DELIVERY.value, "delivery")
+        self.assertEqual(Order.FulfillmentType.PICKUP.value, "pickup")
+
+    def test_string_delivery_computes_fee_like_enum(self):
+        profile = SimpleNamespace(lat=33.5, lng=-7.6)
+        with patch("tenancy.delivery_pricing.valid_coord", return_value=True), \
+             patch("tenancy.routing.road_distance_km", return_value=4.2), \
+             patch("tenancy.delivery_pricing.compute_delivery_fee",
+                   return_value={"out_of_range": False, "fee": Decimal("12.00")}):
+            for fulfillment in ("delivery", Order.FulfillmentType.DELIVERY):
+                fee, dist, err = compute_order_delivery_fee(
+                    profile, fulfillment_type=fulfillment,
+                    food_subtotal=Decimal("50.00"),
+                    delivery_lat=33.6, delivery_lng=-7.5,
+                )
+                self.assertEqual((fee, dist, err), (Decimal("12.00"), 4.2, None))
+
+    def test_string_pickup_is_non_delivery(self):
+        result = compute_order_delivery_fee(
+            SimpleNamespace(lat=33.5, lng=-7.6), fulfillment_type="pickup",
+            food_subtotal=Decimal("50.00"), delivery_lat=33.6, delivery_lng=-7.5,
+        )
+        self.assertEqual(result, (Decimal("0"), None, None))
+
+
 class ComputeOrderTipTests(SimpleTestCase):
     """RISK STRUCT-1 slice 2: gratuity parse/clamp, byte-identical to the former inline block."""
 

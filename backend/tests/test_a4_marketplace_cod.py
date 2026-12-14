@@ -40,9 +40,11 @@ import menu.order_service as _ORDER_SERVICE
 # prepay gate then read Order.FulfillmentType off the fake, requires_prepay
 # went False, and the wallet 402/403s never fired (the view ran on into
 # transaction.atomic() and died with DatabaseOperationForbidden in
-# SimpleTestCase). The import above forces order_service to bind the REAL
-# Order at collection time, before any fake is installed; the addCleanup
-# in each order-driving setUp pins both identities after every test.
+# SimpleTestCase). a4 was patched by pre-importing order_service at
+# collection, but test_a5_commission (same injection, no pre-import)
+# still poisoned chunk 1 in Dec 2026. Root fix: order_service compares
+# fulfillment by VALUE and binds no Order at all; the addCleanup guard
+# below pins sys.modules identity + that no-Order invariant.
 # (sys.modules['menu.models'] itself restores correctly, and the cache is
 # not the mechanism - the class bisection + identity probe proved it:
 # COD class pollutes, birthday class pollutes, menu-exposure class is
@@ -54,8 +56,11 @@ def _assert_menu_models_real():
     assert sys.modules["menu.models"] is _REAL_MENU_MODELS, (
         "sys.modules['menu.models'] is not the real module after the test"
     )
-    assert _ORDER_SERVICE.Order is _REAL_MENU_MODELS.Order, (
-        "menu.order_service.Order is not the real Order after the test"
+    # Chunk-pollution fix 14 Dec 2026: order_service no longer binds
+    # menu.models.Order at all (fulfillment compared by value), so there
+    # is no Order identity left to poison. Pin that invariant instead.
+    assert not hasattr(_ORDER_SERVICE, "Order"), (
+        "menu.order_service must not bind menu.models.Order"
     )
 
 

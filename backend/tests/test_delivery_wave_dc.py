@@ -15,6 +15,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from tests._dbprobe import db_available
+from tests._isolation import reset_public_schema_state
 
 TENANT = 4646
 _seq = [0]
@@ -63,13 +64,10 @@ class _Base(TransactionTestCase):
     def setUp(self):
         if not db_available():
             self.skipTest("Postgres unavailable")
-        from accounts.models import Customer, DeliveryJob, SavedAddress
-        from django.db import connection
-
-        with connection.cursor() as cur:
-            cur.execute("SET search_path TO public")
-        for model in (SavedAddress, DeliveryJob, Customer):
-            model.objects.all()._raw_delete(using="default")
+        # Chunk-pollution guard: clear ALL leftover public-schema
+        # state (FK-safe raw deletes + search_path pin), not a
+        # hand-listed subset — see tests/_isolation.py.
+        reset_public_schema_state()
         self.factory = APIRequestFactory()
 
 

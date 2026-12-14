@@ -13,7 +13,23 @@ breaks no existing mock (no test patched these via `menu.views.*`).
 """
 from decimal import Decimal
 
-from menu.models import Order
+
+def _fulfillment_value(fulfillment_type) -> str:
+    """Normalise a fulfillment type to its plain string value.
+
+    Callers pass ``Order.FulfillmentType`` members (a TextChoices enum, so
+    ``.value`` is the stored string) or the raw string from a payload.
+    Comparing by VALUE — instead of binding ``menu.models.Order`` at import
+    time and comparing enum identity — keeps this module a leaf with no
+    menu.models import: it is first imported function-locally inside
+    checkout, and a stale/fake ``menu.models`` binding there (chunk-order
+    test pollution, 14 Dec 2026: marketplace tests inject a fake
+    ``menu.models`` into sys.modules, so the first import bound a MagicMock
+    ``Order`` whose ``FulfillmentType.DELIVERY`` never equals the real enum
+    and every later delivery fee silently computed as 0) must never change
+    pricing. Values pinned to Order.FulfillmentType by test_order_service.
+    """
+    return str(getattr(fulfillment_type, "value", fulfillment_type) or "")
 
 
 def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, delivery_lat, delivery_lng):
@@ -30,7 +46,7 @@ def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, deli
       fallback fee, never a false "outside area"), then `tenancy.delivery_pricing.compute_delivery_fee`
       decides the fee and whether the address is out of range.
     """
-    if fulfillment_type != Order.FulfillmentType.DELIVERY:
+    if _fulfillment_value(fulfillment_type) != "delivery":
         return Decimal("0"), None, None
 
     # Function-local (menu↔tenancy cycle-avoidance convention), matching the original call site.
@@ -105,7 +121,7 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
     )
     requires_prepay = (
         not is_staff
-        and fulfillment_type in (Order.FulfillmentType.PICKUP, Order.FulfillmentType.DELIVERY)
+        and _fulfillment_value(fulfillment_type) in ("pickup", "delivery")
     )
 
     cod_order = False

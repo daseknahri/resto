@@ -167,25 +167,50 @@ def check_guest_cod(profile, *, phone, ip, total, items):
 
 
 def record_guest_no_show(profile, *, phone, reason=""):
-    """Increment the no-show counter; auto-block at the threshold."""
+    """Increment the no-show counter; auto-block at the threshold.
+
+    Row-locked (gap hunt 14 Dec 2026): the old get_or_create + Python
+    increment lost counts when two staff declines for the same phone
+    raced (and could IntegrityError on the unique phone_digits when
+    both created the flag), so a repeat no-show phone could stay under
+    the block threshold. The increment now happens under
+    select_for_update inside one atomic; a create race retries as a
+    locked update.
+    """
+    from django.db import IntegrityError, transaction
+
     from .models import GuestCodPhoneFlag
 
     digits = phone_digits(phone)
     if not digits:
         return None
-    flag, _ = GuestCodPhoneFlag.objects.get_or_create(
-        phone_digits=digits, defaults={"phone": str(phone or "")[:30]}
-    )
-    flag.no_show_count = (flag.no_show_count or 0) + 1
-    if phone:
-        flag.phone = str(phone)[:30]
-    if reason:
-        flag.reason = str(reason)[:200]
     threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0) if profile else 3
-    if threshold > 0 and flag.no_show_count >= threshold:
-        flag.blocked = True
-    flag.save(update_fields=["no_show_count", "phone", "reason", "blocked", "updated_at"])
-    return flag
+    for _attempt in range(2):
+        try:
+            with transaction.atomic():
+                flag = (
+                    GuestCodPhoneFlag.objects.select_for_update()
+                    .filter(phone_digits=digits)
+                    .first()
+                )
+                if flag is None:
+                    flag = GuestCodPhoneFlag.objects.create(
+                        phone_digits=digits, phone=str(phone or "")[:30]
+                    )
+                    # Lock the fresh row for the increment below.
+                    flag = GuestCodPhoneFlag.objects.select_for_update().get(pk=flag.pk)
+                flag.no_show_count = (flag.no_show_count or 0) + 1
+                if phone:
+                    flag.phone = str(phone)[:30]
+                if reason:
+                    flag.reason = str(reason)[:200]
+                if threshold > 0 and flag.no_show_count >= threshold:
+                    flag.blocked = True
+                flag.save(update_fields=["no_show_count", "phone", "reason", "blocked", "updated_at"])
+                return flag
+        except IntegrityError:
+            continue  # lost the create race; retry as locked update
+    return GuestCodPhoneFlag.objects.filter(phone_digits=digits).first()
 
 
 def guest_risk_map(orders):

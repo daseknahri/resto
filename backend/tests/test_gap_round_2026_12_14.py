@@ -15,6 +15,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from tests._dbprobe import db_available
+from tests._isolation import reset_public_schema_state
 
 TENANT = 4344
 _seq = [0]
@@ -48,19 +49,10 @@ class _DBBase(TransactionTestCase):
     def setUp(self):
         if not db_available():
             self.skipTest("Postgres unavailable")
-        from accounts.models import (
-            Customer, DeliveryJob, DriverCashHandIn, PlatformBalance,
-            PlatformBalanceTransaction, PlatformConfig,
-            TenantCustomerLink, WalletTransaction,
-        )
-        from django.db import connection
-
-        with connection.cursor() as cur:
-            cur.execute("SET search_path TO public")
-        for model in (DriverCashHandIn, DeliveryJob, WalletTransaction,
-                      PlatformBalanceTransaction, TenantCustomerLink,
-                      PlatformBalance, PlatformConfig, Customer):
-            model.objects.all()._raw_delete(using="default")
+        # Chunk-pollution guard: clear ALL leftover public-schema
+        # state (FK-safe raw deletes + search_path pin), not a
+        # hand-listed subset — see tests/_isolation.py.
+        reset_public_schema_state()
 
 
 class ManualAssignUnconfirmedTests(_DBBase):

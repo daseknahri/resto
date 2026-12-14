@@ -13,6 +13,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from tests._dbprobe import db_available
+from tests._isolation import reset_public_schema_state
 
 
 def _profile(**kw):
@@ -210,18 +211,10 @@ class OwnerConfirmTopupTests(TransactionTestCase):
     def setUp(self):
         if not db_available():
             self.skipTest("Postgres unavailable")
-        from django.db import connection
-
-        from accounts.models import (
-            Customer, DeliveryJob, DriverCashHandIn, PlatformConfig,
-            TenantCustomerLink, WalletTransaction,
-        )
-
-        with connection.cursor() as cur:
-            cur.execute("SET search_path TO public")
-        for model in (DriverCashHandIn, DeliveryJob, WalletTransaction,
-                      TenantCustomerLink, PlatformConfig, Customer):
-            model.objects.all()._raw_delete(using="default")
+        # Chunk-pollution guard: clear ALL leftover public-schema
+        # state (FK-safe raw deletes + search_path pin), not a
+        # hand-listed subset — see tests/_isolation.py.
+        reset_public_schema_state()
 
     def _setup_handin(self, suffix, amount="200.00"):
         from accounts.cash_service import initiate_handin
