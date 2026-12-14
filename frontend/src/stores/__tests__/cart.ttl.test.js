@@ -76,3 +76,25 @@ describe("cart table-context TTL", () => {
     expect(cart.tableLabel).toBe("");
   });
 });
+
+describe("cart customer name sanitizer (QR guest identity)", () => {
+  beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); });
+
+  it("keeps Arabic names (required for guest COD / WhatsApp)", () => {
+    const cart = useCartStore();
+    cart.setCustomerName("\u0645\u062d\u0645\u062f \u0627\u0644\u0639\u0644\u0645\u064a");
+    expect(cart.customerName).toBe("\u0645\u062d\u0645\u062f \u0627\u0644\u0639\u0644\u0645\u064a");
+  });
+
+  it("keeps accented French names and curly apostrophes", () => {
+    const cart = useCartStore();
+    cart.setCustomerName("L\u00e9a d\u2019Arc");
+    expect(cart.customerName).toBe("L\u00e9a d\u2019Arc");
+  });
+
+  it("still strips markup characters", () => {
+    const cart = useCartStore();
+    cart.setCustomerName("<Sara>{x}");
+    expect(cart.customerName).toBe("Sarax");
+  });
+});

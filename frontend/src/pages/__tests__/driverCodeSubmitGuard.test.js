@@ -88,3 +88,27 @@ describe("DriverPage code-submit re-entrancy guards", () => {
     expect(api.patch).toHaveBeenCalledTimes(1);
   });
 });
+
+// Mirror of the fixed submitDeliveryCode ordering: partial-cash validation
+// runs BEFORE codeSubmitting is set, so a validation error cannot wedge
+// the modal (flag stuck true = submit disabled forever, even on reopen).
+describe("submitDeliveryCode partial-cash validation does not wedge", () => {
+  it("can submit after a partial-amount validation error", async () => {
+    const codeSubmitting = ref(false);
+    const cashState = ref("partial");
+    const cashInput = ref("");
+    const api = { patch: vi.fn(() => Promise.resolve()) };
+    const submit = async () => {
+      if (codeSubmitting.value) return "guarded";
+      if (cashState.value === "partial" && !cashInput.value.trim()) return "invalid";
+      codeSubmitting.value = true;
+      try { await api.patch(); } finally { codeSubmitting.value = false; }
+      return "ok";
+    };
+    expect(await submit()).toBe("invalid");
+    expect(codeSubmitting.value).toBe(false);
+    cashInput.value = "50";
+    expect(await submit()).toBe("ok");
+    expect(api.patch).toHaveBeenCalledTimes(1);
+  });
+});

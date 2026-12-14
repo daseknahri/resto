@@ -44,3 +44,33 @@ describe("MenuQrCard", () => {
     expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/browse`);
   });
 });
+
+describe("MenuQrCard copy feedback (QR/POS/driver round)", () => {
+  beforeEach(() => { setActivePinia(createPinia()); toDataURL.mockClear(); });
+
+  it("copied label resets after 2.5s", async () => {
+    vi.useFakeTimers();
+    try {
+      Object.assign(navigator, { clipboard: { writeText: vi.fn(() => Promise.resolve()) } });
+      const w = mount(MenuQrCard);
+      await flushPromises();
+      await w.find("button").trigger("click");
+      await flushPromises();
+      expect(w.find("button").text()).toContain("qrCopied");
+      vi.advanceTimersByTime(2600);
+      await flushPromises();
+      expect(w.find("button").text()).toContain("qrCopyLink");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("falls back to textarea copy when clipboard API rejects", async () => {
+    Object.assign(navigator, { clipboard: { writeText: vi.fn(() => Promise.reject(new Error("denied"))) } });
+    document.execCommand = vi.fn(() => true);
+    const w = mount(MenuQrCard);
+    await flushPromises();
+    await w.find("button").trigger("click");
+    await flushPromises();
+    expect(document.execCommand).toHaveBeenCalledWith("copy");
+    expect(w.find("button").text()).toContain("qrCopied");
+  });
+});

@@ -98,6 +98,7 @@ export const useWaiterStore = defineStore("waiter", {
     isSyncing: false,
     isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
     updatingOrderIds: new Set(),
+    togglingItemIds: new Set(),
     lastMarkPaidError: null,   // { detail, code, collected, total } from the last failed markPaid() call
     lastAdvanceError: null,    // { detail, code } from the last failed advanceStatus() call (R10-07)
     shiftSummary: null,        // { orders_handled, total_revenue, currency, average_prep_time_minutes, since, period_hours }
@@ -243,6 +244,11 @@ export const useWaiterStore = defineStore("waiter", {
     //   • nothing to do (no order / no next status) → undefined
     // -------------------------------------------------------
     async advanceStatus(orderId) {
+      // Re-entry guard: the optimistic status below means a second call
+      // would compute the NEXT-next status and PATCH a skip. Buttons are
+      // disabled while updating, but the store must not rely on that.
+      // Truthy no-op so callers do not toast a false failure.
+      if (this.updatingOrderIds.has(orderId)) return QUEUED_OFFLINE;
       const order = this.orders.find((o) => o.id === orderId);
       if (!order) return;
 
@@ -480,15 +486,19 @@ export const useWaiterStore = defineStore("waiter", {
     // Item-level kitchen readiness — tick a single line item ready (optimistic).
     // -------------------------------------------------------
     async toggleItemReady(orderId, itemId, ready) {
+      if (this.togglingItemIds.has(itemId)) return true; // in flight: no-op
       const order = this.orders.find((o) => o.id === orderId);
       const item = order?.items?.find((it) => it.id === itemId);
       if (item) item.is_ready = ready; // optimistic
+      this.togglingItemIds = new Set([...this.togglingItemIds, itemId]);
       try {
         await api.patch(`/staff/order-items/${itemId}/ready/`, { ready });
         return true;
       } catch {
         if (item) item.is_ready = !ready; // revert on failure
         return false;
+      } finally {
+        this.togglingItemIds = new Set([...this.togglingItemIds].filter((id) => id !== itemId));
       }
     },
 

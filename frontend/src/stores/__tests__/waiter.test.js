@@ -835,3 +835,39 @@ describe("useWaiterStore", () => {
     expect(api.patch).toHaveBeenCalledWith("/staff/tables/7/status/", { status: "dirty" });
   });
 });
+
+describe("useWaiterStore re-entry guards (QR/POS/driver round)", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    localStorageMock.clear();
+  });
+
+  it("advanceStatus second call while in flight does not PATCH a status skip", async () => {
+    let resolvePatch;
+    api.patch.mockImplementationOnce(() => new Promise((r) => { resolvePatch = r; }));
+    const store = useWaiterStore();
+    store.orders = [makeOrder(1, "pending")];
+    const first = store.advanceStatus(1);
+    expect(store.orders[0].status).toBe("confirmed");
+    const second = await store.advanceStatus(1);
+    expect(second).toBeTruthy(); // no-op, not a failure toast
+    expect(api.patch).toHaveBeenCalledTimes(1);
+    expect(store.orders[0].status).toBe("confirmed"); // not skipped to preparing
+    resolvePatch({ data: {} });
+    await first;
+  });
+
+  it("toggleItemReady second call while in flight is a no-op", async () => {
+    let resolvePatch;
+    api.patch.mockImplementationOnce(() => new Promise((r) => { resolvePatch = r; }));
+    const store = useWaiterStore();
+    store.orders = [{ ...makeOrder(1, "preparing"), items: [{ id: 9, is_ready: false }] }];
+    const first = store.toggleItemReady(1, 9, true);
+    expect(await store.toggleItemReady(1, 9, false)).toBe(true);
+    expect(api.patch).toHaveBeenCalledTimes(1);
+    expect(store.orders[0].items[0].is_ready).toBe(true);
+    resolvePatch({ data: {} });
+    expect(await first).toBe(true);
+  });
+});

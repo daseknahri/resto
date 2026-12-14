@@ -620,8 +620,8 @@
       <div
         v-if="settleChooser"
         class="fixed inset-0 z-[2500] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
-        @click.self="settleChooser = null"
-        @keydown.esc="settleChooser = null"
+        @click.self="!settleBusy && (settleChooser = null)"
+        @keydown.esc="!settleBusy && (settleChooser = null)"
       >
         <div
           ref="settleDialogRef"
@@ -644,7 +644,8 @@
             :settle-outstanding="settleOutstanding"
             :fmt-order-price="fmtOrderPrice"
             :seat-group-label="seatGroupLabel"
-            @close="settleChooser = null"
+            :busy="settleBusy"
+            @close="!settleBusy && (settleChooser = null)"
             @load-seat-groups="loadSeatGroups(settleChooser)"
             @pay-cash="payCash(settleChooser, $event)"
             @pay-card="payCard(settleChooser, $event)"
@@ -1971,6 +1972,7 @@ const submitMerge = async () => {
 const showCharge = ref(false);
 const chargeContext = ref({ amount: '', orderNumber: '' });
 const settleChooser = ref(null);        // order awaiting a cash/wallet choice
+const settleBusy = ref(false);          // payment POST in flight: sheet stays open, controls disabled
 const settleIntentKey = ref(null);      // idempotency key minted when the chooser opens
 const pendingWalletSettle = ref(null);  // order being settled via the wallet charge sheet
 
@@ -2034,6 +2036,7 @@ const showSettleFeedback = async (data, order) => {
 
 // Pay cash for a specific seat's payable (uses the existing split-bill path).
 const payCashForSeat = async (order, seat) => {
+  if (settleBusy.value) return;
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
   // take payments (owner decision #11). This is an independent payment path, so
   // it needs the guard too. Stop before the confirm() dialog.
@@ -2049,15 +2052,23 @@ const payCashForSeat = async (order, seat) => {
   });
   if (!ok) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
-  splitBySeatMode.value = false;
-  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  settleBusy.value = true;
+  let result;
+  try {
+    result = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  } finally {
+    settleBusy.value = false;
+  }
+  const { data, errorCode, errorData } = result;
   if (!data) {
+    // Sheet stays open with the typed state intact so the waiter can retry.
     if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
+  settleChooser.value = null;
+  splitBySeatMode.value = false;
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
   await showSettleFeedback(data, order);
@@ -2066,6 +2077,7 @@ const payCashForSeat = async (order, seat) => {
 // Pay via wallet for a specific seat's payable — mirrors payCashForSeat.
 // Fixes split-by-seat under the wallet-only model where cash is not accepted.
 const payWalletForSeat = async (order, seat) => {
+  if (settleBusy.value) return;
   // Same clock-in guard as payCash/payWallet: a not-clocked-in waiter must not
   // take payments (owner decision #11). This is an independent payment path, so
   // it needs the guard too. Stop before the confirm() dialog.
@@ -2081,9 +2093,14 @@ const payWalletForSeat = async (order, seat) => {
   });
   if (!ok) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
-  splitBySeatMode.value = false;
-  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+  settleBusy.value = true;
+  let result;
+  try {
+    result = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+  } finally {
+    settleBusy.value = false;
+  }
+  const { data, errorCode, errorData } = result;
   if (!data) {
     if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
@@ -2091,6 +2108,8 @@ const payWalletForSeat = async (order, seat) => {
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
+  settleChooser.value = null;
+  splitBySeatMode.value = false;
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
   await showSettleFeedback(data, order);
@@ -2660,25 +2679,33 @@ const _resolvedSplitAmount = (order) => {
 
 // Cash: POST to payments endpoint; partial stays open, full settles.
 const payCash = async (order, mode) => {
+  if (settleBusy.value) return;
   // Same clock-in guard as the new-order entry points (onNewOrderClick /
   // openNewOrderForTable): a not-clocked-in waiter must not take payments
   // either (owner decision). A clocked-in waiter is unaffected.
   // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
   if (!(await ensureShiftForAction())) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
   // Wave M M-21: mode 'full' (big Cash-full button) posts a FULL settle
   // (amount null) even if a stale splitAmount is still typed from an earlier
   // split attempt. No mode (split-section Cash) keeps the typed partial.
   // _resolvedSplitAmount (incl. its rounding) is untouched.
   const amount = mode === 'full' ? null : _resolvedSplitAmount(order);
-  const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  settleBusy.value = true;
+  let result;
+  try {
+    result = await waiter.postPayment(order.id, 'cash', amount, intentKey);
+  } finally {
+    settleBusy.value = false;
+  }
+  const { data, errorCode, errorData } = result;
   if (!data) {
     if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
     if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
+  settleChooser.value = null;
   // Clear the intent key on success so the next settle gets a fresh key.
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
@@ -2688,34 +2715,50 @@ const payCash = async (order, mode) => {
 // Card (TPE): recording only — same postPayment path with method 'card'
 // (BE contract 5); the amount never enters the cash drawer / Z cash line.
 const payCard = async (order, mode) => {
+  if (settleBusy.value) return;
   if (!(await ensureShiftForAction())) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
   const amount = mode === 'full' ? null : _resolvedSplitAmount(order);
-  const { data, errorCode } = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  settleBusy.value = true;
+  let result;
+  try {
+    result = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  } finally {
+    settleBusy.value = false;
+  }
+  const { data, errorCode } = result;
   if (!data) {
     if (errorCode === 'overpay' || errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
+  settleChooser.value = null;
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
   await showSettleFeedback(data, order);
 };
 
 const payCardForSeat = async (order, seat) => {
+  if (settleBusy.value) return;
   if (!(await ensureShiftForAction())) return;
   const amount = parseFloat(seat.payable ?? seat.subtotal);
   if (!amount || amount <= 0) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
-  splitBySeatMode.value = false;
-  const { data, errorCode } = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  settleBusy.value = true;
+  let result;
+  try {
+    result = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  } finally {
+    settleBusy.value = false;
+  }
+  const { data, errorCode } = result;
   if (!data) {
     if (errorCode === 'overpay' || errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpay'), 'error'); return; }
     toast.show(t('waiterPage.markPaidFailed'), 'error');
     return;
   }
+  settleChooser.value = null;
+  splitBySeatMode.value = false;
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
   await showSettleFeedback(data, order);
@@ -2723,17 +2766,24 @@ const payCardForSeat = async (order, seat) => {
 
 // Wallet: charge the customer's wallet via their pay-code, then close out.
 const payWallet = async (order) => {
+  if (settleBusy.value) return;
   // Same clock-in guard as the new-order entry points (onNewOrderClick /
   // openNewOrderForTable): a not-clocked-in waiter must not take payments
   // either (owner decision). A clocked-in waiter is unaffected.
   // B-08: re-fetch shift state before refusing (see ensureShiftForAction).
   if (!(await ensureShiftForAction())) return;
   const intentKey = settleIntentKey.value;
-  settleChooser.value = null;
   const amount = _resolvedSplitAmount(order);
   // If a specific partial amount is requested, try to post directly.
   if (amount !== null) {
-    const { data, errorCode, errorData } = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+    settleBusy.value = true;
+    let result;
+    try {
+      result = await waiter.postPayment(order.id, 'wallet', amount, intentKey);
+    } finally {
+      settleBusy.value = false;
+    }
+    const { data, errorCode, errorData } = result;
     if (!data) {
       if (errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpayCash', { amount: fmtOrderPrice(errorData?.overpay_cash, order.currency) }), 'error'); return; }
       if (errorCode === 'overpay') { toast.show(t('waiterPage.overpay'), 'error'); return; }
@@ -2742,6 +2792,7 @@ const payWallet = async (order) => {
       return;
     }
     // Clear on success.
+    settleChooser.value = null;
     settleIntentKey.value = null;
     settleIntentOrderId.value = null;
     await showSettleFeedback(data, order);
@@ -2751,6 +2802,7 @@ const payWallet = async (order) => {
   // The intent key will be cleared when onWalletCharged → _finishSettle succeeds.
   // locked: true — this is a full-order settle, so the waiter must not be able
   // to change the amount away from the order's outstanding balance (owner decision).
+  settleChooser.value = null;
   pendingWalletSettle.value = order;
   openCharge({ amount: settleOutstanding(order).toFixed(2), orderNumber: order.order_number, locked: true });
 };

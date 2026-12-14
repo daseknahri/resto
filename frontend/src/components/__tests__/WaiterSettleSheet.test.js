@@ -236,3 +236,20 @@ describe("WaiterSettleSheet R11-M3 — seat pay buttons guard on payable", () =>
     expect(byText(w, "waiterPage.payCash")[0].attributes("disabled")).toBeUndefined();
   });
 });
+
+describe("WaiterSettleSheet busy state (payment POST in flight)", () => {
+  it("disables every pay/close control while busy", async () => {
+    const w = mountIt({ busy: true, splitSectionOpen: true });
+    for (const b of w.findAll("button")) {
+      expect(b.attributes("disabled")).toBeDefined();
+    }
+    expect(w.find("#waiter-cash-received").attributes("disabled")).toBeDefined();
+    await byText(w, "waiterPage.cashFull")[0].trigger("click");
+    expect(w.emitted("payCash")).toBeUndefined();
+  });
+
+  it("controls are enabled when not busy (control)", () => {
+    const w = mountIt({ busy: false });
+    expect(byText(w, "waiterPage.cashFull")[0].attributes("disabled")).toBeUndefined();
+  });
+});

@@ -62,7 +62,7 @@
 // and the link for Google/Instagram/WhatsApp profiles. Points at /browse
 // (dishes; auto-redirects when there is a single menu), NOT /menu (the
 // Infos/lead page — a scan must land on food, not a contact form).
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
@@ -91,12 +91,34 @@ onMounted(async () => {
   }
 });
 
+let copiedTimer = null;
+onBeforeUnmount(() => clearTimeout(copiedTimer));
+
 const copyLink = async () => {
+  let ok;
   try {
     await navigator.clipboard.writeText(menuUrl.value);
-    copied.value = true;
-    toast.show(t('ownerMenuBuilder.qrCopied'), 'success');
+    ok = true;
   } catch {
+    // Clipboard API needs a secure context + permission; fall back to a
+    // temporary textarea so the button still works on plain-http LANs.
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = menuUrl.value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch { ok = false; }
+  }
+  if (ok) {
+    copied.value = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { copied.value = false; }, 2500);
+    toast.show(t('ownerMenuBuilder.qrCopied'), 'success');
+  } else {
     toast.show(t('ownerMenuBuilder.qrCopyFailed'), 'error');
   }
 };

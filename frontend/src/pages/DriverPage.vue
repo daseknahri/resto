@@ -1863,9 +1863,8 @@ const submitDeliveryCode = async () => {
     codeError.value = t('driver.enterDeliveryCode');
     return;
   }
-  codeError.value = '';
-  codeSubmitting.value = true;
   const job = activeJob.value;
+  if (!job) return;
   // Wave D-B: cash state is explicit (full/partial/refused) and the collected
   // amount is always sent for a COD close — an omitted field no longer means
   // "collected in full" on the backend.
@@ -1879,9 +1878,14 @@ const submitDeliveryCode = async () => {
         ? '0'
         : cashCollectedInput.value.trim();
   if (_isCod && cashStateInput.value === 'partial' && !_cash) {
+    // Validate BEFORE setting codeSubmitting: returning with the flag set
+    // wedged the modal (submit disabled + early-return) even after
+    // close/reopen, so a COD delivery could never be closed.
     codeError.value = t('driver.cashPartialAmountRequired');
     return;
   }
+  codeError.value = '';
+  codeSubmitting.value = true;
   try {
     // Through the offline queue: a dead-zone close (code + cash, or proof
     // photo + cash) is persisted and replayed idempotently on reconnect.
@@ -1966,6 +1970,7 @@ const closeCashoutModal = () => {
 };
 
 const submitCashout = async () => {
+  if (busy.value) return; // Enter in the modal bypasses the disabled button
   const amount = Number(String(cashoutInput.value).replace(',', '.'));
   if (!Number.isFinite(amount) || amount <= 0) {
     cashoutModalError.value = t('driver.cashoutInvalidAmount');
@@ -2049,7 +2054,7 @@ const clearCashoutCancelGuard = () => {
   clearTimeout(_cancelCashoutGuardTimer);
 };
 const cancelCashout = async () => {
-  if (!cashout.value) return;
+  if (!cashout.value || busy.value) return;
   if (!cancelCashoutConfirming.value) {
     armCashoutCancelGuard();
     return;
@@ -2312,6 +2317,7 @@ const toggleOnline = async () => {
 };
 
 const accept = async (jobId) => {
+  if (busy.value) return;
   errorMsg.value = '';
   busy.value = true;
   try {
@@ -2346,6 +2352,7 @@ const accept = async (jobId) => {
 
 // Pass on an exclusive offer → it cascades to the next-nearest driver immediately.
 const decline = async (jobId) => {
+  if (busy.value) return;
   errorMsg.value = '';
   busy.value = true;
   try {
@@ -2539,6 +2546,7 @@ const submitRiderRating = async () => {
 };
 
 const advance = async (toStatus, extra = {}) => {
+  if (busy.value) return;
   errorMsg.value = '';
   if (toStatus === 'delivered') {
     // Proof of delivery — open the code modal instead of window.prompt().

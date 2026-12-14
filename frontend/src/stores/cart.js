@@ -104,9 +104,13 @@ const sanitizeTableSlug = (value) =>
     .replace(/^-|-$/g, "")
     .slice(0, 55);
 
+// Unicode letters/marks: an Arabic or accented-French guest must be able
+// to type their own name (required for guest COD + menu-only WhatsApp).
+// The old ASCII-only class ate every such keystroke in the input setter.
+// Backend validate_customer_name already allows Unicode.
 const sanitizeCustomerName = (value) =>
   String(value || "")
-    .replace(/[^A-Za-z0-9\s\-'.]/g, "")
+    .replace(/[^\p{L}\p{M}0-9\s\-'.\u2019]/gu, "")
     .trim()
     .slice(0, 80);
 
