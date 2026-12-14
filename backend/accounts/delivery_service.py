@@ -714,6 +714,20 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
             raise DeliveryActionError(
                 "This no-show was already paid out; refund/cancel instead.",
                 code="already_paid")
+        # Gap round 14 Dec 2026: dispatch-after-confirm also binds
+        # MANUAL assign — pool/accept/pickup already refuse pending,
+        # but owner/admin could assign a named driver to a pending,
+        # scheduled or guest-COD awaiting-call order (customer contact
+        # exposed, capacity consumed, wasted trip). Positive read
+        # only: an unreadable order fails open like dispatch, so a
+        # lookup hiccup never strands a live job.
+        from .dispatch import _order_status as _manual_order_status
+        if _manual_order_status(job.tenant_id, job.order_number) in (
+            "pending", "scheduled",
+        ):
+            raise DeliveryActionError(
+                "This order has not been confirmed by the restaurant yet.",
+                code="order_not_confirmed")
         # Serialize against the driver's own accepts (same Customer-row
         # lock the accept endpoint takes).
         driver = (

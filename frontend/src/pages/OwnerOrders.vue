@@ -851,8 +851,11 @@
             <p v-else class="text-slate-500">{{ t('ownerOrders.djSearching') }}</p>
             <!-- Wave D-B manual assign/reassign (owner) -->
             <p v-if="o.delivery_job.pickup_handover_code && ['assigned','at_restaurant','searching'].includes(o.delivery_job.status)" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200">{{ t('ownerOrders.djHandoverCode') }}: <span class="font-mono text-sm tracking-[0.3em]">{{ o.delivery_job.pickup_handover_code }}</span></p>
+            <!-- Gap round 14 Dec 2026: no manual assign before the
+                 restaurant confirms (pending/scheduled/awaiting-call);
+                 backend refuses with order_not_confirmed too. -->
             <DriverAssignPicker
-              v-if="o.delivery_job.id && ['searching','assigned','at_restaurant','failed'].includes(o.delivery_job.status)"
+              v-if="o.delivery_job.id && ['searching','assigned','at_restaurant','failed'].includes(o.delivery_job.status) && !['pending','scheduled'].includes(o.status) && o.confirmation_state !== 'awaiting_call'"
               load-url="/owner/drivers/"
               :assign-url="`/owner/orders/${o.id}/delivery-action/`"
               :assign-body="{ action: 'assign_driver' }"

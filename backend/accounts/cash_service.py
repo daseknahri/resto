@@ -125,11 +125,13 @@ def _collected_by_tenant(driver_id):
 def _handed_in_by_tenant(driver_id, status):
     from .models import DriverCashHandIn
 
-    rows = (
-        DriverCashHandIn.objects.filter(driver_id=driver_id, status=status)
-        .values("tenant_id")
-        .annotate(total=Sum("amount"))
-    )
+    qs = DriverCashHandIn.objects.filter(driver_id=driver_id, status=status)
+    if status == DriverCashHandIn.Status.PENDING:
+        # Gap round 14 Dec 2026: a pending hand-in past HANDIN_TTL no
+        # longer reserves cash, even before the sweep expires the row
+        # (sweep down must not reserve a driver's cash forever).
+        qs = qs.filter(created_at__gt=timezone.now() - HANDIN_TTL)
+    rows = qs.values("tenant_id").annotate(total=Sum("amount"))
     return {r["tenant_id"]: _money(r["total"]) for r in rows}
 
 
@@ -470,6 +472,30 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
     from .models import DriverCashHandIn, WalletTransaction
     from .wallet_service import UnverifiedWallet, credit_wallet, resolve_partner_customer
 
+    # Gap round 14 Dec 2026: expire a stale pending hand-in in its OWN
+    # transaction first — expiring inside the confirm atomic and then
+    # raising would roll the expiry back with everything else.
+    _stale_qs = DriverCashHandIn.objects.filter(
+        status=DriverCashHandIn.Status.PENDING,
+        created_at__lte=timezone.now() - HANDIN_TTL,
+    )
+    if handin_id is not None:
+        _stale_qs = _stale_qs.filter(pk=handin_id)
+    else:
+        _stale_qs = _stale_qs.filter(code=(code or "").strip())
+        if tenant_id is not None:
+            _stale_qs = _stale_qs.filter(tenant_id=tenant_id)
+    if _stale_qs.exists():
+        _stale_qs.update(
+            status=DriverCashHandIn.Status.EXPIRED,
+            resolved_at=timezone.now(),
+        )
+        raise CashHandInError(
+            "This hand-in code has expired. Ask the driver to "
+            "start a new hand-in.",
+            code="handin_expired",
+        )
+
     with transaction.atomic():
         qs = DriverCashHandIn.objects.select_for_update()
         if handin_id is not None:
@@ -492,6 +518,18 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
             raise CashHandInError(
                 f"This hand-in is {handin.status} and can't be confirmed.",
                 code="not_pending",
+            )
+        # Gap round 14 Dec 2026: enforce HANDIN_TTL at confirm time,
+        # not only in the sweep — an expired code must not confirm or
+        # top up if the sweep has not run. Expire the row here so the
+        # reservation releases and the driver re-initiates.
+        if handin.created_at and handin.created_at <= timezone.now() - HANDIN_TTL:
+            # Race guard (became stale after the pre-check above); the
+            # sweep / next confirm attempt expires the row for real.
+            raise CashHandInError(
+                "This hand-in code has expired. Ask the driver to "
+                "start a new hand-in.",
+                code="handin_expired",
             )
 
         # Re-check coverage under the lock: the cash must still be held

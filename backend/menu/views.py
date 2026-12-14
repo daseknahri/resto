@@ -1194,6 +1194,9 @@ class DishOptionViewSet(PublishAccessMixin, viewsets.ModelViewSet):
 
 
 class OptionGroupViewSet(viewsets.ModelViewSet):
+    # Not PublishAccessMixin: its list-cache/perform_* would double-bust
+    # with the local _bust overrides below. The preview check mirrors
+    # PublishAccessMixin._can_preview_unpublished exactly.
     serializer_class = OptionGroupSerializer
     permission_classes = [IsTenantEditorOrReadOnly]
 
@@ -1205,12 +1208,35 @@ class OptionGroupViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(dish_id=int(dish_ref))
             else:
                 qs = qs.filter(dish__slug=dish_ref)
+        # Gap round 14 Dec 2026: public GET had no publish filter, so
+        # guests could read option groups/prices of unpublished dishes
+        # (DishOptionViewSet already filtered). Mirror that filter;
+        # tenant editors still preview drafts (onboarding).
+        if self.request.method in ("GET", "HEAD", "OPTIONS") and not self._can_preview_unpublished():
+            qs = qs.filter(
+                dish__is_published=True,
+                dish__category__is_published=True,
+                dish__category__is_temporarily_disabled=False,
+                dish__category__super_category__is_published=True,
+                dish__category__super_category__is_temporarily_disabled=False,
+            )
         return qs.order_by("position", "name")
 
     def get_permissions(self):
         if self.request.method in ("GET", "HEAD", "OPTIONS"):
             return [AllowAny()]
         return super().get_permissions()
+
+    def _can_preview_unpublished(self) -> bool:
+        user = getattr(self.request, "user", None)
+        tenant = getattr(self.request, "tenant", None)
+        if tenant is None or not user or not user.is_authenticated:
+            return False
+        if user.is_superuser or getattr(user, "is_platform_admin", False):
+            return True
+        if getattr(user, "tenant_id", None) != tenant.id:
+            return False
+        return user.role in {user.Roles.TENANT_OWNER, user.Roles.TENANT_STAFF}
 
     def _bust(self):
         tenant = getattr(self.request, "tenant", None)
@@ -17720,7 +17746,8 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     """
     if order is None:
         order = Order.objects.filter(order_number=order_number).only(
-            "id", "total", "wallet_amount_paid", "payment_status", "status"
+            "id", "total", "wallet_amount_paid", "payment_status", "status",
+            "confirmation_state",
         ).first()
     if order is None:
         return Response(
@@ -17742,6 +17769,12 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
             {"detail": "This order is already paid.", "code": "already_paid"},
             status=status.HTTP_409_CONFLICT,
         )
+    # Gap round 14 Dec 2026: no wallet money against an unverified
+    # guest-COD order awaiting its confirmation call (same guard as
+    # staff payment / mark-paid, hardening round 3).
+    _awaiting = _awaiting_call_response(order)
+    if _awaiting is not None:
+        return _awaiting
     try:
         # R8-03: net outstanding -- a void/comp wallet refund must not shrink
         # the room for a legitimate charge.

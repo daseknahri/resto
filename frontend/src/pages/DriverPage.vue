@@ -1296,6 +1296,7 @@ import { useWakeLock } from '../composables/useWakeLock';
 import { useDriverQueueStore } from '../stores/driverQueue';
 import { useDriverCashStore } from '../stores/driverCash';
 import { useFocusTrap } from '../composables/useFocusTrap';
+import { usePromptModal } from '../composables/usePromptModal';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
@@ -1318,6 +1319,7 @@ import {
 } from '../lib/deliveryWaveDb';
 
 const { t, currentLocale, setLocale } = useI18n();
+const { prompt: promptModal } = usePromptModal();
 const customerStore = useCustomerStore();
 const toast = useToastStore();
 const driverPush = useCustomerPush();
@@ -2664,13 +2666,18 @@ const onJobArrived = () =>
   );
 const onJobReturn = ({ reason } = {}) =>
   _runJobAction('return', { reason }, (job) => ({ ...job, status: 'returning' }));
-const onJobReturnConfirm = () => {
+const onJobReturnConfirm = async () => {
   // P1-4: staff return code confirms the food is back and releases
   // return pay immediately; without it pay waits for owner confirm.
-  let code;
-  try {
-    code = window.prompt(t('driver.returnCodePrompt')) || '';
-  } catch { code = ''; }
+  // Gap round 14 Dec 2026: in-app prompt modal instead of
+  // window.prompt — cancelling now ABORTS (the old prompt returned
+  // '' on cancel and still marked the food returned). Confirming
+  // with an empty code keeps the old no-code semantics.
+  const code = await promptModal({
+    title: t('driver.returnCodePrompt'),
+    required: false,
+  });
+  if (code === null) return;
   advance('returned', code.trim() ? { return_code: code.trim() } : {});
 };
 const onJobNoShow = () =>
