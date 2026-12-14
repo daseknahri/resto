@@ -6496,6 +6496,11 @@ class MarketplacePlaceOrderView(APIView):
                     def __init__(self, slug):
                         self.slug = slug
 
+                class _GuestCodRejected(Exception):
+                    """In-transaction guest-COD re-check failed — roll back."""
+                    def __init__(self, err):
+                        self.err = err
+
                 class _PrepayUnpaid(Exception):
                     """Pay-now order couldn't be fully settled from the wallet — roll back."""
 
@@ -6528,6 +6533,16 @@ class MarketplacePlaceOrderView(APIView):
 
                 try:
                     with _dbtx.atomic():
+                        if _mkt_guest_cod:
+                            from menu.guest_cod import check_guest_cod as _recheck_guest_cod
+                            from menu.guest_cod import lock_guest_cod as _lock_guest_cod
+                            _lock_guest_cod(phone=customer_phone, ip=_mkt_guest_ip)
+                            _guest_err = _recheck_guest_cod(
+                                profile, phone=customer_phone, ip=_mkt_guest_ip,
+                                total=total, items=items_raw,
+                            )
+                            if _guest_err:
+                                raise _GuestCodRejected(_guest_err)
                         if _mkt_all_stock_pks:
                             _locked = {
                                 d.pk: d
@@ -6955,6 +6970,8 @@ class MarketplacePlaceOrderView(APIView):
                          "code": "loyalty_insufficient_points"},
                         status=status.HTTP_409_CONFLICT,
                     )
+                except _GuestCodRejected as _e:
+                    return Response(_e.err, status=status.HTTP_429_TOO_MANY_REQUESTS)
                 except _OutOfStock as _e:
                     return Response(
                         {"detail": "Item sold out.", "code": "items_unavailable", "slugs": [_e.slug]},

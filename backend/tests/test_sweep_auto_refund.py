@@ -254,7 +254,7 @@ class RefundAndCancelHelperTests(SimpleTestCase):
                  resolution__in=["", dj_m.Resolution.REDISPATCHED]),
             dj_m.objects.filter.call_args_list,
         )
-        dj_m.objects.filter.return_value.update.assert_called_once_with(
+        dj_m.objects.filter.return_value.exclude.return_value.update.assert_called_once_with(
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
         )
         reverse_m.assert_called_once_with(
@@ -294,7 +294,7 @@ class RefundAndCancelHelperTests(SimpleTestCase):
         restock_m.assert_called_once_with(order)
         broadcast_m.assert_called_once_with(order)
         cancel_job_m.assert_called_once_with(1, "ORD-1")
-        dj_m.objects.filter.return_value.update.assert_called_once_with(
+        dj_m.objects.filter.return_value.exclude.return_value.update.assert_called_once_with(
             resolution=dj_m.Resolution.REFUNDED_CANCELLED
         )
         reverse_m.assert_called_once_with(

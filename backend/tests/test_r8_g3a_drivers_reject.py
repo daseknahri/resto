@@ -169,6 +169,7 @@ class AdminDriverRejectedListTests(SimpleTestCase):
         # A2-08 stats: base_qs.filter(is_driver_online=True / driver_approved=False)
         # .count() chains a second .filter() off the mocked queryset.
         mock_cust_objs.filter.return_value.filter.return_value.count.return_value = 0
+        mock_cust_objs.filter.return_value.filter.return_value.filter.return_value.count.return_value = 0
         mock_job_objs.filter.return_value.count.return_value = 0
         mock_job_objs.filter.return_value.values.return_value.annotate.return_value = []
         mock_payout_objs.filter.return_value.values.return_value.annotate.return_value = []
@@ -184,4 +185,4 @@ class AdminDriverRejectedListTests(SimpleTestCase):
         mock_cust_objs.filter.assert_called_once_with(is_driver=True)
         self.assertEqual(resp.data["results"], [])
         self.assertEqual(resp.data["total"], 0)
-        self.assertEqual(resp.data["stats"], {"total": 0, "online": 0, "pending": 0, "total_deliveries": 0})
+        self.assertEqual(resp.data["stats"], {"total": 0, "online": 0, "online_stale": 0, "pending": 0, "total_deliveries": 0})

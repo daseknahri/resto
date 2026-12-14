@@ -3848,6 +3848,12 @@ class PlaceOrderView(APIView):
         if _pw_error is not None:
             return Response(_pw_error[0], status=_pw_error[1])
 
+        class _GuestCodRejected(Exception):
+            """In-transaction guest-COD re-check failed (concurrent checkout
+            consumed the cap / duplicate slot) — rolls the order back."""
+            def __init__(self, err):
+                self.err = err
+
         class _PrepayUnpaid(Exception):
             """Raised inside the atomic block when a pickup/delivery order can't be
             fully prepaid from the wallet — rolls back any partial debit + the order."""
@@ -3885,6 +3891,21 @@ class PlaceOrderView(APIView):
 
         try:
             with transaction.atomic():
+                if _guest_cod:
+                    # Race-safe guard: lock phone/IP, then re-check inside
+                    # the transaction (pre-check above is only a fast path).
+                    from menu.guest_cod import check_guest_cod as _recheck_guest_cod
+                    from menu.guest_cod import lock_guest_cod as _lock_guest_cod
+                    _lock_guest_cod(
+                        phone=validated.get("customer_phone") or "", ip=_guest_ip,
+                    )
+                    _guard_err = _recheck_guest_cod(
+                        profile,
+                        phone=validated.get("customer_phone") or "",
+                        ip=_guest_ip, total=total, items=items_input,
+                    )
+                    if _guard_err is not None:
+                        raise _GuestCodRejected(_guard_err)
                 # --- Stock check + decrement (before creating the order so a failed
                 #     stock check never leaves a dangling order row) ---
                 # Lock combo-dish stock AND component stock in a single query so we
@@ -4267,6 +4288,18 @@ class PlaceOrderView(APIView):
                 if order.payment_status == Order.PaymentStatus.PAID:
                     _award_referral_reward(profile, _linked_customer, order=order)
 
+        except _GuestCodRejected as _e:
+            _err = _e.err
+            _st = (
+                status.HTTP_403_FORBIDDEN
+                if _err.get("code") == "guest_cod_blocked"
+                else status.HTTP_429_TOO_MANY_REQUESTS
+                if "rate_limited" in str(_err.get("code"))
+                else status.HTTP_409_CONFLICT
+                if _err.get("code") == "guest_cod_duplicate"
+                else status.HTTP_400_BAD_REQUEST
+            )
+            return Response(_err, status=_st)
         except _OutOfStock as _e:
             return Response(
                 {"detail": "Item sold out.", "code": "items_unavailable", "slugs": [_e.slug]},

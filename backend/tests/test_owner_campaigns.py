@@ -377,6 +377,7 @@ class DigestLedgerVsLegacyTests(SimpleTestCase):
         mock_payment = MagicMock()
         mock_payment.Method.WALLET = "wallet"
         mock_payment.Method.CASH = "cash"
+        mock_payment.Method.CARD = "card"
 
         ledger_qs = MagicMock()
         # OPS-4 D: new subquery path — exists() signals non-empty set; values("order_id")
@@ -387,6 +388,7 @@ class DigestLedgerVsLegacyTests(SimpleTestCase):
         ledger_qs.aggregate.return_value = {
             "ledger_wallet": Decimal(str(ledger_wallet)),
             "ledger_cash": Decimal(str(ledger_cash)),
+            "ledger_card": Decimal("0"),
         }
         mock_payment.objects.filter.return_value = ledger_qs
 

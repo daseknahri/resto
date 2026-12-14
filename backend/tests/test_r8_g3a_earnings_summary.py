@@ -39,8 +39,14 @@ class DriverEarningsSummaryLedgerTests(SimpleTestCase):
         ]
         # DriverPayout.filter is called 2×: summary paid, _owed paid.
         mock_payout_objs.filter.side_effect = [_agg(Decimal("40")), _agg(Decimal("40"))]
-        # WalletTransaction.filter is called 2×: ride earnings, cash-outs.
-        mock_tx_objs.filter.side_effect = [_agg(Decimal("5")), _agg(Decimal("15"))]
+        # WalletTransaction.filter is called 3x: return/no-show/tip extra,
+        # ride earnings, cash-outs.
+        extra_first = MagicMock()
+        extra_first.filter.return_value.aggregate.return_value = {
+            "return_noshow": None, "tips": None,
+        }
+        extra_first.filter.return_value.filter.return_value.values_list.return_value = []
+        mock_tx_objs.filter.side_effect = [extra_first, _agg(Decimal("5")), _agg(Decimal("15"))]
         mock_ride_objs.filter.return_value.count.return_value = 2
         mock_cust_objs.filter.return_value.values_list.return_value.first.return_value = Decimal("45")
 

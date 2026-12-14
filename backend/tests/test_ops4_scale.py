@@ -675,6 +675,7 @@ def _build_subquery_mocks(has_ledger, ledger_wallet, ledger_cash, legacy_wallet,
     MockPayment = MagicMock()
     MockPayment.Method.WALLET = "wallet"
     MockPayment.Method.CASH = "cash"
+    MockPayment.Method.CARD = "card"
 
     ledger_qs = MagicMock()
     ledger_qs.exists.return_value = has_ledger
@@ -683,6 +684,7 @@ def _build_subquery_mocks(has_ledger, ledger_wallet, ledger_cash, legacy_wallet,
     ledger_qs.aggregate.return_value = {
         "ledger_wallet": Decimal(str(ledger_wallet)),
         "ledger_cash": Decimal(str(ledger_cash)),
+        "ledger_card": Decimal("0"),
     }
     MockPayment.objects.filter.return_value = ledger_qs
 

@@ -62,6 +62,36 @@ def _items_fingerprint(items) -> tuple:
     return tuple(sorted(out))
 
 
+def lock_guest_cod(*, phone, ip):
+    """Serialize concurrent guest-COD checkouts for one phone / IP.
+
+    MUST be called inside transaction.atomic() before re-running
+    check_guest_cod: the transaction-scoped advisory lock makes the
+    loser block until the winner commits, so its re-check counts the
+    winner's order (per-phone/IP caps + duplicate guard become
+    race-safe). Keys are schema-scoped (limits are per restaurant) and
+    taken in sorted order so phone/IP lock pairs cannot deadlock.
+    No-op off Postgres (unit-test doubles); production is Postgres.
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql" or not connection.in_atomic_block:
+        # Outside a transaction an xact lock would release immediately
+        # (and mock-atomic unit tests have no DB to lock on).
+        return
+    keys = []
+    digits = phone_digits(phone)
+    if digits:
+        keys.append(f"guest_cod:phone:{connection.schema_name}:{digits}")
+    if ip:
+        keys.append(f"guest_cod:ip:{connection.schema_name}:{ip}")
+    if not keys:
+        return
+    with connection.cursor() as cur:
+        for key in sorted(keys):
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [key])
+
+
 def check_guest_cod(profile, *, phone, ip, total, items):
     """Return an error dict {detail, code, ...} or None when allowed."""
     from .models import GuestCodPhoneFlag, Order

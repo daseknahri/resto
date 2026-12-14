@@ -110,6 +110,50 @@ class GuestGuardTests(SimpleTestCase):
         self.assertEqual(err["order_number"], "ORD-TEST1")
 
 
+class GuestCodLockTests(SimpleTestCase):
+    """Race fix: advisory locks keyed by schema+phone/IP, sorted order."""
+
+    def _lock(self, vendor="postgresql", phone="+212612345678", ip="203.0.113.7"):
+        from menu.guest_cod import lock_guest_cod
+
+        conn = MagicMock()
+        conn.vendor = vendor
+        conn.in_atomic_block = True
+        conn.schema_name = "test_tenant"
+        cur = conn.cursor.return_value.__enter__.return_value
+        with patch("django.db.connection", conn):
+            lock_guest_cod(phone=phone, ip=ip)
+        return cur
+
+    def test_locks_phone_and_ip_sorted(self):
+        cur = self._lock()
+        keys = [c.args[1][0] for c in cur.execute.call_args_list]
+        self.assertEqual(keys, sorted(keys))
+        self.assertIn("guest_cod:phone:test_tenant:612345678", keys)
+        self.assertIn("guest_cod:ip:test_tenant:203.0.113.7", keys)
+        for c in cur.execute.call_args_list:
+            self.assertIn("pg_advisory_xact_lock", c.args[0])
+
+    def test_noop_off_postgres(self):
+        cur = self._lock(vendor="sqlite")
+        cur.execute.assert_not_called()
+
+    def test_noop_outside_atomic(self):
+        from menu.guest_cod import lock_guest_cod
+
+        conn = MagicMock()
+        conn.vendor = "postgresql"
+        conn.in_atomic_block = False
+        conn.schema_name = "test_tenant"
+        with patch("django.db.connection", conn):
+            lock_guest_cod(phone="+212612345678", ip="203.0.113.7")
+        conn.cursor.assert_not_called()
+
+    def test_no_keys_no_lock(self):
+        cur = self._lock(phone="", ip=None)
+        cur.execute.assert_not_called()
+
+
 class GuestPrepayGateTests(SimpleTestCase):
     def test_guest_cod_passes_without_wallet(self):
         from menu.order_service import resolve_prepay_and_wallet

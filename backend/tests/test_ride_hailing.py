@@ -2450,6 +2450,9 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         # Ride side: 55.00 earned, 3 rides
         mock_wtx.objects.filter.return_value.aggregate.return_value = {"s": Decimal("55.00")}
         mock_wtx.Type.EARNING = "earning"
+        mock_wtx.objects.filter.return_value.filter.return_value.aggregate.return_value = {
+            "return_noshow": None, "tips": None,
+        }
         mock_rr.objects.filter.return_value.count.return_value = 3
         mock_rr.Status.COMPLETED = "completed"
 
@@ -2488,6 +2491,9 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         mock_payout.objects.filter.return_value.aggregate.return_value = {"s": None}
         mock_wtx.objects.filter.return_value.aggregate.return_value = {"s": None}
         mock_wtx.Type.EARNING = "earning"
+        mock_wtx.objects.filter.return_value.filter.return_value.aggregate.return_value = {
+            "return_noshow": None, "tips": None,
+        }
         mock_rr.objects.filter.return_value.count.return_value = 0
         mock_rr.Status.COMPLETED = "completed"
 
@@ -2521,6 +2527,9 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         mock_payout.objects.filter.return_value.aggregate.return_value = {"s": None}
         mock_wtx.objects.filter.return_value.aggregate.return_value = {"s": None}
         mock_wtx.Type.EARNING = "earning"
+        mock_wtx.objects.filter.return_value.filter.return_value.aggregate.return_value = {
+            "return_noshow": None, "tips": None,
+        }
         mock_rr.objects.filter.return_value.count.return_value = 0
         mock_rr.Status.COMPLETED = "completed"
 

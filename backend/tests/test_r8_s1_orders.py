@@ -45,6 +45,7 @@ def _staff_without_menu_perm(tenant_id=1):
     u = _owner(tenant_id=tenant_id)
     u.role = User.Roles.TENANT_STAFF
     u.effective_perm_edit_menu.return_value = False
+    u.effective_perm_kitchen.return_value = False
     return u
 
 

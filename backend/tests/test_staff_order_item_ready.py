@@ -91,14 +91,14 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
         req.tenant = MagicMock(id=7)
         return req
 
-    @patch("menu.views._can_edit_tenant_order", return_value=False)
+    @patch("menu.views._can_kitchen", return_value=False)
     @patch("menu.views.OrderItem.objects")
     def test_denied_for_non_editor(self, objects_mock, _gate):
         self._set(objects_mock, self._item())
         resp = self.view(self._patch(), item_id=11)
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     def test_not_clocked_in_409(self, _gate):
         """R P1-2: a staff user with no open shift is refused before any work."""
         self._shift_mock.objects.filter.return_value.exists.return_value = False
@@ -107,7 +107,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
         self.assertEqual(resp.data["code"], "not_clocked_in")
 
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.OrderItem.objects")
     def test_unknown_item_404(self, objects_mock, _gate, _access):
         self._set(objects_mock, None)
@@ -117,7 +117,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_mark_ready_default_true(self, objects_mock, order_objects_mock, _gate, _access, broadcast_mock):
@@ -137,7 +137,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_mark_not_ready_clears_ready_at(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
@@ -154,7 +154,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_string_true_coerces(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
@@ -168,7 +168,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_string_zero_coerces_false(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
@@ -182,7 +182,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
 
     @patch("menu.views._broadcast_order_change", side_effect=RuntimeError("ws down"))
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_broadcast_failure_is_swallowed(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
@@ -196,7 +196,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
         self.assertTrue(resp.data["is_ready"])
 
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_voided_item_rejected(self, objects_mock, order_objects_mock, _gate, _access):
@@ -211,7 +211,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
         self.assertEqual(resp.data["code"], "item_voided")
 
     @patch("menu.views._can_access_order", return_value=False)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.OrderItem.objects")
     def test_section_denied(self, objects_mock, _gate, _access):
         """PATCH by a waiter who doesn't own that table's section returns 403."""
@@ -222,7 +222,7 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
         self.assertEqual(resp.data["code"], "section_denied")
 
     @patch("menu.views._can_access_order", return_value=True)
-    @patch("menu.views._can_edit_tenant_order", return_value=True)
+    @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
     def test_item_ready_on_completed_order_returns_409(self, objects_mock, order_objects_mock, _gate, _access):
