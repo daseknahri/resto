@@ -131,8 +131,9 @@ class OrderStatusPiiTests(SimpleTestCase):
         self.assertNotIn("customer_phone", response.data)
 
     @patch("menu.views.Order.objects")
-    def test_customer_name_still_present(self, mock_objects):
-        """customer_name should remain — it confirms the customer placed the order."""
+    def test_customer_name_blanked_for_anonymous_table_bill(self, mock_objects):
+        """Audit A1: anonymous table-bill viewer gets items/total, never the
+        name typed into the QR order (field present, value blanked)."""
         mock_objects.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = (
             self._make_order()
         )
@@ -141,7 +142,7 @@ class OrderStatusPiiTests(SimpleTestCase):
         response = CustomerOrderStatusView.as_view()(req, order_number="ORD-ABCDEF")
 
         self.assertIn("customer_name", response.data)
-        self.assertEqual(response.data["customer_name"], "Ahmed")
+        self.assertEqual(response.data["customer_name"], "")
 
     @patch("menu.views.Order.objects")
     def test_delivery_address_still_present(self, mock_objects):

@@ -133,7 +133,7 @@ class CustomerOrderConsumerTests(SimpleTestCase):
     def setUp(self):
         self._orig = rt_consumers._check_order_ownership
 
-        async def _allow(tenant, order_number, session_customer_id, delivery_code_claim):
+        async def _allow(tenant, order_number, session_customer_id, delivery_code_claim, tracking_token_claim=None):
             return True
 
         rt_consumers._check_order_ownership = _allow
@@ -174,7 +174,7 @@ class CustomerOrderConsumerTests(SimpleTestCase):
         await comm.disconnect()
 
     def test_rejected_when_order_missing(self):
-        async def _deny(tenant, order_number, session_customer_id, delivery_code_claim):
+        async def _deny(tenant, order_number, session_customer_id, delivery_code_claim, tracking_token_claim=None):
             return False
 
         rt_consumers._check_order_ownership = _deny

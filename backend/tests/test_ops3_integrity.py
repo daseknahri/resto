@@ -302,7 +302,7 @@ class PlaceOrderIdempotencyTests(SimpleTestCase):
         mock_ser.return_value.validated_data = {
             "items": [{"slug": "burger", "qty": 1, "option_ids": []}],
             "fulfillment_type": "table",
-            "table_slug": "",
+            "table_slug": "t1",  # audit B3: anonymous table orders need a QR slug
             "table_label": "T1",
             "customer_name": "Test",
             "customer_phone": "",
@@ -390,7 +390,7 @@ class PlaceOrderIdempotencyTests(SimpleTestCase):
         mock_ser.return_value.validated_data = {
             "items": [{"slug": "burger", "qty": 1, "option_ids": []}],
             "fulfillment_type": "table",
-            "table_slug": "",
+            "table_slug": "t1",  # audit B3: anonymous table orders need a QR slug
             "table_label": "T1",
             "customer_name": "Test",
             "customer_phone": "",

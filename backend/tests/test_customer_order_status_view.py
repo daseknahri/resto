@@ -42,7 +42,7 @@ def _customer(pk=42):
 def _make_order(
     order_number="ORD123",
     order_status="pending",
-    fulfillment_type="pickup",
+    fulfillment_type="table",  # audit A1: anonymous full body = table bill only
     table_label="",
     customer_name="Sara",
     delivery_address="",
@@ -339,7 +339,7 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
     def test_anonymous_dinein_order_shows_details(self, objects_mock):
         """A dine-in / cash order with NO linked customer has no account PII to protect,
         and the table-QR viewer needs their bill — so the full body is returned."""
-        order = _make_order(fulfillment_type="dine_in", total="45.00")
+        order = _make_order(fulfillment_type="table", total="45.00")
         order.customer_id = None
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = order
         resp = self._get()

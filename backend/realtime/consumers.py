@@ -107,7 +107,8 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
 
 
 @database_sync_to_async
-def _check_order_ownership(tenant, order_number, session_customer_id, delivery_code_claim):
+def _check_order_ownership(tenant, order_number, session_customer_id, delivery_code_claim,
+                           tracking_token_claim=None):
     """Return True if the connecting client is allowed to track this order.
 
     OPS-5-D: SECURITY gate — mirrors CustomerOrderStatusView ownership logic.
@@ -119,20 +120,17 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
          This covers delivery orders where the customer shares a tracking link
          that embeds the code, and is intentionally a low-entropy secret
          (4-digit numeric, generated at order time).
-      3. The order exists AND order.customer_id is null (anonymous / dine-in
-         order with no linked account).  The order number itself is the
-         credential for anonymous flows, mirroring the AllowAny HTTP endpoint.
+      3. The order exists AND it is an anonymous TABLE order (no linked
+         customer): the table-QR bill viewer. Audit A1 (14 Dec 2026): a
+         no-customer DELIVERY/PICKUP (guest-COD) order is private — the
+         order number alone no longer subscribes anyone to its stream.
+      4. The caller presents the signed tracking token (?t=...) minted at
+         placement — the guest-COD / guest-pickup credential, same token
+         the HTTP order-status endpoint accepts.
 
     Residual risk (documented):
-      - Order numbers are 48-bit random (token_hex(6), ~2.8×10^14 space) and
-        this endpoint is unauthenticated.  An attacker who can guess an order
-        number and who connects from a browser that has never placed an order
-        (no session customer_id) can subscribe to an anonymous order's status
-        stream.  The stream carries only status-change pings (no PII), so the
-        practical impact is low.  The mitigation is: for orders WITH a linked
-        customer (customer_id set), the session gate enforces ownership strictly.
       - delivery_code is a 4-digit code (10,000 combinations) — weak on its
-        own; it is accepted here only as one of three gates, and the stream
+        own; it is accepted here only as one of the gates, and the stream
         carries only status-change pings (no PII). The code's own brute-force
         bound is the 5-attempt / 5-minute lockout on the driver status endpoint.
     """
@@ -144,7 +142,7 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     try:
         with schema_context(tenant.schema_name):
             order = Order.objects.filter(order_number=order_number).only(
-                "id", "customer_id", "delivery_code"
+                "id", "customer_id", "delivery_code", "fulfillment_type"
             ).first()
     except Exception:
         return False
@@ -152,8 +150,18 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     if order is None:
         return False
 
-    # Rule 3: anonymous order — no linked customer account, order number is credential.
-    if not order.customer_id:
+    # Rule 4: signed tracking token (guest-COD / guest pickup credential).
+    if tracking_token_claim:
+        try:
+            from accounts.views import _guest_tracking_token_ok
+            if _guest_tracking_token_ok(tracking_token_claim, tenant.id, order_number):
+                return True
+        except Exception:
+            pass
+
+    # Rule 3: anonymous TABLE order only (audit A1) — guest delivery/pickup
+    # orders need the token / session / delivery code above and below.
+    if not order.customer_id and order.fulfillment_type == Order.FulfillmentType.TABLE:
         return True
 
     # Rule 1: session customer_id matches.
@@ -188,24 +196,18 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
     Gate (any one sufficient — see _check_order_ownership docstring):
       1. session customer_id == order.customer_id   (logged-in customer who owns the order)
       2. ?delivery_code=<code> query-string claim == order.delivery_code   (link-sharing)
-      3. order.customer_id is null   (anonymous / dine-in with no platform account)
+      3. anonymous TABLE order   (table-QR bill viewer; audit A1)
+      4. ?t=<signed tracking token>   (guest-COD / guest-pickup credential)
 
     Rejection: close with code 4403 (consistent with OwnerConsumer).
 
     Residual risk
     -------------
-    Anonymous orders (order.customer_id is null, e.g. dine-in walk-ins) are
-    accessible to anyone who knows the order_number.  Order numbers are short
-    and sequential, so an attacker can enumerate them.  The stream carries
-    only low-sensitivity status pings (no PII such as name/phone/address), so
-    the practical impact is limited to observing the kitchen status of a
-    stranger's dine-in order.  Mitigating this fully would require either:
-      (a) linking ALL orders to a customer account (breaks anonymous dine-in
-          without a forced sign-up), or
-      (b) replacing sequential order numbers with unguessable tokens.
-    Both are product-level decisions outside the scope of this fix.  The gate
-    as implemented is the strongest correct gate possible without changing the
-    ordering flow.
+    Anonymous TABLE orders are subscribable by anyone who knows the order
+    number; the stream carries only low-sensitivity status pings (no PII),
+    so the impact is observing a stranger's table-order kitchen status.
+    Guest delivery/pickup orders require the signed tracking token (audit
+    A1, 14 Dec 2026).
     """
 
     async def connect(self):
@@ -219,10 +221,11 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
         except Exception:
             session_customer_id = None
 
-        # Optional delivery_code from the WebSocket query string.
-        # Clients embed it as ws://.../<order_number>/?delivery_code=<code>
+        # Optional delivery_code / tracking token from the query string.
+        # Clients embed them as ws://.../<order_number>/?t=<token>
         query_string = (self.scope.get("query_string") or b"").decode("latin1")
         delivery_code_claim = None
+        tracking_token_claim = None
         if query_string:
             try:
                 from urllib.parse import parse_qs
@@ -230,11 +233,15 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
                 codes = qs.get("delivery_code", [])
                 if codes:
                     delivery_code_claim = codes[0]
+                tokens = qs.get("t", [])
+                if tokens:
+                    tracking_token_claim = tokens[0]
             except Exception:
                 pass
 
         allowed = await _check_order_ownership(
-            tenant, order_number, session_customer_id, delivery_code_claim
+            tenant, order_number, session_customer_id, delivery_code_claim,
+            tracking_token_claim,
         )
         if not allowed:
             await self.close(code=4403)
