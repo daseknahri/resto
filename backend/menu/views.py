@@ -2169,6 +2169,10 @@ class OrderHandoffSerializer(serializers.Serializer):
     # Advance/scheduled order — when set, the customer wants fulfilment at this future
     # time (validated server-side against business hours + lead window in the view).
     scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
+    # Guest UI language: the WhatsApp message is written in it (fr/ar/en).
+    locale = serializers.ChoiceField(
+        choices=("en", "fr", "ar"), required=False, allow_blank=True
+    )
 
     def validate_table_label(self, value):
         cleaned = (value or "").strip()
@@ -2345,6 +2349,52 @@ class TableContextView(PublishAccessMixin, APIView):
         )
 
 
+# WhatsApp order message labels per guest locale (QR menu 14 Dec). The dish
+# names/prices are data; every label around them follows the language the
+# guest ordered in — a French/Arabic guest's order must not land in English.
+_WA_LABELS = {
+    "en": {
+        "hello": "Hello, I want to place an order with {name}.",
+        "table": "Table", "customer": "Customer", "phone": "Phone",
+        "fulfillment": "Fulfillment", "pickup": "Pickup", "delivery": "Delivery",
+        "address": "Delivery address", "quarter": "Quarter",
+        "landmark": "Landmark", "floor": "Floor / door",
+        "instructions": "Delivery instructions", "coords": "Delivery coordinates",
+        "map": "Map", "scheduled": "Scheduled for", "options": "options",
+        "note": "note", "subtotal": "Subtotal", "fee": "Delivery fee",
+        "fee_pending": "Delivery fee: to be confirmed by the restaurant",
+        "total": "Total", "customer_note": "Customer note",
+        "confirm": "Please confirm availability and the total. Thank you!",
+    },
+    "fr": {
+        "hello": "Bonjour, je souhaite passer une commande chez {name}.",
+        "table": "Table", "customer": "Client", "phone": "Telephone",
+        "fulfillment": "Mode", "pickup": "A emporter", "delivery": "Livraison",
+        "address": "Adresse de livraison", "quarter": "Quartier",
+        "landmark": "Point de repere", "floor": "Etage / porte",
+        "instructions": "Instructions de livraison", "coords": "Coordonnees",
+        "map": "Carte", "scheduled": "Prevu pour", "options": "options",
+        "note": "note", "subtotal": "Sous-total", "fee": "Frais de livraison",
+        "fee_pending": "Frais de livraison : a confirmer par le restaurant",
+        "total": "Total", "customer_note": "Note du client",
+        "confirm": "Merci de confirmer la disponibilite et le total. Merci !",
+    },
+    "ar": {
+        "hello": "مرحبا، أريد تقديم طلب لدى {name}.",
+        "table": "الطاولة", "customer": "الزبون", "phone": "الهاتف",
+        "fulfillment": "طريقة الاستلام", "pickup": "للاستلام", "delivery": "التوصيل",
+        "address": "عنوان التوصيل", "quarter": "الحي",
+        "landmark": "علامة قريبة", "floor": "الطابق / الباب",
+        "instructions": "تعليمات التوصيل", "coords": "الإحداثيات",
+        "map": "الخريطة", "scheduled": "الوقت المطلوب", "options": "الخيارات",
+        "note": "ملاحظة", "subtotal": "المجموع الفرعي", "fee": "رسوم التوصيل",
+        "fee_pending": "رسوم التوصيل: يؤكدها المطعم",
+        "total": "المجموع", "customer_note": "ملاحظة الزبون",
+        "confirm": "المرجو تأكيد التوفر والمجموع. شكرا!",
+    },
+}
+
+
 class OrderHandoffView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [OrderHandoffThrottle]
@@ -2392,7 +2442,14 @@ class OrderHandoffView(APIView):
         return {opt.id: opt for opt in qs}
 
     def _sanitize_phone(self, value: str) -> str:
-        return "".join(ch for ch in (value or "") if ch.isdigit())
+        digits = "".join(ch for ch in (value or "") if ch.isdigit())
+        if digits.startswith("00"):
+            digits = digits[2:]
+        # Moroccan local format (06/07/05 + 8 digits) is what owners type in
+        # the profile; wa.me needs the country code or the link is dead.
+        if len(digits) == 10 and digits[0] == "0" and digits[1] in "567":
+            digits = "212" + digits[1:]
+        return digits
 
     @staticmethod
     def _quote_delivery_fee(profile, food_subtotal, delivery_lat, delivery_lng):
@@ -2530,24 +2587,48 @@ class OrderHandoffView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        lines = [f"Hello, I want to place an order with {tenant.name}."]
+        _locale = (payload.get("locale") or "").strip().lower()
+        if _locale not in _WA_LABELS:
+            _locale = str(getattr(profile, "language", "") or "").strip().lower()
+        L = _WA_LABELS.get(_locale, _WA_LABELS["en"])
+        lines = [L["hello"].format(name=tenant.name)]
         if resolved_table_label:
-            lines.append(f"Table: {resolved_table_label}")
+            lines.append(f"{L['table']}: {resolved_table_label}")
         is_table_context = bool(resolved_table_slug or resolved_table_label)
         if payload.get("customer_name"):
-            lines.append(f"Customer: {payload['customer_name']}")
+            lines.append(f"{L['customer']}: {payload['customer_name']}")
         if payload.get("customer_phone"):
-            lines.append(f"Phone: {payload['customer_phone']}")
+            lines.append(f"{L['phone']}: {payload['customer_phone']}")
         if not is_table_context and payload.get("fulfillment_type"):
-            lines.append(f"Fulfillment: {str(payload['fulfillment_type']).title()}")
+            _ft = str(payload["fulfillment_type"]).lower()
+            lines.append(f"{L['fulfillment']}: {L.get(_ft, _ft.title())}")
+        if payload.get("scheduled_for"):
+            _when = payload["scheduled_for"]
+            try:
+                from zoneinfo import ZoneInfo
+
+                _when = _when.astimezone(ZoneInfo(str(getattr(profile, "timezone", "") or "UTC")))
+            except Exception:
+                pass
+            lines.append(f"{L['scheduled']}: {_when.strftime('%Y-%m-%d %H:%M')}")
         if not is_table_context and payload.get("fulfillment_type") == "delivery":
-            if payload.get("delivery_address"):
-                lines.append(f"Delivery address: {payload['delivery_address']}")
+            # Every dropoff field the cart collects must reach the restaurant:
+            # quarter/landmark/floor/instructions used to be dropped here, so
+            # the rider got an address with none of the finding-it detail.
+            for _field, _key in (
+                ("delivery_address", "address"),
+                ("delivery_quarter", "quarter"),
+                ("delivery_landmark", "landmark"),
+                ("delivery_floor", "floor"),
+                ("delivery_instructions", "instructions"),
+            ):
+                if payload.get(_field):
+                    lines.append(f"{L[_key]}: {payload[_field]}")
             has_coords = payload.get("delivery_lat") is not None and payload.get("delivery_lng") is not None
             if has_coords:
-                lines.append(f"Delivery coordinates: {payload['delivery_lat']}, {payload['delivery_lng']}")
+                lines.append(f"{L['coords']}: {payload['delivery_lat']}, {payload['delivery_lng']}")
             if payload.get("delivery_location_url"):
-                lines.append(f"Map: {payload['delivery_location_url']}")
+                lines.append(f"{L['map']}: {payload['delivery_location_url']}")
         # M11: price each line EXACTLY as direct checkout (PlaceOrderView) does — the same
         # windowed happy-hour rule source at the tenant-local now + effective_unit_price, then
         # the shared per-line option helper — so the WhatsApp quote is what the menu / cart
@@ -2582,9 +2663,9 @@ class OrderHandoffView(APIView):
                 )
             line = f"- {qty} x {dish.name} ({unit_price} {dish.currency})"
             if option_snapshots:
-                line += f" | options: {', '.join(snap['name'] for snap in option_snapshots)}"
+                line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
             if item.get("note"):
-                line += f" | note: {item['note']}"
+                line += f" | {L['note']}: {item['note']}"
             lines.append(line)
 
         # Delivery fee — the fee direct checkout would charge (M11), or None when it can't be
@@ -2596,23 +2677,35 @@ class OrderHandoffView(APIView):
                 profile, total, payload.get("delivery_lat"), payload.get("delivery_lng"),
             )
 
+        if payload.get("fulfillment_type") == "delivery":
+            _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
+            if _min_order > 0 and total < _min_order:
+                return Response(
+                    {
+                        "detail": f"Minimum order for delivery is {_min_order}.",
+                        "code": "below_delivery_minimum",
+                        "minimum": str(_min_order),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         _cur = currency or "USD"
         if _wa_delivery_fee is None:
-            lines.append(f"Subtotal: {total} {_cur}")
-            lines.append("Delivery fee: to be confirmed by the restaurant")
+            lines.append(f"{L['subtotal']}: {total} {_cur}")
+            lines.append(L["fee_pending"])
         elif _wa_delivery_fee > 0:
-            lines.append(f"Subtotal: {total} {_cur}")
-            lines.append(f"Delivery fee: {_wa_delivery_fee} {_cur}")
-            lines.append(f"Total: {total + _wa_delivery_fee} {_cur}")
+            lines.append(f"{L['subtotal']}: {total} {_cur}")
+            lines.append(f"{L['fee']}: {_wa_delivery_fee} {_cur}")
+            lines.append(f"{L['total']}: {total + _wa_delivery_fee} {_cur}")
         else:
-            lines.append(f"Total: {total} {_cur}")
+            lines.append(f"{L['total']}: {total} {_cur}")
 
         if payload.get("customer_note"):
-            lines.append(f"Customer note: {payload['customer_note']}")
+            lines.append(f"{L['customer_note']}: {payload['customer_note']}")
         if menu_only:
             # No in-system order exists behind this message: the restaurant
             # confirms availability, delivery and payment in the chat.
-            lines.append("Please confirm availability and the total. Thank you!")
+            lines.append(L["confirm"])
 
         message = "\n".join(lines)
         url = f"https://wa.me/{phone}?text={quote_plus(message)}"

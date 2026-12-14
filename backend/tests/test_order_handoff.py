@@ -284,6 +284,66 @@ class OrderHandoffTests(_HandoffViewTestBase):
         self.assertIn("Delivery address: Main street 1", response.data["message"])
 
 
+class OrderHandoffQrMenuTests(_HandoffViewTestBase):
+    """QR-menu hardening 14 Dec: localized message, dropoff detail, minimum,
+    Moroccan local-format WhatsApp number."""
+
+    def test_french_locale_writes_french_message_with_dropoff_detail(self):
+        response = self._request(
+            self._non_table_payload(
+                locale="fr",
+                fulfillment_type="delivery",
+                delivery_address="Rue 12",
+                delivery_quarter="Iberia",
+                delivery_landmark="Pres de la pharmacie",
+                delivery_floor="2e etage, porte 5",
+                delivery_instructions="Appeler a l'arrivee",
+            )
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        msg = response.data["message"]
+        self.assertIn("Bonjour, je souhaite passer une commande", msg)
+        self.assertIn("Mode: Livraison", msg)
+        self.assertIn("Adresse de livraison: Rue 12", msg)
+        self.assertIn("Quartier: Iberia", msg)
+        self.assertIn("Point de repere: Pres de la pharmacie", msg)
+        self.assertIn("Etage / porte: 2e etage, porte 5", msg)
+        self.assertIn("Instructions de livraison: Appeler a l'arrivee", msg)
+        self.assertIn("Total:", msg)
+
+    def test_arabic_locale_writes_arabic_message(self):
+        response = self._request(self._non_table_payload(locale="ar"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("مرحبا، أريد تقديم طلب", response.data["message"])
+        self.assertIn("المجموع:", response.data["message"])
+
+    def test_scheduled_for_is_in_message(self):
+        response = self._request(
+            self._non_table_payload(scheduled_for="2026-12-15T19:30:00Z")
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("Scheduled for: 2026-12-15 19:30", response.data["message"])
+
+    def test_delivery_below_minimum_is_rejected(self):
+        self.profile.delivery_minimum_order = Decimal("50.00")
+        response = self._request(
+            self._non_table_payload(
+                fulfillment_type="delivery",
+                delivery_address="Rue 12",
+                delivery_landmark="Pharmacie",
+            )
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["code"], "below_delivery_minimum")
+        self.assertEqual(response.data["minimum"], "50.00")
+
+    def test_moroccan_local_whatsapp_number_gets_country_code(self):
+        self.profile.whatsapp = "06 12 34 56 78"
+        response = self._request(self._non_table_payload())
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("https://wa.me/212612345678?text=", response.data["url"])
+
+
 class OrderHandoffQuoteMatchesCheckoutTests(_HandoffViewTestBase):
     """M11 regressions: the WhatsApp quote must price lines and the delivery fee the way direct
     checkout (PlaceOrderView) does."""

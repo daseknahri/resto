@@ -54,6 +54,7 @@ vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({
     t: (k, p) => (p ? `${k}(${JSON.stringify(p)})` : k),
     currentLocale: { value: "en" },
+    itemCountLabel: (v) => `${v} item(s)`,
   }),
 }));
 

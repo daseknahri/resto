@@ -1008,7 +1008,7 @@ const branchStore = useBranchStore();
 const tenant = useTenantStore();
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
-const { formatPrice, itemCountLabel, formatDateTime, t } = useI18n();
+const { formatPrice, itemCountLabel, formatDateTime, currentLocale, t } = useI18n();
 const currencyStore = useCurrencyStore();
 
 const showAuthModal = ref(false);
@@ -2208,6 +2208,8 @@ const buildPayload = () => {
   };
 
   if (customerNote.value) payload.customer_note = customerNote.value;
+  // The WhatsApp message is written in the guest's UI language (BE labels).
+  payload.locale = currentLocale.value;
   if (isMenuOnlyMode.value) {
     // WhatsApp-only: no payment/wallet/promo/loyalty/tip fields ever ride
     // the handoff; identity fields do (the restaurant confirms in chat).
@@ -2451,6 +2453,34 @@ watch(
   }
 );
 
+// Mobile Safari/Chrome block window.open() called after an await (the tap's
+// user-activation is gone), which silently killed the WhatsApp handoff —
+// the bottom-layer product's only conversion. Open the blank tab
+// synchronously inside the tap, navigate it when the URL arrives, close it
+// on error. If even the synchronous open was blocked, fall back to a
+// same-tab navigation so the order still reaches WhatsApp/checkout.
+const preOpenExternalTab = () => {
+  try {
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
+    return tab;
+  } catch {
+    return null;
+  }
+};
+const navigateExternalTab = (tab, url) => {
+  if (tab && !tab.closed) {
+    tab.location.href = url;
+  } else {
+    window.location.href = url;
+  }
+};
+const closeExternalTab = (tab) => {
+  try {
+    if (tab && !tab.closed) tab.close();
+  } catch { /* already gone */ }
+};
+
 const startCheckout = async () => {
   checkoutError.value = '';
   handoffError.value = '';
@@ -2462,6 +2492,7 @@ const startCheckout = async () => {
     return;
   }
   if (!validateForm()) return;
+  const checkoutTab = preOpenExternalTab();
 
   processingCheckout.value = true;
   try {
@@ -2476,7 +2507,7 @@ const startCheckout = async () => {
     const res = await api.post('/checkout-intent/', buildPayload());
     const data = res?.data || {};
     if (safeExternalUrl(data.checkout_url)) {
-      window.open(safeExternalUrl(data.checkout_url), '_blank', 'noopener,noreferrer');
+      navigateExternalTab(checkoutTab, safeExternalUrl(data.checkout_url));
       toast.show(t('cartPage.openingCheckout'), 'success');
       return;
     }
@@ -2484,12 +2515,14 @@ const startCheckout = async () => {
     // `code` through mapOrderApiError (known codes get their localized message;
     // unmapped codes get the contextual fallback below) and fall back to the
     // localized generic when there is no code at all.
+    closeExternalTab(checkoutTab);
     const detail = data?.code
       ? mapOrderApiError({ response: { data } }, t('cartPage.checkoutNotConfigured'))
       : t('cartPage.checkoutNotConfigured');
     checkoutError.value = detail;
     toast.show(detail, 'info');
   } catch (err) {
+    closeExternalTab(checkoutTab);
     const detail = mapOrderApiError(err, t('cartPage.unableToStartCheckout'));
     checkoutError.value = detail;
     toast.show(detail, 'error');
@@ -2509,6 +2542,7 @@ const openWhatsApp = async () => {
     return;
   }
   if (!validateForm()) return;
+  const whatsappTab = preOpenExternalTab();
 
   sendingWhatsapp.value = true;
   try {
@@ -2523,9 +2557,10 @@ const openWhatsApp = async () => {
     const res = await api.post('/order-handoff/', buildPayload());
     const url = safeExternalUrl(res?.data?.url);
     if (!url) throw new Error(t('cartPage.missingWhatsappHandoffUrl'));
-    window.open(url, '_blank', 'noopener,noreferrer');
+    navigateExternalTab(whatsappTab, url);
     toast.show(t('cartPage.openingWhatsApp'), 'success');
   } catch (err) {
+    closeExternalTab(whatsappTab);
     const detail = mapOrderApiError(
       err,
       t('cartPage.unableToPrepareWhatsAppOrder')

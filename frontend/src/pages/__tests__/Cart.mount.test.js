@@ -46,6 +46,7 @@ vi.mock("../../composables/useI18n", () => ({
     formatPrice: (v) => String(v),
     itemCountLabel: (v) => String(v),
     formatDateTime: (v) => String(v),
+    currentLocale: { value: "fr" },
   }),
 }));
 
@@ -635,6 +636,44 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
 
     expect(wrapper.vm.handoffError).toBe("cartPage.unableToPrepareWhatsAppOrder");
     expect(show).toHaveBeenCalledWith("cartPage.unableToPrepareWhatsAppOrder", "error");
+  });
+
+  it("openWhatsApp pre-opens the tab synchronously and navigates it (popup-blocker safe)", async () => {
+    await mountCheckout({ whatsapp: true });
+    const tab = { closed: false, opener: {}, location: { href: "" }, close: vi.fn() };
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(tab);
+    let payload = null;
+    api.post.mockImplementation((url, body) => {
+      if (String(url).includes("/order-handoff/")) {
+        payload = body;
+        // The blank tab must already exist before the await resolves.
+        expect(openSpy).toHaveBeenCalledWith("", "_blank");
+        return Promise.resolve({ data: { url: "https://wa.me/212600000000?text=hi" } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    await wrapper.vm.openWhatsApp();
+    await flushPromises();
+    expect(tab.location.href).toBe("https://wa.me/212600000000?text=hi");
+    expect(tab.opener).toBeNull();
+    expect(payload.locale).toBe("fr");
+    openSpy.mockRestore();
+  });
+
+  it("openWhatsApp closes the pre-opened tab on handoff failure", async () => {
+    await mountCheckout({ whatsapp: true });
+    const tab = { closed: false, opener: {}, location: { href: "" }, close: vi.fn() };
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(tab);
+    api.post.mockImplementation((url) =>
+      String(url).includes("/order-handoff/")
+        ? Promise.reject(rejection({ code: "bogus_code_xyz" }))
+        : Promise.resolve({ data: {} })
+    );
+    await wrapper.vm.openWhatsApp();
+    await flushPromises();
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.href).toBe("");
+    openSpy.mockRestore();
   });
 
   it("placeInAppOrder surfaces its contextual fallback on an unmapped rejection", async () => {

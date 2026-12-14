@@ -128,7 +128,7 @@
             v-model.trim="specialInstructions"
             rows="2"
             maxlength="140"
-            class="ui-textarea text-sm"
+            class="ui-textarea text-base"
             :placeholder="t('dishPage.instructionsPlaceholder')"
             :aria-label="t('dishPage.specialInstructions')"
           ></textarea>

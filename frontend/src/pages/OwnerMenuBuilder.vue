@@ -7,7 +7,7 @@
         <h2 class="ui-display min-w-0 truncate text-base font-semibold text-white sm:text-lg">{{ activeTabTitle }}</h2>
         <div class="flex shrink-0 items-center gap-2">
           <a
-            href="/menu"
+            href="/browse"
             target="_blank"
             rel="noopener noreferrer"
             class="ui-btn-outline ui-press inline-flex gap-1.5 px-3 py-1.5 text-xs"
@@ -51,6 +51,10 @@
         </button>
       </nav>
     </div>
+
+    <!-- Public menu QR + link: what a menu-only client prints (door,
+         counter, tables) and pastes into Google/Instagram/WhatsApp. -->
+    <MenuQrCard />
 
     <div
       :id="'owner-mb-panel-' + activeTab"
@@ -234,6 +238,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import TemplatePickerModal from "../components/TemplatePickerModal.vue";
+import MenuQrCard from "../components/MenuQrCard.vue";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useToastStore } from "../stores/toast";

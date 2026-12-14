@@ -63,7 +63,7 @@
           <RouterLink
             v-if="superCategories.length > 1"
             :to="{ name: 'menu' }"
-            class="inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/60 px-2.5 py-1 text-xs font-semibold text-slate-300 backdrop-blur-sm hover:border-slate-500/80 hover:text-white transition-colors"
+            class="ui-touch-target inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/60 px-3 text-xs font-semibold text-slate-300 backdrop-blur-sm hover:border-slate-500/80 hover:text-white transition-colors"
           >
             <AppIcon name="arrowLeft" class="h-3 w-3 rtl:scale-x-[-1]" aria-hidden="true" />
             {{ t('menuSelect.backToMenus') }}
@@ -182,7 +182,7 @@
       class="mx-3 mt-2 text-[11px] leading-relaxed text-slate-400 sm:mx-4"
     >
       {{ t('menu.tableSignInHint') }}
-      <RouterLink :to="{ name: 'customer-account' }" class="font-semibold text-slate-200 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('menu.tableSignInLink') }}</RouterLink>
+      <RouterLink :to="{ name: 'customer-account' }" class="ui-touch-target inline-flex items-center font-semibold text-slate-200 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('menu.tableSignInLink') }}</RouterLink>
     </p>
 
     <!-- ══ QR-2: dead table code — persistent, plain-language state ══ -->
@@ -534,7 +534,7 @@
 
     <!-- ══ Loyalty programme teaser ══ -->
     <div
-      v-if="loyaltyConfig?.enabled && !isBrowseOnly"
+      v-if="loyaltyConfig?.enabled && !isBrowseOnly && !tenant.isMenuOnlyMode"
       class="ui-reveal mx-3 mt-6 flex items-center gap-2.5 rounded-xl border border-violet-500/25 bg-violet-500/8 px-4 py-2 sm:mx-4"
       :style="{ '--ui-delay': '50ms' }"
       role="note"
@@ -552,7 +552,7 @@
         <RouterLink
           v-else-if="!customerStore.isAuthenticated"
           :to="{ name: 'customer-account' }"
-          class="mt-0.5 block text-[10px] leading-tight text-violet-400/80 underline hover:text-violet-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-400/40 rounded"
+          class="ui-touch-target mt-0.5 flex items-center text-[11px] leading-tight text-violet-300 underline hover:text-violet-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-400/40 rounded"
         >{{ t('menu.loyaltySignIn') }}</RouterLink>
       </div>
       <span

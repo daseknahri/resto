@@ -12,7 +12,7 @@
     </label>
     <select
       id="branch-picker-select"
-      class="mt-2 w-full rounded-xl border border-slate-700/60 bg-slate-900 px-3 py-2.5 text-sm font-medium text-white focus:border-slate-500 focus:outline-none"
+      class="ui-touch-target mt-2 w-full rounded-xl border border-slate-700/60 bg-slate-900 px-3 text-base font-medium text-white focus:border-slate-500 focus:outline-none"
       :value="branchStore.selectedSlug"
       @change="branchStore.select($event.target.value)"
     >

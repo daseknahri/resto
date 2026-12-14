@@ -16,7 +16,7 @@
               : t('ownerPromotions.typeFreeDelivery') }}
         </p>
       </div>
-      <button class="shrink-0 text-[10px] text-slate-400 hover:text-red-300 transition-colors" @click="emit('remove')">
+      <button type="button" class="ui-touch-target shrink-0 px-2 text-[11px] text-slate-400 hover:text-red-300 transition-colors" @click="emit('remove')">
         {{ t('cartPage.promoRemove') }}
       </button>
     </div>
@@ -24,7 +24,7 @@
     <template v-else>
       <button
         type="button"
-        class="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-[var(--color-secondary)] transition-colors"
+        class="ui-touch-target flex items-center gap-1.5 px-1 text-xs font-medium text-slate-400 hover:text-[var(--color-secondary)] transition-colors"
         :aria-expanded="promoOpen"
         @click="emit('toggle-open')"
       >
@@ -47,7 +47,7 @@
           @input="emit('promo-code-input', $event.target.value)"
         />
         <button
-          class="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-600 bg-slate-800/60 px-3 py-2 text-xs font-semibold text-slate-300 hover:border-indigo-500/60 hover:text-indigo-300 transition-colors disabled:opacity-50"
+          class="ui-touch-target inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-600 bg-slate-800/60 px-3 text-xs font-semibold text-slate-300 hover:border-indigo-500/60 hover:text-indigo-300 transition-colors disabled:opacity-50"
           :disabled="promoChecking || !promoCode.trim()"
           :aria-busy="promoChecking"
           @click="emit('apply')"

@@ -1,0 +1,103 @@
+<template>
+  <section
+    class="ui-panel flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-5"
+    data-testid="menu-qr-card"
+    :aria-label="t('ownerMenuBuilder.qrTitle')"
+  >
+    <div class="shrink-0 self-center rounded-2xl bg-white p-2">
+      <img
+        v-if="qrSrc"
+        :src="qrSrc"
+        :alt="t('ownerMenuBuilder.qrAlt')"
+        class="h-36 w-36"
+        width="144"
+        height="144"
+      />
+      <div v-else class="grid h-36 w-36 place-items-center text-center text-xs text-slate-500" role="status">
+        {{ qrFailed ? t('ownerMenuBuilder.qrFailed') : t('common.loading') }}
+      </div>
+    </div>
+    <div class="min-w-0 flex-1 space-y-2">
+      <h3 class="ui-display text-base font-semibold text-white">{{ t('ownerMenuBuilder.qrTitle') }}</h3>
+      <p class="text-sm leading-relaxed text-slate-400">{{ t('ownerMenuBuilder.qrBody') }}</p>
+      <p class="break-all rounded-xl border border-slate-700/60 bg-slate-900/60 px-3 py-2 text-sm font-medium text-slate-200" dir="ltr">
+        {{ menuUrl }}
+      </p>
+      <div class="flex flex-wrap gap-2 pt-1">
+        <button
+          type="button"
+          class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+          @click="copyLink"
+        >
+          <AppIcon name="copy" class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ copied ? t('ownerMenuBuilder.qrCopied') : t('ownerMenuBuilder.qrCopyLink') }}
+        </button>
+        <a
+          v-if="qrSrc"
+          :href="qrSrc"
+          download="menu-qr.png"
+          class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+        >
+          <AppIcon name="download" class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ t('ownerMenuBuilder.qrDownload') }}
+        </a>
+        <a
+          :href="menuUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+        >
+          <AppIcon name="eye" class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ t('ownerMenuBuilder.qrOpen') }}
+        </a>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+// The public menu QR (bottom layer, 14 Dec): menu-only clients keep their
+// own POS and have no tables, so the table-QR surface never reaches them —
+// this card is how they get the code to print for the door/counter/tables
+// and the link for Google/Instagram/WhatsApp profiles. Points at /browse
+// (dishes; auto-redirects when there is a single menu), NOT /menu (the
+// Infos/lead page — a scan must land on food, not a contact form).
+import { computed, onMounted, ref } from 'vue';
+import AppIcon from './AppIcon.vue';
+import { useI18n } from '../composables/useI18n';
+import { useToastStore } from '../stores/toast';
+
+const { t } = useI18n();
+const toast = useToastStore();
+
+const menuUrl = computed(
+  () => `${typeof window === 'undefined' ? '' : window.location.origin}/browse`
+);
+const qrSrc = ref('');
+const qrFailed = ref(false);
+const copied = ref(false);
+
+onMounted(async () => {
+  try {
+    const QRCode = (await import('qrcode')).default; // lazy, as OwnerTables
+    qrSrc.value = await QRCode.toDataURL(menuUrl.value, {
+      width: 512,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+  } catch {
+    qrFailed.value = true;
+  }
+});
+
+const copyLink = async () => {
+  try {
+    await navigator.clipboard.writeText(menuUrl.value);
+    copied.value = true;
+    toast.show(t('ownerMenuBuilder.qrCopied'), 'success');
+  } catch {
+    toast.show(t('ownerMenuBuilder.qrCopyFailed'), 'error');
+  }
+};
+</script>

@@ -4,7 +4,7 @@
     <header class="ui-header ui-reveal">
       <div class="mx-auto w-full max-w-6xl px-4 py-3.5 sm:px-5 sm:py-4">
           <div class="flex items-center justify-between gap-3">
-            <RouterLink :to="{ name: 'customer-home' }" class="flex min-w-0 items-center gap-3">
+            <RouterLink :to="{ name: 'customer-home' }" class="ui-touch-target flex min-w-0 items-center gap-3">
               <img
                 v-if="tenantLogo"
                 :src="tenantLogo"
@@ -52,7 +52,7 @@
               <!-- PWA install -->
               <button
                 v-if="pwaCanInstall"
-                class="ui-press inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:border-[var(--color-secondary)] hover:text-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)] focus-visible:ring-offset-1 focus-visible:ring-offset-slate-950"
+                class="ui-touch-target ui-press inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/70 px-3 text-xs font-medium text-slate-400 transition-colors hover:border-[var(--color-secondary)] hover:text-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)] focus-visible:ring-offset-1 focus-visible:ring-offset-slate-950"
                 type="button"
                 :aria-label="t('customerLayout.installApp')"
                 @click="pwaInstall"
@@ -62,11 +62,11 @@
               </button>
               <!-- sr-only live region announces cart count changes to screen readers -->
               <span class="sr-only" aria-live="polite" aria-atomic="true">
-                {{ cart.count ? t('customerLayout.cartItems', { count: cart.count }) : '' }}
+                {{ cart.count ? itemCountLabel(cart.count) : '' }}
               </span>
               <RouterLink
                 to="/cart"
-                :aria-label="cart.count ? `${t('customerLayout.viewCart')} (${t('customerLayout.cartItems', { count: cart.count })})` : t('customerLayout.viewCart')"
+                :aria-label="cart.count ? `${t('customerLayout.viewCart')} (${itemCountLabel(cart.count)})` : t('customerLayout.viewCart')"
                 class="ui-touch-target ui-press relative inline-flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded-full border border-slate-700/80 bg-slate-900/75 px-2 text-xs font-semibold text-slate-100 transition-colors hover:border-[var(--color-secondary)] hover:text-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)] focus-visible:ring-offset-1 focus-visible:ring-offset-slate-950 sm:px-3 sm:text-sm"
               >
                 <AppIcon name="cart" class="h-4 w-4 sm:hidden" aria-hidden="true" />
@@ -227,7 +227,7 @@ const platformName = PLATFORM_NAME;
 const currencyStore = useCurrencyStore();
 const tenant = useTenantStore();
 const route = useRoute();
-const { currentLocale, t } = useI18n();
+const { currentLocale, itemCountLabel, t } = useI18n();
 const { canInstall: pwaCanInstall, install: pwaInstall } = useInstallPrompt();
 
 const meta = computed(() => tenant.resolvedMeta || null);

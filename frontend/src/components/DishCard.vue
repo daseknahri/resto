@@ -126,7 +126,7 @@
           <button
             class="ui-press ui-touch-target flex h-11 w-11 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
             style="color:var(--color-secondary)"
-            :aria-label="t('common.increaseQty')"
+            :aria-label="`${t('common.increaseQty')} — ${dish.name}`"
             @click.stop="handleAdd"
           ><AppIcon name="plus" class="h-3 w-3" /></button>
         </div>
@@ -135,7 +135,7 @@
           v-else
           class="ui-press flex h-11 w-11 items-center justify-center rounded-full shadow-xl ring-[3px] ring-[var(--color-secondary)]/15 transition hover:brightness-110 hover:ring-[var(--color-secondary)]/28 focus-visible:outline-none focus-visible:ring-[var(--color-secondary)]/60"
           style="background-color:var(--color-secondary)"
-          :aria-label="t('dishPage.addToCart')"
+          :aria-label="`${t('dishPage.addToCart')} — ${dish.name}`"
           @click.stop="handleAdd"
         ><AppIcon name="plus" class="h-4 w-4 text-slate-950" /></button>
       </div>
@@ -241,7 +241,7 @@
             <AppIcon name="minus" class="h-3.5 w-3.5" />
           </button>
           <span class="text-sm font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
-          <button class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 rounded-full" style="color:var(--color-secondary)" :aria-label="t('common.increaseQty')" @click.stop="handleAdd">
+          <button class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 rounded-full" style="color:var(--color-secondary)" :aria-label="`${t('common.increaseQty')} — ${dish.name}`" @click.stop="handleAdd">
             <AppIcon name="plus" class="h-3.5 w-3.5" />
           </button>
         </div>
@@ -310,7 +310,7 @@
         <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
         <button
           class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center rounded-full border border-amber-500/50 text-amber-400 transition hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
-          :aria-label="t('common.increaseQty')"
+          :aria-label="`${t('common.increaseQty')} — ${dish.name}`"
           @click.stop="handleAdd"
         ><AppIcon name="plus" class="h-3 w-3" /></button>
       </div>
@@ -318,7 +318,7 @@
         v-else-if="canOrder"
         class="ui-press flex h-11 w-11 items-center justify-center rounded-full shadow-sm transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
         style="background-color:var(--color-secondary)"
-        :aria-label="t('dishPage.addToCart')"
+        :aria-label="`${t('dishPage.addToCart')} — ${dish.name}`"
         @click.stop="handleAdd"
       ><AppIcon name="plus" class="h-3.5 w-3.5 text-slate-950" /></button>
     </div>
