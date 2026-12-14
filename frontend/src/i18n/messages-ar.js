@@ -1610,6 +1610,7 @@ const arabicMessages = {
     "whatsapp": "واتساب",
     "browseOnly": "تصفح فقط",
     "fallbackDescription": "اكتشف قائمتنا، واطلع على التقييمات، واحجز طاولتك التالية في بضع نقرات.",
+    "menuOnlyDescription": "اكتشف قائمتنا واطلب عبر واتساب في بضع نقرات.",
     "kicker": "واجهة المطعم",
     "stepOne": "الخطوة 1",
     "stepTwo": "الخطوة 2",

@@ -450,7 +450,7 @@ const tenantDescription = computed(() => {
   if (tagline && desc) return `${tagline} — ${desc}`;
   if (tagline) return tagline;
   if (desc) return desc;
-  return t("customerLeadPage.fallbackDescription");
+  return t(tenant.isMenuOnlyMode ? "customerLeadPage.menuOnlyDescription" : "customerLeadPage.fallbackDescription");
 });
 const heroImage = computed(() => String(profile.value?.hero_url || "").trim());
 const logoImage = computed(() => String(profile.value?.logo_url || "").trim());

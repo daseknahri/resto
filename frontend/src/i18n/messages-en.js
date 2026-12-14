@@ -3653,6 +3653,7 @@ customerLeadPage: {
   whatsapp: "WhatsApp",
   browseOnly: "Browse only",
   fallbackDescription: "Discover our menu, check reviews, and reserve your next table in a few taps.",
+  menuOnlyDescription: "Discover our menu and order on WhatsApp in a few taps.",
   kicker: "Restaurant landing",
   stepOne: "Step 1",
   stepTwo: "Step 2",

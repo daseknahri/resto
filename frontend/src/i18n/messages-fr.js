@@ -3600,6 +3600,7 @@ customerLeadPage: {
   whatsapp: "WhatsApp",
   browseOnly: "Navigation seule",
   fallbackDescription: "Decouvrez notre menu, consultez les avis et reservez votre prochaine table en quelques touches.",
+  menuOnlyDescription: "Decouvrez notre menu et commandez sur WhatsApp en quelques touches.",
   kicker: "Landing restaurant",
   stepOne: "Etape 1",
   stepTwo: "Etape 2",

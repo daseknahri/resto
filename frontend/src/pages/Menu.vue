@@ -818,7 +818,7 @@ const fetchLoyaltyConfig = async () => {
 }
 const tenantName       = computed(() => meta.value?.name || t('customerLayout.fallbackTenantName'))
 const tenantInitial    = computed(() => (tenantName.value || '?').trim().charAt(0).toUpperCase() || '?')
-const tenantDescription = computed(() => String(profile.value?.description || profile.value?.tagline || '').trim() || t('customerLeadPage.fallbackDescription'))
+const tenantDescription = computed(() => String(profile.value?.description || profile.value?.tagline || '').trim() || t(tenant.isMenuOnlyMode ? 'customerLeadPage.menuOnlyDescription' : 'customerLeadPage.fallbackDescription'))
 const heroImage        = computed(() => String(profile.value?.hero_url || '').trim())
 const logoImage        = computed(() => String(profile.value?.logo_url || '').trim())
 const locationLine     = computed(() => String(profile.value?.address || meta.value?.name || '').trim())
