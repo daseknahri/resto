@@ -14984,9 +14984,15 @@ class OwnerRatingListView(APIView):
         if request.query_params.get("format", "").lower() == "csv":
             return self._csv_response(qs)
 
-        # Aggregate summary (over the filtered set)
+        # Aggregate summary (over the filtered set). Public average/count
+        # exclude admin-hidden ratings; owner-reported ones STILL count
+        # (anti review-burying) — only their comment is suppressed publicly.
         from django.db.models import Avg, Count
-        agg = qs.aggregate(avg=Avg("score"), total=Count("id"))
+        agg = qs.exclude(moderation_status="hidden").aggregate(avg=Avg("score"), total=Count("id"))
+        moderation_counts = {
+            row["moderation_status"]: row["n"]
+            for row in qs.values("moderation_status").annotate(n=Count("id"))
+        }
         average = round(float(agg["avg"]), 1) if agg["avg"] is not None else None
         total = agg["total"] or 0
 
@@ -15015,6 +15021,8 @@ class OwnerRatingListView(APIView):
                 "created_at": r.created_at.isoformat(),
                 "owner_reply": r.owner_reply or "",
                 "owner_reply_at": r.owner_reply_at.isoformat() if r.owner_reply_at else None,
+                "moderation_status": r.moderation_status,
+                "moderation_reason": r.moderation_reason or "",
             }
             for r in page_qs
         ]
@@ -15022,6 +15030,8 @@ class OwnerRatingListView(APIView):
         return Response({
             "count": total,
             "average": average,
+            "reported_count": moderation_counts.get("reported", 0),
+            "hidden_count": moderation_counts.get("hidden", 0),
             "page": page,
             "page_size": page_size,
             "has_more": total > offset + page_size,
@@ -15032,7 +15042,7 @@ class OwnerRatingListView(APIView):
         output = StringIO()
         output.write("﻿")  # UTF-8 BOM for Excel on Windows
         writer = csv.writer(output)
-        writer.writerow(["Date", "Order Number", "Customer", "Score", "Comment", "Owner Reply"])
+        writer.writerow(["Date", "Order Number", "Customer", "Score", "Comment", "Owner Reply", "Moderation"])
         for r in qs:
             writer.writerow([
                 r.created_at.strftime("%Y-%m-%d %H:%M"),
@@ -15041,6 +15051,7 @@ class OwnerRatingListView(APIView):
                 r.score,                         # integer — safe
                 _csv_safe(r.comment or ""),      # customer-provided review text
                 _csv_safe(r.owner_reply or ""),  # owner-authored reply
+                r.moderation_status,
             ])
         response = HttpResponse(output.getvalue(), content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="ratings.csv"'
@@ -15102,6 +15113,93 @@ class OwnerRatingReplyView(APIView):
         rating.owner_reply_at = None
         rating.save(update_fields=["owner_reply", "owner_reply_at"])
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+
+class OwnerRatingModerationView(APIView):
+    """
+    POST   /api/owner/ratings/<pk>/moderation/ {reason} — report a review.
+    DELETE /api/owner/ratings/<pk>/moderation/ — withdraw own report.
+
+    Anti review-burying: reporting suppresses the comment publicly and
+    opens a platform-admin case, but the SCORE keeps counting in the
+    public average until an admin confirms the hide. Owner-only (staff
+    cannot report), reason required, every action audit-logged.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _owner_rating(self, request, pk):
+        if not _is_tenant_owner(request):
+            return None, Response({"detail": "Owner access required.", "code": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            return Rating.objects.select_related("order").get(pk=pk), None
+        except Rating.DoesNotExist:
+            return None, Response({"detail": "Rating not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    def post(self, request, pk, *args, **kwargs):
+        rating, err = self._owner_rating(request, pk)
+        if err:
+            return err
+        reason = str(request.data.get("reason") or "").strip()
+        from accounts.models import RatingModerationReport
+        if reason not in RatingModerationReport.Reason.values:
+            return Response(
+                {"detail": "A valid reason is required.", "code": "reason_required",
+                 "reasons": list(RatingModerationReport.Reason.values)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if rating.moderation_status == Rating.ModerationStatus.HIDDEN:
+            return Response({"detail": "Already hidden by platform admin.", "code": "already_hidden"}, status=status.HTTP_409_CONFLICT)
+        if rating.moderation_status == Rating.ModerationStatus.REPORTED:
+            return Response({"detail": "Already reported — pending admin review.", "code": "already_reported"}, status=status.HTTP_409_CONFLICT)
+        tenant = getattr(request, "tenant", None)
+        from django.utils import timezone as _tz
+        now = _tz.now()
+        rating.moderation_status = Rating.ModerationStatus.REPORTED
+        rating.moderation_reason = reason
+        rating.moderation_reported_at = now
+        rating.moderation_reported_by_user_id = request.user.id
+        rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
+        report = RatingModerationReport.objects.create(
+            tenant=tenant, rating_id=rating.id,
+            order_number=rating.order.order_number, score=rating.score,
+            comment_snapshot=rating.comment or "", reason=reason,
+            reported_by=request.user,
+        )
+        _bust_meta_cache_for_request(request)
+        from sales.audit import log_admin_action
+        log_admin_action(
+            action="rating_reported", request=request, tenant=tenant,
+            target_repr=f"rating:{rating.id}",
+            metadata={"report_id": report.id, "rating_id": rating.id, "score": rating.score, "reason": reason},
+        )
+        return Response({"id": rating.id, "moderation_status": rating.moderation_status, "report_id": report.id})
+
+    def delete(self, request, pk, *args, **kwargs):
+        rating, err = self._owner_rating(request, pk)
+        if err:
+            return err
+        if rating.moderation_status != Rating.ModerationStatus.REPORTED:
+            return Response({"detail": "No pending report to withdraw.", "code": "not_reported"}, status=status.HTTP_409_CONFLICT)
+        tenant = getattr(request, "tenant", None)
+        from accounts.models import RatingModerationReport
+        from django.utils import timezone as _tz
+        RatingModerationReport.objects.filter(
+            tenant=tenant, rating_id=rating.id, status=RatingModerationReport.Status.PENDING,
+        ).update(status=RatingModerationReport.Status.WITHDRAWN, reviewed_at=_tz.now())
+        rating.moderation_status = Rating.ModerationStatus.VISIBLE
+        rating.moderation_reason = ""
+        rating.moderation_reported_at = None
+        rating.moderation_reported_by_user_id = None
+        rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
+        _bust_meta_cache_for_request(request)
+        from sales.audit import log_admin_action
+        log_admin_action(
+            action="rating_report_withdrawn", request=request, tenant=tenant,
+            target_repr=f"rating:{rating.id}", metadata={"rating_id": rating.id},
+        )
+        return Response({"id": rating.id, "moderation_status": rating.moderation_status})
 
 
 # ── Closure dates (holiday / one-off closures) ────────────────────────────────

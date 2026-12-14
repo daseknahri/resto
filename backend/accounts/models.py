@@ -1139,6 +1139,14 @@ class User(AbstractUser):
     # password, together with must_change_password.
     temp_password_expires_at = models.DateTimeField(null=True, blank=True)
 
+    # Staff PIN quick-switch (shared tablet, 14 Dec 2026). Only a Django
+    # password hash of the 4-6 digit PIN is stored — never the PIN itself.
+    # Set/cleared by the tenant owner; a PIN can only switch INTO a
+    # tenant_staff account of the same tenant, never into the owner.
+    staff_pin_hash = models.CharField(max_length=256, blank=True, default="")
+    pin_failed_attempts = models.PositiveSmallIntegerField(default=0)
+    pin_locked_until = models.DateTimeField(null=True, blank=True)
+
     @property
     def is_platform_admin(self) -> bool:
         return self.role == self.Roles.PLATFORM_SUPERADMIN
@@ -1207,6 +1215,65 @@ class CustomerRating(models.Model):
 
     def __str__(self) -> str:
         return f"Trust {self.score}/5 for {self.customer} (tenant {self.tenant_id})"
+
+
+class RatingModerationReport(models.Model):
+    """Public-schema moderation case for one tenant-schema menu.Rating.
+
+    Anti review-burying design (14 Dec 2026): an owner REPORT suppresses
+    the comment text publicly while the score STILL counts in the public
+    average — reporting a genuine 1-star cannot inflate the rating. Only
+    a platform admin can confirm-hide (score then excluded everywhere
+    public) or restore (comment visible again). Every transition is
+    audit-logged (sales AdminAuditLog) and stamped here.
+    """
+
+    class Reason(models.TextChoices):
+        ABUSIVE = "abusive", "Abusive language"
+        FAKE = "fake", "Fake / not a real customer"
+        SPAM = "spam", "Spam"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending admin review"
+        CONFIRMED_HIDDEN = "confirmed_hidden", "Confirmed hidden by admin"
+        RESTORED = "restored", "Restored by admin"
+        WITHDRAWN = "withdrawn", "Withdrawn by owner"
+
+    tenant = models.ForeignKey(
+        "tenancy.Tenant", on_delete=models.CASCADE, related_name="rating_moderation_reports"
+    )
+    rating_id = models.IntegerField(db_index=True)  # menu.Rating pk in tenant schema
+    order_number = models.CharField(max_length=32, blank=True)
+    score = models.PositiveSmallIntegerField()
+    comment_snapshot = models.TextField(blank=True)
+    reason = models.CharField(max_length=16, choices=Reason.choices)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    reported_by = models.ForeignKey(
+        "accounts.User", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="rating_reports_made",
+    )
+    reviewed_by = models.ForeignKey(
+        "accounts.User", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="rating_reports_reviewed",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "rating_id"],
+                condition=models.Q(status="pending"),
+                name="uniq_pending_rating_report_per_tenant",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"Rating report {self.status} tenant={self.tenant_id} rating={self.rating_id}"
 
 
 class PasswordResetToken(models.Model):

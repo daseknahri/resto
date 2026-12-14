@@ -71,6 +71,7 @@ const AdminCustomers = () => import("../pages/AdminCustomers.vue");
 const AdminDeliveryJobs = () => import("../pages/AdminDeliveryJobs.vue");
 const AdminRides = () => import("../pages/AdminRides.vue");
 const AdminFlashSales = () => import("../pages/AdminFlashSales.vue");
+const AdminRatingModeration = () => import("../pages/AdminRatingModeration.vue");
 
 const AdminConsole = () => import("../pages/AdminConsole.vue");
 const AdminDeliveryZones = () => import("../pages/AdminDeliveryZones.vue");
@@ -318,6 +319,7 @@ const routes = [
       { path: "admin-delivery-jobs", name: "admin-delivery-jobs", component: AdminDeliveryJobs, meta: { requiresAuth: true, adminOnly: true } },
       { path: "admin-rides", name: "admin-rides", component: AdminRides, meta: { requiresAuth: true, adminOnly: true } },
       { path: "admin-flash-sales", name: "admin-flash-sales", component: AdminFlashSales, meta: { requiresAuth: true, adminOnly: true } },
+      { path: "admin-rating-moderation", name: "admin-rating-moderation", component: AdminRatingModeration, meta: { requiresAuth: true, adminOnly: true } },
     ],
   },
   // ── Standalone (chrome-less) routes ─────────────────────────────────────────

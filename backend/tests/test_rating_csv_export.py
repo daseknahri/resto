@@ -34,7 +34,7 @@ def _rating(
 ):
     order = SimpleNamespace(order_number=order_number, customer_name=customer_name)
     dt = created_at or datetime(2026, 1, 15, 12, 30)
-    return SimpleNamespace(order=order, score=score, comment=comment, created_at=dt, owner_reply=owner_reply)
+    return SimpleNamespace(order=order, score=score, comment=comment, created_at=dt, owner_reply=owner_reply, moderation_status="visible")
 
 
 def _parse_csv(response):
@@ -63,7 +63,7 @@ class RatingCsvResponseTests(SimpleTestCase):
 
     def test_header_row_present(self):
         rows = _parse_csv(_view()._csv_response([]))
-        self.assertEqual(rows[0], ["Date", "Order Number", "Customer", "Score", "Comment", "Owner Reply"])
+        self.assertEqual(rows[0], ["Date", "Order Number", "Customer", "Score", "Comment", "Owner Reply", "Moderation"])
 
     def test_empty_queryset_yields_header_only(self):
         rows = _parse_csv(_view()._csv_response([]))

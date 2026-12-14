@@ -33,6 +33,13 @@ class HealthThrottle(_IPThrottle):
     scope = "health"
 
 
+class StaffPinSwitchThrottle(_IPThrottle):
+    """PIN quick-switch attempts per IP (shared tablet). The per-staff
+    DB lockout (5 fails / 15 min) is the real brute-force control; this
+    is the coarse backstop, generous for a busy shared device."""
+    scope = "staff_pin_switch"
+
+
 class LoginBurstThrottle(_IPThrottle):
     scope = "auth_login_burst"
 

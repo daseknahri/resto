@@ -20,7 +20,7 @@ class RatingSummaryTests(SimpleTestCase):
     def _call(self, avg=None, total=0):
         """Call _rating_summary with a mocked aggregate result."""
         with patch("menu.models.Rating") as mock_rating_cls:
-            mock_rating_cls.objects.aggregate.return_value = {
+            mock_rating_cls.objects.exclude.return_value.aggregate.return_value = {
                 "avg": avg,
                 "total": total,
             }
@@ -30,35 +30,35 @@ class RatingSummaryTests(SimpleTestCase):
 
     @patch("menu.models.Rating")
     def test_no_ratings_returns_none_average(self, mock_rating_cls):
-        mock_rating_cls.objects.aggregate.return_value = {"avg": None, "total": 0}
+        mock_rating_cls.objects.exclude.return_value.aggregate.return_value = {"avg": None, "total": 0}
         result = TenantMetaSerializer._rating_summary()
         self.assertIsNone(result["average"])
         self.assertEqual(result["count"], 0)
 
     @patch("menu.models.Rating")
     def test_average_rounded_to_one_decimal_place(self, mock_rating_cls):
-        mock_rating_cls.objects.aggregate.return_value = {"avg": 4.666, "total": 3}
+        mock_rating_cls.objects.exclude.return_value.aggregate.return_value = {"avg": 4.666, "total": 3}
         result = TenantMetaSerializer._rating_summary()
         self.assertAlmostEqual(result["average"], 4.7)
         self.assertEqual(result["count"], 3)
 
     @patch("menu.models.Rating")
     def test_perfect_score(self, mock_rating_cls):
-        mock_rating_cls.objects.aggregate.return_value = {"avg": 5.0, "total": 10}
+        mock_rating_cls.objects.exclude.return_value.aggregate.return_value = {"avg": 5.0, "total": 10}
         result = TenantMetaSerializer._rating_summary()
         self.assertEqual(result["average"], 5.0)
         self.assertEqual(result["count"], 10)
 
     @patch("menu.models.Rating")
     def test_integer_average_returned_as_float(self, mock_rating_cls):
-        mock_rating_cls.objects.aggregate.return_value = {"avg": 4, "total": 1}
+        mock_rating_cls.objects.exclude.return_value.aggregate.return_value = {"avg": 4, "total": 1}
         result = TenantMetaSerializer._rating_summary()
         self.assertEqual(result["average"], 4.0)
 
     @patch("menu.models.Rating")
     def test_exception_returns_safe_fallback(self, mock_rating_cls):
         """Any exception during DB access is swallowed → safe fallback returned."""
-        mock_rating_cls.objects.aggregate.side_effect = Exception("DB unavailable")
+        mock_rating_cls.objects.exclude.return_value.aggregate.side_effect = Exception("DB unavailable")
         result = TenantMetaSerializer._rating_summary()
         self.assertIsNone(result["average"])
         self.assertEqual(result["count"], 0)

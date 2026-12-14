@@ -1138,6 +1138,26 @@ class Rating(models.Model):
     owner_reply = models.TextField(blank=True, default="")
     owner_reply_at = models.DateTimeField(null=True, blank=True)
 
+    # Moderation (14 Dec 2026, anti review-burying): owner report ->
+    # "reported" (comment suppressed publicly, score STILL counts);
+    # platform admin confirm -> "hidden" (excluded from every public
+    # read/average); admin restore or owner withdraw -> "visible".
+    # The case + audit trail live in accounts.RatingModerationReport.
+    class ModerationStatus(models.TextChoices):
+        VISIBLE = "visible", "Visible"
+        REPORTED = "reported", "Reported — pending admin review"
+        HIDDEN = "hidden", "Hidden by platform admin"
+
+    moderation_status = models.CharField(
+        max_length=12, choices=ModerationStatus.choices,
+        default=ModerationStatus.VISIBLE, db_index=True,
+    )
+    moderation_reason = models.CharField(max_length=16, blank=True, default="")
+    moderation_reported_at = models.DateTimeField(null=True, blank=True)
+    moderation_reported_by_user_id = models.IntegerField(null=True, blank=True)
+    moderation_hidden_at = models.DateTimeField(null=True, blank=True)
+    moderation_hidden_by_user_id = models.IntegerField(null=True, blank=True)
+
     class Meta:
         ordering = ("-created_at",)
 

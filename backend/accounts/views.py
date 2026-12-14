@@ -77,6 +77,7 @@ from .throttles import (
     PasswordResetConfirmThrottle,
     PasswordResetRequestThrottle,
     StaffChangePasswordThrottle,
+    StaffPinSwitchThrottle,
     WalletTransferThrottle,
 )
 try:
@@ -2121,7 +2122,7 @@ class OwnerStaffListCreateView(APIView):
             .values(
                 "id", "email", "first_name", "last_name", "username", "date_joined",
                 "perm_manage_orders", "perm_view_revenue", "perm_edit_menu", "perm_void",
-                "perm_kitchen",
+                "perm_kitchen", "staff_pin_hash",
             )
         )
         staff_ids = [s["id"] for s in staff]
@@ -2192,6 +2193,7 @@ class OwnerStaffListCreateView(APIView):
                     "kitchen": bool(s.get("perm_kitchen") or s["perm_manage_orders"]),
                 },
                 "stats": stats_map.get(s["id"], {"orders_handled": 0, "revenue": "0.00", "last_active": None}),
+                "has_pin": bool(s.get("staff_pin_hash")),
                 "shift": {
                     "is_clocked_in": s["id"] in shift_map,
                     "clock_in": shift_map.get(s["id"]),
@@ -2403,6 +2405,37 @@ class OwnerStaffDeleteView(APIView):
         if err is not None:
             return err
 
+        # PIN quick-switch: owner sets/clears a staff PIN here. "pin" absent
+        # = untouched; null/"" = clear; else 4-6 digits, trivial PINs refused.
+        # Only the hash is stored; the PIN is never echoed or logged.
+        pin_result = None
+        if "pin" in request.data:
+            raw_pin = request.data.get("pin")
+            if raw_pin is None or raw_pin == "":
+                staff_user.staff_pin_hash = ""
+                staff_user.pin_failed_attempts = 0
+                staff_user.pin_locked_until = None
+                staff_user.save(update_fields=["staff_pin_hash", "pin_failed_attempts", "pin_locked_until"])
+                pin_result = False
+            else:
+                pin = str(raw_pin).strip()
+                if not pin.isdigit() or not (4 <= len(pin) <= 6):
+                    return Response({"detail": "PIN must be 4 to 6 digits.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                if len(set(pin)) == 1 or pin in ("1234", "12345", "123456", "4321", "654321"):
+                    return Response({"detail": "That PIN is too easy to guess.", "code": "pin_too_weak"}, status=status.HTTP_400_BAD_REQUEST)
+                from django.contrib.auth.hashers import make_password as _make_pw
+                staff_user.staff_pin_hash = _make_pw(pin)
+                staff_user.pin_failed_attempts = 0
+                staff_user.pin_locked_until = None
+                staff_user.save(update_fields=["staff_pin_hash", "pin_failed_attempts", "pin_locked_until"])
+                pin_result = True
+            log_admin_action(
+                action="staff_pin_set" if pin_result else "staff_pin_cleared",
+                request=request, tenant=getattr(request, "tenant", None),
+                target_repr=f"user:{staff_user.id}",
+                metadata={"staff_id": staff_user.id},
+            )
+
         permissions = request.data.get("permissions", {})
         if not isinstance(permissions, dict):
             return Response({"detail": "Invalid permissions payload.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
@@ -2426,6 +2459,7 @@ class OwnerStaffDeleteView(APIView):
 
         return Response({
             "id": staff_user.id,
+            "has_pin": bool(staff_user.staff_pin_hash),
             "permissions": {
                 "manage_orders": staff_user.perm_manage_orders,
                 "view_revenue": staff_user.perm_view_revenue,
@@ -2530,6 +2564,204 @@ class StaffChangePasswordView(APIView):
 
         return Response({"detail": "Password changed successfully."}, status=status.HTTP_200_OK)
 
+
+
+# ── Staff PIN quick-switch (shared tablet) ────────────────────────────────────
+# Auth surface, deliberately narrow: the caller must ALREADY hold a valid
+# owner/staff session for this tenant (device already trusted), the target
+# must be tenant_staff of the SAME tenant with a PIN set, and a PIN can
+# never grant owner/admin. Per-staff DB lockout: 5 fails -> 15 min.
+_PIN_MAX_FAILS = 5
+_PIN_LOCK_MINUTES = 15
+
+
+def _pin_caller_tenant(request):
+    """Tenant for a PIN-switch caller, or None. Caller must be the tenant
+    owner or tenant staff of the tenant this host resolved to."""
+    user = getattr(request, "user", None)
+    tenant = getattr(request, "tenant", None)
+    if not user or not user.is_authenticated or tenant is None:
+        return None
+    if getattr(user, "tenant_id", None) != getattr(tenant, "id", None):
+        return None
+    from .models import User as _U
+    if user.role not in (_U.Roles.TENANT_OWNER, _U.Roles.TENANT_STAFF):
+        return None
+    return tenant
+
+
+class StaffPinCandidatesView(APIView):
+    """GET /api/staff/pin-switch/candidates/ — staff of this tenant who
+    have a PIN, for the shared-tablet picker. Id + display name only."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        tenant = _pin_caller_tenant(request)
+        if tenant is None:
+            return Response({"detail": "Access denied.", "code": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        from .models import User
+        rows = (
+            User.objects.filter(tenant=tenant, role=User.Roles.TENANT_STAFF, is_active=True)
+            .exclude(staff_pin_hash="")
+            .order_by("first_name", "username")
+            .values("id", "first_name", "last_name", "username")
+        )
+        return Response({"results": [
+            {"id": r["id"],
+             "name": f"{r['first_name']} {r['last_name']}".strip() or r["username"]}
+            for r in rows
+        ]})
+
+
+class StaffPinSwitchView(APIView):
+    """POST /api/staff/pin-switch/ {staff_id, pin} — switch the session
+    to another staff member of the same tenant. Generic error on any
+    failure; lockout + audit on every outcome that reaches a target."""
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [StaffPinSwitchThrottle]
+
+    def post(self, request, *args, **kwargs):
+        tenant = _pin_caller_tenant(request)
+        if tenant is None:
+            return Response({"detail": "Access denied.", "code": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        from .models import User
+        try:
+            staff_id = int(request.data.get("staff_id"))
+        except (TypeError, ValueError):
+            staff_id = None
+        pin = str(request.data.get("pin") or "").strip()
+        # Tenant-scoped lookup: cross-tenant / owner / admin targets are
+        # indistinguishable from nonexistent (404, no oracle).
+        target = None
+        if staff_id is not None:
+            target = User.objects.filter(
+                id=staff_id, tenant=tenant, role=User.Roles.TENANT_STAFF, is_active=True,
+            ).first()
+        if target is None or not target.staff_pin_hash:
+            return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        from django.utils import timezone as _tz
+        now = _tz.now()
+        if target.pin_locked_until and target.pin_locked_until > now:
+            return Response(
+                {"detail": "Too many wrong PINs. Try again later.", "code": "pin_locked"},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        from django.contrib.auth.hashers import check_password as _check_pw
+        if not pin.isdigit() or not _check_pw(pin, target.staff_pin_hash):
+            target.pin_failed_attempts = (target.pin_failed_attempts or 0) + 1
+            fields = ["pin_failed_attempts"]
+            if target.pin_failed_attempts >= _PIN_MAX_FAILS:
+                from datetime import timedelta as _td
+                target.pin_locked_until = now + _td(minutes=_PIN_LOCK_MINUTES)
+                target.pin_failed_attempts = 0
+                fields.append("pin_locked_until")
+            target.save(update_fields=fields)
+            log_admin_action(
+                action="staff_pin_switch_failed", request=request, tenant=tenant,
+                target_repr=f"user:{target.id}",
+                metadata={"from_user_id": request.user.id, "to_user_id": target.id},
+            )
+            return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        # A PIN must never bypass a second factor or a forced password change.
+        if getattr(target, "must_change_password", False) or user_has_confirmed_mfa(target):
+            return Response(
+                {"detail": "This account must sign in with its password.", "code": "pin_not_allowed"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if target.pin_failed_attempts or target.pin_locked_until:
+            target.pin_failed_attempts = 0
+            target.pin_locked_until = None
+            target.save(update_fields=["pin_failed_attempts", "pin_locked_until"])
+        from_user_id = request.user.id
+        login(request, target)  # cycles the session key
+        log_admin_action(
+            action="staff_pin_switch", request=request, actor=target, tenant=tenant,
+            target_repr=f"user:{target.id}",
+            metadata={"from_user_id": from_user_id, "to_user_id": target.id},
+        )
+        return Response({"detail": "Switched", "user": serialize_user_session(target)}, status=status.HTTP_200_OK)
+
+
+# ── Ratings moderation admin queue ────────────────────────────────────────────
+
+class AdminRatingModerationView(APIView):
+    """GET  /api/admin/rating-moderation/ — pending (default) or ?status= cases.
+    POST /api/admin/rating-moderation/<id>/action/ {action: restore|confirm_hide}
+
+    Only a platform admin can hide a review's score from the public
+    average; owners can only report (comment suppressed, score counts).
+    """
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request, *args, **kwargs):
+        from .models import RatingModerationReport
+        wanted = (request.query_params.get("status") or "pending").strip()
+        qs = RatingModerationReport.objects.select_related("tenant", "reported_by").order_by("-created_at")
+        if wanted != "all":
+            qs = qs.filter(status=wanted)
+        return Response({"results": [
+            {
+                "id": r.id, "tenant_id": r.tenant_id,
+                "tenant_name": getattr(r.tenant, "name", ""),
+                "tenant_slug": getattr(r.tenant, "slug", ""),
+                "rating_id": r.rating_id, "order_number": r.order_number,
+                "score": r.score, "comment": r.comment_snapshot,
+                "reason": r.reason, "status": r.status,
+                "reported_by": getattr(r.reported_by, "email", None),
+                "created_at": r.created_at.isoformat(),
+                "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+            } for r in qs[:200]
+        ]})
+
+    def post(self, request, report_id, *args, **kwargs):
+        from .models import RatingModerationReport
+        action = str(request.data.get("action") or "").strip()
+        if action not in ("restore", "confirm_hide"):
+            return Response({"detail": "action must be restore or confirm_hide.", "code": "invalid_action"}, status=status.HTTP_400_BAD_REQUEST)
+        report = RatingModerationReport.objects.select_related("tenant").filter(id=report_id).first()
+        if report is None:
+            return Response({"detail": "Report not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        if report.status != RatingModerationReport.Status.PENDING:
+            return Response({"detail": "Report already reviewed.", "code": "already_reviewed"}, status=status.HTTP_409_CONFLICT)
+        from django.utils import timezone as _tz
+        from django_tenants.utils import schema_context
+        now = _tz.now()
+        with schema_context(report.tenant.schema_name):
+            from menu.models import Rating
+            rating = Rating.objects.filter(id=report.rating_id).first()
+            if rating is None:
+                return Response({"detail": "Rating no longer exists.", "code": "rating_gone"}, status=status.HTTP_404_NOT_FOUND)
+            if action == "confirm_hide":
+                rating.moderation_status = Rating.ModerationStatus.HIDDEN
+                rating.moderation_hidden_at = now
+                rating.moderation_hidden_by_user_id = request.user.id
+                rating.save(update_fields=["moderation_status", "moderation_hidden_at", "moderation_hidden_by_user_id"])
+            else:
+                rating.moderation_status = Rating.ModerationStatus.VISIBLE
+                rating.moderation_reason = ""
+                rating.moderation_reported_at = None
+                rating.moderation_reported_by_user_id = None
+                rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
+        report.status = (
+            RatingModerationReport.Status.CONFIRMED_HIDDEN if action == "confirm_hide"
+            else RatingModerationReport.Status.RESTORED
+        )
+        report.reviewed_by = request.user
+        report.reviewed_at = now
+        report.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        # Rating post_save signal already recomputes the denormalized
+        # average + busts public caches; bust tenant meta too.
+        try:
+            from tenancy.api import _bust_tenant_meta_cache
+            _bust_tenant_meta_cache(report.tenant.slug)
+        except Exception:
+            logger.exception("meta cache bust failed after rating moderation")
+        log_admin_action(
+            action=f"rating_moderation_{action}", request=request, tenant=report.tenant,
+            target_repr=f"rating:{report.rating_id}",
+            metadata={"report_id": report.id, "rating_id": report.rating_id, "score": report.score, "reason": report.reason},
+        )
+        return Response({"id": report.id, "status": report.status})
 
 # ── Customer wallet ────────────────────────────────────────────────────────────
 
@@ -5758,7 +5990,7 @@ class MarketplaceMenuView(APIView):
                             "comment": r.comment[:200],
                             "created_at": r.created_at.isoformat(),
                         }
-                        for r in _Rating.objects.filter(comment__gt="").order_by("-created_at")[:6]
+                        for r in _Rating.objects.filter(comment__gt="", moderation_status="visible").order_by("-created_at")[:6]
                     ]
 
                     # Pre-order prep ETA range ("Ready in ~X–Y min") for the menu

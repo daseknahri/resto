@@ -40,6 +40,7 @@ REST_FRAMEWORK = {
         "auth_login_sustained": "50/day",
         "auth_activation": "20/hour",
         "staff_change_password": "10/hour",
+        "staff_pin_switch": "30/min",
         "auth_password_reset_request": "8/hour",
         "auth_password_reset_confirm": "20/hour",
         # Shared-NAT raise (hardening 12 Dec 2026): 6/hour/IP blocked a

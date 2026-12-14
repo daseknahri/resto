@@ -761,7 +761,7 @@ class TenantMetaSerializer(serializers.Serializer):
         try:
             from django.db.models import Avg, Count
             from menu.models import Rating
-            agg = Rating.objects.aggregate(avg=Avg("score"), total=Count("id"))
+            agg = Rating.objects.exclude(moderation_status="hidden").aggregate(avg=Avg("score"), total=Count("id"))
             return {
                 "average": round(float(agg["avg"]), 1) if agg["avg"] is not None else None,
                 "count": agg["total"],
@@ -776,6 +776,7 @@ class TenantMetaSerializer(serializers.Serializer):
             from menu.models import Rating
             qs = (
                 Rating.objects
+                .filter(moderation_status="visible")
                 .exclude(comment="")
                 .order_by("-created_at")
                 .values("score", "comment")[:limit]

@@ -74,6 +74,7 @@ const _match = (url) => {
   return hit ? _routes[hit] : { data: {} };
 };
 vi.mock("../../lib/api", () => ({
+  extractApiErrorMessage: (e) => String(e?.message || e || ""),
   default: {
     get: vi.fn((url) => Promise.resolve(_match(url))),
     post: vi.fn(() => Promise.resolve({ data: {} })),

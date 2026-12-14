@@ -365,7 +365,8 @@ class OwnerRatingListViewTests(SimpleTestCase):
         """Build a Rating.objects chain mock that satisfies the paginated view."""
         qs = MagicMock()
         qs.filter.return_value = qs  # date-filter chains collapse back to same qs
-        qs.aggregate.return_value = agg or {"avg": None, "total": 0}
+        qs.exclude.return_value.aggregate.return_value = agg or {"avg": None, "total": 0}
+        qs.values.return_value.annotate.return_value = []
         qs.__getitem__ = lambda s, k: []  # slicing for pagination returns []
         return qs
 

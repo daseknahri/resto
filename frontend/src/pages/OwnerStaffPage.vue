@@ -295,6 +295,41 @@
               <p class="flex-1 text-xs text-red-300">{{ saveError[member.id] }}</p>
             </div>
 
+            <!-- Tablet PIN (shared-device quick-switch) -->
+            <div class="space-y-2 border-t border-slate-800/60 pt-3">
+              <p class="ui-kicker">{{ t("ownerStaff.pinTitle") }}</p>
+              <p class="text-xs text-slate-500">{{ t("ownerStaff.pinHint") }}</p>
+              <p class="text-xs font-medium" :class="member.has_pin ? 'text-emerald-400' : 'text-slate-500'">
+                {{ member.has_pin ? t("ownerStaff.pinSet") : t("ownerStaff.pinNotSet") }}
+              </p>
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  v-model="pinDrafts[member.id]"
+                  type="password"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  maxlength="6"
+                  :placeholder="t('ownerStaff.pinPlaceholder')"
+                  :aria-label="t('ownerStaff.pinPlaceholder')"
+                  class="ui-input w-44"
+                  data-testid="staff-pin-input"
+                />
+                <button
+                  type="button"
+                  class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
+                  :disabled="pinSavingId === member.id || !(pinDrafts[member.id] || '').trim()"
+                  @click="savePin(member)"
+                >{{ t("ownerStaff.pinSave") }}</button>
+                <button
+                  v-if="member.has_pin"
+                  type="button"
+                  class="rounded-xl border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-400 ui-touch-target disabled:opacity-40"
+                  :disabled="pinSavingId === member.id"
+                  @click="clearPin(member)"
+                >{{ t("ownerStaff.pinClear") }}</button>
+              </div>
+            </div>
+
             <!-- Remove -->
             <div class="flex items-center justify-end gap-2 border-t border-slate-800/60 pt-3">
               <button
@@ -501,6 +536,35 @@ const togglePerm = async (member, permKey) => {
   } finally {
     savingId.value = null;
   }
+};
+
+// ── Tablet PIN ────────────────────────────────────────────────────────────────
+const pinDrafts = reactive({});
+const pinSavingId = ref(null);
+const savePin = async (member) => {
+  const pin = String(pinDrafts[member.id] || "").trim();
+  if (!/^\d{4,6}$/.test(pin)) { toast.show(t("ownerStaff.pinError"), "error"); return; }
+  pinSavingId.value = member.id;
+  try {
+    const { data } = await api.patch(`/owner/staff/${member.id}/`, { pin });
+    member.has_pin = Boolean(data.has_pin);
+    pinDrafts[member.id] = "";
+    writeCache(STAFF_CACHE_KEY, staffList.value);
+    toast.show(t("ownerStaff.pinSaved"), "success");
+  } catch {
+    toast.show(t("ownerStaff.pinError"), "error");
+  } finally { pinSavingId.value = null; }
+};
+const clearPin = async (member) => {
+  pinSavingId.value = member.id;
+  try {
+    const { data } = await api.patch(`/owner/staff/${member.id}/`, { pin: null });
+    member.has_pin = Boolean(data.has_pin);
+    writeCache(STAFF_CACHE_KEY, staffList.value);
+    toast.show(t("ownerStaff.pinCleared"), "success");
+  } catch {
+    toast.show(t("ownerStaff.pinError"), "error");
+  } finally { pinSavingId.value = null; }
 };
 
 // ── Create staff ───────────────────────────────────────────────────────────────

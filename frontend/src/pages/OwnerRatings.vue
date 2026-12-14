@@ -7,6 +7,7 @@
           <p class="ui-kicker">{{ t("ownerRatings.kicker") }}</p>
           <h1 class="ui-display text-2xl font-bold tracking-tight text-white sm:text-3xl">{{ t("ownerRatings.title") }}</h1>
           <p class="ui-subtle">{{ t("ownerRatings.description") }}</p>
+          <p class="text-[11px] leading-snug text-slate-400">{{ t("ownerRatings.moderationRules") }}</p>
         </div>
         <div class="flex shrink-0 flex-wrap items-center gap-2">
           <button
@@ -157,6 +158,8 @@
               }"
             >{{ r.score }}/5</span>
           </div>
+          <span v-if="r.moderation_status === 'reported'" class="ui-status-pill border-amber-500/40 bg-amber-500/15 text-[11px] font-semibold text-amber-300">{{ t("ownerRatings.reportedBadge") }}</span>
+          <span v-else-if="r.moderation_status === 'hidden'" class="ui-status-pill border-red-500/40 bg-red-500/15 text-[11px] font-semibold text-red-300">{{ t("ownerRatings.hiddenBadge") }}</span>
           <!-- Date -->
           <time class="text-xs tabular-nums text-slate-500" :datetime="r.created_at">{{ formatDate(r.created_at) }}</time>
         </div>
@@ -177,6 +180,32 @@
         <!-- Comment -->
         <p v-if="r.comment" class="rounded-lg border-s-2 border-slate-600/60 bg-slate-900/50 py-2.5 ps-3.5 pe-3 text-sm italic leading-relaxed text-slate-300">{{ r.comment }}</p>
         <p v-else class="text-xs italic text-slate-600">{{ t("ownerRatings.noComment") }}</p>
+
+        <!-- Moderation: report (comment suppressed, score still counts) / withdraw -->
+        <div class="flex flex-wrap items-center gap-2">
+          <template v-if="!r.moderation_status || r.moderation_status === 'visible'">
+            <template v-if="reportOpenId === r.id">
+              <label class="text-xs text-slate-400" :for="'report-reason-' + r.id">{{ t("ownerRatings.reportReason") }}</label>
+              <select :id="'report-reason-' + r.id" v-model="reportReason" class="ui-input w-auto py-1.5 text-xs">
+                <option value="abusive">{{ t("ownerRatings.reasonAbusive") }}</option>
+                <option value="fake">{{ t("ownerRatings.reasonFake") }}</option>
+                <option value="spam">{{ t("ownerRatings.reasonSpam") }}</option>
+                <option value="other">{{ t("ownerRatings.reasonOther") }}</option>
+              </select>
+              <button type="button" class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40" :disabled="moderatingId === r.id" data-testid="rating-report-submit" @click="submitReport(r)">{{ t("ownerRatings.reportSubmit") }}</button>
+              <button type="button" class="px-2 py-1.5 text-xs text-slate-400" @click="reportOpenId = null">{{ t("common.cancel") }}</button>
+            </template>
+            <button v-else type="button" class="rounded-lg px-2 py-1 text-xs text-slate-500 transition hover:text-red-300" data-testid="rating-report-open" @click="reportOpenId = r.id; reportReason = 'abusive'">{{ t("ownerRatings.report") }}</button>
+          </template>
+          <button
+            v-else-if="r.moderation_status === 'reported'"
+            type="button"
+            class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
+            :disabled="moderatingId === r.id"
+            data-testid="rating-report-withdraw"
+            @click="withdrawReport(r)"
+          >{{ t("ownerRatings.withdrawReport") }}</button>
+        </div>
 
         <!-- Owner reply section -->
         <div class="border-t border-slate-800/60 pt-3">
@@ -333,7 +362,41 @@ const replyEditing = ref(new Set());   // rating IDs currently showing the compo
 const replySaving = ref(new Set());    // rating IDs with in-flight POST
 const replyDeleting = ref(new Set());  // rating IDs with in-flight DELETE
 const replyDrafts = reactive({});      // ratingId → draft string
-const replyTextareaRefs = reactive({}); // ratingId → textarea DOM ref
+const replyTextareaRefs = reactive({});
+
+// ── Moderation state ──────────────────────────────────────────────────────────
+const reportOpenId = ref(null);
+const reportReason = ref("abusive");
+const moderatingId = ref(null);
+const patchRating = (id, fields) => {
+  const idx = ratings.value.findIndex((x) => x.id === id);
+  if (idx !== -1) ratings.value[idx] = { ...ratings.value[idx], ...fields };
+};
+const submitReport = async (r) => {
+  moderatingId.value = r.id;
+  try {
+    const res = await api.post(`/owner/ratings/${r.id}/moderation/`, { reason: reportReason.value });
+    patchRating(r.id, { moderation_status: res.data.moderation_status, moderation_reason: reportReason.value });
+    reportOpenId.value = null;
+    bustCache(RATINGS_CACHE_KEY);
+    toast.show(t("ownerRatings.reportDone"), "success");
+  } catch {
+    toast.show(t("ownerRatings.moderationError"), "error");
+    fetchRatings(true);
+  } finally { moderatingId.value = null; }
+};
+const withdrawReport = async (r) => {
+  moderatingId.value = r.id;
+  try {
+    const res = await api.delete(`/owner/ratings/${r.id}/moderation/`);
+    patchRating(r.id, { moderation_status: res.data.moderation_status, moderation_reason: "" });
+    bustCache(RATINGS_CACHE_KEY);
+    toast.show(t("ownerRatings.withdrawDone"), "success");
+  } catch {
+    toast.show(t("ownerRatings.moderationError"), "error");
+    fetchRatings(true);
+  } finally { moderatingId.value = null; }
+}; // ratingId → textarea DOM ref
 
 const startEdit = async (r) => {
   replyDrafts[r.id] = r.owner_reply || "";

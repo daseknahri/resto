@@ -79,6 +79,8 @@
             {{ t('waiterLayout.ownerView') }}
           </RouterLink>
 
+          <StaffPinSwitch />
+
           <!-- Sign out — always visible to all waiter/staff users -->
           <button
             class="flex h-8 shrink-0 items-center justify-center rounded-xl border border-slate-700/50 bg-slate-800/50 px-2.5 text-xs text-slate-400 transition-colors hover:border-red-500/40 hover:text-red-400 ui-touch-target ui-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50 disabled:opacity-60"
@@ -136,6 +138,7 @@
 import { onMounted, onUnmounted, computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import LanguageSwitcher from "../components/LanguageSwitcher.vue";
+import StaffPinSwitch from "../components/StaffPinSwitch.vue";
 import { useI18n } from "../composables/useI18n";
 import { useOwnerTheme } from "../composables/useOwnerTheme";
 import { useSessionStore } from "../stores/session";

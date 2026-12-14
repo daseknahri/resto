@@ -63,6 +63,7 @@
           {{ allDay ? t('kitchen.allDayHide') : t('kitchen.allDay') }}
         </button>
         <!-- Busy mode: snooze new orders / slow-the-kitchen quote bump (shared sheet) -->
+        <StaffPinSwitch />
         <BusyModeControl compact />
         <!-- 86 board button (contract 7) -->
         <button
@@ -297,6 +298,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "../composables/useI18n";
 import BusyModeControl from "../components/BusyModeControl.vue";
+import StaffPinSwitch from "../components/StaffPinSwitch.vue";
 import OwnerKitchenFilterBars from "../components/OwnerKitchenFilterBars.vue";
 import OwnerKitchenNewOrderBanner from "../components/OwnerKitchenNewOrderBanner.vue";
 import OwnerKitchen86Board from "../components/OwnerKitchen86Board.vue";

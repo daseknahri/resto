@@ -72,6 +72,7 @@ const navLinks = [
   { name: "admin-rides",         labelKey: "adminLayout.rides" },
   { name: "admin-flash-sales",   labelKey: "adminLayout.flashSales" },
   { name: "admin-analytics",     labelKey: "adminLayout.analytics" },
+  { name: "admin-rating-moderation", labelKey: "adminLayout.ratings" },
 ];
 
 const signingOut = ref(false);

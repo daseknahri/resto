@@ -13,6 +13,8 @@ from accounts.views import (
     OwnerStaffDeleteView,
     OwnerStaffListCreateView,
     StaffChangePasswordView,
+    StaffPinCandidatesView,
+    StaffPinSwitchView,
     RepairTenantLinkView,
 )
 from config.shared_api_urls import build_v1_urlpatterns, shared_api_urlpatterns
@@ -82,6 +84,7 @@ from menu.views import (
     OwnerSectionDetailView,
     OwnerRatingListView,
     OwnerRatingReplyView,
+    OwnerRatingModerationView,
     OwnerBestSellersView,
     OwnerCustomerListView,
     OwnerCustomerNotesView,
@@ -182,6 +185,7 @@ urlpatterns = [
     path("api/orders/<str:order_number>/pay-wallet/", CustomerOrderPayWalletView.as_view(), name="order-pay-wallet"),
     path("api/owner/ratings/", OwnerRatingListView.as_view(), name="owner-ratings"),
     path("api/owner/ratings/<int:pk>/reply/", OwnerRatingReplyView.as_view(), name="owner-rating-reply"),
+    path("api/owner/ratings/<int:pk>/moderation/", OwnerRatingModerationView.as_view(), name="owner-rating-moderation"),
     path("api/owner/campaigns/", OwnerCampaignView.as_view(), name="owner-campaigns"),
     path("api/owner/closure-dates/", OwnerClosureDateListCreateView.as_view(), name="owner-closure-dates"),
     path("api/owner/closure-dates/<int:closure_id>/", OwnerClosureDateDeleteView.as_view(), name="owner-closure-date-delete"),
@@ -204,6 +208,8 @@ urlpatterns = [
     path("api/staff/clock-out/", StaffClockOutView.as_view(), name="staff-clock-out"),
     path("api/staff/my-shift/", StaffMyShiftView.as_view(), name="staff-my-shift"),
     path("api/staff/change-password/", StaffChangePasswordView.as_view(), name="staff-change-password"),
+    path("api/staff/pin-switch/candidates/", StaffPinCandidatesView.as_view(), name="staff-pin-candidates"),
+    path("api/staff/pin-switch/", StaffPinSwitchView.as_view(), name="staff-pin-switch"),
     path("api/owner/z-report/", OwnerZReportView.as_view(), name="owner-z-report"),
     path("api/owner/z-report.csv", OwnerZReportView.as_view(), name="owner-z-report-csv"),
     path("api/owner/orders/", OwnerOrderListView.as_view(), name="owner-orders"),

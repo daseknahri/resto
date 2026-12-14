@@ -119,7 +119,7 @@ class RecomputeTenantRatingTests(SimpleTestCase):
         tenant = _tenant(schema_name=schema_name)
 
         mock_rating = MagicMock()
-        mock_rating.objects.aggregate.return_value = agg
+        mock_rating.objects.exclude.return_value.aggregate.return_value = agg
 
         mock_profile = MagicMock()
 

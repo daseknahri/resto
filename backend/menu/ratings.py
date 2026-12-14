@@ -59,7 +59,7 @@ def recompute_tenant_rating(tenant) -> None:
 
         with schema_context(schema_name):
             from menu.models import Rating
-            agg = Rating.objects.aggregate(avg=Avg("score"), cnt=Count("id"))
+            agg = Rating.objects.exclude(moderation_status="hidden").aggregate(avg=Avg("score"), cnt=Count("id"))
 
         cnt = agg["cnt"] or 0
         avg = round(float(agg["avg"]), 1) if cnt else None
