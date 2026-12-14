@@ -1655,6 +1655,8 @@ const arabicMessages = {
     "shareLinkLabel": "رابط الصفحة",
   },
   "menu": {
+    "emptyTitle": "القائمة في الطريق",
+    "emptyBody": "لا توجد أطباق منشورة بعد. اسأل الفريق أو حاول مرة أخرى بعد قليل.",
     "kicker": "تصفح القائمة",
     "viewDish": "عرض {name}",
     "intro": "استعرض التصنيفات واضغط على أي طبق لرؤية التفاصيل والخيارات والسعر.",
@@ -2879,6 +2881,8 @@ const arabicMessages = {
     "tag_nuts": "يحتوي على مكسرات",
     "tag_halal": "حلال",
     "tag_kosher": "كوشير",
+    "tag_popular": "الأكثر طلباً",
+    "tag_new": "جديد",
     "backToCategory": "العودة إلى {category}",
     "customisable": "قابل للتخصيص",
     "shareDish": "مشاركة",

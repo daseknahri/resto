@@ -15,14 +15,14 @@
                 @error="$event.target.style.display='none'"
               />
               <div class="min-w-0">
-                <p class="truncate text-base font-semibold text-slate-100 md:text-lg" :title="tenantName">{{ tenantName }}</p>
+                <p class="truncate text-[15px] font-semibold text-slate-100 md:text-lg" :title="tenantName">{{ tenantName }}</p>
                 <p v-if="tenantTagline" class="hidden truncate text-[10px] text-slate-400 md:block md:text-[11px]" :title="tenantTagline">{{ tenantTagline }}</p>
               </div>
             </RouterLink>
 
             <div class="flex items-center gap-2">
               <LanguageSwitcher compact dropdown />
-              <CurrencySelector />
+              <span class="hidden sm:block"><CurrencySelector /></span>
               <!-- Persistent in-app notification inbox (bell + unread badge) -->
               <NotificationBell />
               <!-- Driver-mode switch: only shown to users who are also drivers -->

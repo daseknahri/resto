@@ -34,7 +34,8 @@ describe("CartHeader", () => {
   it("shows the count + plan chips when the cart has items", () => {
     const w = mountHeader({ hasItems: true, countLabel: "3 items", planLabel: "Pro" });
     expect(w.text()).toContain("3 items");
-    expect(w.text()).toContain("Pro");
+    // Menu-excellence 14 Dec: plan tier chip removed (means nothing to a customer).
+    expect(w.text()).not.toContain("Pro");
   });
 
   it("shows the table chip only when a table label is set", () => {

@@ -21,8 +21,8 @@ describe("CartWhatsAppButton", () => {
   });
 
   it("uses the outline style for primary and the underline link style for link", () => {
-    expect(mountBtn({ variant: "primary" }).find("button").classes()).toContain("ui-btn-outline");
-    expect(mountBtn({ variant: "link" }).find("button").classes()).toContain("ui-top-link");
+    expect(mountBtn({ variant: "primary" }).find("button").classes()).toContain("border-emerald-500/50");
+    expect(mountBtn({ variant: "link" }).find("button").classes()).toContain("border-emerald-500/35");
   });
 
   it("sizes the icon per variant", () => {

@@ -788,13 +788,13 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
 
     wrapper.vm.expressCheckout = false;
     await flushPromises();
-    expect(knob().classes()).toContain("translate-x-0.5");
-    expect(knob().classes()).toContain("rtl:-translate-x-0.5");
+    expect(knob().classes()).toContain("translate-x-[1px]");
+    expect(knob().classes()).toContain("rtl:-translate-x-[1px]");
 
     wrapper.vm.expressCheckout = true;
     await flushPromises();
-    expect(knob().classes()).toContain("translate-x-4");
-    expect(knob().classes()).toContain("rtl:-translate-x-4");
+    expect(knob().classes()).toContain("translate-x-5");
+    expect(knob().classes()).toContain("rtl:-translate-x-5");
   });
 
   it("wallet knob mirrors its slide in RTL", async () => {
@@ -812,13 +812,13 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
 
     wrapper.vm.useWallet = false;
     await flushPromises();
-    expect(knob().classes()).toContain("translate-x-0.5");
-    expect(knob().classes()).toContain("rtl:-translate-x-0.5");
+    expect(knob().classes()).toContain("translate-x-[1px]");
+    expect(knob().classes()).toContain("rtl:-translate-x-[1px]");
 
     wrapper.vm.useWallet = true;
     await flushPromises();
-    expect(knob().classes()).toContain("translate-x-4");
-    expect(knob().classes()).toContain("rtl:-translate-x-4");
+    expect(knob().classes()).toContain("translate-x-5");
+    expect(knob().classes()).toContain("rtl:-translate-x-5");
   });
 });
 

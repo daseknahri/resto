@@ -1,8 +1,8 @@
 <template>
   <button
     :class="variant === 'primary'
-      ? 'ui-btn-outline w-full justify-center py-2.5 text-sm font-semibold'
-      : 'ui-top-link ui-touch-target ui-press flex w-full items-center justify-center gap-1.5 text-xs font-medium underline decoration-slate-600 underline-offset-2 focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none disabled:opacity-50'"
+      ? 'ui-press flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-5 text-sm font-semibold text-emerald-200 transition hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:opacity-50'
+      : 'ui-press flex min-h-[2.75rem] w-full items-center justify-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/8 px-4 text-[13px] font-semibold text-emerald-200 transition hover:bg-emerald-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:opacity-50'"
     :disabled="busy"
     :aria-busy="busy"
     @click="emit('whatsapp')"
