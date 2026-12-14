@@ -5182,7 +5182,7 @@ class MarketplaceView(APIView):
                 Profile.objects
                 # Only ACTIVE tenants are discoverable — suspended / past-grace (and canceled)
                 # restaurants drop out of the marketplace but keep serving their own subdomain.
-                .filter(directory_opt_in=True, is_menu_published=True, tenant__lifecycle_status="active")
+                .filter(directory_opt_in=True, is_menu_published=True, tenant__lifecycle_status="active", menu_only_mode=False)
                 .select_related("tenant")
                 .order_by("tenant__name")
             )
@@ -5600,7 +5600,11 @@ class MarketplaceMenuView(APIView):
                 # Publish gate is checked LIVE on EVERY request (parity with the twin
                 # menu.views.DishViewSet.list, which enforces its public-menu policy BEFORE its
                 # cache) — an unpublished menu 404s immediately, never served from a warm body.
-                if not profile or not profile.is_menu_published:
+                if not profile or not profile.is_menu_published or getattr(profile, "menu_only_mode", False):
+                    # Menu-only tenants are not on the marketplace: their
+                    # channel is their own QR menu + WhatsApp (no in-system
+                    # marketplace order, no commission). Same 404 as an
+                    # unpublished menu so no ordering dead end is shown.
                     return Response({"detail": "Restaurant menu is not available.", "code": "unavailable"}, status=status.HTTP_404_NOT_FOUND)
 
                 def _build():
@@ -6059,6 +6063,18 @@ class MarketplacePlaceOrderView(APIView):
                 profile = _Profile.objects.filter(tenant=tenant).first()
                 if not profile or not profile.is_menu_published:
                     return Response({"detail": "Restaurant is not available.", "code": "unavailable"}, status=status.HTTP_404_NOT_FOUND)
+                if getattr(profile, "menu_only_mode", False):
+                    # Menu-only product: orders go to the restaurant's
+                    # WhatsApp, never into an in-system marketplace order
+                    # (the idempotent replay above still returns a
+                    # pre-downgrade order for a retried request).
+                    return Response(
+                        {
+                            "detail": "This restaurant takes orders on WhatsApp from its online menu.",
+                            "code": "menu_only_mode",
+                        },
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
                 # Enforce the tenant's delivery toggle at placement — the UI hides
                 # the option when off, but a direct API call must not bypass it.

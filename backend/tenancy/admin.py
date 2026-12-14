@@ -137,5 +137,6 @@ class DomainAdmin(admin.ModelAdmin):
 
 @admin.register(Profile)
 class ProfileAdmin(admin.ModelAdmin):
-    list_display = ("tenant", "phone", "whatsapp", "language")
+    list_display = ("tenant", "menu_only_mode", "phone", "whatsapp", "language")
+    list_filter = ("menu_only_mode",)
     search_fields = ("tenant__slug", "phone", "whatsapp")

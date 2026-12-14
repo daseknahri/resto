@@ -143,7 +143,7 @@ const routes = [
       // Category / dish routes stay shallow under /browse/ — unchanged
       { path: "browse/:slug", name: "category", component: CategoryPage, props: true, meta: { interface: "customer" } },
       { path: "browse/:category/:dish", name: "dish", component: DishPage, props: true, meta: { interface: "customer" } },
-      { path: "reserve", name: "reserve", component: ReservationPage, meta: { interface: "customer" } },
+      { path: "reserve", name: "reserve", component: ReservationPage, meta: { interface: "customer", requiresCapability: "reservations" } },
       { path: "r/:token", name: "reservation-manage", component: ReservationManage, props: true, meta: { interface: "customer" } },
       { path: "cart", name: "cart", component: Cart, meta: { interface: "customer" } },
       // "orders/" (plural) avoids colliding with the LandingLayout "order/:slug"
@@ -398,6 +398,29 @@ router.beforeEach(async (to) => {
     }
   }
 
+  // Menu-only product mode (online menu + WhatsApp ordering, no POS): the
+  // owner surface is menu builder + profile/onboarding/launch only, and
+  // waiter/kitchen/reservations do not exist. Direct URLs to POS surfaces
+  // land on the menu builder. Fail-open: only when meta positively says
+  // menu-only. The backend guard (tenancy.menu_only) is the real boundary;
+  // this keeps the SPA honest. Owner home (POS dashboard) forwards too.
+  const MENU_ONLY_BLOCKED_ROUTES = new Set([
+    "owner-home", "owner-orders", "owner-analytics", "owner-tables",
+    "owner-reservations", "owner-notifications", "owner-staff",
+    "owner-ratings", "owner-kitchen", "owner-promotions", "owner-loyalty",
+    "owner-wallet", "owner-customers", "owner-z-report", "waiter",
+    "waiter-join",
+  ]);
+  if (MENU_ONLY_BLOCKED_ROUTES.has(to.name)) {
+    const tenant = useTenantStore();
+    if (!tenant.meta && !tenant.loading) {
+      await tenant.fetchMeta();
+    }
+    if (tenant.isMenuOnlyMode) {
+      return { name: "owner-menu-builder", replace: true };
+    }
+  }
+
   // Capability-gated owner routes (tables / reservations / kitchen): a shop tenant
   // (grocery/retail/pharmacy) must not reach a restaurant-only page by DIRECT URL,
   // even though the nav already hides the link. Fail-open: only redirect when meta
@@ -409,7 +432,11 @@ router.beforeEach(async (to) => {
       await tenant.fetchMeta();
     }
     if (tenant.capabilities?.[requiresCapability] === false) {
-      return { name: "owner-home", replace: true };
+      // Customer-facing capability routes (reserve) land on the menu;
+      // owner routes land on the owner home (menu-only owners are then
+      // forwarded to the menu builder by the menu-only guard below).
+      const customerRoute = to.matched.some((route) => route.meta?.interface === "customer");
+      return { name: customerRoute ? "menu" : "owner-home", replace: true };
     }
   }
 

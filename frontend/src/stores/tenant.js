@@ -21,6 +21,23 @@ export const useTenantStore = defineStore("tenant", {
     entitlements() {
       const e = this.resolvedMeta?.entitlements;
       if (e && typeof e === "object") return e;
+      // Menu-only product fallback (older cached meta without entitlements):
+      // WhatsApp is the only ordering channel, whatever the plan flags say.
+      if (this.resolvedMeta?.profile?.menu_only_mode === true) {
+        const plan = this.resolvedMeta?.plan || {};
+        return {
+          tier_code: plan.tier_code || plan.code || "",
+          tier_name: plan.tier_name || plan.name || "",
+          ordering_mode: "whatsapp_only",
+          can_order: true,
+          can_checkout: false,
+          can_whatsapp_order: true,
+          can_in_app_order: false,
+          menu_only_mode: true,
+          max_languages: plan.max_languages || 1,
+          is_active: plan.is_active !== false,
+        };
+      }
       const plan = this.resolvedMeta?.plan || {};
       const canCheckout = plan.can_checkout === true;
       // Truthful per-plan gating: an ordering channel is available only when its plan
@@ -43,6 +60,17 @@ export const useTenantStore = defineStore("tenant", {
       const mode = this.entitlements?.ordering_mode;
       if (mode) return mode === "menu_only";
       return false;
+    },
+    /**
+     * Menu-only product mode (online QR menu + WhatsApp ordering, no POS).
+     * Server-set on the profile; entitlements mirror it. Default false =
+     * full product. NOTE: distinct from isBrowseOnlyPlan (a plan with NO
+     * ordering channel) — menu-only tenants DO take orders, on WhatsApp.
+     */
+    isMenuOnlyMode() {
+      if (this.resolvedMeta?.profile?.menu_only_mode === true) return true;
+      return this.entitlements?.menu_only_mode === true
+        || this.entitlements?.ordering_mode === "whatsapp_only";
     },
     /** The tenant's business vertical (restaurant | cafe | bakery | grocery | retail | pharmacy). */
     businessType() {

@@ -106,7 +106,7 @@ def plan_feature_flag_catalog() -> list[dict]:
     return rows
 
 
-def plan_entitlements(plan) -> dict:
+def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
     # Per-plan ordering-channel gating (the real plan flags drive what a tenant can do).
     # The backend already enforces these at the order/checkout endpoints; this makes the
     # entitlements the UI reads honest too. There is no dedicated in-app-order plan flag —
@@ -116,7 +116,18 @@ def plan_entitlements(plan) -> dict:
     can_in_app_order = can_checkout or can_whatsapp_order
     can_order = can_checkout or can_whatsapp_order
 
-    if can_checkout:
+    if menu_only_mode:
+        # Menu-only product (Profile.menu_only_mode): WhatsApp is the ONLY
+        # ordering channel, whatever the plan flags say — the mode IS the
+        # product the client bought (their own POS handles the rest). No
+        # in-system order is ever created, so checkout / guest COD /
+        # marketplace ordering all stay off even on a Pro plan.
+        can_checkout = False
+        can_whatsapp_order = True
+        can_in_app_order = False
+        can_order = True
+        ordering_mode = "whatsapp_only"
+    elif can_checkout:
         ordering_mode = "checkout"
     elif can_whatsapp_order:
         ordering_mode = "in_app"
@@ -132,6 +143,7 @@ def plan_entitlements(plan) -> dict:
         "can_checkout": can_checkout,
         "can_whatsapp_order": can_whatsapp_order,
         "can_in_app_order": can_in_app_order,
+        "menu_only_mode": bool(menu_only_mode),
         "max_languages": int(getattr(plan, "max_languages", 1) or 1),
         "max_dishes": int(getattr(plan, "max_dishes", 0) or 0),
         "max_staff_accounts": int(getattr(plan, "max_staff_accounts", 0) or 0),

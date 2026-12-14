@@ -920,6 +920,7 @@ class MarketplaceMenuViewTests(SimpleTestCase):
 
         mock_profile = MagicMock()
         mock_profile.is_menu_published = True
+        mock_profile.menu_only_mode = False
         # The response body is now cached (LocMemCache pickles on set), so the fields the
         # payload serializes must be concrete PICKLABLE values — not auto-created MagicMocks.
         mock_profile.business_type = "restaurant"

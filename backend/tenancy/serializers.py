@@ -262,6 +262,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         fields = [
             "business_type",
             "capabilities",
+            "menu_only_mode",
             "tagline",
             "tagline_i18n",
             "description",
@@ -350,6 +351,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # them) and are set by the admin via AdminTenantDeliveryView. The owner
         # keeps the operational `delivery_enabled` on/off toggle (not read-only).
         read_only_fields = [
+            # Product-mode switch is platform-set (billing/product change),
+            # owner-readable so the SPA can render the minimal surface.
+            "menu_only_mode",
             "delivery_fee",
             "delivery_base_fee",
             "delivery_per_km",
@@ -566,6 +570,26 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "is_menu_published",
             self.instance.is_menu_published if self.instance else False,
         )
+        # Menu-only product: WhatsApp IS the ordering channel, so a published
+        # menu without a WhatsApp/phone number is a dead end for every
+        # customer (the handoff 400s contact_missing). Require the number
+        # before the menu can be (or stay) published in this mode.
+        if publish_value and getattr(self.instance, "menu_only_mode", False):
+            eff_whatsapp = attrs.get(
+                "whatsapp", getattr(self.instance, "whatsapp", "") if self.instance else ""
+            )
+            eff_phone = attrs.get(
+                "phone", getattr(self.instance, "phone", "") if self.instance else ""
+            )
+            if not str(eff_whatsapp or "").strip() and not str(eff_phone or "").strip():
+                raise serializers.ValidationError(
+                    {
+                        "whatsapp": (
+                            "Add the WhatsApp number orders should go to before "
+                            "publishing a menu-only menu."
+                        )
+                    }
+                )
         if publish_value:
             from menu.models import Category, Dish
 
@@ -777,7 +801,14 @@ class TenantMetaSerializer(serializers.Serializer):
                 "slug": tenant.slug,
                 "plan": tenant.plan,
                 "profile": profile,
-                "entitlements": plan_entitlements(tenant.plan) if getattr(tenant, "plan", None) else {},
+                "entitlements": (
+                    plan_entitlements(
+                        tenant.plan,
+                        menu_only_mode=bool(getattr(profile, "menu_only_mode", False)),
+                    )
+                    if getattr(tenant, "plan", None)
+                    else {}
+                ),
                 "feature_flags": plan_flags,
                 "rating_summary": TenantMetaSerializer._rating_summary(),
                 "recent_reviews": TenantMetaSerializer._recent_reviews(),

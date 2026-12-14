@@ -3743,6 +3743,11 @@ onboardingWizard: {
   }
 },
 cartPage: {
+  menuOnlyTitle: "Order on WhatsApp",
+  menuOnlyBody: "No account needed. Your order opens in WhatsApp - the restaurant confirms availability, delivery and payment there.",
+  menuOnlyNote: "Orders are confirmed by the restaurant on WhatsApp. Payment is arranged with the restaurant.",
+  menuOnlyContactRequired: "Add your name (and phone for delivery) so the restaurant can confirm on WhatsApp.",
+  menuOnlyAddressRequired: "Add your delivery address.",
   guestCodTitle: "Order as guest - pay cash",
   guestCodBody: "No account needed. We will call you to confirm before we start cooking.",
   guestCodName: "Your name (required)",

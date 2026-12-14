@@ -3690,6 +3690,11 @@ onboardingWizard: {
   }
 },
 cartPage: {
+  menuOnlyTitle: "Commander sur WhatsApp",
+  menuOnlyBody: "Aucun compte requis. Votre commande s'ouvre dans WhatsApp - le restaurant y confirme la disponibilite, la livraison et le paiement.",
+  menuOnlyNote: "Les commandes sont confirmees par le restaurant sur WhatsApp. Le paiement se regle avec le restaurant.",
+  menuOnlyContactRequired: "Ajoutez votre nom (et votre telephone pour la livraison) pour que le restaurant confirme sur WhatsApp.",
+  menuOnlyAddressRequired: "Ajoutez votre adresse de livraison.",
   guestCodTitle: "Commander en invite - payer en especes",
   guestCodBody: "Aucun compte requis. Nous vous appelons pour confirmer avant de cuisiner.",
   guestCodName: "Votre nom (requis)",

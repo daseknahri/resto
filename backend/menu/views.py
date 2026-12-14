@@ -2181,6 +2181,17 @@ class OrderHandoffSerializer(serializers.Serializer):
         else:
             attrs["fulfillment_type"] = fulfillment_type
 
+        # Menu-only product: the order lands in the restaurant's WhatsApp,
+        # where a human confirms it — a written address is enough (no map
+        # pin / landmark gate, which exists for driver dispatch). Name is
+        # required so the restaurant knows whose order it is; phone is
+        # required for delivery (the rider calls), optional for pickup.
+        menu_only = bool((self.context or {}).get("menu_only_mode"))
+        if menu_only and not (attrs.get("customer_name") or "").strip():
+            errors["customer_name"] = "Your name is required."
+        if menu_only and fulfillment_type == "delivery" and not (attrs.get("customer_phone") or "").strip():
+            errors["customer_phone"] = "Your phone number is required for delivery."
+
         if fulfillment_type == "delivery":
             has_coords = attrs.get("delivery_lat") is not None and attrs.get("delivery_lng") is not None
             has_map_url = bool((attrs.get("delivery_location_url") or "").strip())
@@ -2191,7 +2202,7 @@ class OrderHandoffSerializer(serializers.Serializer):
             if not attrs.get("delivery_address") and not has_landmark \
                     and not (attrs.get("delivery_quarter") or "").strip():
                 errors["delivery_address"] = "Delivery address is required."
-            if not has_coords and not has_map_url and not has_landmark:
+            if not menu_only and not has_coords and not has_map_url and not has_landmark:
                 errors["delivery_location_url"] = "Provide a map pin or a nearby landmark."
             if (attrs.get("delivery_lat") is None) ^ (attrs.get("delivery_lng") is None):
                 errors["delivery_lat"] = "Latitude and longitude must be provided together."
@@ -2411,7 +2422,10 @@ class OrderHandoffView(APIView):
             )
 
         plan = getattr(tenant, "plan", None)
-        if not plan or not plan.can_whatsapp_order:
+        menu_only = bool(getattr(profile, "menu_only_mode", False))
+        if not menu_only and (not plan or not plan.can_whatsapp_order):
+            # Menu-only mode IS WhatsApp ordering, whatever the plan flags
+            # say (see tenancy.tiering.plan_entitlements).
             return Response(
                 {"detail": "WhatsApp ordering is not available on this plan.", "code": "plan_forbidden"},
                 status=status.HTTP_403_FORBIDDEN,
@@ -2424,9 +2438,18 @@ class OrderHandoffView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        serializer = OrderHandoffSerializer(data=request.data)
+        serializer = OrderHandoffSerializer(
+            data=request.data, context={"menu_only_mode": menu_only}
+        )
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+        if payload.get("fulfillment_type") == "delivery" and not getattr(
+            profile, "delivery_enabled", True
+        ):
+            return Response(
+                {"detail": "Delivery is not available for this business.", "code": "delivery_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         table_slug = (payload.get("table_slug") or "").strip().lower()
         resolved_table_label = payload.get("table_label", "")
         resolved_table_slug = ""
@@ -2535,6 +2558,10 @@ class OrderHandoffView(APIView):
 
         if payload.get("customer_note"):
             lines.append(f"Customer note: {payload['customer_note']}")
+        if menu_only:
+            # No in-system order exists behind this message: the restaurant
+            # confirms availability, delivery and payment in the chat.
+            lines.append("Please confirm availability and the total. Thank you!")
 
         message = "\n".join(lines)
         url = f"https://wa.me/{phone}?text={quote_plus(message)}"

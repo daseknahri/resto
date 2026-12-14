@@ -27,15 +27,16 @@
             <nav
               v-if="!session.isTenantStaff"
               class="owner-main-nav hidden md:grid"
-              :style="`--nav-cols: ${3 + (showTables ? 1 : 0) + (showReservations ? 1 : 0) + 1}`"
+              :style="`--nav-cols: ${isMenuOnly ? 1 : 3 + (showTables ? 1 : 0) + (showReservations ? 1 : 0) + 1}`"
               :aria-label="t('ownerLayout.navDesktop')"
             >
-              <RouterLink to="/owner" class="owner-main-nav-item" :data-active="$route.path === '/owner'" :aria-current="$route.path === '/owner' ? 'page' : undefined" active-class="" exact-active-class="">
+              <RouterLink v-if="!isMenuOnly" to="/owner" class="owner-main-nav-item" :data-active="$route.path === '/owner'" :aria-current="$route.path === '/owner' ? 'page' : undefined" active-class="" exact-active-class="">
                 <AppIcon name="home" class="owner-nav-icon" />
                 <span>{{ t("ownerLayout.dashboard") }}</span>
               </RouterLink>
               <!-- Orders — second position, always visible, live badge -->
               <RouterLink
+                v-if="!isMenuOnly"
                 to="/owner/orders"
                 class="owner-main-nav-item"
                 :data-active="$route.path.startsWith('/owner/orders')"
@@ -91,6 +92,7 @@
               </RouterLink>
               <!-- Reports/Analytics — a daily tool, promoted out of the settings menu -->
               <RouterLink
+                v-if="!isMenuOnly"
                 :to="{ name: 'owner-analytics' }"
                 class="owner-main-nav-item"
                 :data-active="$route.path.startsWith('/owner/analytics')"
@@ -142,7 +144,7 @@
               </button>
               <!-- Web Push bell (only when VAPID is configured) -->
               <button
-                v-if="pushSupported && pushEnabled"
+                v-if="!isMenuOnly && pushSupported && pushEnabled"
                 class="relative flex h-8 w-8 items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ui-touch-target"
                 :class="pushSubscribed
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
@@ -171,7 +173,7 @@
                 <transition name="ui-fade">
                   <div v-if="settingsOpen" class="owner-settings-menu" role="menu" :aria-label="t('common.profile')">
                     <!-- Reports: in the top nav on desktop; shown here on mobile only -->
-                    <div role="group" :aria-label="t('ownerLayout.groupReports')">
+                    <div v-if="!isMenuOnly" role="group" :aria-label="t('ownerLayout.groupReports')">
                       <p class="owner-settings-section md:hidden" aria-hidden="true">{{ t("ownerLayout.groupReports") }}</p>
                       <RouterLink class="owner-settings-item md:hidden" role="menuitem" :to="{ name: 'owner-analytics' }" @click="closeSettingsMenu">
                         <AppIcon name="chart" class="owner-settings-item-icon" />
@@ -183,7 +185,7 @@
                       </RouterLink>
                     </div>
 
-                    <div role="group" :aria-label="t('ownerLayout.groupMarketing')">
+                    <div v-if="!isMenuOnly" role="group" :aria-label="t('ownerLayout.groupMarketing')">
                       <p class="owner-settings-section" aria-hidden="true">{{ t("ownerLayout.groupMarketing") }}</p>
                       <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-promotions' }" @click="closeSettingsMenu">
                         <AppIcon name="tag" class="owner-settings-item-icon" />
@@ -203,7 +205,7 @@
                       </RouterLink>
                     </div>
 
-                    <div role="group" :aria-label="t('ownerLayout.groupOperations')">
+                    <div v-if="!isMenuOnly" role="group" :aria-label="t('ownerLayout.groupOperations')">
                       <p class="owner-settings-section" aria-hidden="true">{{ t("ownerLayout.groupOperations") }}</p>
                       <RouterLink v-if="showKitchen" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-kitchen' }" @click="closeSettingsMenu">
                         <AppIcon name="menu" class="owner-settings-item-icon" />
@@ -221,7 +223,7 @@
 
                     <div role="group" :aria-label="t('ownerLayout.groupAccount')">
                       <p class="owner-settings-section" aria-hidden="true">{{ t("ownerLayout.groupAccount") }}</p>
-                      <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
+                      <RouterLink v-if="!isMenuOnly" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
                         <AppIcon name="user" class="owner-settings-item-icon" />
                         <span>{{ t("ownerLayout.staff") }}</span>
                       </RouterLink>
@@ -315,8 +317,9 @@
     </main>
 
     <nav v-if="!session.isTenantStaff" class="ui-bottom-dock owner-bottom-dock md:hidden" :aria-label="t('ownerLayout.navMobile')">
-      <div class="ui-bottom-dock-grid" :class="`grid-cols-${3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}`">
+      <div class="ui-bottom-dock-grid" :class="`grid-cols-${isMenuOnly ? 1 : 3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}`">
         <RouterLink
+          v-if="!isMenuOnly"
           to="/owner"
           class="ui-pill-nav owner-dock-link justify-center px-2 py-1 text-center text-[10px] leading-tight"
           :data-active="$route.path === '/owner'"
@@ -329,6 +332,7 @@
         </RouterLink>
         <!-- Orders — second position with live badge -->
         <RouterLink
+          v-if="!isMenuOnly"
           to="/owner/orders"
           class="ui-pill-nav owner-dock-link justify-center px-2 py-1 text-center text-[10px] leading-tight"
           :data-active="$route.path.startsWith('/owner/orders')"
@@ -394,7 +398,7 @@
     </nav>
 
     <!-- Internal staff chat (floating, real-time) -->
-    <OwnerStaffChat />
+    <OwnerStaffChat v-if="!isMenuOnly" />
   </div>
 </template>
 
@@ -453,6 +457,10 @@ const showTables = computed(() => tenant.capabilities.tables !== false);
 const showReservations = computed(() => tenant.capabilities.reservations !== false);
 const showWaiter = computed(() => tenant.capabilities.waiter !== false);
 const showKitchen = computed(() => tenant.capabilities.kitchen !== false);
+// Menu-only product: owner surface is menu builder + profile/billing only.
+// POS nav (dashboard/orders/analytics/reports/marketing/operations/staff)
+// is hidden here and route-guarded in the router; backend guard is real.
+const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true);
 const pendingOrdersCount = computed(() => order.orders.filter((o) => o.status === "pending").length);
 const activeWorkspaceLabel = computed(() => {
   const path = router.currentRoute.value.path || "";
@@ -724,18 +732,21 @@ const prefetchOwnerChunks = () => {
 
 onMounted(async () => {
   activateTheme(); // paint the saved dark/light choice onto <html>
-  prefetchOwnerChunks();
-  ownerRealtime.connect(); // instant order updates when WS is available (else polling)
   if (!tenant.meta && !tenant.loading) {
     await tenant.fetchMeta();
   }
-  // Only restaurants/cafés have a waiter view — don't seed/poll waiter calls for
-  // shops (capabilities are only reliable AFTER meta loads, so gate after the await).
-  if (showWaiter.value) loadWaiterCalls();
   if (typeof document !== "undefined") {
     document.addEventListener("pointerdown", onDocumentPointerDown);
     document.addEventListener("visibilitychange", onLayoutPageVisible);
   }
+  // Menu-only tenants have no in-system orders: no realtime, no order poll,
+  // no waiter calls, no push, no POS chunk prefetch.
+  if (isMenuOnly.value) return;
+  prefetchOwnerChunks();
+  ownerRealtime.connect(); // instant order updates when WS is available (else polling)
+  // Only restaurants/cafés have a waiter view — don't seed/poll waiter calls for
+  // shops (capabilities are only reliable AFTER meta loads, so gate after the await).
+  if (showWaiter.value) loadWaiterCalls();
   layoutRequestNotifPermission();
   // Web Push: check if VAPID is configured, then auto-restore existing subscription.
   pushCheckEnabled().then(() => {
