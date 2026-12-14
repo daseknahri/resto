@@ -26,6 +26,14 @@ export const useSessionStore = defineStore("session", {
     canManageOrders: (state) => state.user?.permissions?.manage_orders !== false,
     canViewRevenue: (state) => state.user?.permissions?.view_revenue !== false,
     canEditMenu: (state) => state.user?.permissions?.edit_menu !== false,
+    // Kitchen-only staff (BE contract 4: permissions.kitchen is the
+    // EFFECTIVE flag -- owner OR perm_kitchen OR perm_manage_orders --
+    // and is always sent; integration 13 Dec dropped the pre-flag
+    // manage_orders fallback, which let kitchen=false staff into KDS).
+    canKitchen: (state) => {
+      if (state.user?.role === "tenant_owner") return true;
+      return state.user?.permissions?.kitchen === true;
+    },
   },
   actions: {
     async fetchSession(force = false) {

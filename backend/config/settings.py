@@ -613,6 +613,10 @@ ASGI_APPLICATION = "config.asgi.application"
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
+# Daily-readiness: beat crontabs (daily summary, weekly) run on
+# Casablanca wall-clock, not UTC — harmless while offset is 0, correct
+# if/when Morocco offset is +1. Env-overridable.
+CELERY_TIMEZONE = os.getenv("CELERY_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"
 USE_I18N = True
 USE_TZ = True
 
@@ -691,6 +695,8 @@ DELIVERY_SHIFT_TIMEZONE = os.getenv("DELIVERY_SHIFT_TIMEZONE", "Africa/Casablanc
 DELIVERY_SUPPORT_PHONE = os.getenv("DELIVERY_SUPPORT_PHONE", "").strip()
 DELIVERY_SUPPORT_WHATSAPP = os.getenv("DELIVERY_SUPPORT_WHATSAPP", "").strip()
 DELIVERY_ZONE_POLYGON_ENFORCED = parse_bool_env("DELIVERY_ZONE_POLYGON_ENFORCED", True)
+# Daily-readiness FLAGGED default: order tip paid to the driver.
+TIP_TO_DRIVER = parse_bool_env("TIP_TO_DRIVER", True)
 PUBLIC_MENU_BASE_URL = os.getenv("PUBLIC_MENU_BASE_URL", "").strip()
 TENANT_DOMAIN_SUFFIX = hostname_from_url(os.getenv("TENANT_DOMAIN_SUFFIX", "")) or hostname_from_url(PUBLIC_MENU_BASE_URL)
 if TENANT_DOMAIN_SUFFIX:

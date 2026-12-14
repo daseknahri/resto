@@ -367,9 +367,10 @@ class DeliveryCommissionTests(_WaveDADBBase):
         self.assertEqual(PlatformBalance.objects.get(pk=1).balance, Decimal("0.00"))
         self.assertEqual(unsettled_commission(TENANT), Decimal("0.00"))
 
-        # Reversal replay is a no-op; recapture after reversal (resurrected
-        # job) captures the full amount again under a fresh key.
-        self.assertIsNone(reverse_delivery_commission(job))
+        # Reversal replay is a no-op (journal-net: returns the existing
+        # reversal row, writes nothing); recapture after reversal
+        # (resurrected job) captures the full amount again under a fresh key.
+        self.assertEqual(reverse_delivery_commission(job).id, rev.id)
         self.assertEqual(PlatformBalanceTransaction.objects.count(), 2)
         txn2 = capture_delivery_commission(job)
         self.assertNotEqual(txn2.id, txn.id)

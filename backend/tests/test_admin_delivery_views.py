@@ -349,6 +349,7 @@ class AdminDriverListViewTests(SimpleTestCase):
             mock_cust.objects.filter.return_value.count.return_value = 0
             # A2-08 stats chain a second .filter() off the mocked queryset.
             mock_cust.objects.filter.return_value.filter.return_value.count.return_value = 0
+            mock_cust.objects.filter.return_value.filter.return_value.filter.return_value.count.return_value = 0
             with patch("accounts.models.DeliveryJob") as mock_dj:
                 mock_dj.objects.filter.return_value.count.return_value = 0
                 resp = self._get()
@@ -357,7 +358,7 @@ class AdminDriverListViewTests(SimpleTestCase):
         self.assertEqual(resp.data["results"], [])
         self.assertEqual(resp.data["total"], 0)
         self.assertEqual(resp.data["limit"], 200)
-        self.assertEqual(resp.data["stats"], {"total": 0, "online": 0, "pending": 0, "total_deliveries": 0})
+        self.assertEqual(resp.data["stats"], {"total": 0, "online": 0, "online_stale": 0, "pending": 0, "total_deliveries": 0})
 
     def test_returns_driver_list(self):
         driver = MagicMock()
@@ -415,7 +416,7 @@ class AdminDriverListViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         # Run 8 G3a A2-08: rows live in results; stats are computed over the full set.
         d = resp.data["results"][0]
-        self.assertEqual(set(resp.data["stats"]), {"total", "online", "pending", "total_deliveries"})
+        self.assertEqual(set(resp.data["stats"]), {"total", "online", "online_stale", "pending", "total_deliveries"})
         for field in ("id", "name", "phone", "email", "is_online", "driver_lat", "driver_lng",
                       "total_jobs", "completed_jobs", "avg_rating"):
             self.assertIn(field, d, f"Missing field: {field}")

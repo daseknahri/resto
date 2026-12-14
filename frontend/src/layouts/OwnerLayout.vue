@@ -25,6 +25,7 @@
             </div>
 
             <nav
+              v-if="!session.isTenantStaff"
               class="owner-main-nav hidden md:grid"
               :style="`--nav-cols: ${3 + (showTables ? 1 : 0) + (showReservations ? 1 : 0) + 1}`"
               :aria-label="t('ownerLayout.navDesktop')"
@@ -155,7 +156,7 @@
                   {{ pushSubscribed ? '🔔' : '🔕' }}
                 </span>
               </button>
-              <div ref="settingsMenuRef" class="relative" @keydown.escape.stop="closeSettingsMenuByKey" @keydown="navigateSettingsMenu">
+              <div v-if="!session.isTenantStaff" ref="settingsMenuRef" class="relative" @keydown.escape.stop="closeSettingsMenuByKey" @keydown="navigateSettingsMenu">
                 <button
                   ref="settingsTriggerRef"
                   class="owner-settings-trigger ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
@@ -313,7 +314,7 @@
       </RouterView>
     </main>
 
-    <nav class="ui-bottom-dock owner-bottom-dock md:hidden" :aria-label="t('ownerLayout.navMobile')">
+    <nav v-if="!session.isTenantStaff" class="ui-bottom-dock owner-bottom-dock md:hidden" :aria-label="t('ownerLayout.navMobile')">
       <div class="ui-bottom-dock-grid" :class="`grid-cols-${3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}`">
         <RouterLink
           to="/owner"

@@ -141,6 +141,8 @@ def serialize_user_session(user):
     perm_view_revenue = bool(all_access or user.perm_view_revenue)
     perm_edit_menu = bool(all_access or user.perm_edit_menu)
     perm_void = bool(all_access or user.perm_void)
+    perm_kitchen = bool(
+        all_access or getattr(user, "perm_kitchen", False) or perm_manage_orders)
     return {
         "id": user.id,
         "username": user.username,
@@ -159,6 +161,7 @@ def serialize_user_session(user):
             "view_revenue": perm_view_revenue,
             "edit_menu": perm_edit_menu,
             "void_orders": perm_void,
+            "kitchen": perm_kitchen,
         },
         "tenant": {
             "id": tenant.id,
@@ -2118,6 +2121,7 @@ class OwnerStaffListCreateView(APIView):
             .values(
                 "id", "email", "first_name", "last_name", "username", "date_joined",
                 "perm_manage_orders", "perm_view_revenue", "perm_edit_menu", "perm_void",
+                "perm_kitchen",
             )
         )
         staff_ids = [s["id"] for s in staff]
@@ -2185,6 +2189,7 @@ class OwnerStaffListCreateView(APIView):
                     "view_revenue": s["perm_view_revenue"],
                     "edit_menu": s["perm_edit_menu"],
                     "void_orders": s["perm_void"],
+                    "kitchen": bool(s.get("perm_kitchen") or s["perm_manage_orders"]),
                 },
                 "stats": stats_map.get(s["id"], {"orders_handled": 0, "revenue": "0.00", "last_active": None}),
                 "shift": {
@@ -2302,6 +2307,27 @@ class OwnerStaffListCreateView(APIView):
                 temp_password_expires_at=_temp_pw_expires,
             )
 
+        # Daily-readiness: optional initial permissions (incl. kitchen)
+        # at creation; defaults otherwise (manage_orders on, void off,
+        # kitchen off). Unknown keys ignored, booleans only.
+        _init_perms = request.data.get("permissions")
+        if isinstance(_init_perms, dict):
+            _map = {
+                "manage_orders": "perm_manage_orders",
+                "view_revenue": "perm_view_revenue",
+                "edit_menu": "perm_edit_menu",
+                "void_orders": "perm_void",
+                "kitchen": "perm_kitchen",
+            }
+            _fields = []
+            for _k, _v in _init_perms.items():
+                _f = _map.get(_k)
+                if _f and isinstance(_v, bool):
+                    setattr(user, _f, _v)
+                    _fields.append(_f)
+            if _fields:
+                user.save(update_fields=_fields)
+
         # Email invite
         try:
             from django.conf import settings as _cfg
@@ -2386,6 +2412,7 @@ class OwnerStaffDeleteView(APIView):
             "view_revenue": "perm_view_revenue",
             "edit_menu": "perm_edit_menu",
             "void_orders": "perm_void",
+            "kitchen": "perm_kitchen",
         }
         update_fields = []
         for key, val in permissions.items():
@@ -2404,6 +2431,9 @@ class OwnerStaffDeleteView(APIView):
                 "view_revenue": staff_user.perm_view_revenue,
                 "edit_menu": staff_user.perm_edit_menu,
                 "void_orders": staff_user.perm_void,
+                "kitchen": bool(
+                    getattr(staff_user, "perm_kitchen", False)
+                    or staff_user.perm_manage_orders),
             },
         })
 
@@ -3756,6 +3786,8 @@ class AdminPlatformSettingsView(APIView):
         "delivery_pickup_code_required",
         # P1-6: owner-confirmed hand-in tops up partner wallet (default off).
         "owner_confirm_handin_tops_up_wallet",
+        # Daily-readiness: tip paid to driver (default on, FLAGGED ruling).
+        "tip_to_driver",
     )
 
     def _serialize(self, cfg):
@@ -3778,6 +3810,7 @@ class AdminPlatformSettingsView(APIView):
             "owner_confirm_handin_tops_up_wallet": bool(
                 getattr(cfg, "owner_confirm_handin_tops_up_wallet", False)
             ),
+            "tip_to_driver": bool(getattr(cfg, "tip_to_driver", True)),
         }
 
     def get(self, request, *args, **kwargs):
@@ -6996,6 +7029,7 @@ class MarketplacePlaceOrderView(APIView):
                             expected_cash_due=__import__(
                                 "accounts.delivery_scale", fromlist=["expected_cash_due_for_order"]
                             ).expected_cash_due_for_order(order),
+                            tip_amount=getattr(order, "tip_amount", 0) or 0,
                             zone_id=getattr(profile, "delivery_zone_id", None),
                         )
                         # Ranked dispatch: offer nearest free driver first, cascade,
@@ -7859,7 +7893,13 @@ def _order_summary_dict(o, include_contact: bool = False, tenant_id=None) -> dic
     # R9-07: the order status rides along so DriverJobListView can hide
     # SCHEDULED jobs (an advance order occupies nothing yet) from the
     # pending list without a per-job schema read.
-    out["status"] = str(getattr(o, "status", "") or "")
+    # Daily-readiness integration (verified live 13 Dec): this summary is
+    # merged OVER the serialized job (d.update(summary)), so a bare
+    # "status" key overwrote the JOB status with the ORDER status
+    # (arrived_at_customer -> out_for_delivery) and the driver app lost
+    # its next-action button. Order status rides as order_status, the
+    # same key the admin board already uses.
+    out["order_status"] = str(getattr(o, "status", "") or "")
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -8153,6 +8193,10 @@ def _serialize_delivery_job(
             job.returned_at.isoformat()
             if getattr(job, "returned_at", None) else None),
         "return_reason": getattr(job, "return_reason", "") or "",
+        "return_confirmed_at": (
+            job.return_confirmed_at.isoformat()
+            if getattr(job, "return_confirmed_at", None) else None),
+        "tip_amount": str(getattr(job, "tip_amount", 0) or 0),
         "released_at": (
             job.released_at.isoformat()
             if getattr(job, "released_at", None) else None),
@@ -8511,6 +8555,7 @@ def _driver_cash_payload(driver_id) -> dict:
             "cash_by_tenant": [
                 {
                     "tenant_id": r["tenant_id"],
+                    "restaurant_name": _tenant_slug_name(r["tenant_id"])[1],
                     "cash_held": str(r["cash_held"]),
                     "pending_handin": str(r["pending_handin"]),
                 }
@@ -8928,6 +8973,10 @@ def _minimize_pool_payload(data: dict) -> dict:
     except Exception:
         due = None
     if due is not None:
+        # Daily-readiness P1-6: exact amount due is not PII — a pool
+        # driver must know the cash to collect / change to carry before
+        # committing. Band kept for older FE.
+        out["amount_due"] = str(due.quantize(_DecBand("0.01")))
         out["amount_due_band"] = (
             "prepaid" if due <= 0 else "0-100" if due <= 100
             else "100-300" if due <= 300 else "300+"
@@ -9101,11 +9150,11 @@ class DriverJobListView(APIView):
             # fail-open toward the live behaviour, mirroring rule (d).
             # Active jobs are untouched: an assigned driver keeps their own job.
             _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
-            if str(_summ.get("status") or "") == "scheduled":  # Order.Status.SCHEDULED
+            if str(_summ.get("order_status") or "") == "scheduled":  # Order.Status.SCHEDULED
                 continue
             # Wave D-B dispatch-after-confirm: an unconfirmed (PENDING)
             # order's job is not offered/listed yet.
-            if str(_summ.get("status") or "") == "pending":
+            if str(_summ.get("order_status") or "") == "pending":
                 continue
             # Wave D-B: the driver who just released this job does not
             # see it again during their exclusion window.
@@ -10197,6 +10246,71 @@ def _order_delivery_code(job):
         return ("error", None)
 
 
+def _order_tip_amount(job):
+    """Legacy fallback: read order.tip_amount cross-schema (jobs created
+    before the tip snapshot). Decimal 0 on any failure."""
+    from decimal import Decimal as _Dec
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _O
+        from tenancy.models import Tenant as _T
+        schema = (
+            _T.objects.filter(id=job.tenant_id)
+            .values_list("schema_name", flat=True).first()
+        )
+        if not schema:
+            return _Dec("0")
+        with schema_context(schema):
+            row = (
+                _O.objects.filter(order_number=job.order_number)
+                .values_list("tip_amount", flat=True).first()
+            )
+        return _Dec(str(row or 0))
+    except Exception:
+        return _Dec("0")
+
+
+def _journal_min_payout_topup(job, kind, payout) -> None:
+    """Journal the min-payout top-up portion of a no-show/return payout
+    (daily-readiness P2-1; delivered already journals). Best-effort,
+    idempotent per job+kind in journal_payout_topup."""
+    try:
+        from decimal import Decimal as _Dec
+        from accounts.delivery_config import (
+            driver_min_payout_funder as _funder,
+            effective_payout as _eff,
+            noshow_payout_rule as _ns_rule,
+            return_payout_pct as _ret_pct,
+        )
+        raw = _Dec(str(job.driver_payout or 0))
+        floored = _eff(raw)
+        gap = floored - raw
+        if gap <= 0:
+            return
+        if kind == "return":
+            topup = (gap * _ret_pct() / _Dec("100")).quantize(_Dec("0.01"))
+        elif kind == "noshow":
+            rule = _ns_rule()
+            if rule == "fee_only":
+                return
+            topup = (
+                (gap * _Dec("0.5")).quantize(_Dec("0.01"))
+                if rule == "partial" else gap
+            )
+        else:
+            return
+        # Never journal more than the payout itself.
+        topup = min(topup, _Dec(str(payout or 0)))
+        if topup > 0:
+            from accounts.wallet_service import journal_payout_topup
+            journal_payout_topup(job, topup, funder=_funder(), kind=kind)
+    except Exception:
+        payments_logger.exception(
+            "min-payout topup journal failed job_id=%s kind=%s",
+            getattr(job, "id", "?"), kind,
+        )
+
+
 def _credit_driver_earnings(job) -> None:
     """Credit the driver's wallet with this job's payout exactly once (idempotent on the
     job id). Best-effort — a hiccup here must never block completing the delivery; the
@@ -10218,6 +10332,14 @@ def _credit_driver_earnings(job) -> None:
         if payout <= 0:
             return
         _topup = _topup_amt(job.driver_payout or "0")
+        if _topup <= 0:
+            try:
+                from .models import DeliveryJob as _DJEff
+                _DJEff.objects.filter(pk=job.pk).update(
+                    driver_payout_effective=payout)
+                job.driver_payout_effective = payout
+            except Exception:
+                logger.debug("effective payout stamp failed", exc_info=True)
         if _topup > 0:
             from accounts.wallet_service import journal_payout_topup
             journal_payout_topup(job, _topup, funder=_funder(), kind="delivery")
@@ -10246,6 +10368,40 @@ def _credit_driver_earnings(job) -> None:
             # tenant's consumer vertical that tenant_id would auto-derive.
             vertical=_DRIVER,
         )
+        # Daily-readiness P1-3 (FLAGGED ruling, default ON): the order
+        # tip is the driver's. Credited once tip:{job.id}; snapshot on
+        # the job, order read as legacy fallback. COD cash collected
+        # includes the tip and is handed in in full — this wallet
+        # credit is how the driver actually receives it.
+        try:
+            from accounts.delivery_config import tip_to_driver as _tip_on
+            if _tip_on():
+                from decimal import Decimal as _DecTip
+                _tip = _DecTip(str(getattr(job, "tip_amount", 0) or 0))
+                if _tip <= 0:
+                    _tip = _order_tip_amount(job)
+                if _tip > 0:
+                    credit_wallet(
+                        job.driver_id, _tip,
+                        tx_type=_WT.Type.EARNING,
+                        idempotency_key=f"tip:{job.id}",
+                        reference=f"tip:{job.order_number}",
+                        tenant_id=job.tenant_id,
+                        note="Delivery tip",
+                        require_verified=False,
+                        vertical=_DRIVER,
+                    )
+                    payments_logger.info(
+                        "driver tip credited job_id=%s driver_id=%s "
+                        "tenant_id=%s order=%s amount=%s",
+                        job.id, job.driver_id, job.tenant_id,
+                        job.order_number, _tip,
+                    )
+        except Exception:
+            payments_logger.exception(
+                "driver tip credit failed job_id=%s driver_id=%s",
+                getattr(job, "id", "?"), getattr(job, "driver_id", "?"),
+            )
     except Exception:
         # Money failure: a driver's delivery payout was not credited. Swallowed so the
         # delivery still completes, but it MUST be alertable + reconcilable, so route it
@@ -10281,6 +10437,7 @@ def _credit_driver_noshow(job) -> None:
             payout = _ns_pay(job.driver_payout or "0")
         if payout <= 0:
             return
+        _journal_min_payout_topup(job, "noshow", payout)
         from accounts.verticals import DRIVER as _DRIVER
         credit_wallet(
             job.driver_id, payout,
@@ -10323,6 +10480,7 @@ def _credit_driver_return(job) -> None:
             payout = _ret_pay(job.driver_payout or "0")
         if payout <= 0:
             return
+        _journal_min_payout_topup(job, "return", payout)
         from accounts.verticals import DRIVER as _DRIVER
         credit_wallet(
             job.driver_id, payout,
@@ -12408,6 +12566,13 @@ class DriverEarningsView(APIView):
         from django.db.models import Avg, Count, Q as _Q
         s = driver_earnings_summary(customer_id)
         available = str(cust.wallet_balance or "0")
+        # Cash-out is net of COD held (FLAGGED ruling).
+        try:
+            from .driver_service import cashout_net_available
+            _net_avail, _cod_held = cashout_net_available(
+                customer_id, balance=cust.wallet_balance or 0)
+        except Exception:
+            _net_avail, _cod_held = None, None
 
         # Performance stats — acceptance rate, completion rate, avg customer rating.
         _perf = DeliveryJob.objects.filter(driver=cust).aggregate(
@@ -12428,13 +12593,24 @@ class DriverEarningsView(APIView):
             # Wallet-based available balance (the cashable amount) + cash-out eligibility.
             "available": available,
             "cashout_min": str(CASHOUT_MIN),
-            "can_cash_out": (cust.wallet_balance or 0) >= CASHOUT_MIN,
+            "can_cash_out": (
+                (_net_avail if _net_avail is not None
+                 else (cust.wallet_balance or 0)) >= CASHOUT_MIN),
+            "cashout_available_net": (
+                str(_net_avail) if _net_avail is not None else available),
+            "cod_held": str(_cod_held) if _cod_held is not None else None,
             # Ride-hailing earnings.
             "ride_earned": str(s["ride_earned"]),
             "rides_completed": s["rides_completed"],
             # Today's delivery stats — driver daily UX strip.
             "earned_today": str(s["earned_today"]),
             "deliveries_today": s["deliveries_today"],
+            # Daily-readiness breakdowns: earned_today includes these.
+            "return_no_show_today": str(s.get("return_no_show_today", "0.00")),
+            "tips_today": str(s.get("tips_today", "0.00")),
+            "delivered_earned": str(s.get("delivered_earned", "0.00")),
+            "return_no_show_earned": str(s.get("return_no_show_earned", "0.00")),
+            "tips_earned": str(s.get("tips_earned", "0.00")),
             # Performance stats strip.
             "total_deliveries": _completed,
             "acceptance_rate": _acceptance_rate,
@@ -12600,13 +12776,19 @@ class DriverCashHandInView(APIView):
             DriverCashHandIn.objects.filter(driver_id=request.user.id)
             .order_by("-created_at")[:20]
         )
+        # Pending queried separately (P1-8): an older pending hand-in
+        # must never fall off the latest-20 history while it still
+        # reserves cash.
+        pending = list(
+            DriverCashHandIn.objects.filter(
+                driver_id=request.user.id,
+                status=DriverCashHandIn.Status.PENDING,
+            ).order_by("created_at")[:50]
+        )
         return Response({
             **_driver_cash_payload(request.user.id),
             "handins": [_serialize_handin(h) for h in handins],
-            "pending": [
-                _serialize_handin(h) for h in handins
-                if h.status == DriverCashHandIn.Status.PENDING
-            ],
+            "pending": [_serialize_handin(h) for h in pending],
         })
 
     def post(self, request, *args, **kwargs):
@@ -12632,10 +12814,15 @@ class DriverCashHandInView(APIView):
                 note=str(request.data.get("note") or "")[:200],
             )
         except CashHandInError as e:
+            _http = (
+                status.HTTP_409_CONFLICT
+                if e.code in ("idempotency_mismatch", "idempotency_collision")
+                else status.HTTP_400_BAD_REQUEST
+            )
             return Response(
                 {"detail": str(e), "code": e.code,
                  **_driver_cash_payload(request.user.id)},
-                status=status.HTTP_400_BAD_REQUEST,
+                status=_http,
             )
         except WalletError as e:
             return Response(
@@ -14066,9 +14253,111 @@ class AdminDeliveryJobActionView(APIView):
         from .models import DeliveryJob as _DJob
 
         action = (request.data.get("action") or "").strip()
-        if action not in ("redispatch", "cancel", "assign"):
+        if action not in ("redispatch", "cancel", "assign", "confirm_return",
+                          "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Daily-readiness: frozen resolution on the action endpoint too
+        # (same service/codes as AdminResolveFrozenJobView + owner).
+        if action in ("resolve_frozen_reassign", "resolve_frozen_fail"):
+            from accounts.delivery_service import (
+                FrozenResolutionError,
+                resolve_frozen_job,
+            )
+            try:
+                job = resolve_frozen_job(
+                    job_id,
+                    action=("reassign" if action == "resolve_frozen_reassign"
+                            else "fail"),
+                    driver_id=request.data.get("driver_id"),
+                    food_transfer_note=str(
+                        request.data.get("food_transfer_note") or ""),
+                    reason=str(request.data.get("reason") or ""),
+                    actor_user_id=getattr(request.user, "id", None),
+                )
+            except FrozenResolutionError as e:
+                _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
+                         else status.HTTP_400_BAD_REQUEST
+                         if e.code in ("bad_action", "food_transfer_note_required",
+                                       "reason_required", "driver_required")
+                         else status.HTTP_409_CONFLICT)
+                return Response({"detail": str(e), "code": e.code}, status=_http)
+            log_admin_action(
+                action="delivery_job_frozen_resolved",
+                request=request,
+                target_repr=f"job:{job.id}:{job.order_number}",
+                metadata={"job_id": job.id, "action": action,
+                          "tenant_id": job.tenant_id,
+                          "order_number": job.order_number,
+                          "driver_id": job.driver_id},
+            )
+            if action == "resolve_frozen_reassign" and job.driver_id:
+                try:
+                    from accounts.push import push_job_offer_to_driver
+                    push_job_offer_to_driver(job.driver_id, None)
+                except Exception:
+                    pass
+            return Response({
+                "ok": True,
+                "resolution": ("frozen_reassigned"
+                               if action == "resolve_frozen_reassign"
+                               else "frozen_failed"),
+                "job": _serialize_delivery_job(
+                    job, business_type=job.business_type or "restaurant"),
+            })
+        # Integration 13 Dec: admin returned-order closure (FE contract).
+        # Delegates to the owner delivery-action view inside the job's
+        # tenant schema so refund/redispatch/return-pay logic exists once.
+        # Platform admins pass _can_edit_tenant_order/_staff_clocked_in.
+        if action == "confirm_return":
+            from django_tenants.utils import tenant_context as _tc_cr
+            from menu.models import Order as _OrderCR
+            from menu.views import OwnerDeliveryJobActionView as _OwnerAct
+            from tenancy.models import Tenant as _TenantCR
+
+            _job_cr = _DJob.objects.filter(pk=job_id).first()
+            if _job_cr is None:
+                return Response(
+                    {"detail": "Delivery job not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+            _tenant_cr = _TenantCR.objects.filter(
+                pk=_job_cr.tenant_id).first()
+            if _tenant_cr is None:
+                return Response(
+                    {"detail": "Restaurant not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+            _prev_tenant = getattr(request, "tenant", None)
+            try:
+                with _tc_cr(_tenant_cr):
+                    _order_cr = _OrderCR.objects.filter(
+                        order_number=_job_cr.order_number).first()
+                    if _order_cr is None:
+                        return Response(
+                            {"detail": "Order not found.",
+                             "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+                    request.tenant = _tenant_cr
+                    _resp_cr = _OwnerAct().post(
+                        request, order_id=_order_cr.id)
+            finally:
+                request.tenant = _prev_tenant
+            if _resp_cr.status_code == 200:
+                log_admin_action(
+                    action="delivery_job_return_confirmed",
+                    request=request,
+                    target_repr=f"job:{_job_cr.id}:{_job_cr.order_number}",
+                    metadata={"job_id": _job_cr.id,
+                              "tenant_id": _job_cr.tenant_id,
+                              "order_number": _job_cr.order_number,
+                              "outcome": (_resp_cr.data or {}).get("outcome")},
+                )
+                _job_cr.refresh_from_db()
+                _data_cr = dict(_resp_cr.data or {})
+                _data_cr["job"] = _serialize_delivery_job(
+                    _job_cr,
+                    business_type=_job_cr.business_type or "restaurant")
+                return Response(_data_cr, status=_resp_cr.status_code)
+            return _resp_cr
         _order_resolution = str(
             request.data.get("order_resolution") or "refund_cancel").strip()
         if action == "cancel" and _order_resolution not in ("refund_cancel", "rejob"):
@@ -14189,12 +14478,24 @@ class AdminDeliveryJobActionView(APIView):
                 job.declined_by = []
                 job.offer_round = 0
                 job.is_open_pool = False
+                # P3-1 parity with owner redispatch: no inherited
+                # arrival/contact/pickup-code/batch state.
+                job.arrived_at_customer_at = None
+                job.contact_attempts_count = 0
+                job.last_contact_attempt_at = None
+                job.pickup_code_attempts = 0
+                job.pickup_code_locked_until = None
+                job.batch_id = ""
+                job.at_restaurant_at = None
                 job.save(update_fields=[
                     "driver", "status", "assigned_at", "picked_up_at", "failed_at",
                     "failure_reason", "failure_note", "owner_alerted_at", "code_attempts",
                     "code_locked_until", "redispatch_count", "resolution",
                     "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
-                    "pickup_arrival_notified",
+                    "pickup_arrival_notified", "arrived_at_customer_at",
+                    "contact_attempts_count", "last_contact_attempt_at",
+                    "pickup_code_attempts", "pickup_code_locked_until", "batch_id",
+                    "at_restaurant_at",
                 ])
                 resolution = _DJob.Resolution.REDISPATCHED
             elif action == "cancel" and _order_resolution == "rejob":

@@ -267,6 +267,24 @@ class Command(BaseCommand):
                         order.estimated_ready_at = _eta_at
                         total_released += 1
 
+                        # Daily-readiness: auto-accept release is a
+                        # confirmation — capture marketplace commission
+                        # exactly like the owner's confirm tap (was
+                        # silently never captured). Best-effort +
+                        # payments-logged; reconcile surfaces a miss.
+                        if _auto_accept:
+                            try:
+                                from accounts.wallet_service import (
+                                    capture_marketplace_commission as _cap_mkt,
+                                )
+                                _cap_mkt(order, tenant_id=tenant.id)
+                            except Exception:
+                                import logging as _caplog
+                                _caplog.getLogger("payments").exception(
+                                    "scheduled auto-accept commission capture "
+                                    "failed order=%s tenant_id=%s",
+                                    order.order_number, tenant.id)
+
                         # Live ping to the customer's tracking page + owner/kitchen sockets.
                         try:
                             _broadcast_order_change(order)
@@ -317,6 +335,7 @@ class Command(BaseCommand):
                                     dropoff_floor=getattr(order, "delivery_floor", "") or "",
                                     dropoff_instructions=getattr(order, "delivery_instructions", "") or "",
                                     delivery_fee=order.delivery_fee,
+                                    tip_amount=getattr(order, "tip_amount", 0) or 0,
                                     driver_payout=_dsplit["driver_payout"],
                                     platform_commission=_dsplit["platform_commission"],
                                     delivery_commission_rate_applied=_dsplit["commission_pct"],
@@ -459,6 +478,21 @@ class Command(BaseCommand):
                                 if _dispatch:
                                     from accounts.dispatch import start_dispatch
                                     start_dispatch(_job)
+                                    # Auto-accept: delivery commission
+                                    # captures at confirmation too.
+                                    if _auto_accept:
+                                        try:
+                                            from accounts.wallet_service import (
+                                                capture_delivery_commission as _cap_del,
+                                            )
+                                            _cap_del(_job)
+                                        except Exception:
+                                            import logging as _caplog2
+                                            _caplog2.getLogger("payments").exception(
+                                                "scheduled auto-accept delivery "
+                                                "commission capture failed "
+                                                "order=%s tenant_id=%s",
+                                                order.order_number, tenant.id)
                                     # Wave M M-04: stamp the food-ready time at job
                                     # creation — the release ETA was just stamped on
                                     # the order, so the driver gets it from the start.

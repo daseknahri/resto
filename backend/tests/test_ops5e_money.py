@@ -177,8 +177,13 @@ class CashoutLockoutTests(SimpleTestCase):
             "dcr": patch("accounts.models.DriverCashoutRequest"),
             "debit": patch("accounts.wallet_service.debit_wallet"),
             "credit": patch("accounts.wallet_service.credit_tenant_float"),
+            "summary": patch(
+                "accounts.cash_service.driver_cash_summary",
+                return_value={"cash_held": Decimal("0")}),
+            "cust": patch("accounts.models.Customer"),
         }
         self.m = {k: v.start() for k, v in self._p.items()}
+        self.m["cust"].objects.filter.return_value.values_list.return_value.first.return_value = Decimal("500")
 
     def tearDown(self):
         for v in self._p.values():

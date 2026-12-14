@@ -7,6 +7,8 @@ import { primeOwnerTheme } from "./composables/useOwnerTheme";
 import { initSentry } from "./lib/sentry";
 import { ensureLocale } from "./i18n/localeLoader";
 import { shouldNormalizeDevHost } from "./lib/runtimeHost";
+import { DRIVER_DEFAULT_LOCALE } from "./i18n/config";
+import { getDriverLang } from "./lib/driverPrefs";
 import "./styles/tailwind.css";
 
 const normalizeDevHost = () => {
@@ -38,7 +40,17 @@ app.use(pinia);
 app.use(router);
 
 const localeStore = useLocaleStore(pinia);
-localeStore.bootstrap();
+// Driver English-flash fix (zero-risk, default unchanged): on /driver the
+// first paint uses the stored driver language, else the existing driver
+// default (French), instead of bootstrapping English and flipping after
+// mount. A stored global locale still wins inside bootstrap().
+const isDriverRoute =
+  typeof window !== "undefined" && /(^|\/)driver\/?$/.test(window.location.pathname);
+localeStore.bootstrap(
+  isDriverRoute
+    ? { tenantDefault: getDriverLang() || DRIVER_DEFAULT_LOCALE }
+    : {},
+);
 
 // Load EN (fallback) + the active locale in parallel before mount so:
 //   1. The EN fallback catalog is always in catalog.en before first paint —

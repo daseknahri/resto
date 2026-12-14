@@ -503,6 +503,22 @@
             <span class="font-semibold text-slate-400">{{ t("ownerOrders.note") }}:</span> {{ o.customer_note }}
           </p>
 
+          <!-- Returned / frozen exception closure: returned orders are
+               CANCELLED, so they only appear here in history -- without
+               this panel the P0 closure was unreachable in owner UI
+               (verified live 13 Dec, RICH-123). -->
+          <DeliveryExceptionPanel
+            v-if="o.delivery_job && ['returned','frozen'].includes(o.delivery_job.status)"
+            :job="o.delivery_job"
+            mode="owner"
+            :order-id="o.id"
+            :order="o"
+            :fmt-money="(v) => formatCurrency(v, o.currency)"
+            :acting="deliveryActing === o.id"
+            @action="(action, extra) => deliveryAction(o, action, extra)"
+            @assigned="reloadHistory()"
+          />
+
           <!-- Print button for historical orders -->
           <div class="flex gap-2">
             <button class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" @click="printTicket(o)">
@@ -815,6 +831,8 @@
                   'bg-violet-500/15 border border-violet-500/30 text-violet-300': ['picked_up','arrived_at_customer','returning'].includes(o.delivery_job.status),
                   'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300': o.delivery_job.status === 'delivered',
                   'bg-red-500/15 border border-red-500/30 text-red-300': o.delivery_job.status === 'failed',
+                  'bg-amber-500/15 border border-amber-500/30 text-amber-300': ['returned','frozen'].includes(o.delivery_job.status),
+                  'bg-slate-500/15 border border-slate-500/30 text-slate-300': o.delivery_job.status === 'cancelled',
                 }"
               >{{ t(`ownerOrders.djStatus_${o.delivery_job.status}`) }}</span>
             </div>
@@ -906,6 +924,19 @@
                 <span aria-hidden="true">✓</span> {{ t(`ownerOrders.djResolution_${o.delivery_job.resolution}`) }}
               </p>
             </div>
+
+            <!-- Returned / frozen exception closure (daily readiness) -->
+            <DeliveryExceptionPanel
+              v-if="['returned','frozen'].includes(o.delivery_job.status)"
+              :job="o.delivery_job"
+              mode="owner"
+              :order-id="o.id"
+              :order="o"
+              :fmt-money="(v) => formatCurrency(v, o.currency)"
+              :acting="deliveryActing === o.id"
+              @action="(action, extra) => deliveryAction(o, action, extra)"
+              @assigned="order.fetchOrders()"
+            />
 
             <!-- Rate driver button (only when delivered and not yet rated) -->
             <div v-if="o.delivery_job.status === 'delivered' && !o.delivery_job.restaurant_driver_rating">
@@ -1213,7 +1244,7 @@
           <!-- Settle / Mark paid — record payment collected (cash/card); on a
                ready dine-in order this also closes the open tab. -->
           <button
-            v-if="o.payment_status !== 'paid' && o.status !== 'cancelled'"
+            v-if="o.payment_status !== 'paid' && o.status !== 'cancelled' && o.confirmation_state !== 'awaiting_call'"
             class="ui-btn-outline ui-press inline-flex items-center gap-1.5 border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-300 hover:border-emerald-400"
             :disabled="settlingOrderId === o.id"
             :aria-busy="settlingOrderId === o.id"
@@ -1382,6 +1413,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import DriverAssignPicker from '../components/DriverAssignPicker.vue';
+import DeliveryExceptionPanel from '../components/DeliveryExceptionPanel.vue';
 import OwnerOrdersTrackModal from "../components/OwnerOrdersTrackModal.vue";
 import OwnerOrders86Board from "../components/OwnerOrders86Board.vue";
 import OwnerOrdersFilterSheet from "../components/OwnerOrdersFilterSheet.vue";
@@ -1572,7 +1604,7 @@ const orders86MarkAllUnavailable = async () => {
   }
 };
 
-// Open the 86 board; auto-open when sold-out items exist on first load.
+// Open the 86 board on demand (floating Sold-out button).
 const open86BoardFromOrders = () => {
   orders86BoardOpen.value = true;
   orders86Search.value = "";
@@ -1588,10 +1620,10 @@ const seed86Count = async () => {
   try {
     const { data } = await api.get("/dishes/", { timeout: 6000 });
     orders86Dishes.value = Array.isArray(data) ? data : [];
-    // Auto-open panel if there are sold-out items (spec: default open when soldOutCount>0)
-    if (orders86SoldOutCount.value > 0) {
-      orders86BoardOpen.value = true;
-    }
+    // Daily-readiness integration: do NOT auto-open the 86 modal on
+    // load -- it blocked the orders list every visit whenever any dish
+    // was sold out (verified live 13 Dec). The floating Sold-out badge
+    // button still surfaces the count and opens the board on demand.
   } catch { /* non-critical — badge stays at 0 */ }
 };
 
@@ -1733,7 +1765,7 @@ const paymentLabel = (v) => (_PAYMENT_LABELS[v] ? t(_PAYMENT_LABELS[v]) : v);
 // joined with " + " when an order was split across methods). The full ledger
 // stays lazy-loaded behind "Load payment details".
 const paymentMethodsLabel = (o) => (o.payment_methods || [])
-  .map((m) => (m === "cash" ? t("ownerOrders.methodCash") : m === "wallet" ? t("ownerOrders.methodWallet") : m))
+  .map((m) => (m === "cash" ? t("ownerOrders.methodCash") : m === "wallet" ? t("ownerOrders.methodWallet") : m === "card" ? t("dailyReady.methodCard") : m))
   .join(" + ");
 
 // ── Status tabs ───────────────────────────────────────────────────────────────
@@ -2287,19 +2319,24 @@ const settlingOrderId = ref(null);
 const settleOrder = async (payload) => {
   const o = payload?.order ?? payload;
   const cashAmount = payload?.cashAmount ?? null;
+  const tenderMethod = payload?.method === 'card' ? 'card' : 'cash';
   if (settlingOrderId.value) return;
   settlingOrderId.value = o.id;
   try {
     // On a READY order, settling the bill also closes it out (dine-in "settle & close").
     const body = { complete: o.status === "ready" };
     const n = cashAmount !== null && cashAmount !== "" ? Number(cashAmount) : 0;
-    if (n > 0) body.cash_amount = cashAmount;
+    if (tenderMethod === 'card') {
+      body.payment_method = 'card';
+      if (n > 0) body.card_amount = cashAmount;
+    } else if (n > 0) body.cash_amount = cashAmount;
     const res = await api.post(`/owner/orders/${o.id}/mark-paid/`, body);
     o.payment_status = res.data.payment_status;
     if (res.data.completed) o.status = res.data.status;
-    if (res.data.cash_recorded) {
+    const recorded = res.data.cash_recorded ?? res.data.card_recorded;
+    if (recorded) {
       const prev = Number(o.amount_paid) || 0;
-      o.amount_paid = (prev + Number(res.data.cash_recorded)).toFixed(2);
+      o.amount_paid = (prev + Number(recorded)).toFixed(2);
       if (res.data.payment_status === "paid") o.outstanding = "0.00";
     }
     toast.show(t("ownerOrders.markedPaid"), "success");
@@ -2366,10 +2403,14 @@ const DJ_ACTION_TOASTS = {
   redispatched: "ownerOrders.djAction_redispatched",
   refunded_cancelled: "ownerOrders.djAction_refunded_cancelled",
   noshow_paid: "ownerOrders.djAction_noshow_paid",
+  returned_refunded: "ownerOrders.djAction_refunded_cancelled",
+  returned_redispatched: "ownerOrders.djAction_redispatched",
+  frozen_reassigned: "ownerOrders.djAction_redispatched",
+  frozen_failed: "ownerOrders.djActionDone",
 };
 const deliveryActing = ref(null);  // order id currently being resolved
 const djConfirmId = ref(null);     // order id awaiting refund_cancel inline confirm
-const deliveryAction = async (o, action) => {
+const deliveryAction = async (o, action, extra = {}) => {
   if (deliveryActing.value) return;
   // Paying the driver for a customer no-show is a money-out action — confirm it (its sibling
   // refund-cancel already gates behind the inline confirm; this one fired on a single tap).
@@ -2387,10 +2428,13 @@ const deliveryAction = async (o, action) => {
   }
   deliveryActing.value = o.id;
   try {
-    const { data } = await api.post(`/owner/orders/${o.id}/delivery-action/`, { action });
+    const { data } = await api.post(`/owner/orders/${o.id}/delivery-action/`, { action, ...extra });
     toast.show(t(DJ_ACTION_TOASTS[data.resolution] || "ownerOrders.djActionDone"), 'success');
     djConfirmId.value = null;
     await order.fetchOrders();
+    // Returned closure lives in history (cancelled orders): refresh it
+    // too so the exception panel clears after resolution.
+    if (activeTab.value === 'history') reloadHistory();
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('ownerOrders.djActionFailed'), 'error');
     djConfirmId.value = null;

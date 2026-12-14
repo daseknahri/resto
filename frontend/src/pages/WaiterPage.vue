@@ -647,9 +647,11 @@
             @close="settleChooser = null"
             @load-seat-groups="loadSeatGroups(settleChooser)"
             @pay-cash="payCash(settleChooser, $event)"
+            @pay-card="payCard(settleChooser, $event)"
             @pay-wallet="payWallet(settleChooser)"
             @pay-cash-for-seat="payCashForSeat(settleChooser, $event)"
             @pay-wallet-for-seat="payWalletForSeat(settleChooser, $event)"
+            @pay-card-for-seat="payCardForSeat(settleChooser, $event)"
           />
         </div>
       </div>
@@ -2678,6 +2680,42 @@ const payCash = async (order, mode) => {
     return;
   }
   // Clear the intent key on success so the next settle gets a fresh key.
+  settleIntentKey.value = null;
+  settleIntentOrderId.value = null;
+  await showSettleFeedback(data, order);
+};
+
+// Card (TPE): recording only — same postPayment path with method 'card'
+// (BE contract 5); the amount never enters the cash drawer / Z cash line.
+const payCard = async (order, mode) => {
+  if (!(await ensureShiftForAction())) return;
+  const intentKey = settleIntentKey.value;
+  settleChooser.value = null;
+  const amount = mode === 'full' ? null : _resolvedSplitAmount(order);
+  const { data, errorCode } = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  if (!data) {
+    if (errorCode === 'overpay' || errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpay'), 'error'); return; }
+    toast.show(t('waiterPage.markPaidFailed'), 'error');
+    return;
+  }
+  settleIntentKey.value = null;
+  settleIntentOrderId.value = null;
+  await showSettleFeedback(data, order);
+};
+
+const payCardForSeat = async (order, seat) => {
+  if (!(await ensureShiftForAction())) return;
+  const amount = parseFloat(seat.payable ?? seat.subtotal);
+  if (!amount || amount <= 0) return;
+  const intentKey = settleIntentKey.value;
+  settleChooser.value = null;
+  splitBySeatMode.value = false;
+  const { data, errorCode } = await waiter.postPayment(order.id, 'card', amount, intentKey);
+  if (!data) {
+    if (errorCode === 'overpay' || errorCode === 'overpay_cash') { toast.show(t('waiterPage.overpay'), 'error'); return; }
+    toast.show(t('waiterPage.markPaidFailed'), 'error');
+    return;
+  }
   settleIntentKey.value = null;
   settleIntentOrderId.value = null;
   await showSettleFeedback(data, order);

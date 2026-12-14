@@ -35,16 +35,17 @@ def _money(value):
 
 
 def _cod_for_job(job):
-    """(collect_cash, cod_amount_str|None) for a job's order, best-effort.
+    """(collect_cash, amount_due_str|None, tip_str|None) for a job's order.
 
-    Mirrors accounts.views._order_summary_dict: the driver collects the order
-    total in cash unless the order is already paid. Cross-schema read; any
-    failure returns (None, None) — unknown, never an invented amount.
+    Daily-readiness P1-6: amount due is NET (total minus wallet/partial
+    already collected — same measure as the in-app offer), never the
+    gross total. Cross-schema read; any failure returns
+    (None, None, None) — unknown, never an invented amount.
     """
     tenant_id = getattr(job, "tenant_id", None)
     order_number = getattr(job, "order_number", None)
     if tenant_id is None or not order_number:
-        return None, None
+        return None, None, None
     try:
         from django_tenants.utils import schema_context
 
@@ -57,39 +58,66 @@ def _cod_for_job(job):
             .first()
         )
         if not schema:
-            return None, None
+            return None, None, None
         with schema_context(schema):
-            row = (
-                Order.objects.filter(order_number=order_number)
-                .values("total", "payment_status")
-                .first()
+            order = (
+                Order.objects.filter(order_number=order_number).first()
             )
-        if not row:
-            return None, None
-        collect = (row.get("payment_status") or "") != "paid"
-        return collect, (str(row["total"]) if collect else "0")
+            if order is None:
+                return None, None, None
+            from decimal import Decimal as _Dec
+            total = _Dec(str(order.total or 0))
+            if (order.payment_status or "") == "paid":
+                due = _Dec("0")
+            else:
+                try:
+                    from menu.views import _order_collected_net
+                    already = _Dec(str(_order_collected_net(order, tenant_id)))
+                except Exception:
+                    already = _Dec(str(order.wallet_amount_paid or 0))
+                due = max(_Dec("0"), total - already)
+            tip = _Dec(str(getattr(order, "tip_amount", 0) or 0))
+        due = due.quantize(_Dec("0.01"))
+        return due > 0, str(due), str(tip.quantize(_Dec("0.01")))
     except Exception:
         logger.debug(
             "driver_realtime COD lookup failed job_id=%s",
             getattr(job, "id", None), exc_info=True,
         )
-        return None, None
+        return None, None, None
 
 
 def offer_payload(job, restaurant_name="", cod=None):
     """The shared offer payload (WS frame + push data). ``cod`` may carry a
     precomputed (collect_cash, cod_amount) pair (tests / callers that already
     read the order); otherwise it is looked up best-effort."""
-    collect_cash, cod_amount = cod if cod is not None else _cod_for_job(job)
+    if cod is not None:
+        collect_cash, cod_amount = cod[0], cod[1]
+        tip_amount = cod[2] if len(cod) > 2 else None
+    else:
+        collect_cash, cod_amount, tip_amount = _cod_for_job(job)
+    if tip_amount is None:
+        _tip = getattr(job, "tip_amount", None)
+        tip_amount = _money(_tip) if _tip else "0.00"
+    # Effective (min-floored) payout — the lock-screen number must match
+    # the in-app offer and what the wallet will credit.
+    try:
+        from accounts.delivery_config import effective_payout
+        _payout = str(effective_payout(getattr(job, "driver_payout", 0) or 0))
+    except Exception:
+        _payout = _money(getattr(job, "driver_payout", None))
     expires = getattr(job, "offer_expires_at", None)
     return {
         "job_id": getattr(job, "id", None),
         "order_number": getattr(job, "order_number", "") or "",
         "restaurant_name": restaurant_name or "",
-        "payout": _money(getattr(job, "driver_payout", None)),
+        "payout": _payout,
+        "driver_payout_effective": _payout,
+        "tip_amount": tip_amount,
         "delivery_fee": _money(getattr(job, "delivery_fee", None)),
         "collect_cash": collect_cash,
         "cod_amount": cod_amount,
+        "amount_due": cod_amount,
         "is_open_pool": bool(getattr(job, "is_open_pool", False)),
         "offer_expires_at": expires.isoformat() if expires else None,
         "deep_link": f"{DRIVER_DEEP_LINK}?offer={getattr(job, 'id', '')}",

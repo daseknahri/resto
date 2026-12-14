@@ -81,3 +81,26 @@ describe("useSessionStore — role getters", () => {
     expect(store.isAuthenticated).toBe(false);
   });
 });
+
+describe("useSessionStore -- canKitchen (daily-readiness integration)", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("owner always can; staff need effective permissions.kitchen", () => {
+    const store = useSessionStore();
+    store.user = { role: "tenant_owner", permissions: { kitchen: false } };
+    expect(store.canKitchen).toBe(true);
+    store.user = { role: "tenant_staff", permissions: { kitchen: true, manage_orders: false } };
+    expect(store.canKitchen).toBe(true);
+    // No manage_orders fallback: BE sends effective kitchen (incl.
+    // manage_orders), so kitchen=false means no KDS even for managers
+    // on a payload that says so, and a missing flag is not a pass.
+    store.user = { role: "tenant_staff", permissions: { kitchen: false, manage_orders: true } };
+    expect(store.canKitchen).toBe(false);
+    store.user = { role: "tenant_staff", permissions: { manage_orders: true } };
+    expect(store.canKitchen).toBe(false);
+    store.user = null;
+    expect(store.canKitchen).toBe(false);
+  });
+});

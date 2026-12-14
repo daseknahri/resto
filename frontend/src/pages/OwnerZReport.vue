@@ -167,6 +167,11 @@
           <p class="ui-stat-label print:text-slate-500">{{ t("zReport.collectedWallet") }}</p>
           <p class="text-xl font-bold tabular-nums text-sky-300 print:text-sky-700">{{ fmtMoney(report.collected.wallet) }}</p>
         </div>
+        <!-- Collected card (TPE) — separate from cash, never in drawer -->
+        <div v-if="extras && extras.card !== null" class="ui-admin-subcard ui-reveal space-y-1.5 p-3 print:border print:border-slate-300 print:bg-white print:shadow-none">
+          <p class="ui-stat-label print:text-slate-500">{{ t("dailyReady.zCard") }}</p>
+          <p class="text-xl font-bold tabular-nums text-indigo-300 print:text-indigo-700">{{ fmtMoney(extras.card) }}</p>
+        </div>
         <!-- Collected total -->
         <div class="ui-admin-subcard ui-reveal space-y-1.5 p-3 border-[var(--color-secondary)]/30 print:border print:border-slate-300 print:bg-white print:shadow-none">
           <p class="ui-stat-label print:text-slate-500">{{ t("zReport.collectedTotal") }}</p>
@@ -209,6 +214,60 @@
           <p class="text-[11px] text-slate-500 print:text-slate-600">{{ t("zReport.netLabelHint") }}</p>
         </div>
         <p class="text-2xl font-bold tabular-nums text-[var(--color-secondary)] print:text-slate-800">{{ fmtMoney(report.net) }}</p>
+      </div>
+
+      <!-- Driver cash + commission + unresolved (daily readiness) -->
+      <div
+        v-if="extras && (extras.hasDriverCash || extras.hasCommission || extras.unresolvedReturned || extras.unresolvedFrozen || extras.unresolvedFailed)"
+        class="ui-workspace-stage ui-reveal space-y-2 rounded-xl border border-amber-500/30 px-4 py-3 print:border-slate-300 print:bg-white"
+      >
+        <div v-if="extras.tillCash !== null" class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="text-sm font-semibold text-slate-200 print:text-black">{{ t("dailyReady.zTillCash") }}</span>
+          <span class="text-lg font-bold tabular-nums text-emerald-300 print:text-emerald-700">{{ fmtMoney(extras.tillCash) }}</span>
+        </div>
+        <p v-if="extras.tillCash !== null" class="text-[11px] text-slate-500 print:text-slate-600">{{ t("dailyReady.zTillCashHint") }}</p>
+        <div v-if="extras.heldTotal !== null" class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="text-sm font-semibold text-slate-200 print:text-black">{{ t("dailyReady.zDriverHeld") }}</span>
+          <span class="text-lg font-bold tabular-nums text-amber-300 print:text-amber-700">{{ fmtMoney(extras.heldTotal) }}</span>
+        </div>
+        <p v-if="extras.heldTotal !== null" class="text-[11px] text-slate-500 print:text-slate-600">{{ t("dailyReady.zDriverHeldHint") }}</p>
+        <ul v-if="extras.heldByDriver.length" class="space-y-1">
+          <li v-for="row in extras.heldByDriver" :key="row.driverId ?? row.driverName" class="flex justify-between gap-3 text-xs">
+            <span class="min-w-0 truncate text-slate-300 print:text-black">{{ row.driverName || ('#' + row.driverId) }}</span>
+            <span class="tabular-nums font-semibold text-amber-200 print:text-amber-700">{{ fmtMoney(row.amount) }}</span>
+          </li>
+        </ul>
+        <dl class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3">
+          <div v-if="extras.handinsTodayTotal !== null">
+            <dt class="text-slate-500 print:text-slate-600">{{ t("dailyReady.zHandinsToday") }}<template v-if="extras.handinsTodayCount !== null"> ({{ extras.handinsTodayCount }})</template></dt>
+            <dd class="font-bold tabular-nums text-slate-100 print:text-black">{{ fmtMoney(extras.handinsTodayTotal) }}</dd>
+          </div>
+          <div v-if="extras.pendingHandinsTotal !== null">
+            <dt class="text-slate-500 print:text-slate-600">{{ t("dailyReady.zPendingHandins") }}<template v-if="extras.pendingHandinsCount !== null"> ({{ extras.pendingHandinsCount }})</template></dt>
+            <dd class="font-bold tabular-nums text-amber-200 print:text-amber-700">{{ fmtMoney(extras.pendingHandinsTotal) }}</dd>
+          </div>
+          <div v-if="extras.cashoutsTodayTotal !== null">
+            <dt class="text-slate-500 print:text-slate-600">{{ t("dailyReady.zCashoutsToday") }}<template v-if="extras.cashoutsTodayCount !== null"> ({{ extras.cashoutsTodayCount }})</template></dt>
+            <dd class="font-bold tabular-nums text-slate-100 print:text-black">{{ fmtMoney(extras.cashoutsTodayTotal) }}</dd>
+          </div>
+          <div v-if="extras.commissionOwed !== null">
+            <dt class="text-slate-500 print:text-slate-600">{{ t("dailyReady.zCommissionOwed") }}</dt>
+            <dd class="font-bold tabular-nums text-amber-200 print:text-amber-700">{{ fmtMoney(extras.commissionOwed) }}</dd>
+          </div>
+          <div v-if="extras.commissionAccruedToday !== null">
+            <dt class="text-slate-500 print:text-slate-600">{{ t("dailyReady.zCommissionAccrued") }}</dt>
+            <dd class="font-bold tabular-nums text-slate-100 print:text-black">{{ fmtMoney(extras.commissionAccruedToday) }}</dd>
+          </div>
+        </dl>
+        <p v-if="extras.commissionOwed !== null" class="text-[11px] text-slate-500 print:text-slate-600">{{ t("dailyReady.zSettleHint") }}</p>
+        <p
+          v-if="extras.unresolvedReturned || extras.unresolvedFrozen || extras.unresolvedFailed"
+          class="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs font-semibold text-red-200 print:border-slate-300 print:bg-white print:text-red-700"
+          role="alert"
+        >
+          {{ t("dailyReady.zUnresolved") }}:
+          {{ t("dailyReady.zUnresolvedLine", { returned: extras.unresolvedReturned, frozen: extras.unresolvedFrozen, failed: extras.unresolvedFailed }) }}
+        </p>
       </div>
 
       <!-- Voids -->
@@ -321,7 +380,8 @@
                 <th scope="col" class="py-1.5 pe-2 font-medium">{{ t("zReport.staffName") }}</th>
                 <th scope="col" class="py-1.5 pe-2 font-medium text-center">{{ t("zReport.staffOrders") }}</th>
                 <th scope="col" class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.staffCash") }}</th>
-                <th scope="col" class="py-1.5 font-medium text-end">{{ t("zReport.staffWallet") }}</th>
+                <th scope="col" class="py-1.5 pe-2 font-medium text-end">{{ t("zReport.staffWallet") }}</th>
+                <th scope="col" class="py-1.5 font-medium text-end">{{ t("dailyReady.zCard") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -333,7 +393,8 @@
                 <td class="py-1.5 pe-2 font-medium text-slate-200 print:text-black">{{ row.name }}</td>
                 <td class="py-1.5 pe-2 text-center text-slate-400 print:text-slate-600">{{ row.orders }}</td>
                 <td class="py-1.5 pe-2 text-end tabular-nums text-emerald-300 print:text-emerald-700">{{ fmtMoney(row.collected_cash) }}</td>
-                <td class="py-1.5 text-end tabular-nums text-sky-300 print:text-sky-700">{{ fmtMoney(row.collected_wallet) }}</td>
+                <td class="py-1.5 pe-2 text-end tabular-nums text-sky-300 print:text-sky-700">{{ fmtMoney(row.collected_wallet) }}</td>
+                <td class="py-1.5 text-end tabular-nums text-indigo-300 print:text-indigo-700">{{ fmtMoney(row.collected_card ?? 0) }}</td>
               </tr>
             </tbody>
           </table>
@@ -484,6 +545,7 @@ import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import api from "../lib/api";
 import { formatCurrencyString } from "../lib/intlFormatters";
+import { zReportExtras } from "../lib/dailyReadiness";
 
 defineOptions({ name: "OwnerZReport" });
 
@@ -493,6 +555,7 @@ const toast = useToastStore();
 const tenant = useTenantStore();
 
 const report = ref(null);
+const extras = computed(() => zReportExtras(report.value));
 const loading = ref(false);
 const exporting = ref(false);
 const error = ref("");

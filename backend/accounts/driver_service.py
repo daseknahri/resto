@@ -115,11 +115,39 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     from django.utils import timezone as _tz
     from .models import Customer, DeliveryJob, DriverPayout, RideRequest, WalletTransaction
 
-    earned = (
+    delivered_earned = (
         DeliveryJob.objects
         .filter(driver_id=driver_id, status=DeliveryJob.Status.DELIVERED)
         .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
     ) or Decimal("0")
+    # Daily-readiness P1-4: return/no-show pay and tips are real wallet
+    # earnings — the tiles must include them or they never reconcile
+    # with the wallet. Ledger keys: return:{job} / noshow:{job} /
+    # tip:{job} (EARNING rows).
+    from django.db.models import Q as _Q
+
+    _extra_qs = WalletTransaction.objects.filter(
+        customer_id=driver_id, type=WalletTransaction.Type.EARNING,
+    ).filter(
+        _Q(idempotency_key__startswith="return:")
+        | _Q(idempotency_key__startswith="noshow:")
+        | _Q(idempotency_key__startswith="tip:")
+    )
+    _extra_agg = _extra_qs.aggregate(
+        return_noshow=Sum(
+            "amount",
+            filter=_Q(idempotency_key__startswith="return:")
+            | _Q(idempotency_key__startswith="noshow:"),
+        ),
+        tips=Sum("amount", filter=_Q(idempotency_key__startswith="tip:")),
+    )
+    return_noshow_earned = _extra_agg["return_noshow"] or Decimal("0")
+    tips_earned = _extra_agg["tips"] or Decimal("0")
+    earned = (
+        Decimal(str(delivered_earned))
+        + Decimal(str(return_noshow_earned))
+        + Decimal(str(tips_earned))
+    )
     paid = (
         DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]
     ) or Decimal("0")
@@ -169,6 +197,29 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
             earned_today_raw += (_payout_eff if _payout_eff is not None else _payout) or Decimal("0")
             deliveries_today += 1
 
+    # Return/no-show/tip credits bucketed by tenant-local day, same
+    # per-tenant rule as delivered jobs (wallet rows carry tenant_id).
+    return_noshow_today_raw = Decimal("0")
+    tips_today_raw = Decimal("0")
+    for _tx_tenant_id, _tx_created, _tx_amount, _tx_key in _extra_qs.filter(
+        created_at__gte=now - _td(days=2),
+    ).values_list("tenant_id", "created_at", "amount", "idempotency_key"):
+        if _tx_created is None:
+            continue
+        if _tx_tenant_id not in _tz_cache:
+            _tz_cache[_tx_tenant_id] = (
+                _tenant_timezone(_tx_tenant_id)
+                if _tx_tenant_id else "Africa/Casablanca"
+            )
+        if _is_tenant_today(_tx_created, _tz_cache[_tx_tenant_id], now):
+            if (_tx_key or "").startswith("tip:"):
+                tips_today_raw += Decimal(str(_tx_amount or 0))
+            else:
+                return_noshow_today_raw += Decimal(str(_tx_amount or 0))
+    earned_today_raw = (
+        earned_today_raw + return_noshow_today_raw + tips_today_raw
+    )
+
     earned = _money(earned)
     paid = _money(paid)
     # Run 8 G3a A2-09: the cash-out total explains why earned − paid can exceed
@@ -213,6 +264,12 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         "rides_completed": rides_completed,
         "earned_today": _money(earned_today_raw),
         "deliveries_today": deliveries_today,
+        # Daily-readiness breakdowns (earned/earned_today include these).
+        "delivered_earned": _money(delivered_earned),
+        "return_no_show_earned": _money(return_noshow_earned),
+        "tips_earned": _money(tips_earned),
+        "return_no_show_today": _money(return_noshow_today_raw),
+        "tips_today": _money(tips_today_raw),
     }
 
 
@@ -371,6 +428,36 @@ def cashout_error_payload(exc) -> dict:
     return {"detail": str(exc), "code": getattr(exc, "code", "cashout_error")}
 
 
+def cashout_net_available(driver_id, balance=None):
+    """Wallet balance minus COD cash held (daily-readiness P1-4,
+    FLAGGED ruling: cash-out is NET of COD held — a driver holding
+    1,000 MAD of restaurant cash cannot also extract earnings and walk
+    with both; hand in first). Returns (net, held) Decimals."""
+    from .cash_service import driver_cash_summary
+    from .models import Customer
+
+    if balance is None:
+        balance = (
+            Customer.objects.filter(pk=driver_id)
+            .values_list("wallet_balance", flat=True).first()
+        ) or Decimal("0")
+    held = driver_cash_summary(driver_id)["cash_held"]
+    net = max(Decimal("0"), _money(balance) - _money(held))
+    return _money(net), _money(held)
+
+
+def _raise_if_cashout_exceeds_net(driver_id, amount, balance):
+    net, held = cashout_net_available(driver_id, balance=balance)
+    if _money(amount) > net:
+        raise CashoutError(
+            f"Cash-out exceeds your balance net of COD cash held "
+            f"(balance {_money(balance)}, COD held {held}, "
+            f"available {net}) — hand in the COD cash first.",
+            code="cashout_exceeds_net_of_cod_held",
+        )
+    return net, held
+
+
 def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS):
     """Driver requests a cash-out: validates wallet ≥ CASHOUT_MIN and amount ≤ balance,
     then creates a PENDING request with a short code. Returns the DriverCashoutRequest."""
@@ -397,6 +484,7 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             raise CashoutError(f"You need at least {CASHOUT_MIN} to cash out", code="below_min")
         if amount <= 0 or amount > balance:
             raise CashoutError("Enter an amount up to your balance", code="bad_amount")
+        _raise_if_cashout_exceeds_net(driver_id, amount, balance)
         # One live request at a time, so a driver can't hand out several codes against one balance.
         if DriverCashoutRequest.objects.filter(
             driver_id=driver_id,
@@ -507,6 +595,16 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             ).update(status=DriverCashoutRequest.Status.EXPIRED, resolved_at=now)
             expired = True
         else:
+            # Re-check net-of-COD-held at confirm: held may have grown
+            # since the request was created. Raising rolls back cleanly
+            # (nothing written yet) and the request stays pending.
+            from .models import Customer as _CustNet
+
+            _bal = (
+                _CustNet.objects.filter(pk=req.driver_id)
+                .values_list("wallet_balance", flat=True).first()
+            ) or Decimal("0")
+            _raise_if_cashout_exceeds_net(req.driver_id, req.amount, _bal)
             wtx = debit_wallet(
                 req.driver_id, req.amount,
                 tx_type=WalletTransaction.Type.CASHOUT,

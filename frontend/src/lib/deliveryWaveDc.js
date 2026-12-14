@@ -20,7 +20,11 @@ export const offerFeeRows = (job) => {
   const fee = num(fb.delivery_fee ?? job.delivery_fee);
   const tip = num(job.tip_amount);
   const cut = num(fb.platform_cut ?? job.platform_commission);
-  const payout = num(fb.driver_payout ?? job.driver_payout);
+  const payout = num(
+    fb.driver_payout_effective ?? job.driver_payout_effective
+    ?? fb.effective_payout ?? job.effective_payout
+    ?? fb.driver_payout ?? job.driver_payout,
+  );
   if (fee != null) rows.push({ key: "feeDelivery", amount: fee });
   if (tip != null && tip > 0) rows.push({ key: "feeTip", amount: tip });
   if (cut != null && cut > 0) rows.push({ key: "feePlatformCut", amount: cut });

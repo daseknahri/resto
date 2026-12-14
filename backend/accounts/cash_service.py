@@ -29,7 +29,7 @@ held reads as ``overdue`` on the driver payload and the admin board, aged
 FIFO (confirmed hand-ins clear the oldest collections first).
 """
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
@@ -42,6 +42,10 @@ payments_logger = logging.getLogger("payments")
 
 _CENT = Decimal("0.01")
 _ZERO = Decimal("0.00")
+# Daily-readiness: a pending hand-in reservation expires after 2h
+# (sweep_delivery_jobs) — long enough to reach the counter, short
+# enough that a forgotten code never reserves cash indefinitely.
+HANDIN_TTL = timedelta(hours=2)
 
 
 class CashHandInError(WalletError):
@@ -218,24 +222,30 @@ def cash_held_map(driver_ids):
     ids = list(driver_ids or [])
     if not ids:
         return {}
+    # Per-(driver, tenant) floor BEFORE summing (daily-readiness P2-10):
+    # an over-confirmed tenant must not offset another restaurant's
+    # held cash in the dispatch cap — mirrors driver_cash_summary.
     collected = {
-        r["driver_id"]: _money(r["total"])
+        (r["driver_id"], r["tenant_id"]): _money(r["total"])
         for r in DeliveryJob.objects.filter(
             driver_id__in=ids,
             status=DeliveryJob.Status.DELIVERED,
             cash_collected__gt=0,
-        ).values("driver_id").annotate(total=Sum("cash_collected"))
+        ).values("driver_id", "tenant_id").annotate(total=Sum("cash_collected"))
     }
     handed = {
-        r["driver_id"]: _money(r["total"])
+        (r["driver_id"], r["tenant_id"]): _money(r["total"])
         for r in DriverCashHandIn.objects.filter(
             driver_id__in=ids, status=DriverCashHandIn.Status.CONFIRMED
-        ).values("driver_id").annotate(total=Sum("amount"))
+        ).values("driver_id", "tenant_id").annotate(total=Sum("amount"))
     }
-    return {
-        i: max((collected.get(i, _ZERO) - handed.get(i, _ZERO)).quantize(_CENT), _ZERO)
-        for i in ids
-    }
+    out = {i: _ZERO for i in ids}
+    for driver_id, tenant_id in set(collected) | set(handed):
+        held = (collected.get((driver_id, tenant_id), _ZERO)
+                - handed.get((driver_id, tenant_id), _ZERO)).quantize(_CENT)
+        if held > 0:
+            out[driver_id] = (out.get(driver_id, _ZERO) + held).quantize(_CENT)
+    return out
 
 
 def _serialize_handin(handin) -> dict:
@@ -254,8 +264,85 @@ def _serialize_handin(handin) -> dict:
         "partner_customer_id": handin.partner_customer_id,
         "note": handin.note or "",
         "created_at": handin.created_at.isoformat() if handin.created_at else None,
+        "expires_at": (
+            (handin.created_at + HANDIN_TTL).isoformat()
+            if handin.created_at and handin.status == "pending" else None
+        ),
         "resolved_at": handin.resolved_at.isoformat() if handin.resolved_at else None,
     }
+
+
+_TERMINAL_HANDIN_STATUSES = ("cancelled", "rejected", "expired")
+
+
+def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
+    """Daily-readiness P1-8: tenant/amount-scoped hand-in idempotency.
+
+    Returns (existing_or_None, effective_key). A live/confirmed hand-in
+    with the same key replays ONLY when driver+amount (+tenant when
+    known) match — reuse with different money is a 409 mismatch, never
+    a silent replay of the wrong hand-in. A TERMINAL hand-in
+    (cancelled/rejected/expired) never traps the retry: a fresh hand-in
+    is created under a derived key."""
+    from .models import DriverCashHandIn
+
+    if not key:
+        return None, None
+    candidate = key
+    for _ in range(8):
+        existing = DriverCashHandIn.objects.filter(
+            idempotency_key=candidate).first()
+        if existing is None:
+            return None, candidate
+        if existing.driver_id != int(driver_id):
+            payments_logger.error(
+                "cash hand-in idempotency-key collision driver_id=%s key=%s",
+                driver_id, key,
+            )
+            raise CashHandInError(
+                "idempotency key collision: belongs to another driver",
+                code="idempotency_collision",
+            )
+        if _money(existing.amount) != _money(amount) or (
+            tenant_id is not None and existing.tenant_id != int(tenant_id)
+        ):
+            raise CashHandInError(
+                "This idempotency key was already used for a different "
+                "hand-in amount or restaurant — send a new key.",
+                code="idempotency_mismatch",
+            )
+        if existing.status in _TERMINAL_HANDIN_STATUSES:
+            candidate = f"{key}:retry:{existing.id}"[:120]
+            continue
+        return existing, candidate
+    raise CashHandInError("Could not allocate a hand-in, try again.", code="retry")
+
+
+def expire_stale_handins(*, now=None) -> int:
+    """Expire pending hand-ins older than HANDIN_TTL (sweep rule).
+    Releases the reservation; the driver re-initiates at the counter.
+    Returns how many expired."""
+    from .models import DriverCashHandIn
+
+    now = now or timezone.now()
+    cutoff = now - HANDIN_TTL
+    stale = list(
+        DriverCashHandIn.objects.filter(
+            status=DriverCashHandIn.Status.PENDING, created_at__lte=cutoff,
+        ).values_list("id", "driver_id", "tenant_id", "amount")[:500]
+    )
+    if not stale:
+        return 0
+    updated = DriverCashHandIn.objects.filter(
+        pk__in=[r[0] for r in stale],
+        status=DriverCashHandIn.Status.PENDING,
+    ).update(status=DriverCashHandIn.Status.EXPIRED, resolved_at=now)
+    if updated:
+        payments_logger.info(
+            "cash hand-ins expired count=%s ttl_hours=%s",
+            updated, HANDIN_TTL.total_seconds() / 3600,
+        )
+    return updated
 
 
 def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
@@ -278,20 +365,13 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
     if amount <= 0:
         raise CashHandInError("Hand-in amount must be positive.", code="bad_amount")
 
+    _effective_key = idempotency_key
     if idempotency_key:
-        existing = DriverCashHandIn.objects.filter(
-            idempotency_key=idempotency_key
-        ).first()
+        existing, _effective_key = _resolve_handin_idempotency(
+            idempotency_key, driver_id=driver_id, amount=amount,
+            tenant_id=tenant_id,
+        )
         if existing is not None:
-            if existing.driver_id != int(driver_id):
-                payments_logger.error(
-                    "cash hand-in idempotency-key collision driver_id=%s key=%s",
-                    driver_id, idempotency_key,
-                )
-                raise CashHandInError(
-                    "idempotency key collision: belongs to another driver",
-                    code="idempotency_collision",
-                )
             return existing, True
 
     with transaction.atomic():
@@ -301,15 +381,11 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
         if driver is None:
             raise CashHandInError("Driver not found.", code="not_found")
         if idempotency_key:
-            existing = DriverCashHandIn.objects.filter(
-                idempotency_key=idempotency_key
-            ).first()
+            existing, _effective_key = _resolve_handin_idempotency(
+                idempotency_key, driver_id=driver_id, amount=amount,
+                tenant_id=tenant_id,
+            )
             if existing is not None:
-                if existing.driver_id != int(driver_id):
-                    raise CashHandInError(
-                        "idempotency key collision: belongs to another driver",
-                        code="idempotency_collision",
-                    )
                 return existing, True
 
         summary = driver_cash_summary(driver_id)
@@ -330,6 +406,15 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
             tenant_id = int(tenant_id)
         except (TypeError, ValueError):
             raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
+        if idempotency_key:
+            # Tenant is known now (explicit or auto-resolved): a key
+            # minted for another restaurant must mismatch, not replay.
+            existing, _effective_key = _resolve_handin_idempotency(
+                idempotency_key, driver_id=driver_id, amount=amount,
+                tenant_id=tenant_id,
+            )
+            if existing is not None:
+                return existing, True
 
         row = next((r for r in held_rows if r["tenant_id"] == tenant_id), None)
         held = row["cash_held"] if row else _ZERO
@@ -354,16 +439,16 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
                     tenant_id=tenant_id,
                     amount=amount,
                     code=code,
-                    idempotency_key=idempotency_key or None,
+                    idempotency_key=_effective_key or None,
                     note=(note or "")[:200],
                 )
                 return handin, False
             except IntegrityError:
                 # Pending-code race (partial unique) or an idempotency-key
                 # race: replay the winner when it is ours, else retry code.
-                if idempotency_key:
+                if _effective_key:
                     existing = DriverCashHandIn.objects.filter(
-                        idempotency_key=idempotency_key
+                        idempotency_key=_effective_key
                     ).first()
                     if existing is not None and existing.driver_id == int(driver_id):
                         return existing, True
@@ -519,18 +604,17 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         return handin
 
 
-def resolve_handin(handin_id, *, action, driver_id=None):
+def resolve_handin(handin_id, *, action, driver_id=None, tenant_id=None):
     """Reject (admin/owner) or cancel (owning driver) a pending hand-in."""
     from .models import DriverCashHandIn
 
     if action not in ("reject", "cancel"):
         raise CashHandInError("Unknown action.", code="bad_action")
     with transaction.atomic():
-        handin = (
-            DriverCashHandIn.objects.select_for_update()
-            .filter(pk=handin_id)
-            .first()
-        )
+        _qs = DriverCashHandIn.objects.select_for_update().filter(pk=handin_id)
+        if tenant_id is not None:
+            _qs = _qs.filter(tenant_id=tenant_id)
+        handin = _qs.first()
         if handin is None:
             raise CashHandInError("Hand-in not found.", code="not_found")
         if action == "cancel" and handin.driver_id != driver_id:

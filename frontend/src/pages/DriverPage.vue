@@ -563,6 +563,21 @@
                 <p class="mt-1 text-base font-bold tabular-nums text-emerald-400">{{ fmtMoney(earnings.owed) }}</p>
               </div>
             </div>
+            <!-- Today breakdown: deliveries + return/no-show + tips (yours) -->
+            <div v-if="earningsBreakdownView && earningsBreakdownView.hasBreakdown" class="border-t border-slate-700/40 space-y-1 px-4 py-3 text-sm">
+              <div class="flex items-center justify-between">
+                <span class="text-slate-400">{{ t('driver.earningsDeliveredToday') }}</span>
+                <span class="font-semibold tabular-nums text-slate-200">{{ fmtMoney(earningsBreakdownView.deliveredToday) }}</span>
+              </div>
+              <div v-if="earningsBreakdownView.returnNoShowToday > 0" class="flex items-center justify-between">
+                <span class="text-slate-400">{{ t('driver.earningsReturnNoShowToday') }}</span>
+                <span class="font-semibold tabular-nums text-slate-200">{{ fmtMoney(earningsBreakdownView.returnNoShowToday) }}</span>
+              </div>
+              <div v-if="earningsBreakdownView.tipsToday > 0" class="flex items-center justify-between">
+                <span class="text-slate-400">{{ t('driver.earningsTipsToday') }}</span>
+                <span class="font-semibold tabular-nums text-emerald-300">{{ fmtMoney(earningsBreakdownView.tipsToday) }}</span>
+              </div>
+            </div>
             <!-- Ride earnings row — only shown when driver has completed rides -->
             <div v-if="earnings.rides_completed > 0" class="border-t border-slate-700/40 flex items-center justify-between px-4 py-3">
               <p class="ui-stat-label">{{ t('driverRides.earningsLabel') }}</p>
@@ -581,13 +596,23 @@
                 <button
                   v-if="!cashout"
                   class="ui-btn-primary ui-press shrink-0 px-4 py-2 text-sm disabled:opacity-50"
-                  :disabled="!earnings.can_cash_out || busy"
+                  :disabled="!earnings.can_cash_out || busy || (earningsBreakdownView && earningsBreakdownView.cashoutBlockedByHeld)"
                   @click="requestCashout"
                 >{{ t('driver.cashOut') }}</button>
               </div>
               <p v-if="!earnings.can_cash_out && !cashout" class="text-[11px] text-slate-500">
                 {{ t('driver.cashOutMin', { amount: fmtMoney(earnings.cashout_min) }) }}
               </p>
+              <p
+                v-if="earningsBreakdownView && earningsBreakdownView.cashoutBlockedByHeld && !cashout"
+                class="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-200"
+                role="alert"
+              >{{ t('driver.cashOutBlockedByHeld', { held: fmtMoney(earningsBreakdownView.cashHeld), net: fmtMoney(earningsBreakdownView.netCashoutMax), min: fmtMoney(earningsBreakdownView.cashoutMin) }) }}</p>
+              <p
+                v-else-if="earningsBreakdownView && earningsBreakdownView.cashoutReducedByHeld && !cashout"
+                class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200"
+                role="alert"
+              >{{ t('driver.cashOutHeldWarning', { held: fmtMoney(earningsBreakdownView.cashHeld), net: fmtMoney(earningsBreakdownView.netCashoutMax) }) }}</p>
               <!-- Active cash-out request: show the code to read to a restaurant -->
               <div v-if="cashout" class="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-4 text-center space-y-2.5">
                 <p class="text-xs font-medium text-emerald-200">{{ t('driver.cashOutShowCode', { amount: fmtMoney(cashout.amount) }) }}</p>
@@ -1240,7 +1265,7 @@
     v-model:error="cashoutModalError"
     :open="cashoutModalOpen"
     :busy="busy"
-    :max-amount="earnings ? Number(earnings.available) : null"
+    :max-amount="earningsBreakdownView ? earningsBreakdownView.netCashoutMax : (earnings ? Number(earnings.available) : null)"
     :fmt-money="fmtMoney"
     @close="closeCashoutModal"
     @submit="submitCashout"
@@ -1282,6 +1307,7 @@ import {
   getDriverLang, setDriverLang,
 } from '../lib/driverPrefs';
 import { offerPaymentType } from '../lib/deliveryWaveDc';
+import { earningsBreakdown } from '../lib/dailyReadiness';
 import { stackCapacity } from '../lib/deliveryWaveDd';
 import {
   amountDue as jobAmountDue,
@@ -1749,6 +1775,9 @@ const activeJobNavigateHref = computed(() => {
 });
 
 const earnings = ref(null);
+const earningsBreakdownView = computed(() =>
+  earningsBreakdown(earnings.value, cashStore.known ? cashStore.cashHeld : null),
+);
 const activeAmountDue = computed(() => jobAmountDue(activeJob.value));
 const fetchEarnings = async () => {
   try {
@@ -1903,6 +1932,14 @@ const CASHOUT_ERROR_KEYS = {
 };
 const cashoutErrorMessageFor = (err) => {
   const code = err?.response?.data?.code;
+  if (code === 'cashout_exceeds_net_of_cod_held') {
+    const b = earningsBreakdownView.value;
+    return t('driver.cashOutBlockedByHeld', {
+      held: fmtMoney(err?.response?.data?.cash_held ?? b?.cashHeld ?? 0),
+      net: fmtMoney(err?.response?.data?.net_available ?? err?.response?.data?.net ?? b?.netCashoutMax ?? 0),
+      min: fmtMoney(b?.cashoutMin ?? earnings.value?.cashout_min ?? 0),
+    });
+  }
   const retryAfter = err?.response?.data?.retry_after;
   if (code === 'locked' && retryAfter) return t('driver.cashOutErrorLockedRetry', { seconds: retryAfter });
   if (code && CASHOUT_ERROR_KEYS[code]) return t(CASHOUT_ERROR_KEYS[code]);
@@ -1985,7 +2022,9 @@ const fetchCashout = async () => {
 const requestCashout = () => {
   _cashoutReturnFocus = document.activeElement;
   errorMsg.value = '';
-  const max = Number(earnings.value?.available || 0);
+  const max = earningsBreakdownView.value
+    ? earningsBreakdownView.value.netCashoutMax
+    : Number(earnings.value?.available || 0);
   cashoutInput.value = String(max);
   cashoutModalError.value = '';
   cashoutModalOpen.value = true;

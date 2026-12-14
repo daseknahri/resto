@@ -160,6 +160,15 @@
                 <p v-if="j.pickup_handover_code" class="mt-2 text-xs font-semibold text-amber-200">{{ t('adminDeliveryJobs.detailHandoverCode') }}: <span class="font-mono text-sm tracking-[0.3em]">{{ j.pickup_handover_code }}</span></p>
                 <p class="mt-2 text-xs text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
                 <div class="mt-2 flex flex-wrap items-start gap-2">
+                  <DeliveryExceptionPanel
+                    v-if="['returned','frozen'].includes(j.status)"
+                    :job="j"
+                    mode="admin"
+                    :fmt-money="fmtMoney"
+                    :acting="actingJobId === j.id"
+                    @action="(action, extra) => doExceptionAction(j, action, extra)"
+                    @assigned="fetchJobs({ background: true })"
+                  />
                   <DriverAssignPicker
                     v-if="isAssignableJob(j)"
                     load-url="/admin/drivers/"
@@ -232,6 +241,15 @@
             <p v-if="j.pickup_handover_code" class="font-semibold text-amber-200">{{ t('adminDeliveryJobs.detailHandoverCode') }}: <span class="font-mono tracking-[0.3em]">{{ j.pickup_handover_code }}</span></p>
             <p class="text-slate-500">{{ t('adminDeliveryJobs.detailTimeline') }}: <span class="text-slate-300">{{ timelineText(j) }}</span></p>
             <div class="flex flex-wrap items-start gap-2 pt-1">
+              <DeliveryExceptionPanel
+                v-if="['returned','frozen'].includes(j.status)"
+                :job="j"
+                mode="admin"
+                :fmt-money="fmtMoney"
+                :acting="actingJobId === j.id"
+                @action="(action, extra) => doExceptionAction(j, action, extra)"
+                @assigned="fetchJobs({ background: true })"
+              />
               <DriverAssignPicker
                 v-if="isAssignableJob(j)"
                 load-url="/admin/drivers/"
@@ -289,6 +307,7 @@ import AppIcon from '../components/AppIcon.vue';
 import { pickupLabelKey } from '../lib/deliveryVocab';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import DriverAssignPicker from '../components/DriverAssignPicker.vue';
+import DeliveryExceptionPanel from '../components/DeliveryExceptionPanel.vue';
 import { isAssignableJob } from '../lib/deliveryWaveDb';
 
 const { t, currentLocale } = useI18n();
@@ -376,6 +395,8 @@ const RESOLUTION_LABELS = {
   admin_cancelled: 'adminDeliveryJobs.resolutionAdminCancelled',
   driver_revoked_unpaid: 'adminDeliveryJobs.resolutionDriverRevokedUnpaid',
   returned: 'adminDeliveryJobs.resolutionReturned',
+  returned_refunded: 'adminDeliveryJobs.resolutionReturnedRefunded',
+  returned_redispatched: 'adminDeliveryJobs.resolutionReturnedRedispatched',
 };
 const resolutionLabel = (r) => t(RESOLUTION_LABELS[r] || 'adminDeliveryJobs.statusUnknown');
 
@@ -512,6 +533,22 @@ const doJobAction = async (j, action) => {
     } else {
       fetchJobs({ background: true });
     }
+  } catch {
+    actionError.value = true;
+  } finally {
+    actingJobId.value = null;
+  }
+};
+
+// Daily-readiness: frozen fail + returned closure via the admin action
+// endpoint (frozen = BE contract #3; confirm_return admin parity landed
+// in integration 13 Dec, delegating to the owner closure logic).
+const doExceptionAction = async (j, action, extra = {}) => {
+  actingJobId.value = j.id;
+  actionError.value = false;
+  try {
+    await api.post(`/admin/delivery-jobs/${j.id}/action/`, { action, ...extra });
+    fetchJobs({ background: true });
   } catch {
     actionError.value = true;
   } finally {

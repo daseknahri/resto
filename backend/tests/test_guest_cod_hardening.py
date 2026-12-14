@@ -137,6 +137,26 @@ class GuestPrepayGateTests(SimpleTestCase):
         self.assertEqual(err[0]["code"], "auth_required")
 
 
+class AwaitingCallGuardTests(SimpleTestCase):
+    """Round 3: kitchen-ready / payment / mark-paid share the confirm guard."""
+
+    def test_awaiting_call_blocks_with_409(self):
+        from menu.views import _awaiting_call_response
+
+        resp = _awaiting_call_response(
+            SimpleNamespace(confirmation_state="awaiting_call"))
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "awaiting_confirmation_call")
+
+    def test_decided_or_plain_orders_pass(self):
+        from menu.views import _awaiting_call_response
+
+        for state in ("none", "confirmed", "rejected"):
+            self.assertIsNone(_awaiting_call_response(
+                SimpleNamespace(confirmation_state=state)))
+        self.assertIsNone(_awaiting_call_response(SimpleNamespace()))
+
+
 class OwnerConfirmTopupTests(TransactionTestCase):
     """P1-6: owner keeps cash -> no top-up; admin -> top-up; flag flips."""
 

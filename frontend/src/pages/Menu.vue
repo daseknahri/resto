@@ -133,6 +133,19 @@
       </RouterLink>
     </Transition>
 
+    <!-- QR table-context TTL expiry notice -->
+    <div
+      v-if="cart.tableContextExpired || cart.cartExpired"
+      class="mx-3 mt-3 flex items-start justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 sm:mx-4"
+      role="alert"
+    >
+      <span>
+        <span class="block font-semibold">{{ t('dailyReady.tableExpiredTitle') }}</span>
+        <span class="block text-xs text-amber-200/85">{{ cart.tableContextExpired ? t('dailyReady.tableExpiredBody') : t('dailyReady.cartExpiredBody') }}</span>
+      </span>
+      <button type="button" class="ui-touch-target shrink-0 rounded-xl border border-amber-400/50 px-3 text-xs font-semibold" @click="cart.dismissExpiryNotice()">{{ t('common.dismiss') }}</button>
+    </div>
+
     <!-- ══ Table context banner ══ -->
     <div v-if="tableContextBanner" class="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3 text-sm text-emerald-100 shadow-sm shadow-black/20">
       <span class="flex min-w-0 items-center gap-2 truncate font-medium" :title="tableContextBanner">
@@ -1060,6 +1073,7 @@ watch(selectedSuperCategorySlug, () => {
 })
 
 onMounted(async () => {
+  cart.expireStaleContext()
   await resolveTableContext()
   branchStore.load()  // Phase 3 (D3): branch list for the location picker
   if (!menuCategories.value.length) await menu.fetchCategories()

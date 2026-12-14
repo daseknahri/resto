@@ -200,7 +200,7 @@ class StaffBulkReadyViewTests(SimpleTestCase):
             resp = self.view(req, order_id=10)
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
-    @patch("menu.views._can_edit_tenant_order", return_value=False)
+    @patch("menu.views._can_kitchen", return_value=False)
     def test_no_manage_orders_perm_is_403(self, _mock):
         req = self.factory.post("/api/staff/orders/10/items/ready-all/", {}, format="json")
         force_authenticate(req, user=_user())
