@@ -7,6 +7,7 @@ owner report (reason required, staff refused), withdraw, admin queue
 gating + confirm-hide/restore transitions.
 """
 from types import SimpleNamespace
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.hashers import make_password
@@ -75,7 +76,8 @@ class PinSwitchTests(SimpleTestCase):
         req.user = user or _user()
         req.tenant = tenant or _tenant()
         req.session = {}
-        return self.view(req)
+        with patch("django.db.transaction.atomic", return_value=nullcontext()):
+            return self.view(req)
 
     def test_cross_tenant_caller_refused(self):
         resp = self._post({"staff_id": 21, "pin": PIN}, user=_user(tenant_id=2))
@@ -91,11 +93,11 @@ class PinSwitchTests(SimpleTestCase):
     def test_owner_or_cross_tenant_target_is_404_style_generic(self, mock_users):
         # Lookup filters role=TENANT_STAFF + tenant, so owner/other-tenant
         # targets come back None -> generic invalid, no oracle.
-        mock_users.filter.return_value.first.return_value = None
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = None
         resp = self._post({"staff_id": 10, "pin": PIN})
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.data["code"], "pin_invalid")
-        _, kwargs = mock_users.filter.call_args
+        _, kwargs = mock_users.select_for_update.return_value.filter.call_args
         self.assertEqual(kwargs["role"], User.Roles.TENANT_STAFF)
         self.assertEqual(kwargs["tenant"].id, 1)
 
@@ -103,7 +105,7 @@ class PinSwitchTests(SimpleTestCase):
     @patch("accounts.models.User.objects")
     def test_wrong_pin_counts_failure_and_audits(self, mock_users, mock_log):
         target = _target(fails=2)
-        mock_users.filter.return_value.first.return_value = target
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = target
         resp = self._post({"staff_id": 21, "pin": "9999"})
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(target.pin_failed_attempts, 3)
@@ -114,7 +116,7 @@ class PinSwitchTests(SimpleTestCase):
     @patch("accounts.models.User.objects")
     def test_fifth_failure_locks(self, mock_users, mock_log):
         target = _target(fails=4)
-        mock_users.filter.return_value.first.return_value = target
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = target
         resp = self._post({"staff_id": 21, "pin": "9999"})
         self.assertEqual(resp.status_code, 400)
         self.assertIsNotNone(target.pin_locked_until)
@@ -125,7 +127,7 @@ class PinSwitchTests(SimpleTestCase):
         from django.utils import timezone
         from datetime import timedelta
         target = _target(locked_until=timezone.now() + timedelta(minutes=10))
-        mock_users.filter.return_value.first.return_value = target
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = target
         resp = self._post({"staff_id": 21, "pin": PIN})
         self.assertEqual(resp.status_code, 429)
         self.assertEqual(resp.data["code"], "pin_locked")
@@ -133,7 +135,7 @@ class PinSwitchTests(SimpleTestCase):
     @patch("accounts.views.user_has_confirmed_mfa", return_value=True)
     @patch("accounts.models.User.objects")
     def test_mfa_target_cannot_pin_switch(self, mock_users, _mfa):
-        mock_users.filter.return_value.first.return_value = _target()
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = _target()
         resp = self._post({"staff_id": 21, "pin": PIN})
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.data["code"], "pin_not_allowed")
@@ -141,7 +143,7 @@ class PinSwitchTests(SimpleTestCase):
     @patch("accounts.views.user_has_confirmed_mfa", return_value=False)
     @patch("accounts.models.User.objects")
     def test_must_change_password_target_cannot_pin_switch(self, mock_users, _mfa):
-        mock_users.filter.return_value.first.return_value = _target(must_change=True)
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = _target(must_change=True)
         resp = self._post({"staff_id": 21, "pin": PIN})
         self.assertEqual(resp.status_code, 403)
 
@@ -151,7 +153,7 @@ class PinSwitchTests(SimpleTestCase):
     @patch("accounts.models.User.objects")
     def test_correct_pin_switches_and_audits(self, mock_users, _mfa, mock_login, mock_log):
         target = _target(fails=1)
-        mock_users.filter.return_value.first.return_value = target
+        mock_users.select_for_update.return_value.filter.return_value.first.return_value = target
         resp = self._post({"staff_id": 21, "pin": PIN})
         self.assertEqual(resp.status_code, 200)
         mock_login.assert_called_once()
@@ -194,7 +196,8 @@ class OwnerRatingModerationTests(SimpleTestCase):
         req = self.factory.post("/api/owner/ratings/42/moderation/", body, format="json")
         req.user = user or _user(role=User.Roles.TENANT_OWNER, pk=10)
         req.tenant = _tenant()
-        return self.view(req, pk=42)
+        with patch("django.db.transaction.atomic", return_value=nullcontext()):
+            return self.view(req, pk=42)
 
     def test_staff_cannot_report(self):
         resp = self._post({"reason": "abusive"}, user=_user(role=User.Roles.TENANT_STAFF))
@@ -214,6 +217,7 @@ class OwnerRatingModerationTests(SimpleTestCase):
     def test_report_suppresses_comment_but_keeps_score(self, mock_ratings, mock_report, _bust, _log):
         rating = _rating()
         mock_ratings.select_related.return_value.get.return_value = rating
+        mock_ratings.select_for_update.return_value.filter.return_value.first.return_value = rating
         mock_report.Reason.values = ["abusive", "fake", "spam", "other"]
         mock_report.objects.create.return_value = SimpleNamespace(id=7)
         resp = self._post({"reason": "abusive"})
@@ -244,7 +248,8 @@ class AdminRatingModerationTests(SimpleTestCase):
         admin = _user(role=User.Roles.PLATFORM_SUPERADMIN, tenant_id=None, pk=1)
         admin.is_superuser = True
         req.user = admin
-        return self.view(req, report_id=7)
+        with patch("django.db.transaction.atomic", return_value=nullcontext()):
+            return self.view(req, report_id=7)
 
     @patch("accounts.views.log_admin_action")
     @patch("tenancy.api._bust_tenant_meta_cache")
@@ -260,7 +265,7 @@ class AdminRatingModerationTests(SimpleTestCase):
         mock_report_cls.Status.PENDING = "pending"
         mock_report_cls.Status.CONFIRMED_HIDDEN = "confirmed_hidden"
         mock_report_cls.Status.RESTORED = "restored"
-        mock_report_cls.objects.select_related.return_value.filter.return_value.first.return_value = report
+        mock_report_cls.objects.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = report
         rating = _rating(status="reported")
         with patch("menu.models.Rating") as mock_rating:
             mock_rating.ModerationStatus = SimpleNamespace(HIDDEN="hidden", VISIBLE="visible")

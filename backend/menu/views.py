@@ -4096,6 +4096,12 @@ class PlaceOrderView(APIView):
             treat a 0-rows result as cap-reached inside the atomic transaction.
             """
 
+        class _BranchUnavailable(Exception):
+            """Branch resolution failed AFTER stock/promo counters were
+            decremented inside the atomic block. Must RAISE (never return a
+            Response from inside atomic — that commits the decrements with
+            no order) so the whole checkout rolls back."""
+
         class _CurrencyUnsupported(Exception):
             """R16 guard: refuse to debit the MAD wallet against a non-MAD order.
 
@@ -4276,16 +4282,13 @@ class PlaceOrderView(APIView):
                 # customer did not choose.
                 try:
                     from .order_service import resolve_order_branch as _resolve_branch
-                    from .order_service import BranchUnavailableError as _BranchUnavailable
+                    from .order_service import BranchUnavailableError as _BranchUnavailableError
                     _order_branch = _resolve_branch(
                         table_slug=table_slug,
                         branch_slug=(request.data.get("branch") or ""),
                     )
-                except _BranchUnavailable:
-                    return Response(
-                        {"detail": "The selected branch is unavailable.", "code": "branch_unavailable"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+                except _BranchUnavailableError:
+                    raise _BranchUnavailable() from None
                 except Exception:
                     _order_branch = None
                 order = Order.objects.create(
@@ -4521,6 +4524,11 @@ class PlaceOrderView(APIView):
                 else status.HTTP_400_BAD_REQUEST
             )
             return Response(_err, status=_st)
+        except _BranchUnavailable:
+            return Response(
+                {"detail": "The selected branch is unavailable.", "code": "branch_unavailable"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except _OutOfStock as _e:
             return Response(
                 {"detail": "Item sold out.", "code": "items_unavailable", "slugs": [_e.slug]},
@@ -15185,25 +15193,36 @@ class OwnerRatingModerationView(APIView):
         tenant = getattr(request, "tenant", None)
         from django.utils import timezone as _tz
         now = _tz.now()
-        rating.moderation_status = Rating.ModerationStatus.REPORTED
-        rating.moderation_reason = reason
-        rating.moderation_reported_at = now
-        rating.moderation_reported_by_user_id = request.user.id
-        rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
-        report = RatingModerationReport.objects.create(
-            tenant=tenant, rating_id=rating.id,
-            order_number=rating.order.order_number, score=rating.score,
-            comment_snapshot=rating.comment or "", reason=reason,
-            reported_by=request.user,
-        )
-        _bust_meta_cache_for_request(request)
-        from sales.audit import log_admin_action
-        log_admin_action(
-            action="rating_reported", request=request, tenant=tenant,
-            target_repr=f"rating:{rating.id}",
-            metadata={"report_id": report.id, "rating_id": rating.id, "score": rating.score, "reason": reason},
-        )
-        return Response({"id": rating.id, "moderation_status": rating.moderation_status, "report_id": report.id})
+        # Row-lock + re-check inside atomic: two concurrent reports used to
+        # both pass the status check and open duplicate admin cases.
+        from django.db import transaction as _tx
+        with _tx.atomic():
+            locked = Rating.objects.select_for_update().filter(pk=rating.pk).first()
+            if locked is None or locked.moderation_status != Rating.ModerationStatus.VISIBLE:
+                return Response(
+                    {"detail": "Already reported — pending admin review.", "code": "already_reported"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            rating = locked
+            rating.moderation_status = Rating.ModerationStatus.REPORTED
+            rating.moderation_reason = reason
+            rating.moderation_reported_at = now
+            rating.moderation_reported_by_user_id = request.user.id
+            rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
+            report = RatingModerationReport.objects.create(
+                tenant=tenant, rating_id=rating.id,
+                order_number=rating.order.order_number, score=rating.score,
+                comment_snapshot=rating.comment or "", reason=reason,
+                reported_by=request.user,
+            )
+            _bust_meta_cache_for_request(request)
+            from sales.audit import log_admin_action
+            log_admin_action(
+                action="rating_reported", request=request, tenant=tenant,
+                target_repr=f"rating:{rating.id}",
+                metadata={"report_id": report.id, "rating_id": rating.id, "score": rating.score, "reason": reason},
+            )
+            return Response({"id": rating.id, "moderation_status": rating.moderation_status, "report_id": report.id})
 
     def delete(self, request, pk, *args, **kwargs):
         rating, err = self._owner_rating(request, pk)
@@ -15213,22 +15232,28 @@ class OwnerRatingModerationView(APIView):
             return Response({"detail": "No pending report to withdraw.", "code": "not_reported"}, status=status.HTTP_409_CONFLICT)
         tenant = getattr(request, "tenant", None)
         from accounts.models import RatingModerationReport
+        from django.db import transaction as _tx
         from django.utils import timezone as _tz
-        RatingModerationReport.objects.filter(
-            tenant=tenant, rating_id=rating.id, status=RatingModerationReport.Status.PENDING,
-        ).update(status=RatingModerationReport.Status.WITHDRAWN, reviewed_at=_tz.now())
-        rating.moderation_status = Rating.ModerationStatus.VISIBLE
-        rating.moderation_reason = ""
-        rating.moderation_reported_at = None
-        rating.moderation_reported_by_user_id = None
-        rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
-        _bust_meta_cache_for_request(request)
-        from sales.audit import log_admin_action
-        log_admin_action(
-            action="rating_report_withdrawn", request=request, tenant=tenant,
-            target_repr=f"rating:{rating.id}", metadata={"rating_id": rating.id},
-        )
-        return Response({"id": rating.id, "moderation_status": rating.moderation_status})
+        with _tx.atomic():
+            locked = Rating.objects.select_for_update().filter(pk=rating.pk).first()
+            if locked is None or locked.moderation_status != Rating.ModerationStatus.REPORTED:
+                return Response({"detail": "No pending report to withdraw.", "code": "not_reported"}, status=status.HTTP_409_CONFLICT)
+            rating = locked
+            RatingModerationReport.objects.filter(
+                tenant=tenant, rating_id=rating.id, status=RatingModerationReport.Status.PENDING,
+            ).update(status=RatingModerationReport.Status.WITHDRAWN, reviewed_at=_tz.now())
+            rating.moderation_status = Rating.ModerationStatus.VISIBLE
+            rating.moderation_reason = ""
+            rating.moderation_reported_at = None
+            rating.moderation_reported_by_user_id = None
+            rating.save(update_fields=["moderation_status", "moderation_reason", "moderation_reported_at", "moderation_reported_by_user_id"])
+            _bust_meta_cache_for_request(request)
+            from sales.audit import log_admin_action
+            log_admin_action(
+                action="rating_report_withdrawn", request=request, tenant=tenant,
+                target_repr=f"rating:{rating.id}", metadata={"rating_id": rating.id},
+            )
+            return Response({"id": rating.id, "moderation_status": rating.moderation_status})
 
 
 # ── Closure dates (holiday / one-off closures) ────────────────────────────────

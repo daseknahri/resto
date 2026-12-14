@@ -2413,6 +2413,13 @@ class OwnerStaffDeleteView(APIView):
         if err is not None:
             return err
 
+        # Validate the permissions payload BEFORE any mutation: a 400 here
+        # must not leave a changed PIN behind (the PIN save used to run
+        # first, so an invalid permissions payload still rotated the PIN).
+        permissions = request.data.get("permissions", {})
+        if not isinstance(permissions, dict):
+            return Response({"detail": "Invalid permissions payload.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+
         # PIN quick-switch: owner sets/clears a staff PIN here. "pin" absent
         # = untouched; null/"" = clear; else 4-6 digits, trivial PINs refused.
         # Only the hash is stored; the PIN is never echoed or logged.
@@ -2427,7 +2434,7 @@ class OwnerStaffDeleteView(APIView):
                 pin_result = False
             else:
                 pin = str(raw_pin).strip()
-                if not pin.isdigit() or not (4 <= len(pin) <= 6):
+                if not (pin.isascii() and pin.isdigit()) or not (4 <= len(pin) <= 6):
                     return Response({"detail": "PIN must be 4 to 6 digits.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 if len(set(pin)) == 1 or pin in ("1234", "12345", "123456", "4321", "654321"):
                     return Response({"detail": "That PIN is too easy to guess.", "code": "pin_too_weak"}, status=status.HTTP_400_BAD_REQUEST)
@@ -2443,10 +2450,6 @@ class OwnerStaffDeleteView(APIView):
                 target_repr=f"user:{staff_user.id}",
                 metadata={"staff_id": staff_user.id},
             )
-
-        permissions = request.data.get("permissions", {})
-        if not isinstance(permissions, dict):
-            return Response({"detail": "Invalid permissions payload.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
 
         _KEY_TO_FIELD = {
             "manage_orders": "perm_manage_orders",
@@ -2638,48 +2641,68 @@ class StaffPinSwitchView(APIView):
         except (TypeError, ValueError):
             staff_id = None
         pin = str(request.data.get("pin") or "").strip()
-        # Tenant-scoped lookup: cross-tenant / owner / admin targets are
-        # indistinguishable from nonexistent (404, no oracle).
-        target = None
-        if staff_id is not None:
-            target = User.objects.filter(
-                id=staff_id, tenant=tenant, role=User.Roles.TENANT_STAFF, is_active=True,
-            ).first()
-        if target is None or not target.staff_pin_hash:
-            return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        # Verify + count failures under a row lock: concurrent wrong PINs
+        # used to read-modify-write pin_failed_attempts unlocked, so a
+        # parallel burst could lose increments and never reach the lockout.
+        # login() stays outside the transaction (session write).
+        from django.db import transaction as _tx
         from django.utils import timezone as _tz
-        now = _tz.now()
-        if target.pin_locked_until and target.pin_locked_until > now:
+        outcome = "invalid"
+        target = None
+        with _tx.atomic():
+            # Tenant-scoped lookup: cross-tenant / owner / admin targets are
+            # indistinguishable from nonexistent (no oracle).
+            if staff_id is not None:
+                target = User.objects.select_for_update().filter(
+                    id=staff_id, tenant=tenant, role=User.Roles.TENANT_STAFF, is_active=True,
+                ).first()
+            if target is None or not target.staff_pin_hash:
+                outcome = "invalid"
+            else:
+                now = _tz.now()
+                if target.pin_locked_until and target.pin_locked_until > now:
+                    outcome = "locked"
+                else:
+                    from django.contrib.auth.hashers import check_password as _check_pw
+                    # ASCII digits only — the pad can only enter 0-9, and
+                    # str.isdigit() also accepts e.g. Arabic-Indic digits.
+                    if not (pin.isascii() and pin.isdigit()) or not _check_pw(pin, target.staff_pin_hash):
+                        target.pin_failed_attempts = (target.pin_failed_attempts or 0) + 1
+                        fields = ["pin_failed_attempts"]
+                        if target.pin_failed_attempts >= _PIN_MAX_FAILS:
+                            from datetime import timedelta as _td
+                            target.pin_locked_until = now + _td(minutes=_PIN_LOCK_MINUTES)
+                            target.pin_failed_attempts = 0
+                            fields.append("pin_locked_until")
+                        target.save(update_fields=fields)
+                        log_admin_action(
+                            action="staff_pin_switch_failed", request=request, tenant=tenant,
+                            target_repr=f"user:{target.id}",
+                            metadata={"from_user_id": request.user.id, "to_user_id": target.id},
+                        )
+                        outcome = "invalid"
+                    elif getattr(target, "must_change_password", False) or user_has_confirmed_mfa(target):
+                        # A PIN must never bypass a second factor or a
+                        # forced password change.
+                        outcome = "not_allowed"
+                    else:
+                        if target.pin_failed_attempts or target.pin_locked_until:
+                            target.pin_failed_attempts = 0
+                            target.pin_locked_until = None
+                            target.save(update_fields=["pin_failed_attempts", "pin_locked_until"])
+                        outcome = "ok"
+        if outcome == "locked":
             return Response(
                 {"detail": "Too many wrong PINs. Try again later.", "code": "pin_locked"},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
-        from django.contrib.auth.hashers import check_password as _check_pw
-        if not pin.isdigit() or not _check_pw(pin, target.staff_pin_hash):
-            target.pin_failed_attempts = (target.pin_failed_attempts or 0) + 1
-            fields = ["pin_failed_attempts"]
-            if target.pin_failed_attempts >= _PIN_MAX_FAILS:
-                from datetime import timedelta as _td
-                target.pin_locked_until = now + _td(minutes=_PIN_LOCK_MINUTES)
-                target.pin_failed_attempts = 0
-                fields.append("pin_locked_until")
-            target.save(update_fields=fields)
-            log_admin_action(
-                action="staff_pin_switch_failed", request=request, tenant=tenant,
-                target_repr=f"user:{target.id}",
-                metadata={"from_user_id": request.user.id, "to_user_id": target.id},
-            )
-            return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
-        # A PIN must never bypass a second factor or a forced password change.
-        if getattr(target, "must_change_password", False) or user_has_confirmed_mfa(target):
+        if outcome == "not_allowed":
             return Response(
                 {"detail": "This account must sign in with its password.", "code": "pin_not_allowed"},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if target.pin_failed_attempts or target.pin_locked_until:
-            target.pin_failed_attempts = 0
-            target.pin_locked_until = None
-            target.save(update_fields=["pin_failed_attempts", "pin_locked_until"])
+        if outcome != "ok":
+            return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
         from_user_id = request.user.id
         login(request, target)  # cycles the session key
         log_admin_action(
@@ -2722,11 +2745,19 @@ class AdminRatingModerationView(APIView):
         ]})
 
     def post(self, request, report_id, *args, **kwargs):
-        from .models import RatingModerationReport
         action = str(request.data.get("action") or "").strip()
         if action not in ("restore", "confirm_hide"):
             return Response({"detail": "action must be restore or confirm_hide.", "code": "invalid_action"}, status=status.HTTP_400_BAD_REQUEST)
-        report = RatingModerationReport.objects.select_related("tenant").filter(id=report_id).first()
+        from django.db import transaction as _tx
+        with _tx.atomic():
+            return self._review_locked(request, report_id, action)
+
+    def _review_locked(self, request, report_id, action):
+        from .models import RatingModerationReport
+        report = (
+            RatingModerationReport.objects.select_for_update(of=("self",))
+            .select_related("tenant").filter(id=report_id).first()
+        )
         if report is None:
             return Response({"detail": "Report not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
         if report.status != RatingModerationReport.Status.PENDING:
@@ -6774,6 +6805,16 @@ class MarketplacePlaceOrderView(APIView):
                     later, raising _PromoCapped would propagate to the outer handler).
                     """
 
+                class _BranchUnavailable(Exception):
+                    """Branch resolution failed after stock/promo/flash
+                    counters were decremented inside atomic. RAISE so the
+                    checkout rolls back — returning a Response from inside
+                    atomic would commit the decrements with no order."""
+
+                class _OrderNumberExhausted(Exception):
+                    """Order-number candidates exhausted after counter
+                    decrements inside atomic — raise to roll back."""
+
                 class _CurrencyUnsupported(Exception):
                     """R16 guard: refuse to debit the MAD wallet against a non-MAD order.
 
@@ -6913,7 +6954,7 @@ class MarketplacePlaceOrderView(APIView):
                                 order_number = _candidate
                                 break
                         else:
-                            return Response({"detail": "Order could not be placed. Please try again."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+                            raise _OrderNumberExhausted()
 
                         from menu.views import _generate_delivery_code as _gen_delivery_code
                         # Busy-mode quote bump (parity with PlaceOrderView): stamp a
@@ -6962,10 +7003,7 @@ class MarketplacePlaceOrderView(APIView):
                                 branch_slug=(request.data.get("branch") or "")
                             )
                         except _MktBranchUnavailable:
-                            return Response(
-                                {"detail": "The selected branch is unavailable.", "code": "branch_unavailable"},
-                                status=status.HTTP_400_BAD_REQUEST,
-                            )
+                            raise _BranchUnavailable() from None
                         except Exception:
                             _mkt_order_branch = None
                         order = _Order.objects.create(
@@ -7205,6 +7243,16 @@ class MarketplacePlaceOrderView(APIView):
                         except Exception:
                             pass  # never fail the order over loyalty accounting
 
+                except _BranchUnavailable:
+                    return Response(
+                        {"detail": "The selected branch is unavailable.", "code": "branch_unavailable"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                except _OrderNumberExhausted:
+                    return Response(
+                        {"detail": "Order could not be placed. Please try again.", "code": "order_number_exhausted"},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
                 except _CurrencyUnsupported:
                     # R16 guard: non-MAD order reached the wallet-debit chokepoint. NO-OP
                     # today (every order is MAD); a clear, non-money-mutating 400 so the

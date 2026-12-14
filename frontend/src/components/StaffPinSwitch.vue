@@ -20,7 +20,7 @@
       :aria-label="t('pinSwitch.title')"
       @click.self="close"
     >
-      <div class="w-full max-w-sm rounded-2xl border border-slate-700/60 bg-slate-900 p-4 shadow-xl">
+      <div class="max-h-[calc(100dvh-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700/60 bg-slate-900 p-4 shadow-xl">
         <div class="flex items-start justify-between gap-3">
           <div>
             <h2 class="text-base font-semibold text-slate-100">{{ t("pinSwitch.title") }}</h2>
