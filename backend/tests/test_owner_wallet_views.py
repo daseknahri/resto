@@ -573,29 +573,12 @@ class TestOwnerTopupNoKeyIdempotency(_TransactionTestCaseH1o):
         # Raw SQL, NOT QuerySet.delete(): the ORM collector follows FKs into
         # tenant-app tables (menu_waitercall.acknowledged_by) that do not
         # exist in the public schema and raises UndefinedTable.
-        with _connection_h1o.cursor() as cur:
-            # R13 M-2: a successful top-up now writes an AdminAuditLog row
-            # with actor=owner_h1. The raw user DELETE below bypasses the
-            # ORM collector (which would SET NULL the actor), so the audit
-            # rows must go first or the DELETE violates the actor FK.
-            cur.execute(
-                "DELETE FROM sales_adminauditlog WHERE actor_id IN "
-                "(SELECT id FROM accounts_user WHERE username = 'owner_h1')"
-            )
-            cur.execute("DELETE FROM accounts_user WHERE username = 'owner_h1'")
-            # One active link per tenant: clear stale links (and their
-            # customers) so each test starts link-free. Wallet rows
-            # reference customers, so they go first.
-            cur.execute("DELETE FROM accounts_tenantcustomerlink")
-            cur.execute("DELETE FROM accounts_wallettransaction")
-            # R13 M-3 (gate fixup): the DB-backed instant-charge velocity
-            # cap (migration 0087) adds a second customer FK of this kind
-            # - velocity rows must go before the customer DELETE, same
-            # pattern as the audit rows above (raw SQL bypasses the ORM
-            # collector, and the live FK carries NO ACTION at the DB level
-            # despite on_delete=CASCADE in the migration).
-            cur.execute("DELETE FROM accounts_instantchargevelocity")
-            cur.execute("DELETE FROM accounts_customer")
+        # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
+        # missed FK children left by earlier files (CustomerOrderRef,
+        # DriverPayout, ...) and failed in other chunk orders.
+        from tests._isolation import reset_public_schema_state
+
+        reset_public_schema_state()
         with _schema_context_h1o(self.SCHEMA):
             from menu.models import Order
 

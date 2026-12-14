@@ -351,15 +351,12 @@ class TestSuspendedCustomerMoneyTargets(_TransactionTestCaseH6):
             from menu.models import Order
 
             Order.objects.all().delete()
-        with _connection_h6.cursor() as cur:
-            cur.execute("DELETE FROM accounts_deliveryjob")
-            cur.execute("DELETE FROM accounts_driverpayout")
-            cur.execute("DELETE FROM accounts_wallettransaction")
-            cur.execute("DELETE FROM accounts_tenantfloattransaction")
-            cur.execute("DELETE FROM sales_adminauditlog")
-            cur.execute("DELETE FROM accounts_customerorderref")
-            cur.execute("DELETE FROM accounts_customer")
-            cur.execute("DELETE FROM accounts_user WHERE username IN ('h6-admin', 'h6-owner')")
+        # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
+        # missed FK children left by earlier files (CustomerOrderRef,
+        # DriverPayout, ...) and failed in other chunk orders.
+        from tests._isolation import reset_public_schema_state
+
+        reset_public_schema_state()
         _TenantH6.objects.filter(pk=self.tenant_row.id).update(float_balance=0)
         from accounts.wallet_service import credit_tenant_float
 

@@ -619,14 +619,12 @@ class _H1H2AdminBase(_TransactionTestCaseH1):
         # public schema and raises UndefinedTable.
         from django.db import connection as _conn_h1
 
-        with _conn_h1.cursor() as cur:
-            cur.execute("DELETE FROM accounts_deliveryjob")
-            cur.execute("DELETE FROM accounts_driverpayout")
-            cur.execute("DELETE FROM accounts_wallettransaction")
-            cur.execute("DELETE FROM accounts_tenantfloattransaction")
-            cur.execute("DELETE FROM sales_adminauditlog")
-            cur.execute("DELETE FROM accounts_customer")
-            cur.execute("DELETE FROM accounts_user WHERE username = 'admin_h1'")
+        # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
+        # missed FK children left by earlier files (CustomerOrderRef,
+        # DriverPayout, ...) and failed in other chunk orders.
+        from tests._isolation import reset_public_schema_state
+
+        reset_public_schema_state()
         _TenantH1.objects.filter(
             pk__in=[type(self).tenant_row.pk, type(self).tenant_b_row.pk]
         ).update(float_balance=0)

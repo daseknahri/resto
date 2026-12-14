@@ -152,19 +152,12 @@ class _SettlementDBBase(TransactionTestCase):
         self.addCleanup(cache.clear)
         # Raw SQL, NOT QuerySet.delete(): the ORM collector follows FKs into
         # tenant-app tables that do not exist in the public schema.
-        with connection.cursor() as cur:
-            cur.execute("DELETE FROM accounts_wallettransaction")
-            cur.execute("DELETE FROM accounts_platformbalancetransaction")
-            cur.execute("DELETE FROM accounts_platformbalance")
-            cur.execute("DELETE FROM accounts_partnercashreceipt")
-            cur.execute("DELETE FROM accounts_tenantcustomerlink")
-            cur.execute("DELETE FROM sales_adminauditlog")
-            cur.execute("DELETE FROM accounts_tenantfloattransaction")
-            cur.execute("DELETE FROM accounts_customerorderref")
-            cur.execute("DELETE FROM accounts_deliveryjob")
-            cur.execute("DELETE FROM accounts_driverpayout")
-            cur.execute("DELETE FROM accounts_customer")
-            cur.execute("DELETE FROM accounts_user WHERE username = 'admin_settle'")
+        # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
+        # missed FK children left by earlier files (CustomerOrderRef,
+        # DriverPayout, ...) and failed in other chunk orders.
+        from tests._isolation import reset_public_schema_state
+
+        reset_public_schema_state()
         Tenant.objects.filter(
             pk__in=[self.tenant_row.pk, self.tenant_b_row.pk, self.tenant_c_row.pk]
         ).update(float_balance=0)

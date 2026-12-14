@@ -807,16 +807,12 @@ class TestInstantChargeVelocityDbBacked(_TransactionTestCaseM3):
         self.addCleanup(_cache_m3.clear)
         # _fixture_teardown is overridden (no stock TRUNCATE), so public-schema
         # rows from earlier tests persist — reset per test.
-        with _connection_m3.cursor() as cur:
-            cur.execute("DELETE FROM accounts_instantchargevelocity")
-            cur.execute("DELETE FROM accounts_wallettransaction")
-            cur.execute("DELETE FROM accounts_tenantcustomerlink")
-            cur.execute(
-                "DELETE FROM sales_adminauditlog WHERE actor_id IN "
-                "(SELECT id FROM accounts_user WHERE username = 'owner_h1c')"
-            )
-            cur.execute("DELETE FROM accounts_user WHERE username = 'owner_h1c'")
-            cur.execute("DELETE FROM accounts_customer")
+        # Shared reset (chunk-pollution fix): hand-listed DELETE subsets
+        # missed FK children left by earlier files (CustomerOrderRef,
+        # DriverPayout, ...) and failed in other chunk orders.
+        from tests._isolation import reset_public_schema_state
+
+        reset_public_schema_state()
         self.owner = _UserM3.objects.create_user(
             username="owner_h1c",
             # No password: force_authenticate() signs the requests in.
