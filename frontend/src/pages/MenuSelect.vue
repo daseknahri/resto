@@ -242,11 +242,19 @@ const statusLabel = computed(() => {
 const menuCategories = computed(() => Array.isArray(menu.categories) ? menu.categories : []);
 const storeSuperCategories = computed(() => Array.isArray(menu.superCategories) ? menu.superCategories : []);
 
-const publishedMenus = computed(() =>
-  [...storeSuperCategories.value]
+const publishedMenus = computed(() => {
+  const all = [...storeSuperCategories.value]
     .filter((sc) => sc.is_published !== false)
-    .sort((a, b) => (a.position || 0) - (b.position || 0))
-);
+    .sort((a, b) => (a.position || 0) - (b.position || 0));
+  // Provisioning leaves an empty default "Menu" next to the real one; a QR
+  // scan then lands on a chooser whose first card is 0 dishes instead of
+  // auto-redirecting to the food. Hide empty menus when a real one exists
+  // (keep them when every menu is empty so the empty state still shows).
+  const nonEmpty = all.filter(
+    (sc) => (sc.category_count ?? menuCategoryCount(sc.slug)) > 0 || menuDishCount(sc.slug) > 0
+  );
+  return nonEmpty.length ? nonEmpty : all;
+});
 
 /** Cover image: sc.image_url first, then first category image in that menu */
 const menuCoverImage = (sc) => {

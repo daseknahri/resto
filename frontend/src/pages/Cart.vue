@@ -1083,6 +1083,8 @@ const onPromoCodeInput = (value) => {
 const autoPromos = ref([]);
 const promoOptOut = ref(false); // explicit opt-out of the automatic offer
 const fetchAutoPromos = async () => {
+  // Menu-only: promotions are a POS surface (403 by design) — never call.
+  if (tenant.isMenuOnlyMode) { autoPromos.value = []; return; }
   try {
     const res = await api.get('/promo-code-check/?auto=1');
     autoPromos.value = Array.isArray(res?.data?.auto_promos) ? res.data.auto_promos : [];
@@ -1622,6 +1624,7 @@ const closedNeedsSchedule = computed(() => closedOrderState.value === 'schedule'
 
 // Pull COD eligibility for the signed-in customer at this restaurant.
 const fetchCodEligibility = async () => {
+  if (tenant.isMenuOnlyMode) { codEligible.value = false; return; }
   if (isTableContextOrder.value) {
     codEligible.value = false;
     return;
@@ -1641,7 +1644,7 @@ const fetchCodEligibility = async () => {
   }
 };
 const fetchLoyaltyConfig = async () => {
-  if (!customerStore.isAuthenticated) {
+  if (tenant.isMenuOnlyMode || !customerStore.isAuthenticated) {
     loyaltyConfig.value = null;
     return;
   }

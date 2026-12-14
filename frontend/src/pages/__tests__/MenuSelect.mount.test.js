@@ -183,6 +183,26 @@ describe("MenuSelect — mount smoke", () => {
     expect(text).toContain("Food");
     expect(text).toContain("Drinks");
   });
+
+  // QR scan: provisioning's empty default "Menu" must not block the
+  // auto-redirect to the one real menu (chooser with a 0-dish first card).
+  it("hides an empty published menu when a real menu exists", async () => {
+    _routes = {
+      "/super-categories/": {
+        data: [
+          superCat({ id: 1, slug: "menu", name: "EmptyDefault", position: 0, category_count: 0 }),
+          superCat({ id: 2, slug: "food", name: "Food", position: 1, category_count: 2 }),
+          superCat({ id: 3, slug: "drinks", name: "Drinks", position: 2, category_count: 1 }),
+        ],
+      },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).not.toContain("EmptyDefault");
+    expect(text).toContain("Food");
+    expect(text).toContain("Drinks");
+  });
 });
 
 // ── C-12: hero image error handler ────────────────────────────────────────────

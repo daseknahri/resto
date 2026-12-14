@@ -808,6 +808,7 @@ const loyaltyAvailable = computed(() =>
   (Number(loyaltyConfig.value?.points_value) || 0) > 0
 )
 const fetchLoyaltyConfig = async () => {
+  if (tenant.isMenuOnlyMode) { loyaltyConfig.value = null; return }
   try {
     const res = await api.get('/customer/loyalty/config/')
     loyaltyConfig.value = res.data?.enabled ? res.data : null
