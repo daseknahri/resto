@@ -123,13 +123,14 @@ class SanitizePhoneTests(SimpleTestCase):
         return OrderHandoffView()
 
     def test_digits_only_returned_unchanged(self):
-        self.assertEqual(self._v()._sanitize_phone("0661234567"), "0661234567")
+        # Moroccan local format normalizes to country code for wa.me.
+        self.assertEqual(self._v()._sanitize_phone("0661234567"), "212661234567")
 
     def test_plus_sign_removed(self):
         self.assertEqual(self._v()._sanitize_phone("+212661234567"), "212661234567")
 
     def test_spaces_removed(self):
-        self.assertEqual(self._v()._sanitize_phone("06 61 23 45 67"), "0661234567")
+        self.assertEqual(self._v()._sanitize_phone("06 61 23 45 67"), "212661234567")
 
     def test_dashes_removed(self):
         self.assertEqual(self._v()._sanitize_phone("06-61-23-45"), "06612345")

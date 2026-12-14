@@ -95,7 +95,8 @@ class RecomputeRatingFakeTenantTests(SimpleTestCase):
         from menu import ratings as ratings_mod
 
         mock_rating = MagicMock()
-        mock_rating.objects.aggregate.return_value = agg
+        # Ratings moderation: recompute excludes hidden before aggregating.
+        mock_rating.objects.exclude.return_value.aggregate.return_value = agg
 
         mock_profile = MagicMock()
 

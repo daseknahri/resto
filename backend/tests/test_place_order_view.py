@@ -599,9 +599,12 @@ class PlaceOrderViewTests(SimpleTestCase):
     @patch("menu.views.Dish.objects")
     @patch("menu.views.Profile.objects")
     def test_cash_without_cod_eligibility_still_requires_wallet(self, profile_mock, dish_mock, promo_mock, _cod_mock):
-        """Choosing cash when NOT COD-eligible falls back to the wallet requirement."""
+        """Cash when NOT trusted-COD eligible AND the COD-with-confirmation
+        switch (A3, 14 Dec 2026) is off falls back to the wallet."""
         promo_mock.filter.return_value = []
-        profile_mock.filter.return_value.first.return_value = _profile()
+        profile = _profile()
+        profile.guest_cod_enabled = False
+        profile_mock.filter.return_value.first.return_value = profile
         dish_mock.filter.return_value.select_related.return_value.prefetch_related.return_value = [_dish(price="10.00")]
 
         # < 10.00 total, not COD-eligible
