@@ -3774,7 +3774,11 @@ class PlaceOrderView(APIView):
             _seat_snap = 0
             if _seat_raw is not None:
                 try:
-                    _seat_snap = max(0, int(_seat_raw))
+                    # POS-KITCHEN 15 Dec: clamp to the sane cover range --
+                    # seat is a PositiveSmallInteger and an out-of-range
+                    # value 500d at insert (mirrors the append path).
+                    _seat_val = int(_seat_raw)
+                    _seat_snap = _seat_val if 0 <= _seat_val <= 99 else 0
                 except (TypeError, ValueError):
                     _seat_snap = 0
             order_items_data.append({
@@ -5789,6 +5793,16 @@ def _can_access_order(request, order, *, my_slugs=None, claimed_slugs=None) -> b
     """
     if _is_tenant_owner(request):
         return True
+    # POS-KITCHEN 15 Dec: kitchen-only staff serve EVERY section -- the
+    # section assignment is a waiter-floor division, and applying it to
+    # the cook made item-ready/fire/bulk 403 section_denied on any table
+    # order in a claimed section (the KDS was dead for the role it was
+    # built for). Branch scoping still applies via _access_denied_response
+    # (checked first) and the cross-branch re-check at the end of the
+    # section path below. Manage-orders waiters keep the section gate:
+    # _is_kitchen_only is False for them.
+    if _is_kitchen_only(request):
+        return not _is_cross_branch_order(request, order)
     if order.fulfillment_type != Order.FulfillmentType.TABLE:
         return True  # pickup/delivery are shared
     if not order.table_slug:
@@ -5914,7 +5928,12 @@ class StaffOrderListView(APIView):
     ]
 
     def get(self, request):
-        if not _can_edit_tenant_order(request):
+        # POS-KITCHEN 15 Dec: the KDS (OwnerKitchen) reads this list via the
+        # waiter store, so kitchen-only staff must be able to read it --
+        # _can_edit_tenant_order alone 403d the whole board for them.
+        # Kitchen already reads the fuller owner order list (_can_kitchen),
+        # so this grants no new exposure. Mutations stay manage-orders.
+        if not (_can_edit_tenant_order(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         # ?recent=1 → recently finished orders (completed/cancelled, last 24h) so a
@@ -5949,7 +5968,10 @@ class StaffOrderListView(APIView):
         # pickup/delivery order (shared), plus any orphan table order (no section
         # or a section with no assigned server) so nothing is ever invisible.
         # Owners see everything.
-        if not _is_tenant_owner(request):
+        # POS-KITCHEN 15 Dec: kitchen-only staff see every section (see
+        # _can_access_order) -- the waiter section filter would hide
+        # claimed-section table tickets from the cook.
+        if not _is_tenant_owner(request) and not _is_kitchen_only(request):
             from .waiter_views import _section_slugs_for
             my_slugs, claimed_slugs = _section_slugs_for(request.user)
             # Only filter once the floor is actually divided into served sections.
@@ -6718,8 +6740,15 @@ class StaffAppendOrderItemsView(APIView):
                 return Response({"detail": f"items[{idx}].dish_slug is required.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
             try:
-                qty = int(entry.get("qty") or 1)
-                if qty < 1:
+                # POS-KITCHEN 15 Dec: cap qty like place-order (max 99) -- an
+                # unbounded fat-finger (1000x) inflated the tab/stock math
+                # and overflowed the Decimal columns into a 500. bool is an
+                # int subclass; True must not silently mean qty 1.
+                _raw_qty = entry.get("qty") or 1
+                if isinstance(_raw_qty, bool):
+                    raise ValueError
+                qty = int(_raw_qty)
+                if qty < 1 or qty > 99:
                     raise ValueError
             except (TypeError, ValueError):
                 return Response({"detail": f"items[{idx}].qty must be a positive integer.", "code": "invalid_items"},
@@ -6748,7 +6777,12 @@ class StaffAppendOrderItemsView(APIView):
             _line_seat = 0
             if _raw_line_seat is not None:
                 try:
-                    _line_seat = max(0, int(_raw_line_seat))
+                    # POS-KITCHEN 15 Dec: seat is a PositiveSmallInteger --
+                    # an out-of-range value 500d at insert. Out of the
+                    # sane cover range falls back to unassigned (0), the
+                    # same fallback as an unparseable seat.
+                    _seat_val = int(_raw_line_seat)
+                    _line_seat = _seat_val if 0 <= _seat_val <= 99 else 0
                 except (TypeError, ValueError):
                     _line_seat = 0
             parsed.append({
@@ -6894,6 +6928,19 @@ class StaffAppendOrderItemsView(APIView):
         # Include component PKs in the lock set (skip any that are already combo dishes)
         _all_lock_pks = list(_all_dish_pks) + [pk for pk in _comp_stock_agg if pk not in _all_dish_pks]
 
+        # POS-KITCHEN 15 Dec: the table/status/paid guards above ran on an
+        # unlocked read. A settle/complete/cancel committing while this
+        # request resolved dishes used to let the append land on a PAID /
+        # COMPLETED / CANCELLED tab (items nobody pays for, invisible to
+        # the kitchen). Re-check under the order row lock inside the
+        # atomic block, BEFORE any stock decrement or insert. Lock order
+        # stays dishes-then-order, matching void/comp, so no new deadlock
+        # cycle is introduced.
+        class _AppendBadState(Exception):
+            def __init__(self, code, detail):
+                self.code = code
+                self.detail = detail
+
         try:
             with transaction.atomic():
                 # Lock ALL appended dishes + combo components so we can re-validate
@@ -6902,6 +6949,22 @@ class StaffAppendOrderItemsView(APIView):
                     d.pk: d
                     for d in Dish.objects.select_for_update().filter(pk__in=_all_lock_pks)
                 }
+
+                _locked_order = (
+                    Order.objects.select_for_update().filter(pk=order_id).first()
+                )
+                if _locked_order is None:
+                    raise _AppendBadState("not_found", "Order not found.")
+                if _locked_order.fulfillment_type != Order.FulfillmentType.TABLE:
+                    raise _AppendBadState(
+                        "not_table", "Items can only be appended to table orders.")
+                if _locked_order.status not in self._OPEN_STATUSES:
+                    raise _AppendBadState(
+                        "bad_status", "Order is not in an editable state.")
+                if _locked_order.payment_status == Order.PaymentStatus.PAID:
+                    raise _AppendBadState("already_paid", "Order is already paid.")
+                # Fresh row for the fired_course/total writes below.
+                order = _locked_order
 
                 # Re-validate availability under the lock (catches concurrent disables
                 # of unlimited-stock items that the outer query couldn't see).
@@ -6970,6 +7033,12 @@ class StaffAppendOrderItemsView(APIView):
                 _recompute_order_totals(order)
                 order.save(update_fields=["total", "updated_at"])
 
+        except _AppendBadState as exc:
+            return Response(
+                {"detail": exc.detail, "code": exc.code},
+                status=(status.HTTP_404_NOT_FOUND if exc.code == "not_found"
+                        else status.HTTP_409_CONFLICT),
+            )
         except _OutOfStock as exc:
             return Response(
                 {"detail": f"'{exc.name}' is out of stock.", "code": "out_of_stock", "dish": exc.name},
@@ -7208,6 +7277,27 @@ class StaffVoidOrderItemView(APIView):
                     {"detail": "Order was completed or cancelled concurrently; the void was not applied.",
                      "code": "bad_status"},
                     status=status.HTTP_409_CONFLICT,
+                )
+            # POS-KITCHEN 15 Dec: re-check the paid-cash guard UNDER the
+            # lock too -- a cash settle committing between the unlocked
+            # guard above and this lock left the void shrinking a paid
+            # tab's total below the cash collected, with no refund path.
+            # Roll back the is_voided mark + restock and bail, same as the
+            # terminal re-check.
+            if (
+                order.payment_status == Order.PaymentStatus.PAID
+                and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+            ):
+                transaction.set_rollback(True)
+                return Response(
+                    {
+                        "detail": (
+                            "This order is already paid in cash and cannot be voided "
+                            "automatically. Issue an explicit refund/correction instead."
+                        ),
+                        "code": "cannot_void_paid",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
             # Capture pre-void food subtotal from the item being voided (already saved
             # as voided, so non-voided list won't include it after recompute).
@@ -7616,6 +7706,25 @@ class StaffCompOrderItemView(APIView):
                     {"detail": "Order was completed or cancelled concurrently; the comp was not applied.",
                      "code": "bad_status"},
                     status=status.HTTP_409_CONFLICT,
+                )
+            # POS-KITCHEN 15 Dec: re-check the paid-cash guard UNDER the
+            # lock (mirrors StaffVoidOrderItemView) -- a cash settle
+            # committing between the unlocked guard and this lock left
+            # the comp shrinking a paid tab below the cash collected.
+            if (
+                order.payment_status == Order.PaymentStatus.PAID
+                and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+            ):
+                transaction.set_rollback(True)
+                return Response(
+                    {
+                        "detail": (
+                            "This order is already paid in cash and cannot be comped "
+                            "automatically. Issue an explicit refund/correction instead."
+                        ),
+                        "code": "cannot_comp_paid",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
             _comped_item_subtotal = Decimal(str(item.subtotal or "0"))
             # R11-M5: same shared base as the void path -- _recompute_order_totals
@@ -8602,7 +8711,10 @@ class StaffClockInView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        # POS-KITCHEN 15 Dec: kitchen-only staff must clock in too -- every
+        # KDS mutation is _staff_clocked_in-gated, but clock-in itself
+        # required manage_orders, so a cook could never satisfy the gate.
+        if not (_can_edit_tenant_order(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         from menu.models import Shift as _Shift
@@ -8656,7 +8768,7 @@ class StaffClockOutView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not (_can_edit_tenant_order(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         from menu.models import Shift as _Shift
@@ -8680,7 +8792,7 @@ class StaffMyShiftView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, *args, **kwargs):
-        if not _can_edit_tenant_order(request):
+        if not (_can_edit_tenant_order(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         from menu.models import Shift as _Shift

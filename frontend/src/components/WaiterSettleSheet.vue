@@ -17,8 +17,12 @@
       :key="item.id"
       class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
     >
-      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> <span :class="item.is_comped ? 'text-slate-500 line-through' : ''">{{ item.dish_name }}</span> <span v-if="item.is_comped" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></span>
-      <span class="shrink-0 tabular-nums" :class="item.is_comped ? 'text-slate-500' : 'text-slate-400'">{{ fmtOrderPrice(item.is_comped ? 0 : (item.subtotal ?? item.unit_price * item.qty), order.currency) }}</span>
+      <!-- POS-KITCHEN 15 Dec: a voided line bills 0 too (it was rendered at
+           full price, so the visible lines did not sum to the outstanding
+           header and the customer saw a removed dish charged). Mirrors the
+           comped-line treatment above. -->
+      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> <span :class="(item.is_comped || item.is_voided) ? 'text-slate-500 line-through' : ''">{{ item.dish_name }}</span> <span v-if="item.is_voided" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-red-500/40 bg-red-500/10 px-1.5 py-px text-[10px] font-semibold text-red-300">{{ t('waiterPage.voidedBadge') }}</span> <span v-else-if="item.is_comped" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></span>
+      <span class="shrink-0 tabular-nums" :class="(item.is_comped || item.is_voided) ? 'text-slate-500' : 'text-slate-400'">{{ fmtOrderPrice((item.is_comped || item.is_voided) ? 0 : (item.subtotal ?? item.unit_price * item.qty), order.currency) }}</span>
     </li>
   </ul>
   <!-- Split-by-seat toggle (only for dine-in/table orders with seat data) -->
