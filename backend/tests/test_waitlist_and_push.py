@@ -14,6 +14,14 @@ from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
 from menu.views import WaitlistJoinView, OwnerWaitlistView, OwnerPushSubscribeView
+
+
+def _future(days=7):
+    # Gap 15 Dec: waitlist now enforces the reservation horizon, so the
+    # fixed 2026-06-01 fixture dates aged into the past. Always future.
+    from datetime import timedelta as _td
+    from django.utils import timezone as _tz
+    return (_tz.now() + _td(days=days)).isoformat()
 from accounts.models import User
 
 
@@ -69,7 +77,7 @@ class WaitlistJoinViewTests(SimpleTestCase):
     def test_missing_name_returns_400(self):
         resp = self._post({
             "phone": "0612345678",
-            "booked_for": "2026-06-01T19:00:00Z",
+            "booked_for": _future(),
         })
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("name", resp.data["detail"].lower())
@@ -78,14 +86,14 @@ class WaitlistJoinViewTests(SimpleTestCase):
         resp = self._post({
             "name": "A",
             "phone": "0612345678",
-            "booked_for": "2026-06-01T19:00:00Z",
+            "booked_for": _future(),
         })
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_missing_phone_and_email_returns_400(self):
         resp = self._post({
             "name": "Alice",
-            "booked_for": "2026-06-01T19:00:00Z",
+            "booked_for": _future(),
         })
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -112,7 +120,7 @@ class WaitlistJoinViewTests(SimpleTestCase):
             resp = self._post({
                 "name": "Bot",
                 "phone": "0612345678",
-                "booked_for": "2026-06-01T19:00:00Z",
+                "booked_for": _future(),
                 "hp": "I am a bot",
             })
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -128,7 +136,7 @@ class WaitlistJoinViewTests(SimpleTestCase):
             resp = self._post({
                 "name": "Alice",
                 "phone": "0612345678",
-                "booked_for": "2026-06-01T19:00:00Z",
+                "booked_for": _future(),
             })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(resp.data["status"], "waitlisted")
@@ -142,7 +150,7 @@ class WaitlistJoinViewTests(SimpleTestCase):
             resp = self._post({
                 "name": "Bob",
                 "email": "bob@example.com",
-                "booked_for": "2026-06-01T20:00:00Z",
+                "booked_for": _future(),
                 "party_size": 4,
             })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
@@ -155,7 +163,7 @@ class WaitlistJoinViewTests(SimpleTestCase):
             self._post({
                 "name": "Carol",
                 "phone": "0612345678",
-                "booked_for": "2026-06-01T19:00:00Z",
+                "booked_for": _future(),
                 "party_size": "not-a-number",
             })
         _, kwargs = mock_we.objects.create.call_args

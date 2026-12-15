@@ -1689,11 +1689,22 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
     def validate_metadata(self, value):
         if not isinstance(value, dict):
             return {}
+        # Gap 15 Dec: cap key count + string length and drop non-finite
+        # floats — a public ingest previously stored unbounded metadata
+        # and NaN/Infinity made the Postgres jsonb insert 500.
+        import math as _math
         safe = {}
-        for key, raw in value.items():
+        for key, raw in list(value.items())[:20]:
             safe_key = str(key)[:48]
-            if isinstance(raw, (str, int, float, bool)) or raw is None:
+            if isinstance(raw, bool) or raw is None:
                 safe[safe_key] = raw
+            elif isinstance(raw, float):
+                if _math.isfinite(raw):
+                    safe[safe_key] = raw
+            elif isinstance(raw, int):
+                safe[safe_key] = raw if abs(raw) <= 10**15 else str(raw)[:32]
+            elif isinstance(raw, str):
+                safe[safe_key] = raw[:120]
             elif isinstance(raw, (list, tuple)):
                 safe[safe_key] = [str(x)[:80] for x in list(raw)[:10]]
             elif isinstance(raw, dict):
@@ -14945,8 +14956,8 @@ class OwnerSectionListCreateView(APIView):
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
         color = str(request.data.get("color", "") or "").strip()[:9]
         try:
-            position = int(request.data.get("position"))
-        except (TypeError, ValueError):
+            position = min(10000, max(0, int(request.data.get("position"))))
+        except (TypeError, ValueError, OverflowError):
             position = TableSection.objects.count()
         section = TableSection.objects.create(name=name, color=color, position=position)
         return Response(_serialize_section(section, {}), status=status.HTTP_201_CREATED)
@@ -14963,6 +14974,16 @@ class OwnerSectionDetailView(APIView):
         if section is None:
             return Response({"detail": "Section not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
+        # string iterated char-by-char ("123" -> tables 1,2,3) and an
+        # int/dict 500'd after the name/color save had already landed.
+        for _id_field in ("table_ids", "server_user_ids"):
+            if _id_field in request.data and not isinstance(request.data.get(_id_field), list):
+                return Response(
+                    {"detail": f"{_id_field} must be a list.", "code": "invalid_ids"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         fields = []
         if "name" in request.data:
             name = str(request.data.get("name") or "").strip()[:60]
@@ -14974,7 +14995,7 @@ class OwnerSectionDetailView(APIView):
             fields.append("color")
         if "position" in request.data:
             try:
-                section.position = max(0, int(request.data.get("position")))
+                section.position = min(10000, max(0, int(request.data.get("position"))))
                 fields.append("position")
             except (TypeError, ValueError):
                 pass
@@ -14987,14 +15008,14 @@ class OwnerSectionDetailView(APIView):
 
         # Replace table membership when provided (full set).
         if "table_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("table_ids") or []) if str(i).isdigit()]
+            ids = [int(i) for i in (request.data.get("table_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
             TableLink.objects.filter(section_id=section.id).exclude(id__in=ids).update(section=None)
             if ids:
                 TableLink.objects.filter(id__in=ids).update(section=section)
 
         # Replace waiter assignments when provided (full set).
         if "server_user_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("server_user_ids") or []) if str(i).isdigit()]
+            ids = [int(i) for i in (request.data.get("server_user_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
             # SECURITY (OPS-5-C): whitelist — only accept user_ids that are members
             # of this tenant.  Foreign user_ids are silently dropped so an attacker
             # cannot inject a cross-tenant user into SectionServer (which feeds
@@ -16146,12 +16167,16 @@ class WaitlistJoinView(APIView):
         from django.utils.dateparse import parse_datetime
         from django.utils.timezone import make_aware, is_naive
 
-        name = str(request.data.get("name") or "").strip()
-        phone = str(request.data.get("phone") or "").strip()
-        email = str(request.data.get("email") or "").strip()
+        # Gap 15 Dec: bound every field to its column — the public form
+        # previously 500'd on Postgres varchar/smallint overflow for a
+        # long name/phone/email or party_size > 32767, and accepted
+        # past/absurd-horizon bookings the reservation path refuses.
+        name = str(request.data.get("name") or "").strip()[:150]
+        phone = str(request.data.get("phone") or "").strip()[:50]
+        email = str(request.data.get("email") or "").strip()[:254]
         booked_for_raw = str(request.data.get("booked_for") or "").strip()
         party_size_raw = request.data.get("party_size") or 1
-        notes = str(request.data.get("notes") or "").strip()
+        notes = str(request.data.get("notes") or "").strip()[:1000]
 
         if not name or len(name) < 2:
             return Response({"detail": "name is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -16168,13 +16193,34 @@ class WaitlistJoinView(APIView):
         except (ValueError, TypeError):
             return Response({"detail": "Invalid booked_for datetime."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            party_size = max(1, int(party_size_raw))
-        except (TypeError, ValueError):
+            party_size = min(100, max(1, int(party_size_raw)))
+        except (TypeError, ValueError, OverflowError):
             party_size = 1
+        if email:
+            from django.core.exceptions import ValidationError as _VE
+            from django.core.validators import validate_email as _validate_email
+            try:
+                _validate_email(email)
+            except _VE:
+                return Response({"detail": "Invalid email."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Honeypot check
         if str(request.data.get("hp") or "").strip():
             return Response({"status": "ok"})
+
+        # Same horizon rule as reservations (sales validate_reservation_booked_for):
+        # no past slots (2 min clock-skew grace), max 180 days ahead.
+        _now = timezone.now()
+        if booked_for < _now - timedelta(minutes=2):
+            return Response(
+                {"detail": "Please choose a time in the future."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if booked_for > _now + timedelta(days=180):
+            return Response(
+                {"detail": "Waitlist bookings can be made up to 180 days ahead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         entry = WaitlistEntry.objects.create(
             booked_for=booked_for,
@@ -17429,6 +17475,13 @@ def _import_menu_rows(reader, default_super_cat):
     category_cache = {}  # name.lower() → Category instance
 
     for row_num, row in enumerate(reader, start=2):  # row 1 = header
+        # Gap 15 Dec: enforce the advertised 500-row cap server-side —
+        # a 2 MB file of tiny rows previously imported tens of
+        # thousands of dishes in one request.
+        if row_num - 1 > 500:
+            skipped += 1
+            errors.append("Import stopped at 500 rows — split the file and re-import the rest.")
+            break
         cat_name = str(row.get("category_name") or "").strip()[:150]
         dish_name = str(row.get("dish_name") or "").strip()[:200]
         price_raw = str(row.get("price") or "").strip()
@@ -17439,8 +17492,11 @@ def _import_menu_rows(reader, default_super_cat):
 
         try:
             price = _Dec(price_raw).quantize(_Dec("0.01"))
-            if price < _Dec("0"):
-                raise ValueError("negative price")
+            # Dish.price is max_digits=8: a huge price previously
+            # overflowed at insert and rolled back the WHOLE import
+            # with a 500 instead of skipping the one bad row.
+            if price < _Dec("0") or price > _Dec("999999.99"):
+                raise ValueError("price out of range")
         except (InvalidOperation, ValueError):
             errors.append(f"Row {row_num}: invalid price '{price_raw}' for '{dish_name}' — skipped.")
             skipped += 1
@@ -17471,13 +17527,13 @@ def _import_menu_rows(reader, default_super_cat):
             errors.append(f"Row {row_num}: '{dish_name}' already exists in '{cat_name}' — skipped.")
             continue
 
-        description = str(row.get("description") or "").strip()
+        description = str(row.get("description") or "").strip()[:2000]
         # tags: comma-separated, e.g. "vegetarian,spicy"
         raw_tags = str(row.get("tags") or "").strip()
-        tags = [t.strip().lower() for t in raw_tags.split(",") if t.strip()]
+        tags = [t.strip().lower()[:50] for t in raw_tags.split(",") if t.strip()][:20]
         # allergens: same format
         raw_allergens = str(row.get("allergens") or "").strip()
-        allergens = [a.strip().lower() for a in raw_allergens.split(",") if a.strip()]
+        allergens = [a.strip().lower()[:50] for a in raw_allergens.split(",") if a.strip()][:20]
 
         dish_slug = _make_unique_slug(dish_name, Dish)
         Dish.objects.create(

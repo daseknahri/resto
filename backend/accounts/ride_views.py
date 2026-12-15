@@ -677,13 +677,21 @@ class RideTipView(APIView):
 
         # Parse + validate the amount BEFORE locking anything.
         try:
-            amount = _Decimal(str(request.data.get("amount", "")).strip())
+            # Gap 15 Dec: quantize inside the try — NaN/Infinity/1e999
+            # parse as Decimal but quantize raises InvalidOperation,
+            # which previously escaped as a 500 on a money endpoint.
+            if isinstance(request.data.get("amount"), bool):
+                raise ValueError("bool amount")
+            amount = _Decimal(str(request.data.get("amount", "")).strip()).quantize(
+                _TIP_CENT, rounding=_ROUND_HALF_UP
+            )
+            if not amount.is_finite():
+                raise ValueError("non-finite amount")
         except Exception:
             return Response(
                 {"detail": "Tip amount must be a number.", "code": "bad_amount"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        amount = amount.quantize(_TIP_CENT, rounding=_ROUND_HALF_UP)
         if amount <= 0:
             return Response(
                 {"detail": "Tip amount must be positive.", "code": "bad_amount"},

@@ -1371,12 +1371,24 @@ class AdminTenantDeliveryView(APIView):
             # Snapshot before mutating so the audit row can record old -> new.
             before = {f: getattr(profile, f, None) for f in self._AUDITED_VALUE_FIELDS}
 
+            # Gap 15 Dec: bound to each column's max_digits — a huge
+            # fee previously overflowed at save (500), and a bool
+            # parsed as Decimal("True")-error only by luck of str().
+            _DECIMAL_MAX = {
+                "delivery_fee": _Dec("999999.99"),
+                "delivery_base_fee": _Dec("999999.99"),
+                "delivery_per_km": _Dec("999999.99"),
+                "delivery_free_over": _Dec("99999999.99"),
+                "delivery_minimum_order": _Dec("999999.99"),
+            }
             update_fields = []
             for f in self._DECIMAL_FIELDS:
                 if f in body:
                     try:
+                        if isinstance(body[f], bool):
+                            raise InvalidOperation
                         val = _Dec(str(body[f])).quantize(_Dec("0.01"))
-                        if val < 0:
+                        if val < 0 or val > _DECIMAL_MAX[f]:
                             raise InvalidOperation
                     except (InvalidOperation, ValueError, TypeError):
                         return Response({"detail": f"Invalid value for {f}.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
@@ -1390,7 +1402,10 @@ class AdminTenantDeliveryView(APIView):
                 else:
                     try:
                         rv = float(raw)
-                        if rv < 0:
+                        # NaN passed `rv < 0` and disabled the
+                        # out-of-range guard; cap at plausible max.
+                        import math as _math
+                        if not _math.isfinite(rv) or rv < 0 or rv > 100:
                             raise ValueError
                     except (ValueError, TypeError):
                         return Response({"detail": "Invalid delivery_radius_km.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)

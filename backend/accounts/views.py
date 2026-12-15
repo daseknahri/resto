@@ -14057,7 +14057,11 @@ class OwnerDeliveryRadiusUpdateView(APIView):
         tenant = getattr(request, "tenant", None)
         try:
             radius = float(request.data.get("delivery_radius_km", 0))
-            if radius < 0:
+            # Gap 15 Dec: NaN passed `radius < 0` and Infinity was
+            # stored — a NaN radius silently disables the out-of-range
+            # guard (dist > NaN is False). Cap at the plausible max.
+            import math as _math
+            if not _math.isfinite(radius) or radius < 0 or radius > 100:
                 raise ValueError
         except (TypeError, ValueError):
             return Response({"detail": "delivery_radius_km must be a positive number."}, status=400)

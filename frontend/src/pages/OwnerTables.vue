@@ -530,7 +530,7 @@ import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import { bustCache, isFresh, readCache, writeCache } from "../lib/staleCache";
-import { escapeHtml } from "../lib/escape";
+import { csvSafeCell, escapeHtml } from "../lib/escape";
 
 // Explicit name so <KeepAlive :exclude> in OwnerLayout reliably skips this page
 // (has listener cleanup that must run on unmount).
@@ -1037,9 +1037,7 @@ const exportCsv = () => {
       table.is_active ? "true" : "false",
     ]),
   ];
-  const csv = rows
-    .map((row) => row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(","))
-    .join("\n");
+  const csv = rows.map((row) => row.map(csvSafeCell).join(",")).join("\n");
   const filename = `${safeFileBase(tenantName.value || t("ownerTables.defaultRestaurantName"))}-tables.csv`;
   downloadFile(filename, csv, "text/csv;charset=utf-8");
   toast.show(t("ownerTables.csvExported"), "success");

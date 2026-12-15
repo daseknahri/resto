@@ -28,3 +28,15 @@ export const safeExternalUrl = (url) => {
   const s = String(url ?? "").trim();
   return s.startsWith("http://") || s.startsWith("https://") ? s : "";
 };
+
+/**
+ * Quote a value as a CSV cell, neutralising spreadsheet formula
+ * injection (mirrors backend _csv_safe): a staff/customer-set value
+ * starting with = + - @ tab or CR executes as a formula when the
+ * export is opened in Excel/Sheets, so prefix it with a single quote.
+ */
+export const csvSafeCell = (v) => {
+  const s = String(v ?? "");
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
