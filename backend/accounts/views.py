@@ -3363,6 +3363,8 @@ class AdminWalletBonusView(APIView):
         raw_amount = request.data.get("amount")
         try:
             amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
+            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                raise ValueError('non-finite amount')
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
@@ -3567,6 +3569,8 @@ class AdminFundTenantView(APIView):
         from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         try:
             _fund_amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+            if not _fund_amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                raise ValueError('non-finite amount')
         except (_InvOp, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if _fund_amount <= _Dec("0") or _fund_amount > MAX_SINGLE_MONEY_CREDIT:
@@ -3711,6 +3715,8 @@ class AdminCashTopupView(APIView):
 
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                raise ValueError('non-finite amount')
         except (_InvOp, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
@@ -3732,6 +3738,8 @@ class AdminCashTopupView(APIView):
         if request.data.get("settle_up_to") is not None:
             try:
                 settle_up_to = _Dec(str(request.data.get("settle_up_to"))).quantize(_Dec("0.01"))
+                if not settle_up_to.is_finite():  # NaN quantizes clean; comparisons would 500
+                    raise ValueError('non-finite amount')
             except (_InvOp, TypeError, ValueError):
                 return Response({"detail": "Invalid settle_up_to."}, status=status.HTTP_400_BAD_REQUEST)
             if settle_up_to < _Dec("0"):
@@ -3853,6 +3861,8 @@ class AdminSettleCommissionView(APIView):
         if request.data.get("amount") is not None:
             try:
                 amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+                if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                    raise ValueError('non-finite amount')
             except (_InvOp, TypeError, ValueError):
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
@@ -4123,6 +4133,8 @@ class AdminPlatformSettingsView(APIView):
                 continue
             try:
                 val = _Dec(str(raw)).quantize(_Dec("0.01"))
+                if not val.is_finite():  # NaN quantizes clean; comparisons would 500
+                    raise ValueError('non-finite amount')
             except (InvalidOperation, TypeError, ValueError):
                 return Response(
                     {"detail": f"Invalid value for {field}."},
@@ -4481,6 +4493,8 @@ class AdminCustomerCreditView(APIView):
 
         try:
             amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                raise ValueError('non-finite amount')
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
@@ -4653,6 +4667,8 @@ class AdminWalletVoucherView(APIView):
         raw_amount = request.data.get("amount")
         try:
             amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
+            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
+                raise ValueError('non-finite amount')
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
@@ -11205,7 +11221,12 @@ class DriverJobStatusUpdateView(APIView):
             if _raw_cash is not None and str(_raw_cash).strip() != "":
                 try:
                     from decimal import Decimal as _D
+                    if isinstance(_raw_cash, bool):
+                        raise ValueError("bool cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
+                    if not _cash_collected_input.is_finite():
+                        raise ValueError("non-finite cash_collected")
+                    _cash_collected_input = _cash_collected_input.quantize(_D("0.01"))
                 except Exception:
                     return Response(
                         {"detail": "cash_collected must be a number.", "code": "bad_cash_collected"},
@@ -15261,6 +15282,8 @@ class CustomerTopUpIntentView(APIView):
         raw = str(request.data.get("amount") or "").strip()
         try:
             amount = _D(raw).quantize(_D("0.01"))
+            if not amount.is_finite():
+                raise ValueError("non-finite amount")
         except (_IO, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount < _D("10.00") or amount > _D("2000.00"):
@@ -15484,12 +15507,18 @@ class CustomerTopUpWebhookView(APIView):
         # unparseable amount_total is a 400, not a silent credit of the requested amount.
         amount_total = cs.get("amount_total")
         amount_value = None
-        if amount_total is not None:
-            from decimal import Decimal as _D, InvalidOperation as _IO
-            try:
-                amount_value = (_D(str(amount_total)) / _D("100")).quantize(_D("0.01"))
-            except (_IO, ValueError, TypeError):
+        # Gap hunt C: amount_total is minor units (int) from Stripe. A
+        # bool/str/float/NaN shape, a non-MAD session, a missing session
+        # id (shared "topup:" idempotency key would swallow a later real
+        # top-up), or an amount outside the intent cap (10..2000) is not
+        # a top-up this endpoint minted — never credit it 1:1 into MAD.
+        if isinstance(amount_total, int) and not isinstance(amount_total, bool):
+            from decimal import Decimal as _D
+            amount_value = (_D(amount_total) / _D("100")).quantize(_D("0.01"))
+            if amount_value < _D("10.00") or amount_value > _D("2000.00"):
                 amount_value = None
+        if (cs.get("currency") or "").lower() != "mad" or not cs.get("id"):
+            amount_value = None
 
         if not customer_id or amount_value in (None, "") or not event_id:
             payments_logger.error(

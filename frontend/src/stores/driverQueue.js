@@ -281,8 +281,14 @@ export const useDriverQueueStore = defineStore("driverQueue", {
     },
 
     _isOwnEntry(entry) {
-      return this.driverId == null
-        || String(entry.driverId ?? "") === String(this.driverId);
+      // Gap hunt C: an entry stamped with a driver must not flush while
+      // identity is still unknown (setupConnectivityListeners can fire
+      // before fetchStatus sets driverId — a shared phone would replay
+      // the previous driver's close under the new session). Legacy
+      // unstamped entries keep flushing.
+      if (entry.driverId == null || entry.driverId === "") return true;
+      return this.driverId != null
+        && String(entry.driverId) === String(this.driverId);
     },
 
     setupConnectivityListeners() {
