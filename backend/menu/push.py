@@ -33,9 +33,12 @@ print(base64.urlsafe_b64encode(pub_bytes).rstrip(b'=').decode())
     #   VAPID_ADMIN_EMAIL=you@yourdomain.com
 """
 
+import ipaddress
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 
 logger = logging.getLogger("app.push")
 
@@ -48,6 +51,96 @@ _PUSH_TIMEOUT = 5
 # Max concurrent sends per fan-out (see _fan_out). Small + bounded so a large audience is
 # delivered in parallel without spawning an unbounded number of HTTP-bound threads.
 _PUSH_FANOUT_WORKERS = 8
+
+# ─── push-endpoint SSRF guard (gap round 15 Dec b) ──────────────────────────
+# The subscription endpoint is USER-controlled (any signed-in customer or
+# owner registers it) and _send_one later POSTs to it from the server /
+# Celery worker with a VAPID signature. Unvalidated, that is a textbook
+# SSRF: register http://169.254.169.254/…, http://localhost:8004/… or
+# https://redis/… (docker-internal single-label name) and every
+# notification trigger makes the server POST to an internal service. The
+# operator-controlled OSRM URL already has a guard (tenancy/routing.py
+# OPS-5c); this is the same idea tightened for a user-controlled URL:
+# real push services (FCM / Mozilla / Apple / WNS) are always public
+# https FQDNs on 443, so anything else is refused at registration AND
+# again at send time (legacy stored rows are never contacted).
+# Residual (documented, mirrors the OSRM guard): a public hostname that
+# resolves or redirects to a private address (DNS rebinding) is not
+# pinned; a push-host allowlist would break unknown browsers.
+
+MAX_PUSH_ENDPOINT_LEN = 2048
+MAX_PUSH_P256DH_LEN = 512
+MAX_PUSH_AUTH_LEN = 200  # auth column is varchar(200); longer 500'd on insert
+MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10
+
+_INTERNAL_HOST_SUFFIXES = (
+    ".localhost", ".local", ".internal", ".intranet", ".home", ".lan", ".corp",
+)
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+
+
+def is_safe_push_endpoint(endpoint) -> bool:
+    """True only for a public https push-service URL (see guard note above)."""
+    if not isinstance(endpoint, str):
+        return False
+    endpoint = endpoint.strip()
+    if not endpoint or len(endpoint) > MAX_PUSH_ENDPOINT_LEN:
+        return False
+    # Whitespace/control/backslash anywhere: browsers and requests disagree
+    # on how to normalise these, which is exactly how parser-differential
+    # SSRF bypasses work. Real push endpoints never contain them.
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch == "\\" for ch in endpoint):
+        return False
+    try:
+        parsed = urlparse(endpoint)
+        port = parsed.port  # raises ValueError on a bogus port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
+        return False
+    if port is not None and port != 443:
+        return False
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith(_INTERNAL_HOST_SUFFIXES):
+        return False
+    # IP literal: must be globally routable (refuses private / loopback /
+    # link-local incl. 169.254.169.254 / reserved / multicast / CGNAT).
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        mapped = getattr(addr, "ipv4_mapped", None)
+        if mapped is not None:
+            addr = mapped
+        return bool(addr.is_global)
+    # Hostname: a real FQDN. A single label is a docker-internal service
+    # name (redis, db, coolify…), never a push service.
+    labels = host.split(".")
+    if len(labels) < 2 or any(not _HOST_LABEL_RE.match(label) for label in labels):
+        return False
+    # Numeric/hex-encoded IPs (2130706433, 0x7f000001, 0177.0.0.1, 127.1)
+    # parse as hostnames here but as loopback in requests/urllib3.
+    if all(label.isdigit() or label.startswith("0x") for label in labels):
+        return False
+    if labels[-1].isdigit():
+        return False
+    return True
+
+
+def validate_push_subscription(endpoint, p256dh, auth):
+    """Return (endpoint, p256dh, auth) stripped, or None if the subscription
+    must be refused (non-string JSON, oversize fields, unsafe endpoint)."""
+    if not all(isinstance(v, str) for v in (endpoint, p256dh, auth)):
+        return None
+    endpoint, p256dh, auth = endpoint.strip(), p256dh.strip(), auth.strip()
+    if not (endpoint and p256dh and auth):
+        return None
+    if len(p256dh) > MAX_PUSH_P256DH_LEN or len(auth) > MAX_PUSH_AUTH_LEN:
+        return None
+    if not is_safe_push_endpoint(endpoint):
+        return None
+    return endpoint, p256dh, auth
 
 # ─── low-level single-subscription sender ────────────────────────────────────
 
@@ -68,6 +161,12 @@ def _send_one(endpoint: str, p256dh: str, auth: str, title: str, body: str, url:
       "gone"  — subscription expired (caller should delete it)
       "error" — transient failure (keep subscription, retry later)
     """
+    # SSRF guard, defence in depth: never contact a stored endpoint that
+    # would be refused at registration today (legacy rows).
+    if not is_safe_push_endpoint(endpoint):
+        logger.warning("Web Push refused for unsafe endpoint %.60s", endpoint)
+        return "error"
+
     from django.conf import settings
 
     private_key = (settings.VAPID_PRIVATE_KEY or "").strip()

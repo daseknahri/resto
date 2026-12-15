@@ -3084,12 +3084,30 @@ class CustomerPushSubscribeView(APIView):
     def post(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer_id = request.user.id
-        endpoint = (request.data.get("endpoint") or "").strip()
-        p256dh = (request.data.get("p256dh") or "").strip()
-        auth = (request.data.get("auth") or "").strip()
-        if not (endpoint and p256dh and auth):
-            return Response({"detail": "Incomplete subscription."}, status=status.HTTP_400_BAD_REQUEST)
+        # Gap round 15 Dec b: the endpoint is later POSTed to by the server
+        # (SSRF surface) — validate shape/host/lengths/non-string JSON via
+        # the shared guard instead of storing anything that arrives.
+        from menu.push import MAX_PUSH_SUBSCRIPTIONS_PER_USER, validate_push_subscription
+        cleaned = validate_push_subscription(
+            request.data.get("endpoint"), request.data.get("p256dh"), request.data.get("auth"),
+        )
+        if cleaned is None:
+            return Response(
+                {"detail": "Invalid subscription.", "code": "invalid_subscription"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        endpoint, p256dh, auth = cleaned
         from .models import CustomerPushSubscription
+        # Cap stored rows per customer: every notification trigger POSTs to
+        # every row, so an uncapped account is a fan-out amplifier.
+        # Re-registering an own endpoint (key rotation) stays exempt.
+        if CustomerPushSubscription.objects.filter(
+            customer_id=customer_id,
+        ).exclude(endpoint=endpoint).count() >= MAX_PUSH_SUBSCRIPTIONS_PER_USER:
+            return Response(
+                {"detail": "Too many push subscriptions.", "code": "subscription_limit"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Scope the upsert lookup on (customer_id, endpoint). With endpoint=...
         # ALONE, update_or_create would silently REASSIGN a row owned by another
         # customer to this session — a push hijack (this customer would then
@@ -3115,7 +3133,8 @@ class CustomerPushSubscribeView(APIView):
     def delete(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer_id = request.user.id
-        endpoint = (request.data.get("endpoint") or "").strip()
+        _raw_endpoint = request.data.get("endpoint")
+        endpoint = _raw_endpoint.strip() if isinstance(_raw_endpoint, str) else ""
         if endpoint:
             from .models import CustomerPushSubscription
             CustomerPushSubscription.objects.filter(endpoint=endpoint, customer_id=customer_id).delete()

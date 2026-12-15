@@ -60,16 +60,17 @@ class CustomerPushSubscribeTests(SimpleTestCase):
 
     @patch("accounts.models.CustomerPushSubscription.objects")
     def test_valid_creates_subscription_for_session_customer(self, mock_objs):
-        resp = self._post({"endpoint": "https://push/x", "p256dh": "key", "auth": "secret"})
+        mock_objs.filter.return_value.exclude.return_value.count.return_value = 0
+        resp = self._post({"endpoint": "https://push.example/x", "p256dh": "key", "auth": "secret"})
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         mock_objs.update_or_create.assert_called_once()
         _, kwargs = mock_objs.update_or_create.call_args
-        self.assertEqual(kwargs["endpoint"], "https://push/x")
+        self.assertEqual(kwargs["endpoint"], "https://push.example/x")
         self.assertEqual(kwargs["defaults"]["customer_id"], 5)
 
     @patch("accounts.models.CustomerPushSubscription.objects")
     def test_delete_removes_by_endpoint_and_customer(self, mock_objs):
-        req = self.factory.delete("/api/customer/push-subscribe/", {"endpoint": "https://push/x"}, format="json")
+        req = self.factory.delete("/api/customer/push-subscribe/", {"endpoint": "https://push.example/x"}, format="json")
         req.session = {}
         force_authenticate(req, user=Customer(id=5))
         resp = self.view(req)

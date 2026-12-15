@@ -360,6 +360,7 @@ class OwnerPushSubscribeViewTests(SimpleTestCase):
 
     def test_post_valid_subscription_returns_201(self):
         with patch("menu.models.PushSubscription") as mock_ps:
+            mock_ps.objects.filter.return_value.exclude.return_value.count.return_value = 0
             mock_ps.objects.update_or_create.return_value = (MagicMock(), True)
             resp = self._post({
                 "endpoint": "https://fcm.googleapis.com/push/abc",
@@ -371,6 +372,7 @@ class OwnerPushSubscribeViewTests(SimpleTestCase):
 
     def test_post_stores_with_correct_fields(self):
         with patch("menu.models.PushSubscription") as mock_ps:
+            mock_ps.objects.filter.return_value.exclude.return_value.count.return_value = 0
             mock_ps.objects.update_or_create.return_value = (MagicMock(), True)
             self._post({
                 "endpoint": "https://fcm.googleapis.com/push/abc",

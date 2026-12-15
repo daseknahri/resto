@@ -16394,17 +16394,27 @@ class OwnerPushSubscribeView(APIView):
     throttle_classes = [OwnerPushSubscribeThrottle]
 
     def post(self, request, *args, **kwargs):
-        endpoint = (request.data.get("endpoint") or "").strip()
-        p256dh = (request.data.get("p256dh") or "").strip()
-        auth_key = (request.data.get("auth") or "").strip()
-
-        if not all([endpoint, p256dh, auth_key]):
+        # Gap round 15 Dec b: shared SSRF/shape guard (see menu.push) —
+        # the endpoint is later POSTed to by the server.
+        from .push import MAX_PUSH_SUBSCRIPTIONS_PER_USER, validate_push_subscription
+        cleaned = validate_push_subscription(
+            request.data.get("endpoint"), request.data.get("p256dh"), request.data.get("auth"),
+        )
+        if cleaned is None:
             return Response(
-                {"detail": "endpoint, p256dh, and auth are required."},
+                {"detail": "Invalid subscription.", "code": "invalid_subscription"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        endpoint, p256dh, auth_key = cleaned
 
         from .models import PushSubscription
+        if PushSubscription.objects.filter(
+            user_id=request.user.id,
+        ).exclude(endpoint=endpoint).count() >= MAX_PUSH_SUBSCRIPTIONS_PER_USER:
+            return Response(
+                {"detail": "Too many push subscriptions.", "code": "subscription_limit"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # R13-G4 (M-21/C-2): scope the upsert lookup on (user_id, endpoint) —
         # the customer side already does this (accounts.views). With endpoint=
         # ALONE, update_or_create would silently REASSIGN a row owned by
@@ -16427,7 +16437,8 @@ class OwnerPushSubscribeView(APIView):
         return Response({"subscribed": True}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
-        endpoint = (request.data.get("endpoint") or "").strip()
+        _raw_endpoint = request.data.get("endpoint")
+        endpoint = _raw_endpoint.strip() if isinstance(_raw_endpoint, str) else ""
         if endpoint:
             from .models import PushSubscription
             # R13-G4 (M-21/C-2): delete only this user's own row — an

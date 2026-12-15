@@ -44,17 +44,19 @@ class OwnerPushSubscribeScopeTests(SimpleTestCase):
 
     def test_upsert_scoped_on_user_and_endpoint(self):
         with patch("menu.models.PushSubscription") as mock_ps:
+            mock_ps.objects.filter.return_value.exclude.return_value.count.return_value = 0
             mock_ps.objects.update_or_create.return_value = (MagicMock(), True)
-            resp = self._post({"endpoint": "https://push/x", "p256dh": "k", "auth": "a"})
+            resp = self._post({"endpoint": "https://push.example/x", "p256dh": "k", "auth": "a"})
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         _, kwargs = mock_ps.objects.update_or_create.call_args
         self.assertEqual(kwargs["user_id"], 42)
-        self.assertEqual(kwargs["endpoint"], "https://push/x")
+        self.assertEqual(kwargs["endpoint"], "https://push.example/x")
 
     def test_foreign_endpoint_conflicts_409_not_500(self):
         with patch("menu.models.PushSubscription") as mock_ps:
+            mock_ps.objects.filter.return_value.exclude.return_value.count.return_value = 0
             mock_ps.objects.update_or_create.side_effect = IntegrityError("dup")
-            resp = self._post({"endpoint": "https://push/x", "p256dh": "k", "auth": "a"})
+            resp = self._post({"endpoint": "https://push.example/x", "p256dh": "k", "auth": "a"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "endpoint_conflict")
 
@@ -62,13 +64,13 @@ class OwnerPushSubscribeScopeTests(SimpleTestCase):
         with patch("menu.models.PushSubscription") as mock_ps:
             mock_ps.objects.filter.return_value.delete.return_value = (1, {})
             req = self.factory.delete(
-                "/api/owner/push-subscribe/", {"endpoint": "https://push/x"}, format="json"
+                "/api/owner/push-subscribe/", {"endpoint": "https://push.example/x"}, format="json"
             )
             req.user = _owner_user(42)
             req.tenant = SimpleNamespace(id=10)
             resp = self.view(req)
         self.assertEqual(resp.status_code, status.HTTP_204_NO_CONTENT)
-        mock_ps.objects.filter.assert_called_once_with(endpoint="https://push/x", user_id=42)
+        mock_ps.objects.filter.assert_called_once_with(endpoint="https://push.example/x", user_id=42)
 
 
 class CustomerPushSubscribeConflictTests(SimpleTestCase):
@@ -78,10 +80,11 @@ class CustomerPushSubscribeConflictTests(SimpleTestCase):
 
     def test_foreign_endpoint_conflicts_409_not_500(self):
         with patch("accounts.models.CustomerPushSubscription") as mock_ps:
+            mock_ps.objects.filter.return_value.exclude.return_value.count.return_value = 0
             mock_ps.objects.update_or_create.side_effect = IntegrityError("dup")
             req = self.factory.post(
                 "/api/customer/push-subscribe/",
-                {"endpoint": "https://push/x", "p256dh": "k", "auth": "a"},
+                {"endpoint": "https://push.example/x", "p256dh": "k", "auth": "a"},
                 format="json",
             )
             req.session = {}

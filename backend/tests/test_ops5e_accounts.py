@@ -164,11 +164,12 @@ class CustomerPushSubscribeHijackTests(SimpleTestCase):
 
     @patch("accounts.models.CustomerPushSubscription.objects")
     def test_upsert_lookup_is_scoped_to_session_customer(self, mock_objs):
+        mock_objs.filter.return_value.exclude.return_value.count.return_value = 0
         """The upsert lookup includes customer_id, so a row owned by another
         customer can never be matched and silently reassigned."""
         req = self.factory.post(
             "/api/customer/push-subscribe/",
-            {"endpoint": "https://push/shared", "p256dh": "key", "auth": "secret"},
+            {"endpoint": "https://push.example/shared", "p256dh": "key", "auth": "secret"},
             format="json",
         )
         req.session = {}
@@ -181,7 +182,7 @@ class CustomerPushSubscribeHijackTests(SimpleTestCase):
         _, kwargs = mock_objs.update_or_create.call_args
         # customer_id is part of the LOOKUP (not just defaults) → scoping.
         self.assertEqual(kwargs["customer_id"], 7)
-        self.assertEqual(kwargs["endpoint"], "https://push/shared")
+        self.assertEqual(kwargs["endpoint"], "https://push.example/shared")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

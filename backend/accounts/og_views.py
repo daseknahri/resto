@@ -112,10 +112,17 @@ class OGView(View):
     def get(self, request, *args, **kwargs):
         # ── 1. Normalise path param ───────────────────────────────────────────
         raw_path = (request.GET.get("path") or "").strip()
+        # Gap round 15 Dec b: browsers normalise "\\" to "/" and strip
+        # tab/newline inside URLs, so "/\\evil.com" and "/<TAB>/evil.com"
+        # resolve protocol-relative exactly like "//evil.com" (the FE
+        # sanitizeNext already guards this; this path didn't). Remove
+        # ASCII controls/space, normalise backslashes, then collapse the
+        # leading slash run to one.
+        raw_path = "".join(
+            ch for ch in raw_path if ord(ch) > 0x20 and ord(ch) != 0x7F
+        ).replace("\\", "/")
         if not raw_path.startswith("/"):
             raw_path = "/"
-        # "//evil.com" is a protocol-relative URL — the meta-refresh would send
-        # a misrouted human off-site. Collapse any leading slash run to one.
         if raw_path.startswith("//"):
             raw_path = "/" + raw_path.lstrip("/")
         path = raw_path  # validated
