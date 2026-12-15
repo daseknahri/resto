@@ -26,7 +26,10 @@ export function usePrintTicket() {
   };
 
   const fulfillmentLabel = (o) => {
-    if (o.fulfillment_type === "table") return t("ownerOrders.fulfillmentTable", { table: o.table_label || "?" });
+    // table_label is owner/staff-typed free text and this string lands in
+    // document.write HTML — escape it like every other field (it was the
+    // one unescaped interpolation in the ticket).
+    if (o.fulfillment_type === "table") return t("ownerOrders.fulfillmentTable", { table: escapeHtml(o.table_label || "?") });
     if (o.fulfillment_type === "delivery") return t("ownerOrders.fulfillmentDelivery");
     if (o.fulfillment_type === "pickup") return t("ownerOrders.fulfillmentPickup");
     return "";

@@ -436,14 +436,19 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
             ).exists():
                 continue
             try:
-                handin = DriverCashHandIn.objects.create(
-                    driver_id=driver_id,
-                    tenant_id=tenant_id,
-                    amount=amount,
-                    code=code,
-                    idempotency_key=_effective_key or None,
-                    note=(note or "")[:200],
-                )
+                # Savepoint (gap round c): a caught IntegrityError inside the
+                # outer atomic poisons the Postgres transaction — without an
+                # inner atomic the retry/replay queries below raise
+                # TransactionManagementError (500) instead of recovering.
+                with transaction.atomic():
+                    handin = DriverCashHandIn.objects.create(
+                        driver_id=driver_id,
+                        tenant_id=tenant_id,
+                        amount=amount,
+                        code=code,
+                        idempotency_key=_effective_key or None,
+                        note=(note or "")[:200],
+                    )
                 return handin, False
             except IntegrityError:
                 # Pending-code race (partial unique) or an idempotency-key

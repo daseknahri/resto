@@ -505,12 +505,17 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             ).exists():
                 continue
             try:
-                return DriverCashoutRequest.objects.create(
-                    driver_id=driver_id,
-                    amount=amount,
-                    code=candidate,
-                    expires_at=timezone.now() + timedelta(seconds=ttl_seconds),
-                )
+                # Savepoint (gap round c): same poisoned-transaction trap as
+                # cash hand-in — the retry loop's next exists() query would
+                # raise TransactionManagementError after a caught
+                # IntegrityError inside the outer atomic.
+                with transaction.atomic():
+                    return DriverCashoutRequest.objects.create(
+                        driver_id=driver_id,
+                        amount=amount,
+                        code=candidate,
+                        expires_at=timezone.now() + timedelta(seconds=ttl_seconds),
+                    )
             except IntegrityError:
                 continue
         raise CashoutError("could not allocate a code, try again", code="retry")

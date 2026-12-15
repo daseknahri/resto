@@ -6578,11 +6578,11 @@ class MarketplacePlaceOrderView(APIView):
                         continue
                     _d_amt = Decimal("0")
                     if _p.promo_type == "percentage":
-                        _d_amt = (food_subtotal * min(Decimal("100"), Decimal(str(_p.discount_value))) / Decimal("100")).quantize(Decimal("0.01"))
+                        _d_amt = (food_subtotal * min(Decimal("100"), max(Decimal("0"), Decimal(str(_p.discount_value)))) / Decimal("100")).quantize(Decimal("0.01"))
                     elif _p.promo_type == "fixed":
-                        _d_amt = min(food_subtotal, Decimal(str(_p.discount_value))).quantize(Decimal("0.01"))
+                        _d_amt = max(Decimal("0"), min(food_subtotal, Decimal(str(_p.discount_value)))).quantize(Decimal("0.01"))
                     elif _p.promo_type == "free_delivery":
-                        _d_amt = _delivery_fee
+                        _d_amt = max(Decimal("0"), _delivery_fee)
                     if _d_amt > _promo_discount:
                         _promo_discount = _d_amt
                         _best_promo = _p

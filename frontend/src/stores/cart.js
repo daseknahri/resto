@@ -91,9 +91,13 @@ const loadRecentOrders = () => {
   }
 };
 
+// Unicode letters/marks/numbers: an owner-named Arabic or accented-French
+// table ("طاولة 1", "Terrasse été") must survive the QR scan — the old
+// ASCII \w class stripped it to bare digits in the banner/cart/WhatsApp
+// message (same bug class as the guest-name sanitizer).
 const sanitizeTableLabel = (value) =>
   String(value || "")
-    .replace(/[^\w\s\-#]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s\-_#]/gu, "")
     .trim()
     .slice(0, 40);
 const sanitizeTableSlug = (value) =>

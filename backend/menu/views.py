@@ -1616,7 +1616,7 @@ class TableBulkGenerateInputSerializer(serializers.Serializer):
         cleaned = (value or "").strip()
         if not cleaned:
             raise serializers.ValidationError("Prefix is required.")
-        if not re.match(r"^[A-Za-z0-9\s\-_#]{1,20}$", cleaned):
+        if not re.match(r"^[\w\s\-#]{1,20}$", cleaned, re.UNICODE):
             raise serializers.ValidationError("Prefix can only include letters, numbers, spaces, #, - and _.")
         return cleaned
 
@@ -2178,7 +2178,7 @@ class OrderHandoffSerializer(serializers.Serializer):
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        if not re.match(r"^[A-Za-z0-9\s\-_#]{1,40}$", cleaned):
+        if not re.match(r"^[\w\s\-#]{1,40}$", cleaned, re.UNICODE):
             raise serializers.ValidationError("Table label can only include letters, numbers, spaces, #, - and _.")
         return cleaned
 
@@ -3034,9 +3034,11 @@ def _compute_promo_discount(promo, food_subtotal, delivery_fee) -> "Decimal":
         pct = min(_Dec("100"), max(_Dec("0"), _Dec(str(promo.discount_value))))
         return (food_subtotal * pct / _Dec("100")).quantize(_Dec("0.01"))
     elif promo.promo_type == "fixed":
-        return min(food_subtotal, _Dec(str(promo.discount_value))).quantize(_Dec("0.01"))
+        # Floor at 0: a legacy negative fixed discount must never RAISE
+        # the total (audit C6); create/patch now refuse negatives too.
+        return max(_Dec("0"), min(food_subtotal, _Dec(str(promo.discount_value)))).quantize(_Dec("0.01"))
     elif promo.promo_type == "free_delivery":
-        return delivery_fee
+        return max(_Dec("0"), delivery_fee)
     return _Dec("0")
 
 
@@ -10998,6 +11000,27 @@ class OwnerPromotionListCreateView(APIView):
 
         raw_code = str(request.data.get("code") or "").strip().upper()[:20]
 
+        # Gap round c: money/time validation — a negative fixed discount
+        # raised the checkout total, a >100% promo stored nonsense, and
+        # "99:99" passed the HH:MM shape check (window never opens as
+        # intended). Refuse cleanly instead of storing a broken promo.
+        if discount_value < 0 or min_order_amount < 0 or discount_value > _Dec("999999.99") or min_order_amount > _Dec("999999.99"):
+            return Response(
+                {"detail": "discount_value and min_order_amount must not be negative.", "code": "invalid_discount"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if promo_type == "percentage" and discount_value > _Dec("100"):
+            return Response(
+                {"detail": "Percentage discount must be at most 100.", "code": "invalid_discount"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        for _t in (time_start, time_end):
+            if _t and (int(_t[:2]) > 23 or int(_t[3:]) > 59):
+                return Response(
+                    {"detail": "Promo time must be a valid HH:MM time.", "code": "invalid_time"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         # B3: Promotion.code is non-unique at the DB level, but checkout resolves a
         # code via Promotion.objects.get(code__iexact=..., is_active=True) — if two
         # ACTIVE promotions share the same code (case-insensitively), that .get()
@@ -11112,6 +11135,32 @@ class OwnerPromotionDetailView(APIView):
                 pass
         if "code" in data:
             p.code = str(data["code"] or "").strip().upper()[:20]
+
+        # Gap round c: same money/time/name validation as create, checked
+        # on the post-patch state BEFORE save (a refused patch mutates
+        # nothing in the DB).
+        from decimal import Decimal as _DecPatch
+        if not (p.name or "").strip():
+            return Response(
+                {"detail": "name is required.", "code": "missing_name"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if _DecPatch(str(p.discount_value)) < 0 or _DecPatch(str(p.min_order_amount)) < 0 or _DecPatch(str(p.discount_value)) > _DecPatch("999999.99") or _DecPatch(str(p.min_order_amount)) > _DecPatch("999999.99"):
+            return Response(
+                {"detail": "discount_value and min_order_amount must not be negative.", "code": "invalid_discount"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if p.promo_type == "percentage" and _DecPatch(str(p.discount_value)) > _DecPatch("100"):
+            return Response(
+                {"detail": "Percentage discount must be at most 100.", "code": "invalid_discount"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        for _t in (p.time_start, p.time_end):
+            if _t and len(_t) == 5 and (int(_t[:2]) > 23 or int(_t[3:]) > 59):
+                return Response(
+                    {"detail": "Promo time must be a valid HH:MM time.", "code": "invalid_time"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # B3: same duplicate-active-code guard as create, checked against the
         # promotion's state AFTER applying the requested field updates (so editing
@@ -14614,6 +14663,13 @@ class DishBulkPriceUpdateView(APIView):
         if "percent" in action and value > 100:
             return Response({"detail": "Percentage must be ≤ 100."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Gap round c: an unbounded flat value overflowed Dish.price
+        # (max_digits=8) at bulk_update — a 500 after preview math, or a
+        # menu priced at 10^20. Bound the input; per-dish results are
+        # checked below before anything persists.
+        if "flat" in action and value > Decimal("999999.99"):
+            return Response({"detail": "Flat amount is too large."}, status=status.HTTP_400_BAD_REQUEST)
+
         category_id = request.data.get("category_id")
         if category_id is not None:
             try:
@@ -14692,6 +14748,11 @@ class DishBulkPriceUpdateView(APIView):
                 new = (new / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step
 
             new = new.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if new > Decimal("999999.99"):
+                return Response(
+                    {"detail": "Resulting price is too large.", "code": "price_too_large"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             preview.append({
                 "id": dish.id,
                 "name": dish.name,
@@ -16848,7 +16909,7 @@ class OwnerLoyaltyView(APIView):
         if "points_value" in data:
             try:
                 val = _Dec(str(data["points_value"])).quantize(_Dec("0.0001"))
-                if val > _Dec("0"):
+                if _Dec("0") < val <= _Dec("9999.9999"):
                     cfg.points_value = val
             except (InvalidOperation, TypeError, ValueError):
                 pass
@@ -16867,7 +16928,7 @@ class OwnerLoyaltyView(APIView):
             if _tier_dec_field in data:
                 try:
                     val = _Dec(str(data[_tier_dec_field])).quantize(_Dec("0.01"))
-                    if val >= _Dec("1.00"):
+                    if _Dec("1.00") <= val <= _Dec("99.99"):
                         setattr(cfg, _tier_dec_field, val)
                 except (InvalidOperation, TypeError, ValueError):
                     pass
@@ -19918,9 +19979,24 @@ class OwnerIngredientAdjustView(APIView):
             delta = Decimal(str(request.data.get("delta", 0)))
         except Exception:
             return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
-        if delta == Decimal("0"):
-            return Response({"detail": "Delta must be non-zero."}, status=status.HTTP_400_BAD_REQUEST)
-        Ingredient.objects.filter(pk=ing.pk).update(stock_quantity=F("stock_quantity") + delta)
+        # Gap round c: Decimal("NaN")/Infinity parse fine and != 0, then
+        # exploded at the DB (500); an unbounded delta overflowed the
+        # max_digits=12 field the same way. Refuse cleanly, and keep the
+        # RESULTING stock inside the field range under the row lock.
+        if not delta.is_finite() or delta == Decimal("0"):
+            return Response({"detail": "Delta must be a finite non-zero number."}, status=status.HTTP_400_BAD_REQUEST)
+        if abs(delta) > Decimal("999999999.999"):
+            return Response({"detail": "Delta is too large."}, status=status.HTTP_400_BAD_REQUEST)
+        # Conditional F() update: only lands when the RESULTING stock
+        # stays inside the field range (atomic, no lock needed).
+        _max_stock = Decimal("999999999.999")
+        updated = Ingredient.objects.filter(
+            pk=ing.pk,
+            stock_quantity__gte=-_max_stock - delta,
+            stock_quantity__lte=_max_stock - delta,
+        ).update(stock_quantity=F("stock_quantity") + delta)
+        if not updated:
+            return Response({"detail": "Resulting stock is too large."}, status=status.HTTP_400_BAD_REQUEST)
         ing.refresh_from_db()
         return Response(IngredientSerializer(ing).data)
 
@@ -19956,8 +20032,9 @@ class OwnerDishRecipeView(APIView):
             quantity = Decimal(str(request.data.get("quantity", 0)))
         except Exception:
             return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
-        if quantity <= Decimal("0"):
-            return Response({"detail": "Quantity must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+        # NaN comparison raises InvalidOperation (500); bound to the field.
+        if not quantity.is_finite() or quantity <= Decimal("0") or quantity > Decimal("999999999.999"):
+            return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=ingredient_id, is_active=True)
         except (Ingredient.DoesNotExist, TypeError, ValueError):
@@ -20219,8 +20296,8 @@ class DrawerOpenView(APIView):
         opening_float_raw = request.data.get("opening_float", "0")
         try:
             opening_float = Decimal(str(opening_float_raw)).quantize(Decimal("0.01"))
-            if opening_float < 0:
-                raise ValueError("negative")
+            if opening_float < 0 or opening_float > Decimal("99999999.99"):
+                raise ValueError("out of range")
         except Exception:
             return Response(
                 {"detail": "opening_float must be a non-negative number."},
@@ -20376,8 +20453,8 @@ class DrawerCloseView(APIView):
             )
         try:
             counted_total = Decimal(str(counted_raw)).quantize(Decimal("0.01"))
-            if counted_total < 0:
-                raise ValueError("negative")
+            if counted_total < 0 or counted_total > Decimal("99999999.99"):
+                raise ValueError("out of range")
         except Exception:
             return Response(
                 {"detail": "counted_total must be a non-negative number."},
