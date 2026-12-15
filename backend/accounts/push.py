@@ -863,7 +863,15 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
 
     driver_ids = [c.id for c in candidates]
     with schema_context("public"):
-        locales = dict(Customer.objects.filter(id__in=driver_ids).values_list("id", "locale"))
+        # Gap hunt C: ride/package offers are DRIVER pushes — honour the
+        # ask-once driver_locale + French default (option C), never the
+        # customer locale with an English fallback.
+        _offer_pool = _PACKAGE_OFFER_MESSAGES if is_package else _RIDE_OFFER_MESSAGES
+        locales = {
+            row["id"]: _driver_push_locale(type("C", (), row)(), _offer_pool)
+            for row in Customer.objects.filter(id__in=driver_ids)
+            .values("id", "locale", "driver_locale")
+        }
         subs = list(CustomerPushSubscription.objects.filter(customer_id__in=driver_ids))
 
     if not subs:
@@ -872,9 +880,9 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
     offer_copy = _PACKAGE_OFFER_MESSAGES if is_package else _RIDE_OFFER_MESSAGES
 
     def _send(s):
-        loc = locales.get(s.customer_id, "en")
+        loc = locales.get(s.customer_id, "fr")
         if loc not in offer_copy:
-            loc = "en"
+            loc = "fr" if "fr" in offer_copy else "en"
         msg = offer_copy[loc]
         return _send_one(s.endpoint, s.p256dh, s.auth, msg["title"], msg["body"], "/driver")
 
@@ -1199,7 +1207,6 @@ def send_driver_doc_expiry_push_sync(driver_id, doc_kind, days_remaining) -> int
     if not subs:
         return 0
 
-    loc = (getattr(cust, "locale", "") or "en")
     if days_remaining <= 0:
         pool = _DOC_EXPIRED_MESSAGES
         event = f"driver.doc.expired.{doc_kind}"
@@ -1207,8 +1214,8 @@ def send_driver_doc_expiry_push_sync(driver_id, doc_kind, days_remaining) -> int
         pool = _DOC_EXPIRY_WARNING_MESSAGES
         event = f"driver.doc.expiry_warning.{doc_kind}"
 
-    if loc not in pool:
-        loc = "en"
+    # Driver push: ask-once driver_locale first, French default.
+    loc = _driver_push_locale(cust, pool) if cust is not None else "fr"
     msg = pool[loc][doc_kind]
     title = msg["title"]
     if days_remaining > 0:

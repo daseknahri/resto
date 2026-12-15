@@ -1,4 +1,4 @@
-﻿"""A3: PSP top-up seam — unit tests.
+"""A3: PSP top-up seam — unit tests.
 
 All tests run without a database (SimpleTestCase) and without stripe installed,
 which mirrors production state before PSP_TOPUP_ENABLED=1 is set.
@@ -125,6 +125,7 @@ class WebhookEventHandlingTests(SimpleTestCase):
                     "id": "cs_test_abc",
                     "payment_status": "paid",
                     "amount_total": amount_total,   # settled amount, minor units (cents)
+                    "currency": "mad",
                     "metadata": {"customer_id": customer_id, "amount": meta_amount},
                 }
             },
@@ -282,7 +283,7 @@ class WebhookFailsClosedWithoutSecretTests(SimpleTestCase):
         event = {
             "id": "evt_dev", "type": "checkout.session.completed",
             "data": {"object": {
-                "id": "cs_dev", "payment_status": "paid", "amount_total": 15000,
+                "id": "cs_dev", "payment_status": "paid", "amount_total": 15000, "currency": "mad",
                 "metadata": {"customer_id": "42", "amount": "150.00"},
             }},
         }
@@ -312,6 +313,7 @@ class WebhookGapHuntTests(SimpleTestCase):
             "id": "cs_test_gap",
             "payment_status": payment_status,
             "amount_total": amount_total,
+            "currency": "mad",
             "metadata": {"customer_id": customer_id, "amount": "150.00"},
         }
         if payment_status is None:

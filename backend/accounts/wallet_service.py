@@ -105,10 +105,23 @@ class InactiveTenant(WalletError):
 
 
 def _money(value) -> Decimal:
+    # Gap hunt C 15 Dec: Decimal("NaN").quantize() returns NaN (no error),
+    # so every caller's `amount <= 0` comparison then raised a raw
+    # decimal.InvalidOperation -> 500 instead of WalletError/400, on every
+    # money path funnelled through here (credit/debit/float/transfer/
+    # commission capture+reversal/settlement/cash hand-in/cash-out).
+    # Reject non-finite + bool + magnitudes beyond any ledger column
+    # (max_digits=12) here, once, at the service boundary.
+    if isinstance(value, bool):
+        raise WalletError("invalid amount")
     try:
-        return Decimal(str(value if value is not None else 0)).quantize(_CENT, rounding=ROUND_HALF_UP)
+        amount = Decimal(str(value if value is not None else 0)).quantize(
+            _CENT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError):
         raise WalletError("invalid amount")
+    if not amount.is_finite() or abs(amount) >= Decimal("1000000000000"):
+        raise WalletError("invalid amount")
+    return amount
 
 
 def _coerce_id(value, what):
@@ -118,6 +131,10 @@ def _coerce_id(value, what):
     ORM layer. WalletError is the service's contract error (callers map it to
     400), so a bad id is a client error, never a server error.
     """
+    # bool is an int subclass (True -> customer 1) and int(1.9) truncates
+    # silently — neither is a caller-supplied id, both are bad input.
+    if isinstance(value, bool) or isinstance(value, float):
+        raise WalletError(f"invalid {what} id")
     try:
         return int(value)
     except (TypeError, ValueError):

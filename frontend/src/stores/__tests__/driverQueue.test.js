@@ -315,5 +315,15 @@ describe("useDriverQueueStore", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(store.entries).toHaveLength(0);
   });
+  it("gap C: stamped entries never flush before identity is known", async () => {
+    const store = useDriverQueueStore();
+    store.setDriverId(11);
+    store.enqueue({ kind: "accept", jobId: 8, payload: {} });
+    store.setDriverId(null);
+    api.post.mockResolvedValue({ data: {} });
+    await store.flushQueue();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(store.entries).toHaveLength(1);
+  });
 
 });
