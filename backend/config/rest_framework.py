@@ -114,6 +114,8 @@ REST_FRAMEWORK = {
         # Flywheel discovery: "my businesses" list + follow/unfollow toggles. Per-customer,
         # generous (browse + occasional writes).
         "customer_businesses": "120/hour",
+        # Gap hunt D: public referral-code lookup (name oracle, 8-hex codes).
+        "referral_lookup": "60/hour",
         # B1-followup: public one-click email-unsubscribe — auth-less, signed-token
         # gated; throttle blunts sequential scanning. Keyed per client IP.
         "email_unsubscribe": "60/hour",

@@ -11,6 +11,43 @@ import time
 
 from django.core.cache import cache
 
+# Product locales that get their own public-cache bucket. Anything else
+# (junk ?lang= values, unsupported languages) shares the canonical ""
+# bucket so cache keys stay bounded (gap hunt D).
+LOCALE_BUCKETS = ("en", "fr", "ar", "ary")
+
+
+def resolved_locale_bucket(request) -> str:
+    """Canonical locale bucket for public cache keys.
+
+    Mirrors the serializers' localization inputs — ?lang= first, then
+    the Accept-Language header — normalized to a bounded set. Gap hunt
+    D (15 Dec 2026): menu/meta cache keys ignored the header (first
+    guest's language served to header-only clients) and meta keyed the
+    raw ?lang= value (junk values minted unbounded cache entries).
+    """
+    params = getattr(request, "query_params", None) or getattr(request, "GET", {}) or {}
+    try:
+        lang = str(params.get("lang", "") or "").strip().lower()
+    except Exception:
+        lang = ""
+    if lang:
+        base = lang.replace("_", "-").split("-")[0]
+        return base if base in LOCALE_BUCKETS else ""
+    headers = getattr(request, "headers", None) or {}
+    try:
+        accept = headers.get("Accept-Language", "") or ""
+    except Exception:
+        accept = ""
+    if not accept:
+        meta = getattr(request, "META", {}) or {}
+        accept = meta.get("HTTP_ACCEPT_LANGUAGE", "") or ""
+    for part in str(accept).split(","):
+        base = part.split(";")[0].strip().lower().replace("_", "-").split("-")[0]
+        if base in LOCALE_BUCKETS:
+            return base
+    return ""
+
 
 def get_or_build_single_flight(
     cache_key,

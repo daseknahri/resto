@@ -641,7 +641,7 @@ class DrawerHistoryViewLiveExpectedTests(SimpleTestCase):
         session.expected_total = None
         session.over_short = None
         session.note = ""
-        mock_ds.objects.filter.return_value.order_by.return_value = [session]
+        mock_ds.objects.filter.return_value.prefetch_related.return_value.order_by.return_value = [session]
         mock_ds.Status.OPEN = "open"
         mock_dt.objects.filter.return_value.order_by.return_value = []
         mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}
@@ -687,7 +687,7 @@ class DrawerHistoryViewLiveExpectedTests(SimpleTestCase):
         session.expected_total = Decimal("340.00")
         session.over_short = Decimal("-5.00")
         session.note = ""
-        mock_ds.objects.filter.return_value.order_by.return_value = [session]
+        mock_ds.objects.filter.return_value.prefetch_related.return_value.order_by.return_value = [session]
         mock_ds.Status.OPEN = "open"
         mock_dt.objects.filter.return_value.order_by.return_value = []
 
@@ -985,7 +985,7 @@ class DrawerCloseR8Tests(SimpleTestCase):
                 datetime(2024, 1, 15, 0, 0, tzinfo=_tz.utc),
                 datetime(2024, 1, 16, 0, 0, tzinfo=_tz.utc),
             )
-            mock_ds.objects.filter.return_value.order_by.return_value = [session]
+            mock_ds.objects.filter.return_value.prefetch_related.return_value.order_by.return_value = [session]
             mock_ds.Status.OPEN = "open"
             mock_dt.objects.filter.return_value.order_by.return_value = []
             mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}

@@ -647,10 +647,23 @@ class PublishAccessMixin:
         slug = getattr(tenant, "slug", str(getattr(tenant, "id", "0")))
         # Version counter acts as a cheap bust mechanism — incremented on any write
         version = cache.get(f"menu_ver:{slug}") or 1
-        # Digest the query params so different filter combos get separate entries
+        # Gap hunt D: key ONLY the params the list querysets read
+        # (category/super_category/dish filters) plus the resolved
+        # locale bucket. Hashing every param let junk params bypass/
+        # fill the cache, and ignoring Accept-Language served the
+        # first guest's language to header-only clients (serializers
+        # localize by ?lang= OR header).
+        from tenancy.cache_utils import resolved_locale_bucket
+
+        qp = self.request.query_params
         params_sig = hashlib.md5(
-            repr(sorted(self.request.query_params.items())).encode()
-        ).hexdigest()[:8]
+            repr((
+                (qp.get("category") or "").strip(),
+                (qp.get("super_category") or "").strip(),
+                (qp.get("dish") or "").strip(),
+                resolved_locale_bucket(self.request),
+            )).encode()
+        ).hexdigest()[:16]
         resource = type(self).__name__.lower()
         return f"menu:{slug}:{resource}:{version}:{params_sig}"
 
@@ -16360,16 +16373,23 @@ class OwnerWaitlistView(APIView):
             day_end = datetime(_next_day.year, _next_day.month, _next_day.day, 0, 0, 0, tzinfo=local_tz)
             qs = qs.filter(booked_for__gte=day_start, booked_for__lt=day_end)
 
-        entries = list(qs.values(
+        # Gap hunt D: bounded + deterministic. The unfiltered list
+        # returned the tenant's entire waitlist history (PII) unordered.
+        _WAITLIST_CAP = 500
+        entries = list(qs.order_by("booked_for", "id").values(
             "id", "booked_for", "party_size", "name", "phone", "email",
             "notes", "status", "notified_at", "created_at",
-        ))
+        )[: _WAITLIST_CAP + 1])
+        truncated = len(entries) > _WAITLIST_CAP
+        entries = entries[:_WAITLIST_CAP]
         for e in entries:
             for field in ("booked_for", "notified_at", "created_at"):
                 if e.get(field):
                     e[field] = e[field].isoformat()
 
-        return Response({"results": entries, "count": len(entries)})
+        return Response(
+            {"results": entries, "count": len(entries), "truncated": truncated}
+        )
 
 
 # ── Web Push notification endpoints ───────────────────────────────────────────
@@ -19559,6 +19579,10 @@ class OwnerDriverListView(APIView):
             _max_active = _max_active_owner()
         except Exception:
             _max_active = 2
+        # Gap hunt D: cash_held_map was indented inside the except above,
+        # so it only ran when max_active_jobs() raised — cash_at_cap was
+        # always False on the normal path.
+        if ids:
             try:
                 from accounts.cash_service import cash_held_map
                 _cash_held = cash_held_map(ids)
@@ -20750,14 +20774,15 @@ class DrawerHistoryView(APIView):
                 return Response({"detail": "Invalid date; expected YYYY-MM-DD.", "code": "invalid_date"}, status=status.HTTP_400_BAD_REQUEST)
         window_start, window_end = service_day_window(profile, date=date_param)
 
+        # Gap hunt D: prefetch transactions — was one query per session.
         sessions = DrawerSession.objects.filter(
             opened_at__gte=window_start,
             opened_at__lt=window_end,
-        ).order_by("-opened_at")
+        ).prefetch_related("transactions").order_by("-opened_at")
 
         result = []
         for sess in sessions:
-            txs = DrawerTransaction.objects.filter(session=sess).order_by("at", "id")
+            txs = sorted(sess.transactions.all(), key=lambda t: (t.at, t.id))
             sess_dict = _drawer_session_dict(sess)
             if sess.status == DrawerSession.Status.OPEN:
                 # POS-UX-33 (Wave C): an open session has no stored
