@@ -96,6 +96,7 @@ vi.mock("../../composables/useOwnerRealtime", () => ({
 }));
 
 import OwnerKitchen from "../OwnerKitchen.vue";
+import { useSessionStore } from "../../stores/session";
 // Imported ONLY to count rendered order tickets via findAllComponents — it stays stubbed by
 // shallowMount (its setup never runs), so the import is a benign module eval (it only imports
 // `computed` + the already-mocked useI18n). Order-number text lives inside this child's template,
@@ -295,6 +296,34 @@ describe("OwnerKitchen — U3 (R10-J) tap targets", () => {
     const toggle = wrapper.findAll("button").find((b) => b.text().includes("kitchen.includeHeld"));
     expect(toggle).toBeTruthy();
     expect(toggle.classes()).toContain("ui-touch-target");
+  });
+
+  it("POS-KITCHEN: staff without an open shift get a clock-in banner that clocks in", async () => {
+    const session = useSessionStore();
+    session.user = { id: 9, role: "tenant_staff", permissions: { kitchen: true, manage_orders: false } };
+    _routes = { "my-shift": { data: null } };
+    const api = (await import("../../lib/api")).default;
+    api.post.mockClear();
+    wrapper = mountKitchen();
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const banner = wrapper.find('[data-testid="kitchen-clock-in-banner"]');
+    expect(banner.exists()).toBe(true);
+    await wrapper.find('[data-testid="kitchen-clock-in-btn"]').trigger("click");
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/staff/clock-in/", {});
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="kitchen-clock-in-banner"]').exists()).toBe(false);
+  });
+
+  it("POS-KITCHEN: owner never sees the clock-in banner", async () => {
+    const session = useSessionStore();
+    session.user = { id: 1, role: "tenant_owner", permissions: { kitchen: true, manage_orders: true } };
+    _routes = { "my-shift": { data: null } };
+    wrapper = mountKitchen();
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="kitchen-clock-in-banner"]').exists()).toBe(false);
   });
 
   it("error Retry button carries ui-touch-target when the order fetch fails", async () => {

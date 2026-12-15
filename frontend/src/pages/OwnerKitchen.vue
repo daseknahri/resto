@@ -122,6 +122,27 @@
       </div>
     </div>
 
+    <!-- POS-KITCHEN 15 Dec: staff (incl. kitchen-only, who land here via
+         PIN switch) must clock in before any KDS mutation -- the backend
+         409s not_clocked_in. The KDS had no clock-in control, so a cook
+         who had not visited the waiter page first hit silent failures.
+         Owners are exempt and never see this. -->
+    <div
+      v-if="showClockInBanner"
+      class="mx-3 mt-2 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 sm:mx-4"
+      role="alert"
+      data-testid="kitchen-clock-in-banner"
+    >
+      <p class="text-sm text-amber-200">{{ t('waiterPage.mustClockInFirst') }}</p>
+      <button
+        type="button"
+        class="ui-press ui-touch-target shrink-0 rounded-xl border border-amber-400/60 bg-amber-500/20 px-4 text-sm font-bold text-amber-100 disabled:opacity-50"
+        data-testid="kitchen-clock-in-btn"
+        :disabled="clockInBusy"
+        @click="doKitchenClockIn"
+      >{{ clockInBusy ? t('common.loading') : t('waiterPage.clockIn') }}</button>
+    </div>
+
     <!-- New-order flash banner (supplements audio alert in noisy kitchens) -->
     <OwnerKitchenNewOrderBanner :show="newOrderFlash" />
     <button
@@ -304,6 +325,7 @@ import OwnerKitchenNewOrderBanner from "../components/OwnerKitchenNewOrderBanner
 import OwnerKitchen86Board from "../components/OwnerKitchen86Board.vue";
 import OwnerKitchenOrderCard from "../components/OwnerKitchenOrderCard.vue";
 import { useWaiterStore } from "../stores/waiter";
+import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { usePrintTicket } from "../composables/usePrintTicket";
 import { useNowTicker } from "../composables/useNowTicker";
@@ -322,9 +344,55 @@ defineOptions({ name: "OwnerKitchen" });
 
 const { t, formatDateTime, currentLocale } = useI18n();
 const waiter = useWaiterStore();
+const session = useSessionStore();
 const toast = useToastStore();
 const { printTicket, printTicketSilent } = usePrintTicket();
 const { confirm } = useConfirmModal();
+
+// ── Clock-in gate (POS-KITCHEN 15 Dec) ─────────────────────────────────────
+// Staff KDS mutations 409 not_clocked_in; owners are exempt. Track the
+// open shift so the banner shows exactly when taps would fail. A failed
+// shift read leaves the banner hidden (unknown != not clocked in) -- the
+// advance/item error toasts remain the fallback signal.
+const kitchenShift = ref(undefined); // undefined = unknown, null = no open shift
+const clockInBusy = ref(false);
+const showClockInBanner = computed(
+  () => session.isTenantStaff && kitchenShift.value === null,
+);
+const loadKitchenShift = async () => {
+  if (!session.isTenantStaff) return;
+  try {
+    const { data } = await api.get("/staff/my-shift/");
+    kitchenShift.value = data || null;
+  } catch {
+    kitchenShift.value = undefined;
+  }
+};
+const doKitchenClockIn = async () => {
+  if (clockInBusy.value) return;
+  clockInBusy.value = true;
+  try {
+    const { data } = await api.post("/staff/clock-in/", {});
+    kitchenShift.value = data || { clock_in: new Date().toISOString() };
+    // Queued offline advances kept by the not_clocked_in 409 can land now.
+    if (waiter.offlineQueue.length) {
+      const cbs = waiter._flushCallbacks || {};
+      await waiter.flushQueue({
+        onPermError: cbs.onPermError,
+        onConflict: cbs.onConflict,
+        onClockInRequired: cbs.onClockInRequired,
+      });
+    }
+  } catch (err) {
+    if (err?.response?.data?.code === "already_clocked_in") {
+      await loadKitchenShift();
+    } else {
+      toast.show(t("waiterPage.clockInFailed"), "error");
+    }
+  } finally {
+    clockInBusy.value = false;
+  }
+};
 
 // ── Auto-print toggle (localStorage-persisted across page reloads) ────────────
 const _AP_KEY = "kepoli.kitchen.autoPrint";
@@ -827,6 +895,7 @@ onMounted(async () => {
   });
 
   waiter.setupConnectivityListeners();
+  loadKitchenShift(); // POS-KITCHEN 15 Dec: clock-in banner state
   document.addEventListener("pointerdown", primeKitchenSound, { once: true });
   document.addEventListener("keydown", primeKitchenSound, { once: true });
   document.addEventListener("fullscreenchange", onFullscreenChange);
@@ -843,6 +912,7 @@ onMounted(async () => {
 // — never duplicated in onMounted.
 onActivated(() => {
   startClock();
+  loadKitchenShift(); // re-check after PIN switch / clock-out elsewhere
   doPoll(); // immediate fresh state on activation
   startKitchenPolling();
   kitchenRealtime.connect();

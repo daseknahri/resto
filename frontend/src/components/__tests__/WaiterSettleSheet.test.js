@@ -145,6 +145,22 @@ describe("WaiterSettleSheet", () => {
     expect(w.text()).toContain("waiterPage.compedBadge");
   });
 
+  it("renders voided settle lines at 0 with a Voided badge (POS-KITCHEN 15 Dec)", () => {
+    const voidedOrder = {
+      ...order,
+      items: [
+        { id: 1, qty: 1, dish_name: "Soup", subtotal: 40, is_voided: true },
+        { id: 2, qty: 1, dish_name: "Salad", subtotal: 10 },
+      ],
+    };
+    const w = mountIt({ order: voidedOrder });
+    expect(w.text()).toContain("Soup");
+    expect(w.text()).toContain("0 MAD"); // voided line bills 0, not 40
+    expect(w.text()).not.toContain("40 MAD");
+    expect(w.text()).toContain("10 MAD");
+    expect(w.text()).toContain("waiterPage.voidedBadge");
+  });
+
   it("shows the seat amount on the row and a free marker on a fully-comped seat (R10-C / U2)", () => {
     // Realistic seatGroupLabel (mirrors WaiterPage.vue): the amount rides in the label.
     const label = (s) => `Seat ${s.seat} \u2014 ${s.subtotal} MAD`;
