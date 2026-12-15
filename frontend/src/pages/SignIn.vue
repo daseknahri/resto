@@ -351,6 +351,12 @@ if (typeof window !== "undefined" && currentHostname().endsWith(".localhost")) {
 
 const fallbackRoute = () => {
   if (session.isPlatformAdmin) return { name: "admin-console" };
+  // Kitchen-only staff (perm_kitchen without perm_manage_orders) land on the
+  // KDS, not the waiter floor — the waiter page's tables/orders calls 403
+  // for them (live smoke 15 Dec).
+  if (session.isTenantStaff && session.canKitchen && session.user?.permissions?.manage_orders === false) {
+    return { name: "owner-kitchen" };
+  }
   if (session.isTenantStaff) return { name: "waiter" };
   if (session.canEditTenantMenu) return { name: "owner-home" };
   return { name: "home" };
