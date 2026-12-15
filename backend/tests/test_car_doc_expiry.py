@@ -35,7 +35,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_no_subs_returns_zero(self, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en", driver_locale="en")
         mock_subs.objects.filter.return_value = []
         self.assertEqual(self._call(), 0)
 
@@ -46,7 +46,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_warning_message_used_when_days_positive(self, mock_send, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en", driver_locale="en")
         sub = MagicMock(endpoint="https://e", p256dh="k", auth="a")
         mock_subs.objects.filter.return_value = [sub]
         mock_send.return_value = "ok"
@@ -62,7 +62,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_expired_message_used_when_days_zero_or_negative(self, mock_send, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en", driver_locale="en")
         sub = MagicMock(endpoint="https://e", p256dh="k", auth="a")
         mock_subs.objects.filter.return_value = [sub]
         mock_send.return_value = "ok"
@@ -77,7 +77,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_fr_locale_used(self, mock_send, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="fr")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="", driver_locale="fr")
         sub = MagicMock(endpoint="https://e", p256dh="k", auth="a")
         mock_subs.objects.filter.return_value = [sub]
         mock_send.return_value = "ok"
@@ -91,7 +91,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_ar_locale_used(self, mock_send, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="ar")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="", driver_locale="ar")
         sub = MagicMock(endpoint="https://e", p256dh="k", auth="a")
         mock_subs.objects.filter.return_value = [sub]
         mock_send.return_value = "ok"
@@ -102,15 +102,17 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     @patch("accounts.models.CustomerPushSubscription")
     @patch("accounts.models.Customer")
     @patch("menu.push._send_one")
-    def test_unknown_locale_falls_back_to_en(self, mock_send, mock_cust, mock_subs, mock_ctx):
+    def test_unknown_locale_falls_back_to_fr(self, mock_send, mock_cust, mock_subs, mock_ctx):
+        # Option C (14 Dec): a driver who never chose a language gets French,
+        # never English — unknown/customer locales do not fall back to en.
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="sw")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="sw", driver_locale="")
         sub = MagicMock(endpoint="https://e", p256dh="k", auth="a")
         mock_subs.objects.filter.return_value = [sub]
         mock_send.return_value = "ok"
         self._call(days_remaining=5)
-        self.assertIn("soon", mock_send.call_args[0][3].lower())
+        self.assertIn("bientot", mock_send.call_args[0][3].lower())
 
     @patch("django_tenants.utils.schema_context")
     @patch("accounts.models.CustomerPushSubscription")
@@ -119,7 +121,7 @@ class TestSendDriverDocExpiryPushSync(SimpleTestCase):
     def test_gone_sub_deleted(self, mock_send, mock_cust, mock_subs, mock_ctx):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en")
+        mock_cust.objects.filter.return_value.first.return_value = MagicMock(locale="en", driver_locale="en")
         sub = MagicMock(id=99, endpoint="https://gone", p256dh="k", auth="a")
         # Use a MagicMock queryset (not a plain list) so `.delete()` is available.
         mock_qs = MagicMock()

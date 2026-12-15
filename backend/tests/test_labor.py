@@ -43,6 +43,10 @@ def _user(perm_manage=True, tenant_id=1, user_id=10):
     u.id = user_id
     u.pk = user_id
     u.effective_perm_manage_orders = MagicMock(return_value=perm_manage)
+    # Kitchen-only staff may clock in since 15 Dec (B); this fixture is a
+    # waiter, so kitchen perm is explicitly off (spec mock would be truthy).
+    u.effective_perm_kitchen = MagicMock(return_value=False)
+    u.perm_kitchen = False
     u.get_full_name = MagicMock(return_value="Alice Waiter")
     u.username = "alice"
     return u

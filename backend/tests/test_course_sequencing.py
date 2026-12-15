@@ -583,6 +583,7 @@ class AppendCourseSnapshotTests(SimpleTestCase):
         second_order = _make_order(items=[new_item])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.prefetch_related.return_value.get.return_value = second_order
 
         class _FakeAtomic:
@@ -622,6 +623,7 @@ class AppendCourseSnapshotTests(SimpleTestCase):
         second_order = _make_order(items=[new_item])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.prefetch_related.return_value.get.return_value = second_order
 
         class _FakeAtomic:
@@ -873,6 +875,7 @@ class AppendCourseOverrideTests(SimpleTestCase):
              patch("menu.views.Order.objects") as order_om:
 
             order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+            order_om.select_for_update.return_value.filter.return_value.first.return_value = order
             order_om.prefetch_related.return_value.get.return_value = second_order
 
             class _FakeAtomic:

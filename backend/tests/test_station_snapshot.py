@@ -262,6 +262,8 @@ class AppendStationSnapshotTests(SimpleTestCase):
              patch("menu.views.Order.objects") as order_om:
 
             order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+            order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
             order_om.prefetch_related.return_value.get.return_value = second_order
             tx.atomic.return_value = _FakeAtomic()
             dish_om.filter.return_value.select_related.return_value.prefetch_related.return_value = [dish]

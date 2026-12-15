@@ -521,6 +521,7 @@ class StaffAppendOrderItemsComboTests(SimpleTestCase):
         second_order = _make_order(items=[new_item])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.prefetch_related.return_value.get.return_value = second_order
 
         class _FakeAtomic:
@@ -581,6 +582,7 @@ class StaffAppendOrderItemsComboTests(SimpleTestCase):
 
         first_order = _make_order()
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
 
         class _FakeAtomic:
             def __enter__(self): return self

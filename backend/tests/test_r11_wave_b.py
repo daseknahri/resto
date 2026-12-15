@@ -145,7 +145,7 @@ class DrawerHistoryPartialCashTests(SimpleTestCase):
         session.counted_total = None
         session.expected_total = None
         session.over_short = None
-        mock_ds.objects.filter.return_value.order_by.return_value = [session]
+        mock_ds.objects.filter.return_value.prefetch_related.return_value.order_by.return_value = [session]
         mock_ds.Status.OPEN = "open"
         mock_dt.objects.filter.return_value.order_by.return_value = []
         mock_dt.objects.filter.return_value.aggregate.return_value = {"pay_in": None, "pay_out": None}

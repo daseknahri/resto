@@ -236,6 +236,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
     def test_not_table_order_409(self, om):
         order = _make_order(fulfillment_type=Order.FulfillmentType.PICKUP)
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "not_table")
@@ -244,6 +245,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
     def test_bad_status_409(self, om):
         order = _make_order(status_val=Order.Status.COMPLETED)
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "bad_status")
@@ -252,6 +254,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
     def test_already_paid_409(self, om):
         order = _make_order(payment_status=Order.PaymentStatus.PAID)
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_paid")
@@ -260,6 +263,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
     def test_empty_items_400(self, om):
         order = _make_order()
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post(body={"items": []})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -274,6 +278,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
         (201) and NOT insert the items a second time — the double-charge guard."""
         order = _make_order()
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = order
         cache_mock.get.return_value = True  # marker set by the original committed request
         resp = self._post(body={"items": [{"dish_slug": "burger", "qty": 1}], "idempotency_key": "abc"})
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
@@ -304,6 +309,8 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.prefetch_related.return_value.get.return_value = second_order
 
         # transaction.atomic() as context manager
@@ -362,6 +369,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
 
         first_order = _make_order()
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
 
         dish_om.filter.return_value.select_related.return_value.prefetch_related.return_value = [dish]
         option_om.filter.return_value = []
@@ -405,6 +413,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
 
         first_order = _make_order()
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
 
         dish_om.filter.return_value.select_related.return_value.prefetch_related.return_value = [dish]
         option_om.filter.return_value = []
@@ -436,6 +445,8 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
         second_order = _make_order(items=[existing])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.prefetch_related.return_value.get.return_value = second_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
@@ -462,6 +473,7 @@ class StaffAppendOrderItemsViewTests(SimpleTestCase):
         from types import SimpleNamespace
         order = _make_order()
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = order
 
         # Two dishes; option 99 belongs to sushi, not burger.
         burger = _make_dish(slug="burger", name="Burger", price=Decimal("10.00"), pk=1)
@@ -558,6 +570,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         # items.filter().first() returns None (no item with that id)
         order.items.filter.return_value.first.return_value = None
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post(item_id=999)
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
@@ -567,6 +580,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_voided")
@@ -580,6 +594,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "bad_status")
@@ -613,6 +628,8 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         # Order reload now uses select_for_update() to lock the row (TOCTOU fix)
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
@@ -683,6 +700,8 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         # Order reload now uses select_for_update() (TOCTOU fix)
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
@@ -728,6 +747,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = order
 
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
@@ -756,6 +776,8 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         first_order.items.filter.return_value.first.return_value = item
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
 
         with patch("accounts.wallet_service.credit_wallet") as mock_cw:
             resp = self._post()
@@ -790,6 +812,8 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
@@ -835,6 +859,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
         second_order.payments.all.return_value = [_cash_row("60.00")]
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -886,6 +911,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
             items=[voided_item, remaining],
         )
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -931,6 +957,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
         second_order.payments.all.return_value = [_cash_row("70.00")]
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -976,6 +1003,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         )
         second_order.payments.all.return_value = [_cash_row("60.00")]
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -1007,6 +1035,8 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         second_order = _make_order(items=[voided])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         # Order reload now uses select_for_update() (TOCTOU fix)
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
@@ -1107,6 +1137,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[])
         order.items.filter.return_value.first.return_value = None
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post(item_id=999)
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
@@ -1116,6 +1147,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_comped")
@@ -1126,6 +1158,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_voided")
@@ -1136,6 +1169,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(status_val=Order.Status.COMPLETED, items=[item])
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "bad_status")
@@ -1146,6 +1180,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
         resp = self._post(body={"reason": "   "})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "reason_required")
@@ -1165,6 +1200,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         )
         order.items.filter.return_value.first.return_value = item
         om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        om.select_for_update.return_value.filter.return_value.first.return_value = order
 
         with patch("accounts.wallet_service.credit_wallet") as mock_cw:
             resp = self._post()
@@ -1202,6 +1238,8 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
@@ -1266,6 +1304,8 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         )
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
@@ -1311,6 +1351,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         )
         second_order.payments.all.return_value = [_cash_row("60.00")]
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -1334,6 +1375,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         order = _make_order(items=[item])
         order.items.filter.return_value.first.return_value = item
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = order
 
         resp = self._post()
 
@@ -1362,6 +1404,7 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         )
         first_order.items.filter.return_value.first.return_value = item
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)
         tx_mock.atomic.return_value.__exit__ = MagicMock(return_value=False)
@@ -1397,6 +1440,8 @@ class StaffCompOrderItemViewTests(SimpleTestCase):
         second_order = _make_order(items=[comped])
 
         order_om.prefetch_related.return_value.filter.return_value.first.return_value = first_order
+
+        order_om.select_for_update.return_value.filter.return_value.first.return_value = first_order
         order_om.select_for_update.return_value.prefetch_related.return_value.get.return_value = second_order
 
         tx_mock.atomic.return_value.__enter__ = MagicMock(return_value=None)

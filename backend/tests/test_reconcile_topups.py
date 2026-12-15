@@ -368,7 +368,7 @@ class TopupSharedKeyTests(SimpleTestCase):
             "data": {"object": {
                 "id": "cs_shared",
                 "payment_status": "paid",
-                "amount_total": 15000,
+                "amount_total": 15000, "currency": "mad",
                 "metadata": {"customer_id": "42", "amount": "150.00"},
             }},
         }

@@ -752,6 +752,7 @@ class StaffAppendOrderItemsHappyHourTests(SimpleTestCase):
             open_order = self._make_open_table_order()
             # First call: Order.objects.prefetch_related("items").filter(pk=10).first()
             order_mock.prefetch_related.return_value.filter.return_value.first.return_value = open_order
+            order_mock.select_for_update.return_value.filter.return_value.first.return_value = open_order
             # Second call after create: Order.objects.prefetch_related("items").get(pk=10)
             order_mock.prefetch_related.return_value.get.return_value = open_order
             orderitem_mock.bulk_create.return_value = []

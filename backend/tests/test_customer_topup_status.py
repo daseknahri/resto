@@ -635,7 +635,7 @@ class WebhookAttemptRowTests(TestCase):
         self._attempt()
         event = {"id": "evt_k1", "type": "checkout.session.completed",
                  "data": {"object": {"id": "cs_test_abc", "payment_status": "paid",
-                                     "amount_total": 15000,
+                                     "amount_total": 15000, "currency": "mad",
                                      "metadata": {"customer_id": str(self.customer.id),
                                                   "amount": "150.00"}}}}
         resp = self._post_webhook(event)
