@@ -740,7 +740,9 @@ describe("S1-H A3-09 — publish gate requires the brand check", () => {
     // does not remove implementations). Restore the delegating default so this
     // describe's api.get "/profile/" seed actually reaches StepPublish.
     profileApi.get.mockRestore();
-    profileData = { is_menu_published: false, tagline: "", phone: "", whatsapp: "", is_open: true };
+    // Delivery fee set: since 15 Dec the publish gate also requires delivery
+    // pricing configured (or delivery off) — this block tests the brand gate.
+    profileData = { is_menu_published: false, tagline: "", phone: "", whatsapp: "", is_open: true, delivery_enabled: true, delivery_fee: 10 };
     api.get = vi.fn((url) => {
       if (url.includes("/profile/")) return Promise.resolve({ data: profileData });
       if (url.includes("/super-categories/")) return Promise.resolve({ data: [] });
