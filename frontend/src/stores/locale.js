@@ -53,13 +53,18 @@ export const useLocaleStore = defineStore("locale", {
         return;
       }
 
-      const tenantDefault = normalizeLocale(options.tenantDefault || DEFAULT_LOCALE);
+      // Only an EXPLICIT tenant default counts: normalising an absent one
+      // to "en" made it always truthy, so the browser locale (fr/ar for
+      // most Moroccan visitors) was never reached.
+      const tenantDefault = options.tenantDefault
+        ? normalizeLocale(options.tenantDefault)
+        : "";
       const rawStored = readStoredLocale();
       const stored = rawStored ? normalizeLocale(rawStored) : "";
       const browser = detectBrowserLocale();
       const next = stored || tenantDefault || browser || DEFAULT_LOCALE;
 
-      this.tenantDefault = tenantDefault;
+      this.tenantDefault = tenantDefault || DEFAULT_LOCALE;
       this.current = normalizeLocale(next);
       this.userOverridden = Boolean(stored);
       this.hydrated = true;
@@ -67,7 +72,10 @@ export const useLocaleStore = defineStore("locale", {
       ensureLocale(this.current).catch(() => {});
     },
     setTenantDefault(locale) {
-      const next = normalizeLocale(locale || DEFAULT_LOCALE);
+      // No tenant language known yet (meta missing/failed): keep the
+      // stored/browser locale instead of forcing English.
+      if (!locale) return;
+      const next = normalizeLocale(locale);
       this.tenantDefault = next;
       if (!this.userOverridden) {
         this.current = next;

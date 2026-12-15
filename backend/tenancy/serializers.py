@@ -226,7 +226,7 @@ def _get_publish_warnings(profile_instance) -> list:
 
 
 def _autolist_on_publish(*, is_published_now, was_published, owner_set_directory,
-                         already_listed, city, lat, lng):
+                         already_listed, city, lat, lng, menu_only=False):
     """Flywheel auto-list: True iff a FRESH menu-publish should auto-enable directory_opt_in.
 
     "Auto-list on publish" (owner-approved marketplace default): the first time a menu goes
@@ -239,6 +239,10 @@ def _autolist_on_publish(*, is_published_now, was_published, owner_set_directory
     the owner can list it later once the data is complete. Pure function so it unit-tests without
     a DB.
     """
+    # Menu-only tenants are excluded from the marketplace by product
+    # definition — never auto-list them (the sitemap mirrors this).
+    if menu_only:
+        return False
     if not (is_published_now and not was_published):
         return False
     if owner_set_directory or already_listed:
@@ -256,6 +260,10 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
     # the FE adds the delivery travel leg. See menu/prep_eta.py for the source.
     prep_eta_min = serializers.SerializerMethodField()
     prep_eta_max = serializers.SerializerMethodField()
+    # Explicit CharField (not the model ChoiceField): legacy template values
+    # "grid"/"list" must reach validate_menu_card_layout for normalisation
+    # instead of failing choice validation on every whole-profile save.
+    menu_card_layout = serializers.CharField(required=False, allow_blank=True, max_length=10)
 
     class Meta:
         model = Profile
@@ -469,6 +477,16 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         except ValueError:
             raise serializers.ValidationError("Secondary color must be a valid hex value.")
         return color.upper()
+
+    def validate_menu_card_layout(self, value):
+        # Starter templates used to write "grid"/"list" directly, which the
+        # choices field then rejected on every whole-profile wizard save —
+        # normalise those legacy values instead of 400ing the owner forever.
+        cleaned = str(value or "").strip().lower()
+        cleaned = {"grid": "card", "list": "compact"}.get(cleaned, cleaned or "row")
+        if cleaned not in {"row", "card", "compact"}:
+            raise serializers.ValidationError("Menu card layout must be row, card, or compact.")
+        return cleaned
 
     def validate_language(self, value):
         cleaned = (value or "").strip().lower()
@@ -730,6 +748,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             city=getattr(instance, "city", ""),
             lat=getattr(instance, "lat", None),
             lng=getattr(instance, "lng", None),
+            menu_only=bool(getattr(instance, "menu_only_mode", False)),
         ):
             instance.directory_opt_in = True
             instance.save(update_fields=["directory_opt_in"])

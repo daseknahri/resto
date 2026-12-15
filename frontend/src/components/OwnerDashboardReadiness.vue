@@ -105,6 +105,8 @@ import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { countCustomerVisible } from "../lib/menuVisibility";
+import { toWaPhone } from "../lib/phone";
 import { useTenantStore } from "../stores/tenant";
 
 const { t } = useI18n();
@@ -117,6 +119,11 @@ const loading = ref(true);
 const loadError = ref(false);
 const categoriesCount = ref(0);
 const dishesCount = ref(0);
+// Customer-visible counts for the checklist (paused section/category rows
+// are published but invisible — StepPublish/publish gate count visible).
+// Null until loaded / when the sections fetch fails: fall back to published.
+const visibleCategoriesCount = ref(null);
+const visibleDishesCount = ref(null);
 
 // Expose counts so the parent can pass them to the dish availability panel
 // without that panel having to fetch again.
@@ -126,24 +133,31 @@ const emit = defineEmits(["loaded", "error"]);
 const profile = computed(() => tenant.meta?.profile || {});
 const published = computed(() => profile.value?.is_menu_published === true);
 
-const hasContact = computed(() =>
-  Boolean((profile.value?.phone || "").trim() || (profile.value?.whatsapp || "").trim())
-);
+// Same definitions as StepPublish readiness (A3-46/A3-09): brand needs a
+// tagline AND a contact that resolves (menu-only: a wa.me number), theme
+// needs a real logo/hero — default colours made it always-ready here.
+const hasContact = computed(() => {
+  const p = profile.value || {};
+  const contact = tenant.isMenuOnlyMode
+    ? Boolean(toWaPhone(p.whatsapp || "") || toWaPhone(p.phone || ""))
+    : Boolean((p.phone || "").trim() || (p.whatsapp || "").trim());
+  return Boolean((p.tagline || "").trim() && contact);
+});
 const hasTheme = computed(() =>
   Boolean(
     (profile.value?.logo_url || "").trim() ||
-    (profile.value?.hero_url || "").trim() ||
-    profile.value?.primary_color ||
-    profile.value?.secondary_color
+    (profile.value?.hero_url || "").trim()
   )
 );
+const checklistCategories = computed(() => visibleCategoriesCount.value ?? categoriesCount.value);
+const checklistDishes = computed(() => visibleDishesCount.value ?? dishesCount.value);
 
 const readinessScore = computed(() => {
   const checks = [
     hasContact.value,
     hasTheme.value,
-    categoriesCount.value > 0,
-    dishesCount.value > 0,
+    checklistCategories.value > 0,
+    checklistDishes.value > 0,
     published.value,
   ];
   return Math.round((checks.filter(Boolean).length / checks.length) * 100);
@@ -164,20 +178,20 @@ const readinessItems = computed(() => [
   },
   {
     label: t("ownerHome.categoriesAdded"),
-    ready: categoriesCount.value > 0,
-    to: categoriesCount.value > 0 ? "" : "/owner/menu-builder?tab=categories",
+    ready: checklistCategories.value > 0,
+    to: checklistCategories.value > 0 ? "" : "/owner/menu-builder?tab=categories",
     actionLabel: t("ownerHome.readinessActionCategories"),
   },
   {
     label: t("ownerHome.dishesAdded"),
-    ready: dishesCount.value > 0,
-    to: dishesCount.value > 0 ? "" : "/owner/menu-builder?tab=dishes",
+    ready: checklistDishes.value > 0,
+    to: checklistDishes.value > 0 ? "" : "/owner/menu-builder?tab=dishes",
     actionLabel: t("ownerHome.readinessActionDishes"),
   },
   {
     label: t("ownerHome.menuPublished"),
     ready: published.value,
-    to: published.value ? "/menu" : "/owner/profile?tab=publish",
+    to: published.value ? "/browse" : "/owner/profile?tab=publish",
     actionLabel: published.value ? t("ownerLayout.publicPreview") : t("ownerHome.readinessActionPublish"),
   },
 ]);
@@ -189,9 +203,12 @@ const load = async () => {
   try {
     // Fetch enough dish fields to compute sold-out count — needed by the
     // alerts strip in the parent without triggering a second dishes fetch.
-    const [cats, dishes] = await Promise.all([
+    const [cats, dishes, sections] = await Promise.all([
       api.get("/categories/", { timeout: 5000 }),
       api.get("/dishes/", { timeout: 5000 }),
+      // Sections only refine the checklist counts; their failure must not
+      // fail the whole readiness load (fall back to published counts).
+      api.get("/super-categories/", { timeout: 5000 }).catch(() => null),
     ]);
     const catList = Array.isArray(cats.data) ? cats.data : [];
     const dishList = Array.isArray(dishes.data) ? dishes.data : [];
@@ -199,6 +216,18 @@ const load = async () => {
     // yet, so a menu of drafts must not score as ready.
     categoriesCount.value = catList.filter((c) => c.is_published).length;
     dishesCount.value = dishList.filter((d) => d.is_published).length;
+    if (sections && Array.isArray(sections.data)) {
+      const visible = countCustomerVisible({
+        superCategories: sections.data,
+        categories: catList,
+        dishes: dishList,
+      });
+      visibleCategoriesCount.value = visible.categories;
+      visibleDishesCount.value = visible.dishes;
+    } else {
+      visibleCategoriesCount.value = null;
+      visibleDishesCount.value = null;
+    }
     const soldOutCount = dishList.filter((d) => d.is_published && !d.is_available).length;
 
     // Build slug → name maps so siblings can resolve analytics slugs to labels

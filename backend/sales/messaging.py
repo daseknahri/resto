@@ -34,7 +34,9 @@ def build_signin_url(tenant) -> str:
 
 
 def build_public_menu_url(tenant) -> str:
-    return f"{build_tenant_frontend_url(tenant)}/menu"
+    # /browse = dishes; /menu is the Infos/lead page. The link a new owner
+    # shares must land scanners on food (same rule as QR/StepPublish).
+    return f"{build_tenant_frontend_url(tenant)}/browse"
 
 
 def build_admin_url(tenant) -> str:
@@ -242,5 +244,11 @@ def send_activation_whatsapp(
         public_menu_url,
         token,
     )
-    sanitized = "".join(ch for ch in phone if ch.isdigit() or ch == "+")
-    return f"https://wa.me/{sanitized}?text={quote_plus(message)}"
+    # wa.me needs international digits only: raw "06…" is dead and a kept
+    # "+" (wa.me/+212…) never resolves. Refuse unresolvable numbers.
+    from accounts.phone import whatsapp_digits
+
+    digits = whatsapp_digits(phone)
+    if not digits:
+        return ""
+    return f"https://wa.me/{digits}?text={quote_plus(message)}"

@@ -28,7 +28,7 @@ class ActivationMessagingTests(SimpleTestCase):
         self.assertEqual(build_workspace_url(tenant), "https://demo.ibnbatoutaweb.com/owner")
         self.assertEqual(build_onboarding_url(tenant), "https://demo.ibnbatoutaweb.com/owner/onboarding")
         self.assertEqual(build_signin_url(tenant), "https://demo.ibnbatoutaweb.com/signin")
-        self.assertEqual(build_public_menu_url(tenant), "https://demo.ibnbatoutaweb.com/menu")
+        self.assertEqual(build_public_menu_url(tenant), "https://demo.ibnbatoutaweb.com/browse")
         self.assertEqual(build_admin_url(tenant), "https://demo.ibnbatoutaweb.com/admin/")
         self.assertEqual(build_activation_url(tenant, "abc123"), "https://demo.ibnbatoutaweb.com/activate?token=abc123")
 
@@ -38,12 +38,12 @@ class ActivationMessagingTests(SimpleTestCase):
             "https://demo.ibnbatoutaweb.com/signin",
             "https://demo.ibnbatoutaweb.com/activate?token=abc123",
             "https://demo.ibnbatoutaweb.com/owner/onboarding",
-            "https://demo.ibnbatoutaweb.com/menu",
+            "https://demo.ibnbatoutaweb.com/browse",
             "abc123",
         )
         self.assertIn("Onboarding: https://demo.ibnbatoutaweb.com/owner/onboarding", message)
         self.assertIn("Sign in: https://demo.ibnbatoutaweb.com/signin", message)
-        self.assertIn("Live menu: https://demo.ibnbatoutaweb.com/menu", message)
+        self.assertIn("Live menu: https://demo.ibnbatoutaweb.com/browse", message)
         self.assertNotIn("/admin/", message)
 
     def test_owner_checklist_returns_expected_sequence(self):
@@ -52,9 +52,9 @@ class ActivationMessagingTests(SimpleTestCase):
             "https://demo.ibnbatoutaweb.com/signin",
             "https://demo.ibnbatoutaweb.com/activate?token=abc123",
             "https://demo.ibnbatoutaweb.com/owner/onboarding",
-            "https://demo.ibnbatoutaweb.com/menu",
+            "https://demo.ibnbatoutaweb.com/browse",
         )
         self.assertEqual(len(steps), 6)
         self.assertIn("set password", steps[0])
         self.assertIn("/owner/onboarding", steps[2])
-        self.assertIn("/menu", steps[4])
+        self.assertIn("/browse", steps[4])

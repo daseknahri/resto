@@ -1457,7 +1457,7 @@ const autoAcceptOn = computed(
 
 // ── Menu URL (for empty-state CTA) ──────────────────────────────────────────
 const menuUrl = computed(() =>
-  typeof window !== "undefined" ? `${window.location.origin}/menu` : "/menu"
+  typeof window !== "undefined" ? `${window.location.origin}/browse` : "/browse"
 );
 const copyMenuUrl = async () => {
   try {

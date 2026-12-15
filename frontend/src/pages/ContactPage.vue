@@ -86,12 +86,13 @@
 import { computed } from "vue";
 import { useI18n } from "../composables/useI18n";
 import { SUPPORT_EMAIL } from "../lib/brand";
+import { toWaPhone } from "../lib/phone";
 const { t } = useI18n();
 const supportEmail = computed(() => (import.meta.env.VITE_CONTACT_EMAIL || SUPPORT_EMAIL).trim());
 const supportPhone = computed(() => String(import.meta.env.VITE_CONTACT_PHONE || "").trim());
 const supportPhoneLabel = computed(() => supportPhone.value || t("contactPage.notConfigured"));
 const whatsappUrl = computed(() => {
-  const normalized = supportPhone.value.replace(/[^\d]/g, "");
+  const normalized = toWaPhone(supportPhone.value);
   const text = encodeURIComponent(import.meta.env.VITE_CONTACT_MESSAGE || "");
   if (!normalized) return "#";
   return `https://wa.me/${normalized}${text ? `?text=${text}` : ""}`;

@@ -95,8 +95,8 @@
         <p class="text-lg font-bold text-amber-100">{{ t('orderStatus.awaitingConfirmationTitle') }}</p>
         <p class="mt-1.5 text-sm leading-relaxed text-amber-100/80">{{ t('orderStatus.awaitingConfirmationBody') }}</p>
         <a
-          v-if="orderData.tenant_phone"
-          :href="`https://wa.me/${String(orderData.tenant_phone).replace(/\D/g, '')}`"
+          v-if="tenantWhatsappHref"
+          :href="tenantWhatsappHref"
           target="_blank"
           rel="noopener noreferrer"
           class="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-4 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
@@ -800,6 +800,7 @@ import { useReorder } from "../composables/useReorder";
 import { useOrderRating } from "../composables/useOrderRating";
 import { useCustomerStore } from "../stores/customer";
 import { useOrderStore } from "../stores/order";
+import { toWaPhone } from "../lib/phone";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
@@ -861,6 +862,12 @@ const ACTIVE_DELIVERY_JOB_STATUSES = new Set(["searching", "assigned", "at_resta
 // (it used to vanish at preparing / out_for_delivery), never on a cancelled one.
 const RECEIPT_MESSAGE_STATUSES = new Set(["confirmed", "preparing", "ready", "out_for_delivery", "completed"]);
 const orderData = ref(null);
+// wa.me needs international digits: tenant_phone is often national format
+// ("06…"), whose raw-digit link is dead. Hide the button if unresolvable.
+const tenantWhatsappHref = computed(() => {
+  const digits = toWaPhone(orderData.value?.tenant_phone || "");
+  return digits ? `https://wa.me/${digits}` : "";
+});
 // The server sends a minimal, status-only payload (no items, totals or payment state)
 // to anyone but the order's own signed-in customer — e.g. the customer themself,
 // signed out, opening the order from Find-my-order. Detect that shape so the page

@@ -1721,7 +1721,7 @@ const arabicMessages = {
     "recentOrdersTitle": "طلباتك الأخيرة",
     "ratingChipTitle": "{count} تقييم",
     "searchResultsKicker": "نتائج البحث",
-    "searchResultsTitle": "نتائج البحث",
+    "searchResultsTitle": "\"{query}\" — {count} نتيجة",
     "allCategories": "جميع {groupPlural}",
     "categoryNav": "التنقل بين {groupPlural}",
     "allergenFilter": "تصفية حسب مسبب الحساسية",

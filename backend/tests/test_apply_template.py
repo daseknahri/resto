@@ -83,6 +83,13 @@ class TemplateDataTests(SimpleTestCase):
             self.assertEqual(len(tpl["theme"]["primary_color"]), 7, key)
             self.assertTrue(tpl["theme"]["primary_color"].startswith("#"), key)
             self.assertIn(tpl["theme"]["menu_theme"], ("dark", "light"), key)
+            # Layout must be a Profile choice: grid/list once made every
+            # whole-profile wizard save 400 after picking a template.
+            self.assertIn(
+                tpl["theme"]["menu_card_layout"],
+                {c[0] for c in Profile.MENU_CARD_LAYOUT_CHOICES},
+                key,
+            )
             self.assertTrue(tpl["categories"], key)
             for cat in tpl["categories"]:
                 self.assertTrue(cat["name"])

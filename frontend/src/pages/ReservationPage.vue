@@ -366,6 +366,7 @@ import { useLeadStore } from "../stores/lead";
 import { useCustomerStore } from "../stores/customer";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
+import { toWaPhone } from "../lib/phone";
 
 const tenant = useTenantStore();
 const lead = useLeadStore();
@@ -521,7 +522,6 @@ const sanitizePhoneForTel = (value) =>
   String(value || "")
     .replace(/[^\d+]/g, "")
     .replace(/(?!^)\+/g, "");
-const sanitizePhoneForWhatsapp = (value) => String(value || "").replace(/\D/g, "");
 const phoneRaw = computed(() => String(profile.value?.phone || profile.value?.whatsapp || "").trim());
 const whatsappRaw = computed(() => String(profile.value?.whatsapp || profile.value?.phone || "").trim());
 const phoneHref = computed(() => {
@@ -529,7 +529,7 @@ const phoneHref = computed(() => {
   return normalized ? `tel:${normalized}` : "";
 });
 const whatsappHref = computed(() => {
-  const normalized = sanitizePhoneForWhatsapp(whatsappRaw.value);
+  const normalized = toWaPhone(profile.value?.whatsapp || "") || toWaPhone(profile.value?.phone || "");
   if (!normalized) return "";
   const text = encodeURIComponent(
     t("reservationPage.whatsappTemplate", {

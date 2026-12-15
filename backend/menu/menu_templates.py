@@ -27,7 +27,7 @@ TEMPLATES = {
             "primary_color": "#6F4E37",
             "secondary_color": "#C8A27C",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -74,7 +74,7 @@ TEMPLATES = {
             "primary_color": "#14304A",
             "secondary_color": "#C9A227",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -163,7 +163,7 @@ TEMPLATES = {
             "primary_color": "#E23744",
             "secondary_color": "#FFB400",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -207,7 +207,7 @@ TEMPLATES = {
             "primary_color": "#8B5E3C",
             "secondary_color": "#E8C39E",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -244,7 +244,7 @@ TEMPLATES = {
             "primary_color": "#4A2C2A",
             "secondary_color": "#E9B7C4",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -283,7 +283,7 @@ TEMPLATES = {
             "primary_color": "#7C4A21",
             "secondary_color": "#F0CE9A",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -321,7 +321,7 @@ TEMPLATES = {
             "primary_color": "#6B4226",
             "secondary_color": "#D9B382",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -403,7 +403,7 @@ TEMPLATES = {
             "primary_color": "#2E7D32",
             "secondary_color": "#A5D6A7",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -448,7 +448,7 @@ TEMPLATES = {
             "primary_color": "#4E342E",
             "secondary_color": "#C8A96A",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -487,7 +487,7 @@ TEMPLATES = {
             "primary_color": "#33691E",
             "secondary_color": "#C5E1A5",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -526,7 +526,7 @@ TEMPLATES = {
             "primary_color": "#0D47A1",
             "secondary_color": "#FFCA28",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -566,7 +566,7 @@ TEMPLATES = {
             "primary_color": "#7B1F1F",
             "secondary_color": "#F4845F",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -624,7 +624,7 @@ TEMPLATES = {
             "primary_color": "#1A1A2E",
             "secondary_color": "#E94B4B",
             "menu_theme": "dark",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Menu",
         "categories": [
@@ -682,7 +682,7 @@ TEMPLATES = {
             "primary_color": "#5C3317",
             "secondary_color": "#D4A853",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -755,7 +755,7 @@ TEMPLATES = {
             "primary_color": "#1A3A2A",
             "secondary_color": "#56C271",
             "menu_theme": "dark",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Menu",
         "categories": [
@@ -813,7 +813,7 @@ TEMPLATES = {
             "primary_color": "#1C1917",
             "secondary_color": "#F59E0B",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -853,7 +853,7 @@ TEMPLATES = {
             "primary_color": "#3B1F5E",
             "secondary_color": "#F472B6",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -893,7 +893,7 @@ TEMPLATES = {
             "primary_color": "#1B4332",
             "secondary_color": "#F97316",
             "menu_theme": "dark",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Menu",
         "categories": [
@@ -934,7 +934,7 @@ TEMPLATES = {
             "primary_color": "#1E3A8A",
             "secondary_color": "#FB7185",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -972,7 +972,7 @@ TEMPLATES = {
             "primary_color": "#0A2342",
             "secondary_color": "#06B6D4",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1012,7 +1012,7 @@ TEMPLATES = {
             "primary_color": "#1A0A00",
             "secondary_color": "#DC2626",
             "menu_theme": "dark",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Menu",
         "categories": [
@@ -1059,7 +1059,7 @@ TEMPLATES = {
             "primary_color": "#78350F",
             "secondary_color": "#F59E0B",
             "menu_theme": "dark",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Menu",
         "categories": [
@@ -1108,7 +1108,7 @@ TEMPLATES = {
             "primary_color": "#7F1D1D",
             "secondary_color": "#EAB308",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1156,7 +1156,7 @@ TEMPLATES = {
             "primary_color": "#7C1C0A",
             "secondary_color": "#F5A623",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1203,7 +1203,7 @@ TEMPLATES = {
             "primary_color": "#2C1A0E",
             "secondary_color": "#E8A020",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1252,7 +1252,7 @@ TEMPLATES = {
             "primary_color": "#A0522D",
             "secondary_color": "#FDE68A",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1302,7 +1302,7 @@ TEMPLATES = {
             "primary_color": "#1F3D1A",
             "secondary_color": "#7EC850",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1350,7 +1350,7 @@ TEMPLATES = {
             "primary_color": "#3D1A00",
             "secondary_color": "#FF6B00",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1399,7 +1399,7 @@ TEMPLATES = {
             "primary_color": "#4A2C17",
             "secondary_color": "#D4AC6E",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Menu",
         "categories": [
@@ -1450,7 +1450,7 @@ TEMPLATES = {
             "primary_color": "#37474F",
             "secondary_color": "#FF7043",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1486,7 +1486,7 @@ TEMPLATES = {
             "primary_color": "#212121",
             "secondary_color": "#D4AF37",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1525,7 +1525,7 @@ TEMPLATES = {
             "primary_color": "#0B1E3B",
             "secondary_color": "#00B0FF",
             "menu_theme": "dark",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1563,7 +1563,7 @@ TEMPLATES = {
             "primary_color": "#5D4037",
             "secondary_color": "#BCAAA4",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1601,7 +1601,7 @@ TEMPLATES = {
             "primary_color": "#005B72",
             "secondary_color": "#80CBC4",
             "menu_theme": "light",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1650,7 +1650,7 @@ TEMPLATES = {
             "primary_color": "#00695C",
             "secondary_color": "#B2DFDB",
             "menu_theme": "light",
-            "menu_card_layout": "grid",
+            "menu_card_layout": "card",
         },
         "super_category": "Catalog",
         "categories": [
@@ -1688,7 +1688,7 @@ TEMPLATES = {
             "primary_color": "#4E5D2A",
             "secondary_color": "#CDDC39",
             "menu_theme": "light",
-            "menu_card_layout": "list",
+            "menu_card_layout": "compact",
         },
         "super_category": "Catalog",
         "categories": [

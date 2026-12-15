@@ -2196,7 +2196,10 @@ class OrderHandoffSerializer(serializers.Serializer):
     scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
     # Guest UI language: the WhatsApp message is written in it (fr/ar/en).
     locale = serializers.ChoiceField(
-        choices=("en", "fr", "ar"), required=False, allow_blank=True
+        # "ary" (Darija, driver locale) can ride a same-hostname SPA session
+        # into the cart — accept it and write the message in Arabic rather
+        # than 400ing the order.
+        choices=("en", "fr", "ar", "ary"), required=False, allow_blank=True
     )
 
     def validate_table_label(self, value):
@@ -2597,7 +2600,9 @@ class OrderHandoffView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        phone = self._sanitize_phone(profile.whatsapp or profile.phone)
+        # A dead legacy whatsapp must not shadow a valid phone (the publish
+        # gate accepts either) — try whatsapp first, then phone.
+        phone = self._sanitize_phone(profile.whatsapp) or self._sanitize_phone(profile.phone)
         if not phone:
             return Response(
                 {"detail": "Restaurant WhatsApp/phone is not configured.", "code": "contact_missing"},
@@ -2669,6 +2674,8 @@ class OrderHandoffView(APIView):
             )
 
         _locale = (payload.get("locale") or "").strip().lower()
+        if _locale == "ary":
+            _locale = "ar"
         if _locale not in _WA_LABELS:
             _locale = str(getattr(profile, "language", "") or "").strip().lower()
         L = _WA_LABELS.get(_locale, _WA_LABELS["en"])

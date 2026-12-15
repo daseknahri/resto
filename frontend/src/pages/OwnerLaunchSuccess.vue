@@ -77,6 +77,10 @@
       </div>
     </header>
 
+    <!-- QR to print/share: the post-publish landing is where a menu-only
+         owner looks for it; without this they must hunt the menu builder. -->
+    <MenuQrCard v-if="isPublished" />
+
     <div class="grid gap-4 xl:grid-cols-[minmax(0,1.1fr),420px]">
       <article
         v-if="isPublished"
@@ -140,6 +144,7 @@ import { useVocabulary } from "../composables/useVocabulary";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
 import { BRAND_DOMAIN } from "../lib/brand";
+import MenuQrCard from "../components/MenuQrCard.vue";
 
 const tenant = useTenantStore();
 const toast = useToastStore();
@@ -148,7 +153,9 @@ const { catalog } = useVocabulary();
 const isPublished = computed(() => tenant.meta?.profile?.is_menu_published === true);
 const tenantName = computed(() => tenant.meta?.profile?.restaurant_name || tenant.meta?.name || t("ownerLaunchSuccess.defaultRestaurantName"));
 
-const menuUrl = computed(() => (typeof window === "undefined" ? "/menu" : `${window.location.origin}/menu`));
+// /browse = dishes; /menu is the Infos/lead page — the share message a
+// new owner copies must land scanners on food.
+const menuUrl = computed(() => (typeof window === "undefined" ? "/browse" : `${window.location.origin}/browse`));
 const menuHost = computed(() => {
   try {
     return new URL(menuUrl.value, typeof window === "undefined" ? `https://${BRAND_DOMAIN}` : window.location.origin).host;

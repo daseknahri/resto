@@ -367,6 +367,7 @@ import { useToastStore } from "../stores/toast";
 import { isPublicDemoHost } from "../lib/runtimeHost";
 import { useTenantStore } from "../stores/tenant";
 import { DEMO_MENU_URL } from "../lib/brand";
+import { toWaPhone } from "../lib/phone";
 
 const tenant = useTenantStore();
 const lead = useLeadStore();
@@ -468,12 +469,12 @@ const businessHoursSummary = computed(() => {
 });
 
 const sanitizePhoneForTel = (value) => String(value || "").replace(/[^\d+]/g, "").replace(/(?!^)\+/g, "");
-const sanitizePhoneForWhatsapp = (value) => String(value || "").replace(/\D/g, "");
+// wa.me needs international digits: raw "06…" is dead. Shared normaliser
+// (lib/phone.js, mirrors BE whatsapp_digits); dead whatsapp falls back to phone.
 const phoneRaw = computed(() => String(profile.value?.phone || profile.value?.whatsapp || "").trim());
-const whatsappRaw = computed(() => String(profile.value?.whatsapp || profile.value?.phone || "").trim());
 const phoneHref = computed(() => { const n = sanitizePhoneForTel(phoneRaw.value); return n ? `tel:${n}` : ""; });
 const whatsappHref = computed(() => {
-  const n = sanitizePhoneForWhatsapp(whatsappRaw.value);
+  const n = toWaPhone(profile.value?.whatsapp || "") || toWaPhone(profile.value?.phone || "");
   if (!n) return "";
   const text = encodeURIComponent(t("customerLeadPage.moreInfoMessage", { tenant: tenantName.value }));
   return `https://wa.me/${n}?text=${text}`;
@@ -492,8 +493,12 @@ const quickActions = computed(() => {
   if (whatsappHref.value) actions.push({ key: "whatsapp", href: whatsappHref.value, label: t("customerLeadPage.whatsappNow") });
   if (phoneHref.value) actions.push({ key: "phone", href: phoneHref.value, label: t("customerLeadPage.callNow") });
   if (googleMapsUrl.value) actions.push({ key: "maps", href: googleMapsUrl.value, label: t("common.location") });
-  // Reserve always links to the internal reservation page (external link shown separately below)
-  actions.push({ key: "reserve", to: { name: "reserve" }, label: t("customerLayout.navReserve") });
+  // Reserve links to the internal reservation page (external link shown
+  // separately below) — only when the capability exists: menu-only/shop
+  // tenants have no reservations surface to land on.
+  if (tenant.capabilities.reservations !== false && !tenant.isMenuOnlyMode) {
+    actions.push({ key: "reserve", to: { name: "reserve" }, label: t("customerLayout.navReserve") });
+  }
   return actions;
 });
 

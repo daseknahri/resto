@@ -105,6 +105,7 @@ def _tenant_storefront_paths() -> list[str]:
             .filter(
                 directory_opt_in=True,
                 is_menu_published=True,
+                menu_only_mode=False,
                 tenant__lifecycle_status="active",
             )
             .select_related("tenant")

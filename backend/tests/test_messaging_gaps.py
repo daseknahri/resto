@@ -119,10 +119,10 @@ class SendActivationWhatsappTests(SimpleTestCase):
         self.assertIn("212600000001", result)
 
     def test_phone_without_plus_stripped_to_digits(self):
-        """Non-digit, non-'+' characters are stripped from the phone number."""
+        """National format normalises to international wa.me digits
+        (raw "0600000001" would be a dead wa.me link)."""
         result = send_activation_whatsapp("0600-00-00-01", **self._URLS)
-        # Digits extracted from "0600-00-00-01": "0600000001" (10 digits)
-        self.assertIn("0600000001", result)
+        self.assertIn("https://wa.me/212600000001?text=", result)
 
     def test_result_contains_url_encoded_text_param(self):
         result = send_activation_whatsapp("+212600000001", **self._URLS)
@@ -136,8 +136,9 @@ class SendActivationWhatsappTests(SimpleTestCase):
 
     def test_plus_sign_preserved_in_phone(self):
         result = send_activation_whatsapp("+212600000001", **self._URLS)
-        # '+' is kept in the sanitized number
-        self.assertIn("+212600000001", result)
+        # wa.me takes digits only: wa.me/+212… never resolves.
+        self.assertIn("https://wa.me/212600000001?text=", result)
+        self.assertNotIn("wa.me/+", result)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

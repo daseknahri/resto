@@ -476,7 +476,7 @@
           <AppIcon name="menu" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerHome.openMenuBuilder") }}
         </RouterLink>
-        <RouterLink to="/menu" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+        <RouterLink to="/browse" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
           <AppIcon name="eye" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerLayout.publicPreview") }}
         </RouterLink>
@@ -1336,7 +1336,9 @@ const handleOpenDrawer = async () => {
 
 // ── Copy URL ──────────────────────────────────────────────────────────────────
 const copied = ref(false);
-const menuUrl = computed(() => (typeof window === "undefined" ? "/menu" : `${window.location.origin}/menu`));
+// /browse = dishes; /menu is the Infos/lead page — copied/preview links
+// must land scanners on food (same rule as QR/StepPublish).
+const menuUrl = computed(() => (typeof window === "undefined" ? "/browse" : `${window.location.origin}/browse`));
 let copyResetTimer = null;
 
 const copyMenuUrl = async () => {

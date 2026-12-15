@@ -101,6 +101,42 @@ const sourceIssues = sourceFiles.flatMap((filePath) => {
   return issues;
 });
 
+// Placeholder parity + empty values: a present-but-blank string renders an
+// empty button, and a dropped {count}/{name} silently loses information.
+// Arabic plural simplifications legitimately drop a repeated {count}
+// (one/other collapsed into one form) — allowlisted by key.
+const PLACEHOLDER_ALLOW = new Set([
+  "ownerOrders.newOrderNotifTitle_one",
+  "ownerOrders.customerTrustRatings_one",
+  "orderStatus.findMyOrderItems",
+  "directory.ratingCount",
+  "revenueChart.orders",
+]);
+const placeholders = (s) =>
+  typeof s === "string" ? [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort() : [];
+const localeIssues = (name, locale) =>
+  Object.entries(locale).flatMap(([key, value]) => {
+    const issues = [];
+    if (typeof value === "string" && !value.trim() && String(rawEnglish[key] || "").trim()) {
+      issues.push(`${name} empty: ${key}`);
+    }
+    if (
+      key in rawEnglish &&
+      !PLACEHOLDER_ALLOW.has(key) &&
+      JSON.stringify(placeholders(value)) !== JSON.stringify(placeholders(rawEnglish[key]))
+    ) {
+      issues.push(`${name} placeholders: ${key}`);
+    }
+    return issues;
+  });
+const placeholderIssues = [
+  ...localeIssues("fr", rawFrench),
+  ...localeIssues("ar", rawArabic),
+  ...localeIssues("ary", flattenLocale(rawDarijaMessages)),
+];
+console.log(`Placeholder/empty issues: ${placeholderIssues.length}`);
+placeholderIssues.slice(0, 50).forEach((issue) => console.log(`- ${issue}`));
+
 console.log(`French missing keys: ${missingFrench.length}`);
 if (missingFrench.length) {
   console.log("Missing French keys:");
@@ -153,7 +189,8 @@ if (
   brokenArabic.length ||
   sourceIssues.length ||
   frNonAscii.length ||
-  missingDarija.length
+  missingDarija.length ||
+  placeholderIssues.length
 ) {
   process.exitCode = 1;
 } else {

@@ -74,18 +74,20 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
   // 2 of 5 = 40%.
   it("counts published items only — drafts do not score as added", async () => {
     api.get.mockImplementation((url) =>
-      url.includes("/categories/")
-        ? Promise.resolve({ data: [
-            { slug: "starters", name: "Starters", is_published: true },
-            { slug: "secret", name: "Secret", is_published: false },
-          ] })
-        : url.includes("/dishes/")
+      url.includes("/super-categories/")
+        ? Promise.resolve({ data: [{ id: 1, is_published: true }] })
+        : url.includes("/categories/")
           ? Promise.resolve({ data: [
-              { slug: "soup", name: "Soup", is_published: true, is_available: true },
-              { slug: "salad", name: "Salad", is_published: true, is_available: true },
-              { slug: "draft", name: "Draft", is_published: false, is_available: true },
+              { id: 1, super_category: 1, slug: "starters", name: "Starters", is_published: true },
+              { id: 2, super_category: 1, slug: "secret", name: "Secret", is_published: false },
             ] })
-          : Promise.resolve({ data: [] }),
+          : url.includes("/dishes/")
+            ? Promise.resolve({ data: [
+                { category: 1, slug: "soup", name: "Soup", is_published: true, is_available: true },
+                { category: 1, slug: "salad", name: "Salad", is_published: true, is_available: true },
+                { category: 1, slug: "draft", name: "Draft", is_published: false, is_available: true },
+              ] })
+            : Promise.resolve({ data: [] }),
     );
 
     wrapper = mountReadiness();
@@ -119,11 +121,13 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
 
     // Retry with the network healthy again → the checklist loads.
     api.get.mockImplementation((url) =>
-      url.includes("/categories/")
-        ? Promise.resolve({ data: [{ slug: "starters", name: "Starters", is_published: true }] })
-        : url.includes("/dishes/")
-          ? Promise.resolve({ data: [{ slug: "soup", name: "Soup", is_published: true, is_available: true }] })
-          : Promise.resolve({ data: [] }),
+      url.includes("/super-categories/")
+        ? Promise.resolve({ data: [{ id: 1, is_published: true }] })
+        : url.includes("/categories/")
+          ? Promise.resolve({ data: [{ id: 1, super_category: 1, slug: "starters", name: "Starters", is_published: true }] })
+          : url.includes("/dishes/")
+            ? Promise.resolve({ data: [{ category: 1, slug: "soup", name: "Soup", is_published: true, is_available: true }] })
+            : Promise.resolve({ data: [] }),
     );
     await retryButton(wrapper).trigger("click");
     await flushPromises();

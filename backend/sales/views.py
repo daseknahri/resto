@@ -726,6 +726,21 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         # incoming reservation has a booked_for time + party_size, verify there is
         # room in that slot BEFORE persisting — under a per-tenant row lock so two
         # simultaneous bookings can't both pass the check and oversell (TOCTOU).
+        # Menu-only product has no reservations surface (owner route/API are
+        # blocked): refuse the booking instead of storing it, emailing the
+        # customer a confirmation, and pushing the owner to a blocked page.
+        if tenant_for_lead is not None and str(
+            serializer.validated_data.get("source", "") or ""
+        ).strip().lower() in RESERVATION_SOURCES:
+            from tenancy.menu_only import tenant_menu_only_mode
+
+            if tenant_menu_only_mode(tenant_for_lead):
+                return Response(
+                    {"detail": "Reservations are not available for this business.",
+                     "code": "reservations_unavailable"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         incoming_booked_for = serializer.validated_data.get("booked_for")
         incoming_party_size = int(serializer.validated_data.get("party_size") or 0)
         incoming_source = serializer.validated_data.get("source", "")
