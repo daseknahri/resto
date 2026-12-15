@@ -385,6 +385,7 @@ class TestAdminWriteAudits(SimpleTestCase):
         owner = MagicMock()
         owner.is_authenticated = True
         owner.is_tenant_owner = True   # View checks this attribute directly
+        owner.tenant_id = 1  # gap hunt D: owner must own THIS tenant
         owner.email = "owner@acme.com"
         req.user = owner
         req.tenant = MagicMock()

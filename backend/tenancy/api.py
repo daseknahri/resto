@@ -233,7 +233,7 @@ _META_CACHE_TTL = 300        # 5 minutes — matches the frontend SWR TTL
 _META_CACHE_LOCK_TTL = 10   # seconds; lock auto-expires if a holder dies mid-build
 _META_CACHE_WAIT_TOTAL = 2.0  # seconds; max a follower waits for the holder's value
 _META_CACHE_WAIT_STEP = 0.05  # seconds; poll interval while waiting
-_META_CACHE_LOCALE_VARIANTS = ("", "en", "fr", "ar", "_auth")
+_META_CACHE_LOCALE_VARIANTS = ("", "en", "fr", "ar", "ary", "_auth")
 
 
 def _meta_cache_key(tenant_slug: str, locale_key: str) -> str:
@@ -337,17 +337,22 @@ class TenantMetaView(APIView):
         tenant_slug = getattr(tenant, "slug", "")
 
         # Determine locale scope for the cache key.
-        # Authenticated users (owners) always get canonical (unlocalized) data.
-        # Anonymous customers use the ?lang= query param; Accept-Language header
-        # requests fall under the same "" bucket (the minority path).
+        # Authenticated users (owners) always get canonical (unlocalized) data,
+        # unless they force a locale. Gap hunt D: anonymous locale now
+        # resolves ?lang= OR Accept-Language into a bounded bucket set —
+        # the raw ?lang= value minted unbounded cache entries (junk
+        # values, expensive build each, unthrottled) and header-only
+        # guests shared the "" bucket with the wrong language.
+        from tenancy.cache_utils import resolved_locale_bucket
+
         user = getattr(request, "user", None)
         is_auth = user is not None and getattr(user, "is_authenticated", False)
-        if is_auth:
+        query_params = getattr(request, "query_params", None) or getattr(request, "GET", {})
+        force_locale = str(query_params.get("force_locale", "") or "").strip().lower() in ("1", "true")
+        if is_auth and not force_locale:
             locale_key = "_auth"
         else:
-            query_params = getattr(request, "query_params", None) or getattr(request, "GET", {})
-            lang_param = str(query_params.get("lang", "") or "").strip().lower()[:8]
-            locale_key = lang_param  # "" when no ?lang= is given
+            locale_key = resolved_locale_bucket(request)
 
         cache_key = _meta_cache_key(tenant_slug, locale_key)
 
@@ -704,6 +709,12 @@ class OwnerDeletionRequestView(APIView):
 
         if tenant is None:
             return Response({"detail": "No tenant context."}, status=400)
+
+        # Gap hunt D: role alone is not enough — the owner must own THIS
+        # tenant. CrossTenantSessionGuardMiddleware downgrades foreign
+        # staff today, but the view must not rely on it alone.
+        if getattr(user, "tenant_id", None) != getattr(tenant, "id", None):
+            return Response({"detail": "Owner access required."}, status=403)
 
         reason = str(request.data.get("reason", "") or "").strip()[:500]
 

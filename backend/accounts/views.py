@@ -76,6 +76,7 @@ from .throttles import (
     MarketplaceOrderThrottle,
     PasswordResetConfirmThrottle,
     PasswordResetRequestThrottle,
+    ReferralLookupThrottle,
     StaffChangePasswordThrottle,
     StaffPinSwitchThrottle,
     WalletTransferThrottle,
@@ -5257,8 +5258,60 @@ _PUBLIC_LIST_VER_KEY = "public_list_ver"
 
 
 def _public_list_cache_key(prefix, request):
+    """Cache key from the CANONICAL filter params only.
+
+    Gap hunt D (15 Dec 2026): this hashed the raw querystring, so junk
+    params (?x=1, ?x=2, ...) each minted a fresh key and forced the
+    O(N-tenants) marketplace rebuild + filled the cache — an
+    unauthenticated amplification lever behind only the 120/min/IP
+    browse throttle. Only params MarketplaceView actually reads are
+    keyed, normalized the way the view normalizes them (case-insensitive
+    text filters, parsed numbers, sorted tag/business-type sets,
+    clamped pagination), so equivalent requests share one entry and
+    junk params change nothing.
+    """
+    from urllib.parse import parse_qsl
+
     ver = cache.get(_PUBLIC_LIST_VER_KEY) or 1
-    parts = sorted(request.query_params.urlencode().split("&"))
+    raw = {}
+    try:
+        for k, v in parse_qsl(request.query_params.urlencode(), keep_blank_values=True):
+            raw.setdefault(k, v)
+    except Exception:
+        raw = {}
+
+    def _text(name):
+        return (raw.get(name) or "").strip().lower()
+
+    def _num(name, cast):
+        try:
+            return repr(cast((raw.get(name) or "").strip()))
+        except (TypeError, ValueError):
+            return ""
+
+    fulfillment = _text("fulfillment")
+    if fulfillment == "any":
+        fulfillment = ""
+    lat, lng = _num("lat", float), _num("lng", float)
+    if not lat or not lng:
+        lat = lng = ""
+    tags = ",".join(sorted({t.strip().lower() for t in (raw.get("tags") or "").split(",") if t.strip()}))
+    business = ",".join(sorted(
+        {t.strip() for t in _text("business_type").split(",") if t.strip()}
+        & _KNOWN_BUSINESS_TYPES
+    ))
+    try:
+        page, page_size = _parse_public_list_pagination(request)
+    except Exception:
+        page, page_size = 1, _PUBLIC_LIST_PAGE_SIZE_DEFAULT
+    parts = [
+        f"q={_text('q')}", f"city={_text('city')}", f"cuisine={_text('cuisine')}",
+        f"fulfillment={fulfillment}", f"open={'1' if raw.get('open') == '1' else ''}",
+        f"min_rating={_num('min_rating', float)}",
+        f"price_tier={_num('price_tier', int)}", f"tags={tags}",
+        f"lat={lat}", f"lng={lng}", f"business_type={business}",
+        f"page={page}", f"page_size={page_size}",
+    ]
     return f"{prefix}:v{ver}:{hashlib.md5('&'.join(parts).encode()).hexdigest()}"
 
 
@@ -12261,6 +12314,8 @@ class ReferralCodeLookupView(APIView):
     """
 
     permission_classes = [AllowAny]
+    # Gap hunt D: unthrottled name oracle over 8-hex codes — cap per IP.
+    throttle_classes = [ReferralLookupThrottle]
 
     def get(self, request, code, *args, **kwargs):
         from .models import Customer

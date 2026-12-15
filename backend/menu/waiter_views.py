@@ -31,6 +31,28 @@ def _schema():
         return ""
 
 
+def _same_tenant_staff(request):
+    """Gap hunt D: owner/staff OF THIS tenant (or platform admin).
+
+    The list view's SAFE-method permission passes any authenticated
+    user and the ack view's owner clock-in exemption matches any
+    tenant's owner; both relied on CrossTenantSessionGuardMiddleware
+    alone to keep foreign staff out. Check explicitly.
+    """
+    user = getattr(request, "user", None)
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_superuser", False) or getattr(user, "is_platform_admin", False):
+        return True
+    tenant = getattr(request, "tenant", None)
+    if tenant is None:
+        return False
+    return (
+        getattr(user, "tenant_id", None) == getattr(tenant, "id", None)
+        and getattr(user, "role", "") in ("tenant_owner", "tenant_staff")
+    )
+
+
 def _serialize(call):
     return {
         "id": call.id,
@@ -148,6 +170,8 @@ class OwnerWaiterCallListView(APIView):
                  "code": "waiter_unavailable"},
                 status=403,
             )
+        if not _same_tenant_staff(request):
+            return Response({"detail": "Staff access required."}, status=403)
         calls = list(WaiterCall.objects.filter(status=WaiterCall.Status.PENDING).order_by("created_at"))
 
         from .views import _is_tenant_owner  # lazy import avoids a heavy module load cycle
@@ -192,6 +216,8 @@ class OwnerWaiterCallAcknowledgeView(APIView):
                  "code": "waiter_unavailable"},
                 status=403,
             )
+        if not _same_tenant_staff(request):
+            return Response({"detail": "Staff access required."}, status=403)
         call = WaiterCall.objects.filter(pk=call_id).first()
         if call is None:
             return Response({"detail": "Not found.", "code": "not_found"}, status=404)

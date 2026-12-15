@@ -177,12 +177,12 @@ class MenuIPThrottleGetCacheKeyTests(SimpleTestCase):
         self.assertIn("fallback", key)
 
     def test_different_ips_different_keys(self):
-        t1 = PlaceOrderThrottle()
-        t1.get_ident = MagicMock(return_value="1.1.1.1")
-        t2 = PlaceOrderThrottle()
-        t2.get_ident = MagicMock(return_value="2.2.2.2")
-        key1 = t1.get_cache_key(_request(), view=None)
-        key2 = t2.get_cache_key(_request(), view=None)
+        # Gap hunt D: place-order guest bucket keys on the trusted-proxy
+        # client IP, not DRF get_ident (spoofable XFF) — different real
+        # client IPs must land in different buckets.
+        t = PlaceOrderThrottle()
+        key1 = t.get_cache_key(_request("1.1.1.1"), view=None)
+        key2 = t.get_cache_key(_request("2.2.2.2"), view=None)
         self.assertNotEqual(key1, key2)
 
 

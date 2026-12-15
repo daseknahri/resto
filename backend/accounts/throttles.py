@@ -478,6 +478,12 @@ class CustomerOrderClaimThrottle(_CustomerThrottle):
     scope = "customer_order_claim"
 
 
+class ReferralLookupThrottle(_IPThrottle):
+    """Gap hunt D: referral-code lookup is AllowAny and returns the
+    referrer's name; codes are 8-hex, so cap per-IP probing."""
+    scope = "referral_lookup"
+
+
 class CustomerBusinessesThrottle(_CustomerThrottle):
     """Flywheel discovery: per-customer throttle for the "my businesses" list + follow/unfollow
     toggles. Generous — it's a browse + occasional-write surface, keyed on the Customer

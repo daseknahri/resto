@@ -2,6 +2,21 @@ from django.db import connection
 from rest_framework.throttling import SimpleRateThrottle
 
 
+def _trusted_ident(throttle, request):
+    """Client IP ident that X-Forwarded-For rotation cannot spoof.
+
+    Gap hunt D (15 Dec 2026): DRF's get_ident() keys on the raw
+    X-Forwarded-For header (NUM_PROXIES unset), so an attacker rotating
+    XFF reset the per-IP bucket every request. The _IPThrottle below
+    was fixed OPS-5d; the analytics / place-order / waiter-call
+    fallbacks still used get_ident — guest checkout and analytics
+    ingestion are AllowAny, so their buckets were fully bypassable.
+    """
+    from sales.audit import get_request_ip
+
+    return get_request_ip(request) or throttle.get_ident(request)
+
+
 class _IPThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         # OPS-5d C: uvicorn runs with --proxy-headers, so DRF's get_ident()
@@ -50,7 +65,7 @@ class AnalyticsEventThrottle(SimpleRateThrottle):
         except Exception:
             pass
 
-        ip = self.get_ident(request)
+        ip = _trusted_ident(self, request)
         if schema:
             ident = f"{schema}:{ip}"
         else:
@@ -84,7 +99,7 @@ class PlaceOrderThrottle(SimpleRateThrottle):
         # Anonymous customers → IP-based (standard behaviour)
         return self.cache_format % {
             "scope": self.scope,
-            "ident": self.get_ident(request),
+            "ident": _trusted_ident(self, request),
         }
 
 
@@ -112,7 +127,7 @@ class StaffOrderListThrottle(SimpleRateThrottle):
         # Fallback: anonymous callers → IP-based (standard behaviour)
         return self.cache_format % {
             "scope": self.scope,
-            "ident": self.get_ident(request),
+            "ident": _trusted_ident(self, request),
         }
 
 
@@ -134,7 +149,7 @@ class OwnerPushSubscribeThrottle(SimpleRateThrottle):
         # Fallback: anonymous callers → IP-based (standard behaviour)
         return self.cache_format % {
             "scope": self.scope,
-            "ident": self.get_ident(request),
+            "ident": _trusted_ident(self, request),
         }
 
 
@@ -180,5 +195,5 @@ class WaiterCallThrottle(SimpleRateThrottle):
         # Fallback: IP-based (no tenant or no table_slug in body yet)
         return self.cache_format % {
             "scope": self.scope,
-            "ident": self.get_ident(request),
+            "ident": _trusted_ident(self, request),
         }

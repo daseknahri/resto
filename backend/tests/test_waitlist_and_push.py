@@ -196,7 +196,7 @@ class OwnerWaitlistViewTests(SimpleTestCase):
 
     def test_returns_results_and_count(self):
         with patch("menu.views.WaitlistEntry") as mock_we:
-            mock_we.objects.all.return_value.values.return_value = []
+            mock_we.objects.all.return_value.order_by.return_value.values.return_value = []
             resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("results", resp.data)
@@ -216,7 +216,7 @@ class OwnerWaitlistViewTests(SimpleTestCase):
             "created_at": None,
         }
         with patch("menu.views.WaitlistEntry") as mock_we:
-            mock_we.objects.all.return_value.values.return_value = [entry]
+            mock_we.objects.all.return_value.order_by.return_value.values.return_value = [entry]
             resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["count"], 1)
@@ -227,7 +227,7 @@ class OwnerWaitlistViewTests(SimpleTestCase):
             mock_we.objects.all.return_value = qs_all
             qs_filtered = MagicMock()
             qs_all.filter.return_value = qs_filtered
-            qs_filtered.values.return_value = []
+            qs_filtered.order_by.return_value.values.return_value = []
             with patch("menu.views.datetime") as mock_dt:
                 from datetime import datetime as real_dt
                 mock_dt.side_effect = real_dt
@@ -254,7 +254,7 @@ class OwnerWaitlistViewTests(SimpleTestCase):
             mock_we.objects.all.return_value = qs_all
             qs_filtered = MagicMock()
             qs_all.filter.return_value = qs_filtered
-            qs_filtered.values.return_value = []
+            qs_filtered.order_by.return_value.values.return_value = []
             resp = self._get(tenant=tenant, params={"date": "2026-11-29"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         qs_all.filter.assert_called_once_with(
@@ -288,7 +288,7 @@ class OwnerWaitlistViewTests(SimpleTestCase):
                 mock_we.objects.all.return_value = qs_all
                 qs_filtered = MagicMock()
                 qs_all.filter.return_value = qs_filtered
-                qs_filtered.values.return_value = []
+                qs_filtered.order_by.return_value.values.return_value = []
                 resp = self._get(tenant=tenant, params={"date": date_raw})
             self.assertEqual(resp.status_code, status.HTTP_200_OK)
             kwargs = qs_all.filter.call_args.kwargs
