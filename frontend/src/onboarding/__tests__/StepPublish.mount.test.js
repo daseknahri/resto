@@ -109,6 +109,13 @@ const profileData = (overrides = {}) => ({
   auto_confirm_reservations: true,
   auto_confirm_min_hours: 24,
   directory_opt_in: true,
+  // Delivery pricing configured (admin-set flat fee) so Publish can enable;
+  // the unconfigured case has its own test below (15 Dec trap).
+  delivery_enabled: true,
+  delivery_fee: 10,
+  delivery_base_fee: 0,
+  delivery_per_km: 0,
+  delivery_minimum_order: 0,
   city: "Casablanca",
   lat: 33.5731,
   lng: -7.5898,
@@ -187,6 +194,20 @@ describe("StepPublish — G4b-K1 (A3-12, A3-31, A3-32, A3-33, A3-45, A3-46)", ()
   it("A3-46: tagline AND contact passes the brand check and enables Publish", async () => {
     await mountPublish();
     expect(readinessItems()[0]).toContain("stepPublish.ok");
+    expect(publishButton().attributes("disabled")).toBeUndefined();
+  });
+
+  it("delivery on with no fee set leaves the delivery check missing and Publish disabled", async () => {
+    profile = profileData({ delivery_fee: 0 });
+    await mountPublish();
+    expect(readinessItems()[4]).toContain("stepPublish.missing");
+    expect(publishButton().attributes("disabled")).toBeDefined();
+  });
+
+  it("delivery switched off passes the delivery check even with no fee", async () => {
+    profile = profileData({ delivery_enabled: false, delivery_fee: 0 });
+    await mountPublish();
+    expect(readinessItems()[4]).toContain("stepPublish.ok");
     expect(publishButton().attributes("disabled")).toBeUndefined();
   });
 

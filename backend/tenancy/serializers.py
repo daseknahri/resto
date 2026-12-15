@@ -203,6 +203,23 @@ def _get_publish_warnings(profile_instance) -> list:
     warnings = []
     if not getattr(profile_instance, "is_menu_published", False):
         return warnings
+    # Delivery on but pricing never set (fresh-profile defaults): checkout
+    # would charge 0 and the WhatsApp handoff now says "fee to confirm".
+    # Flag it until the admin (full POS) or owner (menu-only) sets a fee,
+    # or delivery is switched off.
+    try:
+        from .delivery_pricing import delivery_pricing_configured
+        if getattr(profile_instance, "delivery_enabled", False) and not delivery_pricing_configured(profile_instance):
+            warnings.append({
+                "code": "delivery_fee_unconfigured",
+                "message": (
+                    "Delivery is enabled but no delivery fee is set, so orders "
+                    "would be charged 0 for delivery. Set a delivery fee or "
+                    "disable delivery."
+                ),
+            })
+    except Exception:
+        pass
     try:
         from menu.models import Dish as _Dish
         zero_price_count = _Dish.objects.filter(
@@ -358,15 +375,19 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # here. They remain readable (the customer checkout computes the fee from
         # them) and are set by the admin via AdminTenantDeliveryView. The owner
         # keeps the operational `delivery_enabled` on/off toggle (not read-only).
+        # EXCEPTION (15 Dec free-delivery trap): a menu-only owner runs their own
+        # delivery over WhatsApp and no admin ever prices it, so delivery_fee +
+        # delivery_minimum_order are writable here and validate() accepts them
+        # only for menu-only tenants (or a platform admin) — for full-POS
+        # tenants any submitted value is reverted to the stored admin-set one,
+        # preserving the read-only behaviour incl. whole-profile wizard PUTs.
         read_only_fields = [
             # Product-mode switch is platform-set (billing/product change),
             # owner-readable so the SPA can render the minimal surface.
             "menu_only_mode",
-            "delivery_fee",
             "delivery_base_fee",
             "delivery_per_km",
             "delivery_free_over",
-            "delivery_minimum_order",
             "delivery_radius_km",
             "delivery_zone_description",
             "delivery_commission_pct",
@@ -577,6 +598,31 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        # Delivery fee/minimum: menu-only owner (own WhatsApp delivery) or a
+        # platform admin may set them; anyone else's submitted values revert
+        # to the stored admin-set ones (see read_only_fields note).
+        _menu_only = bool(getattr(self.instance, "menu_only_mode", False))
+        _req = self.context.get("request") if hasattr(self, "context") else None
+        _req_user = getattr(_req, "user", None)
+        _is_admin = bool(
+            _req_user is not None
+            and getattr(_req_user, "is_authenticated", False)
+            and (getattr(_req_user, "is_superuser", False)
+                 or getattr(_req_user, "is_platform_admin", False))
+        )
+        for _field in ("delivery_fee", "delivery_minimum_order"):
+            if _field not in attrs:
+                continue
+            if _menu_only or _is_admin:
+                _val = attrs[_field]
+                if _val is None or _val < 0 or _val > 10000:
+                    raise serializers.ValidationError(
+                        {_field: "Enter an amount between 0 and 10000."}
+                    )
+            elif self.instance is not None:
+                attrs[_field] = getattr(self.instance, _field)
+            else:
+                attrs.pop(_field, None)
         disabled_in_payload = "is_menu_temporarily_disabled" in attrs
         note_in_payload = "menu_disabled_note" in attrs
         disabled_value = attrs.get(
@@ -651,6 +697,38 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                         )
                     }
                 )
+            # Free-delivery trap (15 Dec): a FRESH publish with delivery on
+            # but pricing never set would quote/charge 0 for every delivery.
+            # Refuse until a fee exists (admin-set for full POS, owner-set
+            # for menu-only — effective values incl. this payload) or the
+            # owner switches delivery off. Already-published profiles keep
+            # saving (publish_warnings flags them instead) so no live tenant
+            # is wedged by an unrelated edit.
+            if not was_published:
+                from types import SimpleNamespace as _NS
+                from .delivery_pricing import delivery_pricing_configured
+                _eff_enabled = attrs.get(
+                    "delivery_enabled",
+                    getattr(self.instance, "delivery_enabled", True) if self.instance else True,
+                )
+                _eff_pricing = _NS(
+                    delivery_fee=attrs.get(
+                        "delivery_fee",
+                        getattr(self.instance, "delivery_fee", 0) if self.instance else 0,
+                    ),
+                    delivery_base_fee=getattr(self.instance, "delivery_base_fee", 0) if self.instance else 0,
+                    delivery_per_km=getattr(self.instance, "delivery_per_km", 0) if self.instance else 0,
+                )
+                if _eff_enabled and not delivery_pricing_configured(_eff_pricing):
+                    raise serializers.ValidationError(
+                        {
+                            "delivery_enabled": (
+                                "Delivery is on but no delivery fee is set, so customers "
+                                "would get free delivery. Set a delivery fee first, or "
+                                "switch delivery off before publishing."
+                            )
+                        }
+                    )
 
         # Normalise restaurant coordinates: drop an out-of-range or null-island (0,0)
         # pair to None so a bad map-picker / failed-geolocation value never persists and

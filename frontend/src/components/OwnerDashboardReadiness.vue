@@ -152,12 +152,25 @@ const hasTheme = computed(() =>
 const checklistCategories = computed(() => visibleCategoriesCount.value ?? categoriesCount.value);
 const checklistDishes = computed(() => visibleDishesCount.value ?? dishesCount.value);
 
+// Free-delivery trap: delivery on with no fee set quotes/charges 0
+// (backend delivery_pricing_configured: flat, base, or per-km > 0).
+const deliveryOk = computed(() => {
+  const p = profile.value || {};
+  return (
+    p.delivery_enabled === false ||
+    Number(p.delivery_fee) > 0 ||
+    Number(p.delivery_base_fee) > 0 ||
+    Number(p.delivery_per_km) > 0
+  );
+});
+
 const readinessScore = computed(() => {
   const checks = [
     hasContact.value,
     hasTheme.value,
     checklistCategories.value > 0,
     checklistDishes.value > 0,
+    deliveryOk.value,
     published.value,
   ];
   return Math.round((checks.filter(Boolean).length / checks.length) * 100);
@@ -187,6 +200,12 @@ const readinessItems = computed(() => [
     ready: checklistDishes.value > 0,
     to: checklistDishes.value > 0 ? "" : "/owner/menu-builder?tab=dishes",
     actionLabel: t("ownerHome.readinessActionDishes"),
+  },
+  {
+    label: t("ownerHome.deliveryConfigured"),
+    ready: deliveryOk.value,
+    to: deliveryOk.value ? "" : "/owner/profile?tab=publish",
+    actionLabel: t("ownerHome.readinessActionDelivery"),
   },
   {
     label: t("ownerHome.menuPublished"),

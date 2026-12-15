@@ -2537,6 +2537,12 @@ class OrderHandoffView(APIView):
         A flat-fee restaurant delivering inside its area gets its fee quoted as before (now
         also honouring the free-over threshold, as checkout does).
         """
+        from tenancy.delivery_pricing import delivery_pricing_configured
+        if not delivery_pricing_configured(profile):
+            # Fee never set (fresh-profile defaults): quoting 0 promises free
+            # delivery the restaurant never agreed to. The restaurant
+            # confirms the fee in the chat instead (fee_pending path).
+            return None
         from menu.order_service import compute_order_delivery_fee  # function-local (convention)
         fee, distance_km, error_code = compute_order_delivery_fee(
             profile,
@@ -17967,6 +17973,12 @@ class ApplyTemplateView(APIView):
                             name=cat["name"],
                             slug=_make_unique_slug(cat["name"], Category),
                             position=Category.objects.count(),
+                            # Sample content is DRAFT: the English starter
+                            # menu must never go live by default. The owner
+                            # edits it, then publishes deliberately (the
+                            # publish gate counts customer-visible dishes,
+                            # so an untouched sample menu cannot publish).
+                            is_published=False,
                         )
                         created_categories += 1
                     for d in cat["dishes"]:
@@ -17983,6 +17995,7 @@ class ApplyTemplateView(APIView):
                             description=d.get("description", ""),
                             price=price,
                             position=Dish.objects.filter(category=category).count(),
+                            is_published=False,  # sample dish: draft, see category note
                         )
                         created_dishes += 1
 
@@ -18005,6 +18018,10 @@ class ApplyTemplateView(APIView):
             "theme": theme,
             "created_categories": created_categories,
             "created_dishes": created_dishes,
+            # Sample categories/dishes are seeded unpublished (draft) so a
+            # starter menu can never go live untouched; the UI tells the
+            # owner to review/edit, then publish them deliberately.
+            "sample_content_draft": bool(with_content),
         })
 
 

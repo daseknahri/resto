@@ -241,6 +241,14 @@ class ApplyTemplateViewTests(SimpleTestCase):
         expected_dishes = sum(len(c["dishes"]) for c in TEMPLATES["fast_casual"]["categories"])
         self.assertEqual(resp.data["created_dishes"], expected_dishes)
         self.assertGreater(resp.data["created_categories"], 0)
+        # Sample content seeds as DRAFT (15 Dec guard): the English starter
+        # menu must never go live untouched — every created category/dish is
+        # unpublished until the owner edits and publishes deliberately.
+        self.assertTrue(resp.data["sample_content_draft"])
+        for call in mock_cat.objects.create.call_args_list:
+            self.assertIs(call.kwargs.get("is_published"), False)
+        for call in mock_dish.objects.create.call_args_list:
+            self.assertIs(call.kwargs.get("is_published"), False)
 
     def test_post_store_template_seeds_catalog_not_menu(self):
         """A NON-food (store) template applies through the same path but names its

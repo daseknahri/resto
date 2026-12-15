@@ -87,6 +87,25 @@ def _dec(value) -> Decimal:
         return Decimal("0")
 
 
+def delivery_pricing_configured(profile) -> bool:
+    """True when an admin/owner has actually set delivery pricing.
+
+    A fresh Profile defaults to delivery_enabled=True with every pricing
+    field 0, which quoted FREE delivery at checkout and in the WhatsApp
+    handoff (the 15 Dec trap): "fee 0" meant "never configured", not
+    "intentionally free". Pricing counts as configured only when a flat
+    fee, a base fee, or a per-km rate is positive. delivery_free_over
+    alone does not count — with no fee under the threshold it would make
+    every order free, which is the same trap wearing a threshold.
+    Intentionally-free delivery is expressed by disabling delivery or by
+    setting a fee plus a free-over threshold at/below the minimum order.
+    """
+    return any(
+        _dec(getattr(profile, field, 0)) > 0
+        for field in ("delivery_fee", "delivery_base_fee", "delivery_per_km")
+    )
+
+
 def compute_delivery_fee(profile, *, distance_km=None, food_subtotal=Decimal("0")) -> dict:
     """Compute the delivery fee for an order.
 

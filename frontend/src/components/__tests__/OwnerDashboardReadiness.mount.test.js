@@ -70,8 +70,8 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
 
   // B-38 (published counts): 1 published + 1 draft category, 2 published +
   // 1 draft dish → the emitted counts are 1 / 2, not 2 / 3. With the empty
-  // tenant profile, contact/theme/published are false, so the score is
-  // 2 of 5 = 40%.
+  // tenant profile, contact/theme/delivery/published are false, so the
+  // score is 2 of 6 = 33% (delivery check added 15 Dec: fee unset).
   it("counts published items only — drafts do not score as added", async () => {
     api.get.mockImplementation((url) =>
       url.includes("/super-categories/")
@@ -100,7 +100,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(loaded[0][0].categoriesCount).toBe(1);
     expect(loaded[0][0].dishesCount).toBe(2);
     expect(wrapper.emitted("error")).toBeFalsy();
-    expect(wrapper.text()).toContain("40%");
+    expect(wrapper.text()).toContain("33%");
   });
 
   // B-38 (error state): fetch failure → NO "loaded" with zeros, an "error"
@@ -136,7 +136,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(wrapper.emitted("loaded")).toBeTruthy();
     expect(wrapper.emitted("loaded")[0][0].categoriesCount).toBe(1);
     expect(wrapper.text()).not.toContain("ownerHome.readinessLoadError");
-    expect(wrapper.text()).toContain("40%");
+    expect(wrapper.text()).toContain("33%");
   });
 
   // Draft-only menu → counts are 0 / 0 and the score is genuinely 0% (this is

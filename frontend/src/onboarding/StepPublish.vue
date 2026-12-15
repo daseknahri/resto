@@ -293,9 +293,41 @@
           </label>
 
           <!-- Delivery pricing (per-km, fees, radius) + platform enrollment are
-               admin-managed; the owner only toggles whether delivery is offered. -->
+               admin-managed; the owner only toggles whether delivery is offered.
+               Menu-only exception: the owner runs their own WhatsApp delivery,
+               so they set the flat fee + minimum here (backend accepts these
+               two fields only for menu-only tenants). Without a fee the menu
+               cannot publish — delivery would quote as free. -->
+          <div v-if="form.delivery_enabled && isMenuOnlyMode" class="grid gap-3 sm:grid-cols-2">
+            <div class="space-y-1">
+              <label for="sp-delivery-fee" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryFeeOwn") }}</label>
+              <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryFeeOwnHint") }}</p>
+              <input
+                id="sp-delivery-fee"
+                v-model.number="form.delivery_fee"
+                type="number"
+                min="0"
+                max="10000"
+                step="0.5"
+                class="w-full ui-input tabular-nums"
+              />
+            </div>
+            <div class="space-y-1">
+              <label for="sp-delivery-minimum" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryMinimumOwn") }}</label>
+              <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryMinimumOwnHint") }}</p>
+              <input
+                id="sp-delivery-minimum"
+                v-model.number="form.delivery_minimum_order"
+                type="number"
+                min="0"
+                max="10000"
+                step="1"
+                class="w-full ui-input tabular-nums"
+              />
+            </div>
+          </div>
           <p
-            v-if="form.delivery_enabled"
+            v-else-if="form.delivery_enabled"
             class="rounded-xl border border-slate-800 bg-slate-900/40 px-3 py-2.5 text-[11px] leading-relaxed text-slate-400"
           >
             {{ t("stepPublish.deliveryPricingAdminNote") }}
@@ -784,6 +816,16 @@ const hasBrand = computed(() => {
   return Boolean((p.tagline || "").trim() && hasContact);
 });
 
+// Delivery is publishable when it is off, or a fee is actually set (flat,
+// base, or per-km — the backend's delivery_pricing_configured rule). Reads
+// the live form so a menu-only owner typing their fee unblocks publish.
+const deliveryOk = computed(() =>
+  !form.delivery_enabled ||
+  Number(form.delivery_fee) > 0 ||
+  Number(form.delivery_base_fee) > 0 ||
+  Number(form.delivery_per_km) > 0
+);
+
 const checks = computed(() => {
   const p = profileSnapshot.value || {};
   // A3-46: colours alone must not pass — primary/secondary always carry model
@@ -795,6 +837,9 @@ const checks = computed(() => {
     { key: "categories", label: t("stepPublish.checkCategories", { count: categoriesCount.value, group: groupPlural.value }), ok: categoriesCount.value > 0 },
     { key: "dishes", label: t("stepPublish.checkDishes", { count: dishesCount.value, item: itemPlural.value }), ok: dishesCount.value > 0 },
     { key: "theme", label: t("stepPublish.checkTheme"), ok: hasTheme },
+    // Free-delivery trap: delivery on with no fee set quotes/charges 0.
+    // Mirrors the backend fresh-publish gate (delivery_pricing_configured).
+    { key: "delivery", label: t("stepPublish.checkDelivery"), ok: deliveryOk.value },
   ];
   if (isBrowseOnlyPlan.value) {
     items.push({ key: "plan_mode", label: t("stepPublish.checkPlanBrowseOnly"), ok: true });
@@ -813,12 +858,12 @@ const checks = computed(() => {
 // above showed brand "missing". The gate now also requires the brand check, the
 // same definition the list shows, so the button and the list agree.
 const menuReady = computed(() => categoriesCount.value > 0 && dishesCount.value > 0);
-const canPublish = computed(() => menuReady.value && hasBrand.value);
+const canPublish = computed(() => menuReady.value && hasBrand.value && deliveryOk.value);
 const publishDisabledTitle = computed(() => {
   if (canPublish.value) return undefined;
-  return !menuReady.value
-    ? t("stepPublish.publishDisabledHint")
-    : t("stepPublish.publishBrandDisabledHint");
+  if (!menuReady.value) return t("stepPublish.publishDisabledHint");
+  if (!hasBrand.value) return t("stepPublish.publishBrandDisabledHint");
+  return t("stepPublish.publishDeliveryDisabledHint");
 });
 const standalone = computed(() => props.standalone);
 

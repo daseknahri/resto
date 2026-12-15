@@ -24,7 +24,11 @@ from tenancy.serializers import ProfileSerializer
 def _inst(**over):
     """A minimal stub Profile carrying the attributes ProfileSerializer.validate reads."""
     base = dict(is_menu_temporarily_disabled=False, menu_disabled_note="",
-                is_menu_published=False, city="", lat=None, lng=None, directory_opt_in=False)
+                is_menu_published=False, city="", lat=None, lng=None, directory_opt_in=False,
+                # Delivery pricing configured, so the 15 Dec fresh-publish
+                # free-delivery gate is not what these visibility tests trip.
+                delivery_enabled=True, delivery_fee=10, delivery_base_fee=0,
+                delivery_per_km=0, menu_only_mode=False)
     base.update(over)
     return SimpleNamespace(**base)
 

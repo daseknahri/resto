@@ -173,6 +173,11 @@ const applyTemplate = async (key) => {
       t("ownerTemplates.applied", { dishes: data.created_dishes, categories: data.created_categories }),
       "success",
     );
+    // Sample content is seeded as draft so it can never go live untouched —
+    // tell the owner it needs review + deliberate publishing.
+    if (data.sample_content_draft && data.created_dishes > 0) {
+      toast.show(t("ownerTemplates.appliedDraftNote"), "info");
+    }
     emit("applied", data);
   } catch {
     // A3-36 / C-06: never surface the raw backend detail — translated generic.

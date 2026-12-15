@@ -289,6 +289,7 @@ class OrderHandoffQrMenuTests(_HandoffViewTestBase):
     Moroccan local-format WhatsApp number."""
 
     def test_french_locale_writes_french_message_with_dropoff_detail(self):
+        self.profile.delivery_fee = Decimal("10.00")
         response = self._request(
             self._non_table_payload(
                 locale="fr",
