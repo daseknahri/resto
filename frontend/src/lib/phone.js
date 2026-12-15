@@ -42,6 +42,9 @@ export function toWaPhone(raw, defaultDialCode = DEFAULT_DIAL_CODE) {
   }
   // wa.me numbers are 6–15 digits and never start with 0 after the country code.
   if (!/^\d{6,15}$/.test(digits) || digits.startsWith("0")) return "";
+  // Moroccan numbers are 212 + exactly 9 national digits: a short local
+  // typo ("061234" -> "21261234") is plausible-length but dead — refuse.
+  if (cc === "212" && digits.startsWith("212") && digits.length !== 12) return "";
   return digits;
 }
 

@@ -128,6 +128,9 @@ class Command(BaseCommand):
         profile.whatsapp = DEMO_WHATSAPP
         profile.phone = DEMO_WHATSAPP
         profile.city = "Tanger"
+        # Brand readiness (tagline + resolvable WhatsApp) must read OK on the
+        # publish tab — the demo is the onboarding reference.
+        profile.tagline = "Cuisine marocaine, commande sur WhatsApp"
         profile.delivery_enabled = True
         profile.delivery_fee = Decimal("10.00")
         profile.platform_delivery_enabled = False

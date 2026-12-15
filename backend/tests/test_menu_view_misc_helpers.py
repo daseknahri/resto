@@ -117,7 +117,8 @@ class CanViewTests(SimpleTestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class SanitizePhoneTests(SimpleTestCase):
-    """_sanitize_phone: keeps only digit characters."""
+    """_sanitize_phone: wa.me digits via accounts.phone.whatsapp_digits
+    (menu polish 15 Dec — unresolvable numbers refuse instead of a dead link)."""
 
     def _v(self):
         return OrderHandoffView()
@@ -133,10 +134,14 @@ class SanitizePhoneTests(SimpleTestCase):
         self.assertEqual(self._v()._sanitize_phone("06 61 23 45 67"), "212661234567")
 
     def test_dashes_removed(self):
-        self.assertEqual(self._v()._sanitize_phone("06-61-23-45"), "06612345")
+        self.assertEqual(self._v()._sanitize_phone("06-61-23-45-67"), "212661234567")
+
+    def test_short_local_number_refuses(self):
+        # 8-digit local typo: plausible-length wa.me link would be dead.
+        self.assertEqual(self._v()._sanitize_phone("06-61-23-45"), "")
 
     def test_parentheses_removed(self):
-        self.assertEqual(self._v()._sanitize_phone("(0212) 345678"), "0212345678")
+        self.assertEqual(self._v()._sanitize_phone("(+212) 661234567"), "212661234567")
 
     def test_empty_string_returns_empty(self):
         self.assertEqual(self._v()._sanitize_phone(""), "")
@@ -147,8 +152,8 @@ class SanitizePhoneTests(SimpleTestCase):
     def test_no_digits_returns_empty(self):
         self.assertEqual(self._v()._sanitize_phone("+-()"), "")
 
-    def test_mixed_returns_only_digits(self):
-        self.assertEqual(self._v()._sanitize_phone("abc123def456"), "123456")
+    def test_mixed_garbage_refuses(self):
+        self.assertEqual(self._v()._sanitize_phone("abc123def456"), "")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

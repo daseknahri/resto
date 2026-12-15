@@ -318,11 +318,19 @@ class OrderHandoffQrMenuTests(_HandoffViewTestBase):
         self.assertIn("المجموع:", response.data["message"])
 
     def test_scheduled_for_is_in_message(self):
+        # Dynamic future slot (handoff validates the schedule like
+        # place-order since 15 Dec — a fixed date ages into schedule_too_soon).
+        from datetime import timedelta
+
+        when = datetime.now(_tz.utc) + timedelta(days=1)
         response = self._request(
-            self._non_table_payload(scheduled_for="2026-12-15T19:30:00Z")
+            self._non_table_payload(scheduled_for=when.isoformat())
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn("Scheduled for: 2026-12-15 19:30", response.data["message"])
+        self.assertIn(
+            f"Scheduled for: {when.strftime('%Y-%m-%d %H:%M')}",
+            response.data["message"],
+        )
 
     def test_delivery_below_minimum_is_rejected(self):
         self.profile.delivery_minimum_order = Decimal("50.00")

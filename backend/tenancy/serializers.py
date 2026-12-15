@@ -434,11 +434,20 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        digits = "".join(ch for ch in cleaned if ch.isdigit())
-        if len(digits) < 6:
-            raise serializers.ValidationError("WhatsApp number looks too short.")
         if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
             raise serializers.ValidationError("WhatsApp can only contain digits and + - ( ) characters.")
+        # The number must resolve to a wa.me link (same rule as the FE
+        # contact link + order handoff): a bare national number with no
+        # trunk 0 / country code ("612345678") or a short typo would
+        # publish a menu whose every order link is dead — refuse it here,
+        # where the owner can fix it, not at the customer's checkout.
+        from accounts.phone import whatsapp_digits
+
+        if not whatsapp_digits(cleaned):
+            raise serializers.ValidationError(
+                "WhatsApp number must include the country code or start "
+                "with 0 (e.g. 0612345678 or +212612345678)."
+            )
         return cleaned
 
     def validate_primary_color(self, value):
@@ -581,11 +590,16 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             eff_phone = attrs.get(
                 "phone", getattr(self.instance, "phone", "") if self.instance else ""
             )
-            if not str(eff_whatsapp or "").strip() and not str(eff_phone or "").strip():
+            from accounts.phone import whatsapp_digits
+
+            if not whatsapp_digits(str(eff_whatsapp or "")) and not whatsapp_digits(
+                str(eff_phone or "")
+            ):
                 raise serializers.ValidationError(
                     {
                         "whatsapp": (
-                            "Add the WhatsApp number orders should go to before "
+                            "Add a valid WhatsApp number orders should go to "
+                            "(with country code or starting with 0) before "
                             "publishing a menu-only menu."
                         )
                     }

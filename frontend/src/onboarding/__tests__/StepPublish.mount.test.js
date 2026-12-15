@@ -289,6 +289,37 @@ describe("StepPublish — G4b-K1 (A3-12, A3-31, A3-32, A3-33, A3-45, A3-46)", ()
     expect(profileGetMock).toHaveBeenCalledTimes(1);
   });
 
+  // ── Menu polish 15 Dec — menu-only publish tab ─────────────────────────
+  const asMenuOnly = () => {
+    const tenant = useTenantStore();
+    tenant.$patch({
+      meta: { slug: "demo", profile: { is_menu_published: false, menu_only_mode: true } },
+    });
+  };
+
+  it("menu-only: POS/reservation/directory sections hidden, menu URL is /browse", async () => {
+    asMenuOnly();
+    profile = profileData({ whatsapp: "0612345678", phone: "" });
+    await mountPublish();
+    expect(wrapper.find("#sp-cod-enabled").exists()).toBe(false);
+    expect(wrapper.find("#sp-sms-notifications").exists()).toBe(false);
+    expect(wrapper.find("#sp-auto-confirm").exists()).toBe(false);
+    expect(wrapper.find("#sp-directory-opt-in").exists()).toBe(false);
+    expect(wrapper.find("#sp-receipt-message").exists()).toBe(false);
+    // Delivery toggle stays (menu-only delivery is real).
+    expect(wrapper.find("#sp-delivery-enabled").exists()).toBe(true);
+    expect(wrapper.text()).toContain(`${window.location.origin}/browse`);
+    expect(wrapper.text()).not.toContain(`${window.location.origin}/menu`);
+  });
+
+  it("menu-only: a dead WhatsApp number disables Publish; a resolvable one enables it", async () => {
+    asMenuOnly();
+    profile = profileData({ whatsapp: "612345678", phone: "" });
+    await mountPublish();
+    expect(readinessItems()[0]).toContain("stepPublish.missing");
+    expect(publishButton().attributes("disabled")).toBeDefined();
+  });
+
   it("A3-45: the Refresh checks button still fetches a fresh profile", async () => {
     await mountPublish();
     expect(profileGetMock).toHaveBeenCalledTimes(1);

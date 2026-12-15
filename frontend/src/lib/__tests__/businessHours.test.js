@@ -173,4 +173,10 @@ describe("classifyClosedOrderState (Cart Place Order gate)", () => {
     expect(classifyClosedOrderState({ profile: manualClosed, isTableContext: false, isScheduled: false })).toBe("schedule");
     expect(classifyClosedOrderState({ profile: manualClosed, isTableContext: false, isScheduled: true })).toBe("open");
   });
+
+  it("closed-now + pickup/delivery + cannot schedule (menu-only/guest) → 'blocked', not a dead steer", () => {
+    expect(classifyClosedOrderState({ profile: closed, isTableContext: false, isScheduled: false, canSchedule: false })).toBe("blocked");
+    expect(classifyClosedOrderState({ profile: closed, isTableContext: false, isScheduled: false, canSchedule: true })).toBe("schedule");
+    expect(classifyClosedOrderState({ profile: open, isTableContext: false, isScheduled: false, canSchedule: false })).toBe("open");
+  });
 });

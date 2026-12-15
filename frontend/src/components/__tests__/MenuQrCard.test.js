@@ -74,3 +74,23 @@ describe("MenuQrCard copy feedback (QR/POS/driver round)", () => {
     expect(w.find("button").text()).toContain("qrCopied");
   });
 });
+
+describe("MenuQrCard unpublished warning (menu polish 15 Dec)", () => {
+  beforeEach(() => { setActivePinia(createPinia()); toDataURL.mockClear(); });
+
+  it("warns when the menu is not published yet", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().$patch({ meta: { profile: { is_menu_published: false } } });
+    const w = mount(MenuQrCard);
+    await flushPromises();
+    expect(w.text()).toContain("qrUnpublished");
+  });
+
+  it("stays silent when published or meta unknown", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().$patch({ meta: { profile: { is_menu_published: true } } });
+    const w = mount(MenuQrCard);
+    await flushPromises();
+    expect(w.text()).not.toContain("qrUnpublished");
+  });
+});

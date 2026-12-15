@@ -141,7 +141,7 @@
         <RouterLink v-if="published" to="/owner/launch" class="ui-btn-outline w-full justify-center sm:w-auto">
           {{ t("stepPublish.launchSummary") }}
         </RouterLink>
-        <RouterLink to="/menu" class="ui-btn-outline w-full justify-center sm:w-auto">{{ t("stepPublish.previewMenu", { catalog }) }}</RouterLink>
+        <RouterLink to="/browse" class="ui-btn-outline w-full justify-center sm:w-auto">{{ t("stepPublish.previewMenu", { catalog }) }}</RouterLink>
         <button class="ui-btn-outline w-full justify-center sm:w-auto" @click="copyMenuUrl">{{ t("stepPublish.copyMenuUrl") }}</button>
         <RouterLink to="/" class="ui-btn-outline w-full justify-center sm:w-auto">{{ t("stepPublish.backToLanding") }}</RouterLink>
       </div>
@@ -196,7 +196,7 @@
         </div>
 
         <!-- Receipt message -->
-        <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-950/45 p-3">
+        <div v-if="!isMenuOnlyMode" class="space-y-2 rounded-xl border border-slate-800 bg-slate-950/45 p-3">
           <div class="space-y-0.5">
             <label for="sp-receipt-message" class="text-sm font-medium text-slate-200">{{ t("stepPublish.receiptMessage") }}</label>
             <p class="text-xs text-slate-500">{{ t("stepPublish.receiptMessageHint") }}</p>
@@ -213,7 +213,7 @@
         </div>
 
         <!-- SMS notifications -->
-        <label for="sp-sms-notifications" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
+        <label v-if="!isMenuOnlyMode" for="sp-sms-notifications" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
           <div class="space-y-0.5">
             <span class="text-sm font-medium text-slate-100">{{ t("stepPublish.smsNotifications") }}</span>
             <p class="text-xs text-slate-500">{{ t("stepPublish.smsNotificationsHint") }}</p>
@@ -222,14 +222,14 @@
         </label>
 
         <!-- Cash on handover for trusted customers -->
-        <label for="sp-cod-enabled" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
+        <label v-if="!isMenuOnlyMode" for="sp-cod-enabled" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
           <div class="space-y-0.5">
             <span class="text-sm font-medium text-slate-100">{{ t("stepPublish.codEnabled") }}</span>
             <p class="text-xs text-slate-500">{{ t("stepPublish.codEnabledHint") }}</p>
           </div>
           <input id="sp-cod-enabled" v-model="form.cod_enabled" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
         </label>
-        <div v-if="form.cod_enabled" class="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/45 px-3 py-3">
+        <div v-if="!isMenuOnlyMode && form.cod_enabled" class="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/45 px-3 py-3">
           <label for="sp-cod-min-orders" class="text-xs font-medium text-slate-300">{{ t("stepPublish.codMinOrders") }}</label>
           <div class="flex items-center gap-2">
             <input
@@ -245,14 +245,14 @@
         </div>
 
         <!-- Auto-confirm reservations (restaurant only) -->
-        <label v-if="!isShop" for="sp-auto-confirm" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
+        <label v-if="!isShop && !isMenuOnlyMode" for="sp-auto-confirm" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
           <div class="space-y-0.5">
             <span class="text-sm font-medium text-slate-100">{{ t("stepPublish.autoConfirmReservations") }}</span>
             <p class="text-xs text-slate-500">{{ t("stepPublish.autoConfirmReservationsHint") }}</p>
           </div>
           <input id="sp-auto-confirm" v-model="form.auto_confirm_reservations" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
         </label>
-        <div v-if="!isShop && form.auto_confirm_reservations" class="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/45 px-3 py-3">
+        <div v-if="!isShop && !isMenuOnlyMode && form.auto_confirm_reservations" class="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/45 px-3 py-3">
           <label for="sp-auto-confirm-min-hours" class="text-xs font-medium text-slate-300">{{ t("stepPublish.autoConfirmMinHours") }}</label>
           <div class="flex items-center gap-2">
             <input
@@ -269,7 +269,7 @@
         </div>
 
         <!-- Reservation reminders (restaurant only) -->
-        <label v-if="!isShop" for="sp-reservation-reminders" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
+        <label v-if="!isShop && !isMenuOnlyMode" for="sp-reservation-reminders" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
           <div class="space-y-0.5">
             <span class="text-sm font-medium text-slate-100">{{ t("stepPublish.reservationReminders") }}</span>
             <p class="text-xs text-slate-500">{{ t("stepPublish.reservationRemindersHint") }}</p>
@@ -303,7 +303,7 @@
         </div>
 
         <!-- Reservation capacity settings (restaurant only) -->
-        <div v-if="!isShop" class="space-y-3 rounded-xl border border-slate-800 bg-slate-950/45 p-3">
+        <div v-if="!isShop && !isMenuOnlyMode" class="space-y-3 rounded-xl border border-slate-800 bg-slate-950/45 p-3">
           <div class="space-y-0.5">
             <p class="ui-section-kicker">{{ t("stepPublish.capacitySettings") }}</p>
             <p class="text-xs text-slate-500">{{ t("stepPublish.capacitySettingsHint") }}</p>
@@ -351,8 +351,9 @@
       </div>
     </section>
 
-    <!-- Platform directory -->
-    <section :class="sectionPanelClass" class="ui-reveal" :style="{ '--ui-delay': '112ms' }">
+    <!-- Platform directory (menu-only tenants are excluded from the
+         marketplace by design — their own QR/link only) -->
+    <section v-if="!isMenuOnlyMode" :class="sectionPanelClass" class="ui-reveal" :style="{ '--ui-delay': '112ms' }">
       <div class="space-y-1">
         <p class="ui-section-kicker">{{ t("stepPublish.directoryControls") }}</p>
         <h3 class="text-lg font-semibold text-white leading-tight">{{ t("stepPublish.directoryTitle") }}</h3>
@@ -620,6 +621,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useToastStore } from "../stores/toast";
 import { categoryApi, dishApi, profileApi, superCategoryApi } from "../lib/onboardingApi";
+import { toWaPhone } from "../lib/phone";
 import { countCustomerVisible } from "../lib/menuVisibility";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
@@ -747,8 +749,11 @@ const savingDirectory = ref(false);
 const errors = reactive({});
 
 const menuUrl = computed(() => {
-  if (typeof window === "undefined") return "/menu";
-  return `${window.location.origin}/menu`;
+  // /browse = dishes (auto-redirects a single menu); /menu is the Infos/lead
+  // page — the link the owner shares/prints must land scanners on food,
+  // same target as the menu QR card.
+  if (typeof window === "undefined") return "/browse";
+  return `${window.location.origin}/browse`;
 });
 
 const formattedPublishedAt = computed(() => {
@@ -758,6 +763,10 @@ const formattedPublishedAt = computed(() => {
 const canCheckout = computed(() => tenant.entitlements?.can_checkout === true);
 const canWhatsappOrder = computed(() => tenant.entitlements?.can_whatsapp_order === true);
 const isBrowseOnlyPlan = computed(() => tenant.isBrowseOnlyPlan === true);
+// Menu-only product (own POS, WhatsApp orders): receipt/SMS/COD/reservation/
+// capacity/directory controls cannot do anything — hide them (values still
+// round-trip unchanged in the save payload).
+const isMenuOnlyMode = computed(() => tenant.isMenuOnlyMode === true);
 const sectionPanelClass = computed(() => "ui-panel space-y-4 p-5");
 
 // Brand readiness — the same definition the readiness list shows (A3-46: tagline
@@ -766,7 +775,12 @@ const sectionPanelClass = computed(() => "ui-panel space-y-4 p-5");
 // disagree again (A3-09).
 const hasBrand = computed(() => {
   const p = profileSnapshot.value || {};
-  const hasContact = Boolean((p.phone || "").trim() || (p.whatsapp || "").trim());
+  // Menu-only: WhatsApp IS the ordering channel, so the contact must
+  // resolve to a wa.me link (same rule as the backend publish gate) —
+  // Publish disables here instead of erroring after the click.
+  const hasContact = isMenuOnlyMode.value
+    ? Boolean(toWaPhone(p.whatsapp || "") || toWaPhone(p.phone || ""))
+    : Boolean((p.phone || "").trim() || (p.whatsapp || "").trim());
   return Boolean((p.tagline || "").trim() && hasContact);
 });
 

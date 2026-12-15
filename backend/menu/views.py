@@ -2136,10 +2136,24 @@ class OwnerRepeatAnalyticsView(APIView):
         })
 
 
+def _collapse_message_text(value):
+    """One-line guest free-text for the WhatsApp order message.
+
+    Embedded newlines/control chars would let a note/address forge extra
+    structured lines after the real total (a fake "Total:"/discount line
+    the restaurant reads as part of the order), so collapse all whitespace
+    runs to single spaces in every guest field that lands in the message.
+    """
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", value or "")).strip()
+
+
 class OrderItemInputSerializer(serializers.Serializer):
     slug = serializers.SlugField(max_length=210)
     qty = serializers.IntegerField(min_value=1, max_value=99)
     note = serializers.CharField(max_length=120, required=False, allow_blank=True)
+
+    def validate_note(self, value):
+        return _collapse_message_text(value)
     option_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         required=False,
@@ -2213,20 +2227,42 @@ class OrderHandoffSerializer(serializers.Serializer):
             raise serializers.ValidationError("Customer phone must be 6-30 characters and contain digits/+/-/() only.")
         return cleaned
 
+    # Guest free-text that lands in the WhatsApp message: one line only
+    # (see _collapse_message_text — no forged structured lines).
+    def validate_customer_note(self, value):
+        return _collapse_message_text(value)
+
     def validate_delivery_address(self, value):
-        return (value or "").strip()
+        return _collapse_message_text(value)
+
+    def validate_delivery_quarter(self, value):
+        return _collapse_message_text(value)
+
+    def validate_delivery_landmark(self, value):
+        return _collapse_message_text(value)
+
+    def validate_delivery_floor(self, value):
+        return _collapse_message_text(value)
+
+    def validate_delivery_instructions(self, value):
+        return _collapse_message_text(value)
 
     def validate_delivery_lat(self, value):
         if value is None:
             return None
-        if value < -90 or value > 90:
+        # NaN/Infinity pass bare range comparisons (all False) — refuse.
+        import math
+
+        if not math.isfinite(value) or value < -90 or value > 90:
             raise serializers.ValidationError("Latitude must be between -90 and 90.")
         return float(value)
 
     def validate_delivery_lng(self, value):
         if value is None:
             return None
-        if value < -180 or value > 180:
+        import math
+
+        if not math.isfinite(value) or value < -180 or value > 180:
             raise serializers.ValidationError("Longitude must be between -180 and 180.")
         return float(value)
 
@@ -2243,6 +2279,11 @@ class OrderHandoffSerializer(serializers.Serializer):
         errors = {}
         fulfillment_type = (attrs.get("fulfillment_type") or "").strip().lower()
         if not fulfillment_type:
+            errors["fulfillment_type"] = "Select pickup or delivery."
+        elif fulfillment_type == "table":
+            # "table" with no table slug/label is not a table order — it
+            # produced a bogus WhatsApp message with no fee/minimum. A real
+            # table context returns early above.
             errors["fulfillment_type"] = "Select pickup or delivery."
         else:
             attrs["fulfillment_type"] = fulfillment_type
@@ -2453,14 +2494,14 @@ class OrderHandoffView(APIView):
         return {opt.id: opt for opt in qs}
 
     def _sanitize_phone(self, value: str) -> str:
-        digits = "".join(ch for ch in (value or "") if ch.isdigit())
-        if digits.startswith("00"):
-            digits = digits[2:]
-        # Moroccan local format (06/07/05 + 8 digits) is what owners type in
-        # the profile; wa.me needs the country code or the link is dead.
-        if len(digits) == 10 and digits[0] == "0" and digits[1] in "567":
-            digits = "212" + digits[1:]
-        return digits
+        # Same rule as the FE contact link (lib/phone.js toWaPhone) via the
+        # shared helper: "+212…", "00212…", local "06…" and bare "212…"
+        # resolve; a bare national number with no trunk/country code
+        # ("612345678") or a short typo refuses ("") so the caller answers
+        # contact_missing instead of emitting a dead wa.me link.
+        from accounts.phone import whatsapp_digits
+
+        return whatsapp_digits(value)
 
     @staticmethod
     def _quote_delivery_fee(profile, food_subtotal, delivery_lat, delivery_lng):
@@ -2534,7 +2575,13 @@ class OrderHandoffView(APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if not can_preview and not _is_restaurant_currently_open(profile):
+        # A scheduled (order-ahead) handoff may be sent while closed now —
+        # it is for a future open slot; _validate_scheduled_for below
+        # enforces that slot (mirrors PlaceOrderView).
+        _wants_schedule = bool(
+            request.data.get("scheduled_for") if hasattr(request.data, "get") else None
+        )
+        if not can_preview and not _wants_schedule and not _is_restaurant_currently_open(profile):
             return Response(
                 {"detail": "Restaurant is currently closed.", "code": "restaurant_closed"},
                 status=status.HTTP_409_CONFLICT,
@@ -2562,6 +2609,29 @@ class OrderHandoffView(APIView):
         )
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+        # Validate the requested slot exactly like place-order (lead time,
+        # horizon, business hours, closure dates) — an unvalidated past or
+        # absurd time used to print straight into the WhatsApp message.
+        _sched_ft = payload.get("fulfillment_type") or (
+            "table" if (payload.get("table_slug") or payload.get("table_label")) else ""
+        )
+        _scheduled_for, _sched_err = _validate_scheduled_for(
+            profile, _sched_ft, payload.get("scheduled_for")
+        )
+        if _sched_err:
+            _sched_messages = {
+                "schedule_not_supported": "Only pickup and delivery orders can be scheduled in advance.",
+                "schedule_too_soon": "Please choose a time at least 30 minutes from now.",
+                "schedule_too_far": "Scheduled orders can be placed up to 14 days ahead.",
+                "schedule_closed": "The restaurant is closed at that time. Please pick a time within opening hours.",
+            }
+            return Response(
+                {"detail": _sched_messages.get(_sched_err, "That scheduled time isn't available."),
+                 "code": _sched_err},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if _scheduled_for is not None:
+            payload["scheduled_for"] = _scheduled_for
         if payload.get("fulfillment_type") == "delivery" and not getattr(
             profile, "delivery_enabled", True
         ):
@@ -2779,7 +2849,10 @@ class CheckoutIntentView(OrderHandoffView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if not can_preview and not _is_restaurant_currently_open(profile):
+        _wants_schedule = bool(
+            request.data.get("scheduled_for") if hasattr(request.data, "get") else None
+        )
+        if not can_preview and not _wants_schedule and not _is_restaurant_currently_open(profile):
             return Response(
                 {"detail": "Restaurant is currently closed.", "code": "restaurant_closed"},
                 status=status.HTTP_409_CONFLICT,
@@ -2795,6 +2868,17 @@ class CheckoutIntentView(OrderHandoffView):
         serializer = OrderHandoffSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+        _sched_ft = payload.get("fulfillment_type") or (
+            "table" if (payload.get("table_slug") or payload.get("table_label")) else ""
+        )
+        _scheduled_for, _sched_err = _validate_scheduled_for(
+            profile, _sched_ft, payload.get("scheduled_for")
+        )
+        if _sched_err:
+            return Response(
+                {"detail": "That scheduled time isn't available.", "code": _sched_err},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         table_slug = (payload.get("table_slug") or "").strip().lower()
         if table_slug and self._fetch_active_table_by_slug(table_slug) is None:
             return Response(

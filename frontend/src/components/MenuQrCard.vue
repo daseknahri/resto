@@ -20,6 +20,11 @@
     <div class="min-w-0 flex-1 space-y-2">
       <h3 class="ui-display text-base font-semibold text-white">{{ t('ownerMenuBuilder.qrTitle') }}</h3>
       <p class="text-sm leading-relaxed text-slate-400">{{ t('ownerMenuBuilder.qrBody') }}</p>
+      <p
+        v-if="unpublished"
+        role="alert"
+        class="rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-xs leading-relaxed text-amber-200"
+      >{{ t('ownerMenuBuilder.qrUnpublished') }}</p>
       <p class="break-all rounded-xl border border-slate-700/60 bg-slate-900/60 px-3 py-2 text-sm font-medium text-slate-200" dir="ltr">
         {{ menuUrl }}
       </p>
@@ -66,9 +71,16 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
+import { useTenantStore } from '../stores/tenant';
 
 const { t } = useI18n();
 const toast = useToastStore();
+const tenant = useTenantStore();
+// Printing/sharing the QR before publishing sends scanners to an unpublished
+// menu — warn on the card itself. Unknown meta (not loaded) stays silent.
+const unpublished = computed(
+  () => tenant.meta?.profile?.is_menu_published === false
+);
 
 const menuUrl = computed(
   () => `${typeof window === 'undefined' ? '' : window.location.origin}/browse`

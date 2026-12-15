@@ -814,14 +814,16 @@
               v-if="cart.canWhatsapp && (isBrowseOnlyPlan || isMenuOnlyMode)"
               variant="primary"
               :busy="sendingWhatsapp"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : t('cartPage.sendViaWhatsApp')"
+              :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp'))"
               @whatsapp="openWhatsApp"
             />
             <CartWhatsAppButton
               v-else-if="cart.canWhatsapp"
               variant="link"
               :busy="sendingWhatsapp"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : t('cartPage.sendViaWhatsApp')"
+              :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp'))"
               @whatsapp="openWhatsApp"
             />
             <!-- Proceed-to-checkout (PSP) CTA (RISK FE-2) — dumb button; startCheckout + state stay here. -->
@@ -846,7 +848,7 @@
               role="status"
             >
               <AppIcon name="info" aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              <p class="flex-1 text-[12px] leading-relaxed text-amber-200">{{ t('cartPage.closedDineInNotice') }}</p>
+              <p class="flex-1 text-[12px] leading-relaxed text-amber-200">{{ t(isTableContextOrder ? 'cartPage.closedDineInNotice' : 'cartPage.closedNotice') }}</p>
             </div>
 
             <!-- Closed-now: pickup/delivery can still order ahead — steer to schedule -->
@@ -1617,6 +1619,9 @@ const closedOrderState = computed(() =>
     profile: meta.value?.profile,
     isTableContext: isTableContextOrder.value,
     isScheduled: isScheduledOrder.value,
+    // Menu-only + guest carts have no schedule UI — closed-now is a hard
+    // block for them, not a steer to a button that does nothing.
+    canSchedule: canSchedule.value,
   })
 );
 // Closed-now AND placing an IMMEDIATE (non-scheduled) order (any context).
@@ -2062,8 +2067,8 @@ const validateForm = () => {
   // Closed-now + IMMEDIATE order: mirror the backend gate so we never blind-409.
   // Scheduled pickup/delivery (isScheduledOrder) is exempt — order-ahead is valid.
   if (closedNowImmediate.value) {
-    if (isTableContextOrder.value || guestMode.value || whatsappGuestMode.value) {
-      // Dine-in has no scheduling — closed means it cannot order at all.
+    if (closedBlocksOrder.value) {
+      // No scheduling escape (dine-in / menu-only / guest) — cannot order.
       toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error');
     } else {
       // Pickup/delivery — point the customer at "Schedule for later".

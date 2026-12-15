@@ -36,3 +36,50 @@ def normalize_e164(raw, default_dial_code: str = "") -> str:
     if not digits.isdigit() or len(digits) < 6:
         return ""
     return "+" + digits
+
+
+def whatsapp_digits(raw, default_dial_code: str = "212") -> str:
+    """wa.me digits (no leading "+") for a free-form number, or "" if unresolvable.
+
+    Mirrors frontend lib/phone.js `toWaPhone` exactly ("normalize, never
+    guess"): a wa.me link built from raw digits is dead for national-format
+    numbers, and a bare national number with no trunk 0 / country code
+    ("612345678" — the classic owner typo) must be refused at entry, not
+    turned into a dead/wrong wa.me link a customer discovers at checkout.
+
+    - "+…"  -> digits kept (already international)
+    - "00…" -> international prefix, digits kept
+    - "0…"  -> "<default_dial_code>…" (national trunk -> international)
+    - "<default_dial_code>…" (e.g. "212…") -> kept ("+" omitted)
+    - anything else (bare digits, no country context) -> ""
+    Result must be 6-15 digits and never start with 0 after the country code.
+    """
+    cleaned = "".join(ch for ch in (raw or "") if ch.isdigit() or ch == "+")
+    # A '+' anywhere but the start is malformed (FE strips it; refuse here
+    # only via the digit checks below — keep parity by dropping inner '+').
+    if cleaned.startswith("+"):
+        cleaned = "+" + cleaned[1:].replace("+", "")
+    else:
+        cleaned = cleaned.replace("+", "")
+    if not cleaned:
+        return ""
+    cc = "".join(ch for ch in (default_dial_code or "") if ch.isdigit())
+    if cleaned.startswith("+"):
+        digits = cleaned[1:]
+    elif cleaned.startswith("00"):
+        digits = cleaned[2:]
+    elif cleaned.startswith("0"):
+        if not cc:
+            return ""
+        digits = cc + cleaned[1:]
+    elif cc and cleaned.startswith(cc):
+        digits = cleaned
+    else:
+        return ""  # bare digits with no country context — refuse to guess
+    if not digits.isdigit() or not (6 <= len(digits) <= 15) or digits.startswith("0"):
+        return ""
+    # Moroccan numbers are 212 + exactly 9 national digits: a short local
+    # typo ("061234" -> "21261234") is plausible-length but dead — refuse.
+    if cc == "212" and digits.startswith("212") and len(digits) != 12:
+        return ""
+    return digits

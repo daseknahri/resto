@@ -236,16 +236,22 @@ export const canPlaceImmediateOrderNow = (profile) => isRestaurantOpenNow(profil
  * Classify the cart's closed-now ordering state so Place Order can react before
  * the backend 409s. Returns one of:
  *   - "open"       — open-now OR a valid scheduled order → Place Order proceeds.
- *   - "blocked"    — closed-now + immediate + dine-in (no order-ahead escape).
- *   - "schedule"   — closed-now + immediate + pickup/delivery → steer to schedule.
+ *   - "blocked"    — closed-now + immediate + no order-ahead escape (dine-in,
+ *                    or a shopper who cannot schedule: menu-only WhatsApp
+ *                    guests and signed-out carts have no schedule UI).
+ *   - "schedule"   — closed-now + immediate + pickup/delivery + scheduling
+ *                    actually available → steer to schedule.
  *
  * A SCHEDULED order (isScheduled) is always "open" here regardless of closed-now
  * — that is the order-ahead path the backend itself allows for pickup/delivery.
+ * canSchedule defaults true (marketplace always offers scheduling); Cart passes
+ * its real canSchedule so menu-only/guest shoppers are not steered to a
+ * "Schedule for later" button that does nothing.
  */
-export const classifyClosedOrderState = ({ profile, isTableContext, isScheduled }) => {
+export const classifyClosedOrderState = ({ profile, isTableContext, isScheduled, canSchedule = true }) => {
   if (isScheduled) return "open";
   if (canPlaceImmediateOrderNow(profile)) return "open";
-  return isTableContext ? "blocked" : "schedule";
+  return isTableContext || !canSchedule ? "blocked" : "schedule";
 };
 
 /** Returns the next opening day/time, or null if none found in the week. */
