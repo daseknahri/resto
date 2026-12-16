@@ -3,9 +3,9 @@
     <!-- Compact toolbar — the active tab pill already indicates the section, so the heavy
          title panel is dropped to reclaim working room. -->
     <div class="ui-toolbar-band space-y-2.5">
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="ui-display min-w-0 truncate text-base font-semibold text-white sm:text-lg">{{ activeTabTitle }}</h2>
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <a
             href="/browse"
             target="_blank"

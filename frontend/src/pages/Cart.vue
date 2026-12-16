@@ -853,7 +853,7 @@
               <p class="text-sm font-semibold text-slate-100">{{ t('cartPage.joinTitle') }}</p>
               <p class="text-[13px] leading-relaxed text-slate-300">{{ t('cartPage.joinBody') }}</p>
               <div class="flex flex-wrap gap-2">
-                <button type="button" class="ui-btn-primary ui-touch-target justify-center px-4 text-sm" @click="showAuthModal = true">
+                <button type="button" class="ui-btn-primary ui-touch-target justify-center px-4 text-sm" @click="openJoinAuth">
                   {{ t('cartPage.joinCta') }}
                 </button>
                 <button type="button" class="ui-btn-outline ui-touch-target justify-center px-4 text-sm" @click="dismissJoinPrompt">
@@ -1041,14 +1041,24 @@ const showAuthModal = ref(false);
 // to a guest; dismissal (or joining) is remembered on this device.
 const JOIN_DISMISSED_KEY = "rostoy.joinPrompt.dismissed";
 const showJoinPrompt = ref(false);
+// True only when the auth modal was opened from the join prompt, so the
+// join_complete event measures prompt conversion, not any sign-in.
+const joinAuthPending = ref(false);
 const dismissJoinPrompt = () => {
   showJoinPrompt.value = false;
+  trackEvent('join_prompt_dismiss', { source: 'cart_join_prompt' }, { once: false });
   try { localStorage.setItem(JOIN_DISMISSED_KEY, "1"); } catch { /* private mode */ }
+};
+const openJoinAuth = () => {
+  joinAuthPending.value = true;
+  trackEvent('join_prompt_click', { source: 'cart_join_prompt' }, { once: false });
+  showAuthModal.value = true;
 };
 const maybeShowJoinPrompt = () => {
   if (customerStore.isAuthenticated) return;
   try { if (localStorage.getItem(JOIN_DISMISSED_KEY) === "1") return; } catch { /* show */ }
   showJoinPrompt.value = true;
+  trackEvent('join_prompt_view', { source: 'cart_join_prompt' });
 };
 const tableNudgeDismissed = ref(false);
 const useWallet = ref(false);
@@ -1952,7 +1962,10 @@ watch(() => customerStore.isAuthenticated, (isAuth) => {
 
 watch(fulfillmentType, (value) => {
   clearFieldError('fulfillment_type');
-  if (value && !isTableContextOrder.value && !customerStore.isAuthenticated && !guestMode.value) {
+  // whatsappGuestMode (menu-only) must be exempt like guestMode: picking
+  // pickup/delivery opened the auth modal for QR guests despite the
+  // "no account required" promise (live smoke 16 Dec).
+  if (value && !isTableContextOrder.value && !customerStore.isAuthenticated && !guestMode.value && !whatsappGuestMode.value) {
     showAuthModal.value = true;
   }
   if (value !== 'delivery') {
@@ -2806,6 +2819,12 @@ const placeInAppOrder = async () => {
 };
 
 const onCustomerAuthenticated = (customer) => {
+  if (joinAuthPending.value) {
+    joinAuthPending.value = false;
+    showJoinPrompt.value = false;
+    try { localStorage.setItem(JOIN_DISMISSED_KEY, "1"); } catch { /* private mode */ }
+    trackEvent('join_complete', { source: 'cart_join_prompt' }, { once: false });
+  }
   customerStore.setCustomer(customer);
   fetchCodEligibility();
   fetchSavedAddresses();

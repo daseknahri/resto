@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="ui-panel ui-reveal space-y-3 p-4">
     <div class="ui-section-band ui-reveal rounded-[24px] p-4 space-y-3">
       <div class="flex flex-wrap items-end justify-between gap-3">
@@ -183,7 +183,7 @@
             <!-- Inline actions: availability switch - publish switch · edit · delete -->
             <div class="flex shrink-0 items-center gap-1.5">
               <label
-                class="inline-flex cursor-pointer items-center"
+                class="ui-touch-target inline-flex cursor-pointer items-center justify-center px-1"
                 :title="dish.is_available === false ? t('stepDishes.outOfStock') : t('stepDishes.inStock')"
               >
                 <input
@@ -193,13 +193,13 @@
                   role="switch"
                   data-testid="dish-availability-switch"
                   :aria-checked="dish.is_available === false ? 'false' : 'true'"
-                  :aria-label="dish.is_available === false ? t('stepDishes.markInStock') : t('stepDishes.markOutOfStock')"
+                  :aria-label="dish.is_available === false ? t('stepDishes.outOfStock') : t('stepDishes.inStock')"
                   @change="toggleDishAvailability(dish)"
                 />
                 <span class="relative h-5 w-9 rounded-full bg-rose-500/70 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-amber-500/80 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
               </label>
               <label
-                class="inline-flex cursor-pointer items-center"
+                class="ui-touch-target inline-flex cursor-pointer items-center justify-center px-1"
                 :title="dish.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
               >
                 <input

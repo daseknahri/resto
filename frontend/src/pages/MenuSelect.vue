@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="ui-safe-bottom px-3 py-3 pb-24 sm:px-4 sm:py-4">
     <!-- Restaurant hero (same as Menu.vue) -->
     <header class="ui-hero-stage ui-reveal mb-4 overflow-hidden border border-slate-800/80 bg-slate-950/82 p-0">
@@ -246,10 +246,15 @@ const publishedMenus = computed(() => {
   const all = [...storeSuperCategories.value]
     .filter((sc) => sc.is_published !== false)
     .sort((a, b) => (a.position || 0) - (b.position || 0));
-  // Provisioning leaves an empty default "Menu" next to the real one; a QR
-  // scan then lands on a chooser whose first card is 0 dishes instead of
-  // auto-redirecting to the food. Hide empty menus when a real one exists
-  // (keep them when every menu is empty so the empty state still shows).
+  // Provisioning leaves a template "Menu" next to the real one: its
+  // categories are published but every dish is still a draft, so a QR scan
+  // landed on a chooser whose first card read "0 Plats" (live smoke 16 Dec)
+  // instead of auto-redirecting to the food. A menu only counts as real
+  // when guests can see dishes in it. Before categories load every count
+  // is 0, so fall back to the category-count rule rather than flashing the
+  // empty state (and keep all when every menu is empty).
+  const withDishes = all.filter((sc) => menuDishCount(sc.slug) > 0);
+  if (withDishes.length) return withDishes;
   const nonEmpty = all.filter(
     (sc) => (sc.category_count ?? menuCategoryCount(sc.slug)) > 0 || menuDishCount(sc.slug) > 0
   );

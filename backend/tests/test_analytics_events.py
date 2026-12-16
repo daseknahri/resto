@@ -27,6 +27,21 @@ class AnalyticsEventSerializerTests(SimpleTestCase):
         )
         self.assertTrue(serializer.is_valid(), serializer.errors)
 
+    def test_join_prompt_events_are_valid(self):
+        # Cart.vue fires these around the post-WhatsApp platform-join prompt;
+        # each must be an accepted choice or conversion logging 400s silently
+        # (trackEvent swallows telemetry errors by design).
+        for event_type in (
+            "join_prompt_view",
+            "join_prompt_click",
+            "join_prompt_dismiss",
+            "join_complete",
+        ):
+            serializer = AnalyticsEventInputSerializer(
+                data={"event_type": event_type, "source": "cart_join_prompt"}
+            )
+            self.assertTrue(serializer.is_valid(), (event_type, serializer.errors))
+
     def test_contact_click_event_is_valid(self):
         serializer = AnalyticsEventInputSerializer(
             data={"event_type": "contact_click", "source": "customer_landing"}

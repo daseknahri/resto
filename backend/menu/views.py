@@ -1687,6 +1687,11 @@ ANALYTICS_EVENT_TYPES = (
     "customer_info_view",
     "customer_info_lead_submit",
     "reservation_submit",
+    # Post-WhatsApp platform-join prompt funnel (Cart.vue, 16 Dec).
+    "join_prompt_view",
+    "join_prompt_click",
+    "join_prompt_dismiss",
+    "join_complete",
 )
 
 

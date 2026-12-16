@@ -203,6 +203,35 @@ describe("MenuSelect — mount smoke", () => {
     expect(text).toContain("Food");
     expect(text).toContain("Drinks");
   });
+
+  // Live smoke 16 Dec: the provisioning template menu has PUBLISHED
+  // categories (Coffee/Tea/...) whose dishes are all drafts, so its card
+  // read "4 Categories / 0 Plats" and blocked the auto-redirect. Category
+  // count alone must not count as a real menu once dishes are known.
+  it("hides a template menu whose categories have zero visible dishes", async () => {
+    _routes = {
+      "/super-categories/": {
+        data: [
+          superCat({ id: 1, slug: "menu", name: "TemplateMenu", position: 0, category_count: 4 }),
+          superCat({ id: 2, slug: "demo-menu", name: "RealMenu", position: 1, category_count: 2 }),
+          superCat({ id: 3, slug: "drinks", name: "Drinks", position: 2, category_count: 1 }),
+        ],
+      },
+      "/categories/": {
+        data: [
+          { id: 11, slug: "coffee", name: "Coffee", super_category_slug: "menu", dishes: [] },
+          { id: 12, slug: "mains", name: "Mains", super_category_slug: "demo-menu", dishes: [{ id: 1, slug: "tagine", name: "Tagine" }] },
+          { id: 13, slug: "sodas", name: "Sodas", super_category_slug: "drinks", dishes: [{ id: 2, slug: "cola", name: "Cola" }] },
+        ],
+      },
+    };
+    wrapper = mountPage();
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).not.toContain("TemplateMenu");
+    expect(text).toContain("RealMenu");
+    expect(text).toContain("Drinks");
+  });
 });
 
 // ── C-12: hero image error handler ────────────────────────────────────────────
