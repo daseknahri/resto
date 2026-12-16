@@ -3971,6 +3971,23 @@ class PlaceOrderView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Legacy published tenant with delivery on but pricing never configured
+        # (fresh-profile defaults): refuse delivery-only with a clear code
+        # instead of silently charging fee 0 (16 Dec). Pickup/dine-in are
+        # untouched and the WhatsApp handoff stays fee-pending. Staff/POS-
+        # created delivery orders take the same guard: there is no manual
+        # fee at creation, the fee defaults from this same profile pricing.
+        if fulfillment_type == Order.FulfillmentType.DELIVERY:
+            from tenancy.delivery_pricing import delivery_pricing_configured
+            if not delivery_pricing_configured(profile):
+                return Response(
+                    {
+                        "detail": "Delivery is not available right now. Please choose pickup.",
+                        "code": "delivery_fee_unconfigured",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         # Reject delivery orders below the restaurant's configured minimum order amount.
         if fulfillment_type == Order.FulfillmentType.DELIVERY:
             _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))

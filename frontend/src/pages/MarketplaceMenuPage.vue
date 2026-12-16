@@ -623,7 +623,7 @@
           <!-- Fulfillment type (RISK FE-2) -->
           <MarketplaceCheckoutFulfillmentType
             v-model:fulfillment-type="form.fulfillment_type"
-            :delivery-enabled="restaurant?.delivery_enabled"
+            :delivery-enabled="restaurant?.delivery_enabled && !deliveryFeeUnconfigured(restaurant)"
           />
 
           <!-- Customer info -->
@@ -880,7 +880,7 @@ import api from '../lib/api';
 import { afterFailedCheckout, checkoutSnapshot, isSameSnapshot, keyForCheckoutSnapshot } from '../lib/checkoutIdempotency';
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
-import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl } from '../lib/deliveryPricing';
+import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { resolveMarketplaceReorderItems } from '../lib/reorder';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
@@ -1894,7 +1894,7 @@ const fetchMenu = async ({ silent = false } = {}) => {
     // customer has since chosen (pickup vs delivery) or typed (name / phone).
     if (!silent) {
       // Restore fulfillment preference — only if that type is available here
-      if (_savedFulfillment === 'delivery' && res.data?.delivery_enabled) {
+      if (_savedFulfillment === 'delivery' && res.data?.delivery_enabled && !deliveryFeeUnconfigured(res.data)) {
         form.fulfillment_type = 'delivery';
       }
       // Pre-fill customer info if signed in
@@ -2132,6 +2132,10 @@ const placeOrder = async () => {
         ? t('cartPage.itemsUnavailable', { items: unavailableNames.value.join(', ') })
         : t('mktMenu.itemsUnavailable');
       fetchMenu({ silent: true });
+    } else if (code === 'delivery_fee_unconfigured') {
+      // Legacy tenant never priced delivery: backend refused delivery-only.
+      form.fulfillment_type = 'pickup';
+      checkoutError.value = t('cartPage.deliveryFeeUnconfigured');
     } else if (code === 'below_delivery_minimum') {
       const minimum = err?.response?.data?.minimum ? fmtPrice(Number(err.response.data.minimum)) : '';
       checkoutError.value = minimum

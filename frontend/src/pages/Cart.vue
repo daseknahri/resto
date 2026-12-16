@@ -993,7 +993,7 @@ import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
 import { useCurrencyStore } from '../stores/currency';
 import api from '../lib/api';
-import { ROAD_FACTOR, AVG_SPEED_KMH, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl } from '../lib/deliveryPricing';
+import { ROAD_FACTOR, AVG_SPEED_KMH, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { trackEvent } from '../lib/analytics';
 import { safeExternalUrl } from '../lib/escape';
 import { addTileLayer } from '../lib/mapTiles';
@@ -1271,8 +1271,14 @@ const temporaryMapLat = ref(null);
 const temporaryMapLng = ref(null);
 const meta = computed(() => tenant.resolvedMeta || null);
 
-// Delivery settings from restaurant profile
-const deliveryEnabled = computed(() => meta.value?.profile?.delivery_enabled !== false);
+// Delivery settings from restaurant profile. Delivery pricing never
+// configured (legacy tenant) hides the option: direct checkout now refuses
+// it with delivery_fee_unconfigured instead of charging fee 0. Menu-only
+// mode is exempt — its WhatsApp handoff quotes fee-pending by design.
+const deliveryEnabled = computed(
+  () => meta.value?.profile?.delivery_enabled !== false
+    && (tenant.isMenuOnlyMode === true || !deliveryFeeUnconfigured(meta.value?.profile)),
+);
 
 // ── Distance-based delivery pricing ─────────────────────────────────────────
 // Mirrors backend tenancy/delivery_pricing.compute_delivery_fee so the customer
@@ -2437,6 +2443,11 @@ const mapOrderApiError = (err, fallback) => {
   }
   if (code === 'delivery_out_of_range') {
     return t('cartPage.deliveryOutOfRangeError');
+  }
+  if (code === 'delivery_fee_unconfigured') {
+    // Legacy tenant never priced delivery: backend refused delivery-only.
+    if (fulfillmentType.value === 'delivery') fulfillmentType.value = 'pickup';
+    return t('cartPage.deliveryFeeUnconfigured');
   }
   if (code === 'ordering_paused') {
     const resumeAt = typeof data?.resume_at === 'string' ? formatDateTime(data.resume_at, { dateStyle: undefined, timeStyle: 'short' }) : '';

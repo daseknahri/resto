@@ -6582,6 +6582,23 @@ class MarketplacePlaceOrderView(APIView):
                             (_cc_snap["dish_id"], _cc_snap["qty"] * qty, _cc_snap["name"])
                         )
 
+                # Marketplace parity with PlaceOrderView (16 Dec): a legacy
+                # published tenant with delivery on but pricing never
+                # configured must not silently charge fee 0. Refuse
+                # delivery-only; pickup is untouched.
+                if fulfillment_type == "delivery":
+                    from tenancy.delivery_pricing import (
+                        delivery_pricing_configured as _pricing_configured,
+                    )
+                    if not _pricing_configured(profile):
+                        return Response(
+                            {
+                                "detail": "Delivery is not available right now. Please choose pickup.",
+                                "code": "delivery_fee_unconfigured",
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
                 # Reject delivery orders below the restaurant's configured minimum.
                 if fulfillment_type == "delivery":
                     _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))

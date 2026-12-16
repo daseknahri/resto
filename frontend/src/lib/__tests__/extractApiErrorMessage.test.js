@@ -71,6 +71,10 @@ describe("extractApiErrorMessage", () => {
     expect(extractApiErrorMessage(errWith({ code: "menu_temporarily_disabled", detail: "x", note: "n" }), "f")).toBe(
       translate("apiClient.menuTemporarilyDisabled"),
     );
+    // 16 Dec: legacy tenant never priced delivery — localized, never raw detail.
+    expect(extractApiErrorMessage(errWith({ code: "delivery_fee_unconfigured", detail: "x" }), "f")).toBe(
+      translate("apiClient.deliveryFeeUnconfigured"),
+    );
   });
 
   it("maps auth/account codes from the account flows", () => {

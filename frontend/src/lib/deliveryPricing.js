@@ -75,6 +75,21 @@ export function parseCoordinatesFromMapUrl(value) {
 //   flat  > 0  → 'flat': that fee
 //   otherwise  → 'free' (no per-km, no flat fee: genuinely free; base alone is never charged)
 // `freeOver` (> 0) is the subtotal at which a paid delivery becomes free.
+// True when a profile/restaurant payload EXPLICITLY carries delivery pricing
+// fields and none is configured (flat, base and per-km all <= 0) — mirrors
+// backend tenancy.delivery_pricing.delivery_pricing_configured, which now
+// refuses direct-checkout delivery with 400 delivery_fee_unconfigured
+// instead of silently charging fee 0. A payload without the pricing keys
+// (older/partial shape) is NOT flagged: the backend refusal is the
+// guarantee, this only hides a delivery option that cannot succeed.
+// delivery_free_over alone does not count as configured.
+export function deliveryFeeUnconfigured(p) {
+  if (!p || typeof p !== 'object') return false;
+  const fields = ['delivery_fee', 'delivery_base_fee', 'delivery_per_km'];
+  if (!fields.some((f) => f in p)) return false;
+  return fields.every((f) => !(Number(p[f]) > 0));
+}
+
 export function deliveryCardPricing(r) {
   const flat = Number(r?.delivery_fee) || 0;
   const base = Number(r?.delivery_base_fee) || 0;

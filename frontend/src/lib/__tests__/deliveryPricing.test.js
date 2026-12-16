@@ -3,6 +3,7 @@ import {
   ROAD_FACTOR,
   AVG_SPEED_KMH,
   deliveryCardPricing,
+  deliveryFeeUnconfigured,
   haversineKm,
   validCoord,
   parseCoordinateValue,
@@ -34,6 +35,26 @@ describe('deliveryCardPricing', () => {
   it('keeps the old flat-only reading for a row without the pricing keys', () => {
     expect(deliveryCardPricing({ delivery_fee: '12.00' }).kind).toBe('flat');
     expect(deliveryCardPricing({ delivery_fee: '0' }).kind).toBe('free');
+  });
+});
+
+describe('deliveryFeeUnconfigured', () => {
+  it('flags explicit all-zero pricing (legacy tenant, backend refuses delivery)', () => {
+    expect(deliveryFeeUnconfigured({ delivery_fee: '0', delivery_base_fee: '0', delivery_per_km: '0' })).toBe(true);
+    // free-over alone does not count as configured (backend rule).
+    expect(deliveryFeeUnconfigured({ delivery_fee: 0, delivery_free_over: '100' })).toBe(true);
+  });
+
+  it('passes any configured flat, base or per-km pricing', () => {
+    expect(deliveryFeeUnconfigured({ delivery_fee: '15.00' })).toBe(false);
+    expect(deliveryFeeUnconfigured({ delivery_fee: '0', delivery_base_fee: '5' })).toBe(false);
+    expect(deliveryFeeUnconfigured({ delivery_fee: '0', delivery_per_km: '2.50' })).toBe(false);
+  });
+
+  it('does not flag payloads without pricing keys (backend stays the guarantee)', () => {
+    expect(deliveryFeeUnconfigured({})).toBe(false);
+    expect(deliveryFeeUnconfigured(null)).toBe(false);
+    expect(deliveryFeeUnconfigured(undefined)).toBe(false);
   });
 });
 

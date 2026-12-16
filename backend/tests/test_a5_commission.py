@@ -68,6 +68,12 @@ def _profile(marketplace_commission_pct="0.10"):
     p.lat = None
     p.lng = None
     p.delivery_minimum_order = None  # delivery path reads this; None → no minimum gate
+    # Configured delivery pricing (16 Dec guard: unconfigured pricing
+    # refuses direct-checkout delivery; this fixture is a priced tenant).
+    p.delivery_fee = Decimal("15.00")
+    p.delivery_base_fee = Decimal("0")
+    p.delivery_per_km = Decimal("0")
+    p.delivery_free_over = Decimal("0")
     p.marketplace_commission_pct = (
         Decimal(marketplace_commission_pct) if marketplace_commission_pct is not None else None
     )

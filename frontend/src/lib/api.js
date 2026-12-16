@@ -125,6 +125,7 @@ export const API_ERROR_CODE_MESSAGES = {
   ordering_paused: "apiClient.orderingPaused",
   dine_in_unavailable: "apiClient.dineInUnavailable",
   delivery_unavailable: "apiClient.deliveryUnavailable",
+  delivery_fee_unconfigured: "apiClient.deliveryFeeUnconfigured",
   schedule_invalid: "apiClient.scheduleInvalid",
   currency_unsupported: "apiClient.currencyUnsupported",
   loyalty_insufficient_points: "apiClient.loyaltyError",
