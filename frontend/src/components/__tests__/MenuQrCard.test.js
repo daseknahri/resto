@@ -94,3 +94,29 @@ describe("MenuQrCard unpublished warning (menu polish 15 Dec)", () => {
     expect(w.text()).not.toContain("qrUnpublished");
   });
 });
+
+describe("MenuQrCard print sheet (menu-owner panel 16 Dec)", () => {
+  beforeEach(() => { setActivePinia(createPinia()); toDataURL.mockClear(); });
+  it("opens a print window with name, QR and menu URL", async () => {
+    const written = [];
+    const fakeWin = { document: { write: (h) => written.push(h), close: vi.fn() } };
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeWin);
+    const w = mount(MenuQrCard);
+    await flushPromises();
+    await w.find('[data-testid="qr-print"]').trigger("click");
+    expect(openSpy).toHaveBeenCalled();
+    const html = written.join("");
+    expect(html).toContain("data:image/png;base64,QR");
+    expect(html).toContain(`${window.location.origin}/browse`);
+    expect(html).toContain("qrPrintScan");
+    openSpy.mockRestore();
+  });
+  it("popup blocked -> no crash, toast path", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const w = mount(MenuQrCard);
+    await flushPromises();
+    await w.find('[data-testid="qr-print"]').trigger("click");
+    expect(openSpy).toHaveBeenCalled();
+    openSpy.mockRestore();
+  });
+});

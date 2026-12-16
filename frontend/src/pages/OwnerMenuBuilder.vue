@@ -243,6 +243,7 @@ import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useToastStore } from "../stores/toast";
 import { useMenuStore } from "../stores/menu";
+import { useTenantStore } from "../stores/tenant";
 import api from "../lib/api";
 import StepSuperCategories from "../onboarding/StepSuperCategories.vue";
 import StepCategories from "../onboarding/StepCategories.vue";
@@ -259,6 +260,7 @@ const { t } = useI18n();
 const { itemPlural, groupPlural } = useVocabulary();
 const toast = useToastStore();
 const menuStore = useMenuStore();
+const tenant = useTenantStore();
 const draftDishCount = computed(() =>
   Object.values(menuStore.dishes).flat().filter((d) => !d.is_published).length
 );
@@ -300,13 +302,14 @@ const tabs = computed(() => [
     icon: "cart",
     component: StepDishes,
   },
-  {
+  // Menu-only: inventory/recipes are POS surfaces (backend 403) - hide the tab.
+  ...(tenant.isMenuOnlyMode ? [] : [{
     key: "inventory",
     label: t("inventory.tab"),
     description: t("inventory.tab"),
     icon: "chart",
     component: OwnerInventory,
-  },
+  }]),
 ]);
 
 const validTabKeys = computed(() => tabs.value.map((tab) => tab.key));

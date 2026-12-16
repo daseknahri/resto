@@ -46,6 +46,16 @@
           <AppIcon name="download" class="h-3.5 w-3.5" aria-hidden="true" />
           {{ t('ownerMenuBuilder.qrDownload') }}
         </a>
+        <button
+          v-if="qrSrc"
+          type="button"
+          class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+          data-testid="qr-print"
+          @click="printQr"
+        >
+          <AppIcon name="download" class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ t('ownerMenuBuilder.qrPrint') }}
+        </button>
         <a
           :href="menuUrl"
           target="_blank"
@@ -105,6 +115,27 @@ onMounted(async () => {
 
 let copiedTimer = null;
 onBeforeUnmount(() => clearTimeout(copiedTimer));
+
+// Print sheet (menu-owner panel, 16 Dec): one clean page - name, big QR,
+// scan hint, URL - for the door/counter. Popup-blocked falls back to toast
+// pointing at the PNG download, never a silent no-op.
+const printQr = () => {
+  const name = tenant.meta?.name || "";
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const w = window.open("", "_blank", "width=520,height=720");
+  if (!w) { toast.show(t('ownerMenuBuilder.qrPrintFailed'), "error"); return; }
+  w.document.write(
+    "<!doctype html><html><head><title>" + esc(name) + "</title>" +
+    "<style>body{font-family:system-ui,sans-serif;text-align:center;padding:48px 24px;color:#0f172a}" +
+    "h1{font-size:28px;margin:0 0 8px}p{font-size:16px;color:#475569;margin:8px 0}" +
+    "img{width:320px;height:320px;margin:16px 0}.url{font-size:14px;word-break:break-all}</style></head><body>" +
+    "<h1>" + esc(name) + "</h1><p>" + esc(t('ownerMenuBuilder.qrPrintScan')) + "</p>" +
+    '<img src="' + qrSrc.value + '" alt="">' +
+    '<p class="url">' + esc(menuUrl.value) + "</p>" +
+    "<script>window.onload=function(){window.print()}<" + "/script></body></html>"
+  );
+  w.document.close();
+};
 
 const copyLink = async () => {
   let ok;

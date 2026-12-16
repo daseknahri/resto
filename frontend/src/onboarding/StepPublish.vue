@@ -135,6 +135,24 @@
         >
           {{ publishing ? t("stepPublish.publishing") : published ? t("stepPublish.republishMenu", { catalog }) : t("stepPublish.publishMenu", { catalog }) }}
         </button>
+        <button
+          v-if="published && !confirmingUnpublish"
+          class="ui-btn-outline w-full justify-center text-rose-300 sm:w-auto disabled:opacity-60"
+          :disabled="publishing"
+          data-testid="unpublish-menu"
+          @click="confirmingUnpublish = true"
+        >
+          {{ t("stepPublish.unpublishMenu", { catalog }) }}
+        </button>
+        <span v-if="published && confirmingUnpublish" class="flex w-full flex-wrap items-center gap-2 sm:w-auto" role="alert">
+          <span class="text-xs text-amber-200">{{ t("stepPublish.unpublishConfirm") }}</span>
+          <button class="ui-btn-outline justify-center text-rose-300 disabled:opacity-60" :disabled="publishing" data-testid="unpublish-confirm" @click="unpublish">
+            {{ publishing ? t("stepPublish.unpublishing") : t("stepPublish.unpublishYes") }}
+          </button>
+          <button class="ui-btn-outline justify-center disabled:opacity-60" :disabled="publishing" @click="confirmingUnpublish = false">
+            {{ t("common.cancel") }}
+          </button>
+        </span>
         <button class="ui-btn-outline w-full justify-center sm:w-auto disabled:opacity-60" :disabled="loadingChecks" @click="refreshChecks()">
           {{ loadingChecks ? t("stepPublish.refreshingChecks") : t("stepPublish.refreshChecks") }}
         </button>
@@ -673,6 +691,7 @@ const tenant = useTenantStore();
 const { t, formatDateTime } = useI18n();
 const { isShop, groupPlural, itemPlural, catalog } = useVocabulary();
 const publishing = ref(false);
+const confirmingUnpublish = ref(false);
 const savingStatus = ref(false);
 const savingTheme = ref(false);
 const loadingChecks = ref(false);
@@ -1179,6 +1198,28 @@ const publish = async () => {
   } catch (e) {
     Object.assign(errors, e?.fieldErrors || {});
     toast.show(e?.message || t("stepPublish.publishFailed"), "error");
+  } finally {
+    publishing.value = false;
+  }
+};
+
+// True unpublish (menu-owner panel, 16 Dec): takes the public menu offline
+// until the owner publishes again. Distinct from the temporary-disable
+// toggle below, which keeps the published state + shows a note.
+const unpublish = async () => {
+  publishing.value = true;
+  clearErrors();
+  try {
+    const saved = await saveProfile(false);
+    profileSnapshot.value = saved || {};
+    published.value = saved?.is_menu_published === true;
+    publishedAt.value = saved?.published_at || null;
+    confirmingUnpublish.value = false;
+    await tenant.fetchMeta();
+    toast.show(t("stepPublish.unpublishedSuccess"), "success");
+  } catch (e) {
+    Object.assign(errors, e?.fieldErrors || {});
+    toast.show(e?.message || t("stepPublish.unpublishFailed"), "error");
   } finally {
     publishing.value = false;
   }

@@ -139,7 +139,7 @@
                 <input v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" @input="clearFieldError('customer_phone')" />
                 <p v-if="fieldErrors.customer_phone" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
               </label>
-              <button v-if="!isMenuOnlyMode" type="button" class="ui-touch-target inline-flex items-center text-[13px] font-semibold text-slate-200 underline underline-offset-2 hover:text-white" @click="showAuthModal = true">{{ t('cartPage.guestCodSignInInstead') }}</button>
+              <button type="button" class="ui-touch-target inline-flex items-center text-[13px] font-semibold text-slate-200 underline underline-offset-2 hover:text-white" @click="showAuthModal = true">{{ isMenuOnlyMode ? t('cartPage.joinSignInInstead') : t('cartPage.guestCodSignInInstead') }}</button>
             </div>
             <div :class="['grid gap-2', deliveryEnabled ? 'grid-cols-2' : 'grid-cols-1']">
               <!-- Pickup pill -->
@@ -841,6 +841,27 @@
             >{{ t('cartPage.orderingDisabledPlan') }}</button>
             <p v-if="isBrowseOnlyPlan" class="text-[11px] text-slate-500 text-center">{{ t('cartPage.orderingDisabledCurrentPlan') }}</p>
 
+            <!-- Platform join (QR flow, 16 Dec): only AFTER the WhatsApp
+                 handoff succeeded - value first, account second, never a
+                 wall before the menu/order. Dismissal is remembered. -->
+            <div
+              v-if="showJoinPrompt && !customerStore.isAuthenticated"
+              class="space-y-2 rounded-xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/8 p-3"
+              data-testid="join-prompt"
+              role="status"
+            >
+              <p class="text-sm font-semibold text-slate-100">{{ t('cartPage.joinTitle') }}</p>
+              <p class="text-[13px] leading-relaxed text-slate-300">{{ t('cartPage.joinBody') }}</p>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" class="ui-btn-primary ui-touch-target justify-center px-4 text-sm" @click="showAuthModal = true">
+                  {{ t('cartPage.joinCta') }}
+                </button>
+                <button type="button" class="ui-btn-outline ui-touch-target justify-center px-4 text-sm" @click="dismissJoinPrompt">
+                  {{ t('cartPage.joinDismiss') }}
+                </button>
+              </div>
+            </div>
+
             <!-- Closed-now: dine-in can't order (no scheduling) -->
             <div
               v-if="!isBrowseOnlyPlan && closedBlocksOrder"
@@ -883,6 +904,7 @@
     <!-- ── Modals ─────────────────────────────────────────────────────────── -->
     <CustomerAuthModal
       v-if="showAuthModal"
+      :initial-phone="customerPhoneModel || ''"
       @close="showAuthModal = false"
       @authenticated="onCustomerAuthenticated"
     />
@@ -1015,6 +1037,19 @@ const { formatPrice, itemCountLabel, formatDateTime, currentLocale, t } = useI18
 const currencyStore = useCurrencyStore();
 
 const showAuthModal = ref(false);
+// QR platform-join prompt: shown once after a successful WhatsApp handoff
+// to a guest; dismissal (or joining) is remembered on this device.
+const JOIN_DISMISSED_KEY = "rostoy.joinPrompt.dismissed";
+const showJoinPrompt = ref(false);
+const dismissJoinPrompt = () => {
+  showJoinPrompt.value = false;
+  try { localStorage.setItem(JOIN_DISMISSED_KEY, "1"); } catch { /* private mode */ }
+};
+const maybeShowJoinPrompt = () => {
+  if (customerStore.isAuthenticated) return;
+  try { if (localStorage.getItem(JOIN_DISMISSED_KEY) === "1") return; } catch { /* show */ }
+  showJoinPrompt.value = true;
+};
 const tableNudgeDismissed = ref(false);
 const useWallet = ref(false);
 
@@ -2591,6 +2626,7 @@ const openWhatsApp = async () => {
     if (!url) throw new Error(t('cartPage.missingWhatsappHandoffUrl'));
     navigateExternalTab(whatsappTab, url);
     toast.show(t('cartPage.openingWhatsApp'), 'success');
+    maybeShowJoinPrompt();
   } catch (err) {
     closeExternalTab(whatsappTab);
     const detail = mapOrderApiError(

@@ -121,3 +121,17 @@ describe("CustomerAuthModal — C-06 errors never surface raw backend detail", (
     expect(wrapper.text()).not.toContain("Verification service is down.");
   });
 });
+
+describe("CustomerAuthModal initialPhone prefill (QR join 16 Dec)", () => {
+  beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks(); });
+  it("prefills the guest checkout phone", async () => {
+    const w = shallowMount(CustomerAuthModal, {
+      props: { initialPhone: "+212612345678" },
+      global: { stubs: { Teleport: { template: "<slot />" }, Transition: { template: "<slot />" } } },
+    });
+    await flushPromises();
+    const input = w.find('input[type="tel"]');
+    expect(input.exists()).toBe(true);
+    expect(input.element.value).toBe("+212612345678");
+  });
+});

@@ -202,8 +202,11 @@ import { useCustomerStore } from "../stores/customer";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { PLATFORM_NAME } from "../lib/brand";
 
-defineProps({
+const props = defineProps({
   initialTab: { type: String, default: "phone" }, // kept for backward compat, ignored
+  // Prefill from the guest checkout phone (QR join flow): the client already
+  // typed it for the WhatsApp order, never make them type it twice.
+  initialPhone: { type: String, default: "" },
 });
 
 const emit = defineEmits(["close", "authenticated"]);
@@ -214,7 +217,7 @@ const customerStore = useCustomerStore();
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 
 const step        = ref("phone"); // 'phone' | 'verify' | 'setup'
-const phone       = ref("");
+const phone       = ref(props.initialPhone || "");
 const otpCode     = ref("");
 const setupName   = ref("");
 const requesting  = ref(false);

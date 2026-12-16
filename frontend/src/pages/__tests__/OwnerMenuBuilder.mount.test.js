@@ -255,3 +255,19 @@ describe("OwnerMenuBuilder - CSV import refresh (B-12)", () => {
     expect(api.get).not.toHaveBeenCalled();
   });
 });
+
+describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
+  beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
+  it("full product shows inventory tab; menu-only does not", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    let w = mountBuilder();
+    await flushPromises();
+    expect(w.text()).toContain("inventory.tab");
+    w.unmount();
+    useTenantStore().$patch({ meta: { profile: { menu_only_mode: true } } });
+    w = mountBuilder();
+    await flushPromises();
+    expect(w.text()).not.toContain("inventory.tab");
+    w.unmount();
+  });
+});

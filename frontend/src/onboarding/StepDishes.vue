@@ -180,8 +180,24 @@
               <p v-if="rowError(dish, 'price')" class="mt-0.5 text-[11px] text-red-300" role="alert">{{ rowError(dish, "price") }}</p>
             </div>
 
-            <!-- Inline actions: publish switch · edit · delete -->
+            <!-- Inline actions: availability switch - publish switch · edit · delete -->
             <div class="flex shrink-0 items-center gap-1.5">
+              <label
+                class="inline-flex cursor-pointer items-center"
+                :title="dish.is_available === false ? t('stepDishes.outOfStock') : t('stepDishes.inStock')"
+              >
+                <input
+                  v-model="dish.is_available"
+                  type="checkbox"
+                  class="peer sr-only"
+                  role="switch"
+                  data-testid="dish-availability-switch"
+                  :aria-checked="dish.is_available === false ? 'false' : 'true'"
+                  :aria-label="dish.is_available === false ? t('stepDishes.markInStock') : t('stepDishes.markOutOfStock')"
+                  @change="toggleDishAvailability(dish)"
+                />
+                <span class="relative h-5 w-9 rounded-full bg-rose-500/70 transition after:absolute after:start-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-amber-500/80 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
+              </label>
               <label
                 class="inline-flex cursor-pointer items-center"
                 :title="dish.is_published ? t('stepPublish.published') : t('stepPublish.draft')"
@@ -2737,6 +2753,22 @@ const closeDishEditor = () => {
 
 // Form-level save: persist ONLY the dish open in the editor dialog.
 const savingDishNow = ref(false);
+// Per-dish availability (menu-owner panel, 16 Dec): a sold-out dish is a
+// one-tap fix during service, so a saved dish persists immediately instead
+// of waiting for the form-level Save. Unsaved rows just flip locally and
+// ride the normal save. On failure the switch reverts - never lie to owner.
+const toggleDishAvailability = async (dish) => {
+  if (!dish?.id) return;
+  const next = dish.is_available !== false;
+  try {
+    await persistDish(dish, allowedTranslationLocalesNow());
+    toast.show(t(next ? "stepDishes.markedInStock" : "stepDishes.markedOutOfStock"), "success");
+  } catch (e) {
+    dish.is_available = !next;
+    toast.show(e?.message || t("stepDishes.availabilityFailed"), "error");
+  }
+};
+
 const saveDishNow = async () => {
   const dish = editingDish.value;
   if (!dish || savingDishNow.value) return;
