@@ -592,6 +592,9 @@ class CategorySerializerRoundTripTests(SimpleTestCase):
         cat.position = 0
         cat.is_published = True
         cat.is_temporarily_disabled = True
+        cat.course = 0
+        cat.station = ""
+        cat.tva_rate = None
         cat.dishes = MagicMock()
         cat.dishes.all.return_value = []
         super_cat = MagicMock()

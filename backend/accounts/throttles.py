@@ -568,3 +568,17 @@ class MFADisableThrottle(SimpleRateThrottle):
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"mfadis:{pk}"}
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class MenuPhotoImportThrottle(SimpleRateThrottle):
+    """Menu-photo extraction calls a paid vision model — per-user cap like
+    TranslateThrottle so a stuck retry loop cannot drain credits."""
+    scope = "menu_photo_import"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated:
+            ident = str(user.pk)
+        else:
+            ident = self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}

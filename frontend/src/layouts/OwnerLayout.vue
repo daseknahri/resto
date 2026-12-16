@@ -140,7 +140,7 @@
                 <AppIcon name="user" class="h-3.5 w-3.5" />
                 {{ t("ownerLayout.waiterView") }}
               </RouterLink>
-              <LanguageSwitcher compact dropdown />
+              <LanguageSwitcher compact dropdown :options="OWNER_LOCALE_OPTIONS" />
               <!-- Dark / light mode toggle -->
               <button
                 class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-700/50 bg-slate-800/50 text-slate-400 transition-colors hover:border-amber-500/40 hover:text-amber-300 ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
@@ -460,6 +460,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import LanguageSwitcher from "../components/LanguageSwitcher.vue";
+import { OWNER_LOCALE_OPTIONS } from "../i18n/config";
 import OwnerStaffChat from "../components/OwnerStaffChat.vue";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";

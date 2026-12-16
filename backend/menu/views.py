@@ -3813,6 +3813,7 @@ class PlaceOrderView(APIView):
                 "combo_components": _combo_snapshot,
                 "course": _course_snap,
                 "station": _station_snap,
+                "tva_rate": getattr(_cat, "tva_rate", None),
                 "seat": _seat_snap,
             })
 
@@ -6935,6 +6936,7 @@ class StaffAppendOrderItemsView(APIView):
                 "combo_components": _combo_snapshot,
                 "course": _staff_course_snap,
                 "station": _staff_station_snap,
+                "tva_rate": getattr(_staff_cat, "tva_rate", None),
                 "seat": p.get("seat", 0),
             })
             _pk_to_slug[dish.pk] = dish.slug
@@ -17735,7 +17737,7 @@ _CSV_EXAMPLE_ROWS = [
 ]
 
 
-def _import_menu_rows(reader, default_super_cat):
+def _import_menu_rows(reader, default_super_cat, published=True):
     """Process CSV rows into categories + dishes.
 
     Extracted from OwnerMenuImportView.post (R6-29) so the whole loop can
@@ -17824,6 +17826,7 @@ def _import_menu_rows(reader, default_super_cat):
             price=price,
             tags=tags,
             allergens=allergens,
+            is_published=published,
             position=Dish.objects.filter(category=category).count(),
         )
         created_dishes += 1
@@ -21122,3 +21125,282 @@ class OwnerBranchDetailView(APIView):
                 status=400,
             )
         return Response(status=204)
+
+
+# ── Moroccan fiscal receipt (facture) — 16 Dec 2026 ─────────────────────────
+class OwnerFiscalReceiptView(APIView):
+    """GET  /api/owner/orders/<id>/fiscal-receipt/ — issued receipt or 404.
+       POST /api/owner/orders/<id>/fiscal-receipt/ — issue (idempotent:
+       re-issue returns the same sequential number, never a new facture).
+
+    Staff who can work orders may issue/print; cancelled orders cannot get a
+    facture. Unpaid orders may (pro-forma style print before settle) — the
+    snapshot records payment_status honestly.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _order(self, request, order_id):
+        if not _can_edit_tenant_order(request):
+            return None, Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        order = (
+            Order.objects.prefetch_related("items", "payments")
+            .filter(id=order_id)
+            .first()
+        )
+        if order is None:
+            return None, Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        denied = _access_denied_response(request, order)
+        if denied is not None:
+            return None, denied
+        return order, None
+
+    def get(self, request, order_id, *args, **kwargs):
+        order, err = self._order(request, order_id)
+        if err is not None:
+            return err
+        from .fiscal import receipt_payload
+        from .models import FiscalReceipt
+
+        receipt = FiscalReceipt.objects.filter(order=order).first()
+        if receipt is None:
+            return Response(
+                {"detail": "No fiscal receipt issued yet.", "code": "not_issued"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(receipt_payload(receipt))
+
+    def post(self, request, order_id, *args, **kwargs):
+        order, err = self._order(request, order_id)
+        if err is not None:
+            return err
+        if order.status == Order.Status.CANCELLED:
+            return Response(
+                {"detail": "A cancelled order cannot get a fiscal receipt.", "code": "cancelled"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        from .fiscal import issue_receipt, receipt_payload
+
+        tenant = getattr(request, "tenant", None)
+        profile = Profile.objects.filter(tenant=tenant).first() if tenant else None
+        receipt, created = issue_receipt(
+            order,
+            profile,
+            tenant_name=getattr(tenant, "name", "") or "",
+            user_id=getattr(request.user, "id", None),
+        )
+        return Response(
+            receipt_payload(receipt, created=created),
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class OwnerFiscalReceiptPdfView(APIView):
+    """GET /api/owner/orders/<id>/fiscal-receipt.pdf — A4 facture PDF.
+    Issues the receipt first if needed (same idempotent path)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, order_id, *args, **kwargs):
+        if not _can_edit_tenant_order(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        order = (
+            Order.objects.prefetch_related("items", "payments")
+            .filter(id=order_id)
+            .first()
+        )
+        if order is None:
+            return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        denied = _access_denied_response(request, order)
+        if denied is not None:
+            return denied
+        if order.status == Order.Status.CANCELLED:
+            return Response(
+                {"detail": "A cancelled order cannot get a fiscal receipt.", "code": "cancelled"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        from .fiscal import issue_receipt, render_receipt_pdf
+
+        tenant = getattr(request, "tenant", None)
+        profile = Profile.objects.filter(tenant=tenant).first() if tenant else None
+        receipt, _created = issue_receipt(
+            order,
+            profile,
+            tenant_name=getattr(tenant, "name", "") or "",
+            user_id=getattr(request.user, "id", None),
+        )
+        response = HttpResponse(render_receipt_pdf(receipt), content_type="application/pdf")
+        response["Content-Disposition"] = (
+            f'attachment; filename="facture-{receipt.display_number}.pdf"'
+        )
+        return response
+
+
+# ── Menu-photo import (16 Dec 2026): photo → drafts → owner confirms ───────
+class OwnerMenuPhotoExtractView(APIView):
+    """POST /api/owner/menu/photo-import/extract/ — multipart `image`.
+
+    Returns extracted draft rows for owner review. Writes NOTHING. Prices
+    the model could not read are null (price_missing) — never invented.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        if not _can_edit_menu(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        from accounts.throttles import MenuPhotoImportThrottle
+        from .photo_import import (
+            PhotoImportNotConfigured,
+            PhotoImportProviderError,
+            extract_menu_from_photo,
+        )
+
+        throttle = MenuPhotoImportThrottle()
+        if not throttle.allow_request(request, self):
+            return Response(
+                {"detail": "Too many photo imports. Please wait and try again.",
+                 "code": "throttled"},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        uploaded = request.FILES.get("image") or request.FILES.get("file")
+        if not uploaded:
+            return Response(
+                {"detail": "No photo uploaded.", "code": "no_file"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if uploaded.size > 8 * 1024 * 1024:
+            return Response(
+                {"detail": "Photo too large (max 8 MB).", "code": "too_large"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        ct = (uploaded.content_type or "").strip().lower()
+        if ct and not ct.startswith("image/"):
+            return Response(
+                {"detail": "Only image uploads are allowed.", "code": "bad_format"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            result = extract_menu_from_photo(uploaded)
+        except PhotoImportNotConfigured:
+            return Response(
+                {"detail": "Menu photo import is not configured yet.",
+                 "code": "not_configured"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except ValueError as exc:
+            return Response(
+                {"detail": str(exc), "code": "bad_image"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except PhotoImportProviderError:
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu photo import provider error")
+            return Response(
+                {"detail": "Could not read this photo. Try a clearer, straight-on photo.",
+                 "code": "provider_error"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        if result["dish_count"] == 0:
+            return Response(
+                {"detail": "No dishes could be read from this photo. "
+                           "Try a clearer, straight-on photo of the menu.",
+                 "code": "no_dishes", **result},
+                status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        # Flag rows that already exist so the owner sees duplicates pre-confirm.
+        existing = {
+            (d.category.name.lower(), d.name.lower())
+            for d in Dish.objects.select_related("category").all()
+        }
+        for cat in result["categories"]:
+            for dish in cat["dishes"]:
+                dish["already_exists"] = (
+                    (cat["name"].lower(), dish["name"].lower()) in existing
+                )
+        return Response(result)
+
+
+class OwnerMenuPhotoConfirmView(APIView):
+    """POST /api/owner/menu/photo-import/confirm/ — owner-confirmed rows.
+
+    Body: {"categories": [{"name": ..., "dishes": [{"name", "description",
+    "price"}]}]}. Creates categories + DRAFT dishes (is_published=False) so
+    the owner reviews once more before anything goes public. Rows without a
+    valid price are skipped and reported — a dish is never created with an
+    invented price.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        if not _can_edit_menu(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        categories = request.data.get("categories")
+        if not isinstance(categories, list) or not categories:
+            return Response(
+                {"detail": "No confirmed dishes.", "code": "empty"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        rows = []
+        for cat in categories[:30]:
+            if not isinstance(cat, dict):
+                continue
+            cat_name = str(cat.get("name") or "").strip()
+            dishes = cat.get("dishes")
+            if not cat_name or not isinstance(dishes, list):
+                continue
+            for dish in dishes:
+                if not isinstance(dish, dict):
+                    continue
+                rows.append({
+                    "category_name": cat_name,
+                    "dish_name": str(dish.get("name") or "").strip(),
+                    "description": str(dish.get("description") or "").strip(),
+                    "price": "" if dish.get("price") is None else str(dish.get("price")),
+                    "tags": "",
+                    "allergens": "",
+                })
+        if not rows:
+            return Response(
+                {"detail": "No confirmed dishes.", "code": "empty"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(rows) > 200:
+            return Response(
+                {"detail": "Too many dishes in one import (max 200).", "code": "too_many"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            default_super_cat = get_or_create_default_super_category()
+        except Exception:
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu photo confirm: menu unreadable")
+            return Response(
+                {"detail": "Could not access the menu. Please try again later."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        try:
+            with transaction.atomic():
+                created_categories, created_dishes, skipped, errors = _import_menu_rows(
+                    iter(rows), default_super_cat, published=False
+                )
+        except Exception:
+            import logging as _logging
+            _logging.getLogger(__name__).exception("menu photo confirm failed; nothing saved")
+            return Response(
+                {"detail": "Import failed — nothing was saved. Please try again later.",
+                 "code": "failed"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        if created_categories or created_dishes:
+            tenant = getattr(request, "tenant", None)
+            if tenant is not None:
+                _bust_menu_cache(getattr(tenant, "slug", str(getattr(tenant, "id", "0"))))
+        return Response({
+            "created_categories": created_categories,
+            "created_dishes": created_dishes,
+            "skipped": skipped,
+            "errors": errors[:20],
+            "drafts": True,
+        })

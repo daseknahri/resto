@@ -350,6 +350,33 @@
                 />
                 <p class="text-[11px] text-slate-500">{{ t("stepCategories.stationHint") }}</p>
               </label>
+              <label class="space-y-1 text-sm text-slate-300">
+                <span class="text-xs text-slate-400">{{ t("thermal.categoryTva") }}</span>
+                <input
+                  v-model="quickCategory.tva_rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  class="ui-input"
+                  :placeholder="t('thermal.categoryTvaPlaceholder')"
+                />
+                <p class="text-[11px] text-slate-500">{{ t("thermal.categoryTvaHint") }}</p>
+              </label>
+              <!-- Per-category TVA (fiscal receipt breakdown) -->
+              <label class="space-y-1 text-sm text-slate-300">
+                <span class="text-xs text-slate-400">{{ t("thermal.categoryTva") }}</span>
+                <input
+                  v-model="editingCategory.tva_rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  class="ui-input"
+                  :placeholder="t('thermal.categoryTvaPlaceholder')"
+                />
+                <p class="text-[11px] text-slate-500">{{ t("thermal.categoryTvaHint") }}</p>
+              </label>
             </div>
           </div>
 
@@ -563,6 +590,7 @@ const quickCategory = reactive({
   is_published: true,
   course: 0,
   station: "",
+  tva_rate: "",
 });
 
 const maxTranslationLocales = computed(() => Math.max(0, Number(tenant.entitlements?.max_languages || 1) - 1));
@@ -614,6 +642,7 @@ const categorySnapshot = (cat) =>
     is_published: cat.is_published ?? true,
     course: Number(cat.course) || 0,
     station: cat.station ?? "",
+    tva_rate: cat.tva_rate ?? "",
   });
 const rememberSaved = (cat) => {
   savedSnapshots.set(cat.local_id, categorySnapshot(cat));
@@ -675,6 +704,7 @@ const normalizeCategory = (cat = {}) => ({
   is_temporarily_disabled: cat.is_temporarily_disabled ?? false,
   course: Number(cat.course) || 0,
   station: String(cat.station || ""),
+  tva_rate: cat.tva_rate ?? "",
   dish_count: typeof cat.dish_count === "number" ? cat.dish_count : 0,
 });
 
@@ -937,6 +967,7 @@ const openQuickModal = () => {
   quickCategory.is_published = true;
   quickCategory.course = 0;
   quickCategory.station = "";
+  quickCategory.tva_rate = "";
   quickFieldLocales.name = defaultLocale.value;
   quickFieldLocales.description = defaultLocale.value;
   quickAddErrors.name = "";
@@ -973,6 +1004,7 @@ const quickAdd = () => {
     is_published: quickCategory.is_published,
     course: Number(quickCategory.course) || 0,
     station: String(quickCategory.station || "").trim().slice(0, 40),
+    tva_rate: quickCategory.tva_rate ?? "",
   }));
   activeSuperCategoryId.value = String(quickCategory.super_category);
   renumberCategoriesForGroup(quickCategory.super_category);

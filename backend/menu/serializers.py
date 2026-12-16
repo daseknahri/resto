@@ -771,6 +771,7 @@ class CategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
             "is_temporarily_disabled",
             "course",
             "station",
+            "tva_rate",
             "dish_count",
             "dishes",
         ]

@@ -138,6 +138,38 @@
           </label>
         </div>
 
+        <!-- Moroccan fiscal identity printed on the facture (ICE/RC/IF/patente).
+             Optional: menu-only tenants that never issue receipts leave blank. -->
+        <fieldset class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+          <legend class="px-1 text-xs font-semibold text-slate-300">{{ t("thermal.fiscalIdentity") }}</legend>
+          <p class="text-[11px] leading-relaxed text-slate-500">{{ t("thermal.fiscalIdentityHint") }}</p>
+          <label class="block space-y-1 text-sm text-slate-200">
+            {{ t("thermal.legalName") }}
+            <input v-model="form.legal_name" type="text" maxlength="200" :class="inputClass('legal_name')" :aria-invalid="fieldError('legal_name') ? 'true' : undefined" @input="clearField('legal_name')" />
+            <p v-if="fieldError('legal_name')" role="alert" class="text-xs text-red-300">{{ fieldError("legal_name") }}</p>
+          </label>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="space-y-1 text-sm text-slate-200">
+              ICE
+              <input v-model="form.ice" type="text" inputmode="numeric" maxlength="15" placeholder="123456789012345" :class="inputClass('ice')" :aria-invalid="fieldError('ice') ? 'true' : undefined" @input="clearField('ice')" />
+              <p class="text-[11px] text-slate-500">{{ t("thermal.iceHint") }}</p>
+              <p v-if="fieldError('ice')" role="alert" class="text-xs text-red-300">{{ fieldError("ice") }}</p>
+            </label>
+            <label class="space-y-1 text-sm text-slate-200">
+              RC
+              <input v-model="form.rc_number" type="text" maxlength="40" :class="inputClass('rc_number')" @input="clearField('rc_number')" />
+            </label>
+            <label class="space-y-1 text-sm text-slate-200">
+              IF
+              <input v-model="form.if_number" type="text" maxlength="40" :class="inputClass('if_number')" @input="clearField('if_number')" />
+            </label>
+            <label class="space-y-1 text-sm text-slate-200">
+              {{ t("thermal.patente") }}
+              <input v-model="form.patente_number" type="text" maxlength="40" :class="inputClass('patente_number')" @input="clearField('patente_number')" />
+            </label>
+          </div>
+        </fieldset>
+
         <!-- Address -->
         <div class="space-y-1 text-sm text-slate-200">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -511,6 +543,11 @@ const form = reactive({
   whatsapp: "",
   vat_rate: "0",
   vat_label: "",
+  legal_name: "",
+  ice: "",
+  rc_number: "",
+  if_number: "",
+  patente_number: "",
   address: "",
   address_i18n: {},
   google_maps_url: "",

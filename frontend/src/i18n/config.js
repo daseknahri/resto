@@ -19,7 +19,17 @@ export const DRIVER_LOCALE_OPTIONS = [
 ];
 export const DRIVER_DEFAULT_LOCALE = "fr";
 
-const ALL_OPTIONS = [...LOCALE_OPTIONS, ...DRIVER_LOCALE_OPTIONS];
+// Darija owner catalog (16 Dec 2026): owner screens offer Darija (ary merges
+// over FR, so untranslated owner strings fall back to French). Customer
+// switcher stays en/fr/ar until the full catalog + native check land.
+export const OWNER_LOCALE_OPTIONS = [
+  { code: "fr", label: "French", nativeLabel: "FR", dir: "ltr" },
+  { code: "ary", label: "Darija", nativeLabel: "الدارجة", dir: "rtl" },
+  { code: "ar", label: "Arabic", nativeLabel: "عربي", dir: "rtl" },
+  { code: "en", label: "English", nativeLabel: "EN", dir: "ltr" },
+];
+
+const ALL_OPTIONS = [...LOCALE_OPTIONS, ...DRIVER_LOCALE_OPTIONS, ...OWNER_LOCALE_OPTIONS];
 const SUPPORTED = new Set(ALL_OPTIONS.map((option) => option.code));
 const RTL = new Set(ALL_OPTIONS.filter((option) => option.dir === "rtl").map((option) => option.code));
 

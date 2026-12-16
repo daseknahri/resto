@@ -25,6 +25,13 @@
           </button>
           <button
             class="ui-btn-outline ui-press gap-1.5 px-3 py-1.5 text-xs"
+            @click="showPhotoImport = true"
+          >
+            <AppIcon name="sparkles" class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ t("photoImport.button") }}</span>
+          </button>
+          <button
+            class="ui-btn-outline ui-press gap-1.5 px-3 py-1.5 text-xs"
             @click="showImport = true"
           >
             <AppIcon name="upload" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -233,6 +240,7 @@
 
     <!-- Templates modal — start from a professionally themed sample menu -->
     <TemplatePickerModal :open="showTemplates" @close="showTemplates = false" @applied="onTemplateApplied" />
+    <MenuPhotoImportDialog :open="showPhotoImport" @close="showPhotoImport = false" @imported="onPhotoImported" />
   </div>
 </template>
 
@@ -241,6 +249,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import TemplatePickerModal from "../components/TemplatePickerModal.vue";
+import MenuPhotoImportDialog from "../components/MenuPhotoImportDialog.vue";
 import MenuQrCard from "../components/MenuQrCard.vue";
 import MenuOnlyRenewalCard from "../components/MenuOnlyRenewalCard.vue";
 import { useI18n } from "../composables/useI18n";
@@ -271,6 +280,7 @@ const draftDishCount = computed(() =>
 
 // ── Starter templates ───────────────────────────────────────────────────────────
 const showTemplates = ref(false);
+const showPhotoImport = ref(false);
 // Bumped after applying a template to remount the active tab so new menu shows.
 const reloadKey = ref(0);
 
@@ -279,6 +289,10 @@ const reloadKey = ref(0);
 // and bump reloadKey so the active tab remounts with the new menu data.
 const onTemplateApplied = () => {
   showTemplates.value = false;
+  reloadKey.value += 1;
+};
+const onPhotoImported = () => {
+  // Draft dishes were created — remount the active tab so they appear.
   reloadKey.value += 1;
 };
 

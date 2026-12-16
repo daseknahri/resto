@@ -59,3 +59,36 @@ def order_vat_fields(order, rate_percent, label=""):
         "vat_amount": str(vat),
         "vat_net_amount": str(net),
     }
+
+
+def tva_breakdown_by_rate(lines):
+    """Group TVA-inclusive line grosses by rate for a fiscal receipt.
+
+    ``lines`` is an iterable of ``(gross, rate_percent)``. Returns a list of
+    dicts sorted by rate: {rate, gross_ttc, net_ht, tva_amount} as strings.
+    Rates <= 0 collapse into a single 0% bucket (exempt / no TVA line), kept
+    only when it carries a non-zero gross so the receipt reconciles.
+    Rounding is per-bucket HALF_UP to the centime; net = gross - tva so
+    HT + TVA always equals TTC exactly.
+    """
+    buckets = {}
+    for gross, rate in lines:
+        g = _dec(gross)
+        r = _dec(rate)
+        if r < 0:
+            r = Decimal(0)
+        key = r.quantize(_CENT, ROUND_HALF_UP)
+        buckets[key] = buckets.get(key, Decimal(0)) + g
+    out = []
+    for rate in sorted(buckets):
+        gross = buckets[rate].quantize(_CENT, ROUND_HALF_UP)
+        if gross == 0 and rate == 0:
+            continue
+        net, vat = vat_breakdown(gross, rate)
+        out.append({
+            "rate": str(rate),
+            "gross_ttc": str(gross),
+            "net_ht": str(net),
+            "tva_amount": str(vat),
+        })
+    return out

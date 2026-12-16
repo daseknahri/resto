@@ -298,7 +298,7 @@
         @fire-course="fireCourse"
         @mark-all-ready="markAllReady"
         @advance="advance"
-        @print-ticket="printTicket"
+        @print-ticket="printKitchenTicket"
       />
     </div>
   <!-- 86 Board modal (contract 7) — inside the shell so the page has a
@@ -346,7 +346,7 @@ const { t, formatDateTime, currentLocale } = useI18n();
 const waiter = useWaiterStore();
 const session = useSessionStore();
 const toast = useToastStore();
-const { printTicket, printTicketSilent } = usePrintTicket();
+const { printKitchenTicket, printKitchenTicketSilent } = usePrintTicket();
 const { confirm } = useConfirmModal();
 
 // ── Clock-in gate (POS-KITCHEN 15 Dec) ─────────────────────────────────────
@@ -825,7 +825,7 @@ const checkNewOrderIds = (orders) => {
   if (newOnes.length > 0) {
     toast.show(t("orderFlow.newOrder"), "info");
     if (autoPrint.value) {
-      newOnes.forEach((o) => printTicketSilent(o));
+      newOnes.forEach((o) => printKitchenTicketSilent(o));
     }
   }
 };
