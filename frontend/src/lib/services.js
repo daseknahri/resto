@@ -1,5 +1,5 @@
 /**
- * Kepoli service registry — single source of truth for every surface.
+ * Rostoy service registry — single source of truth for every surface.
  *
  * Pattern:
  *   - Add a new service here and every surface (Home verticals strip,

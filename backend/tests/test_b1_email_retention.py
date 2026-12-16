@@ -310,7 +310,7 @@ class MarketingEmailHelperTests(SimpleTestCase):
         body = mock_cls.call_args[1]["body"]
         self.assertIn("opted into promotions", body)
         self.assertIn("Mama's Kitchen", body)
-        self.assertIn("Kepoli account", body)
+        self.assertIn("Rostoy account", body)
 
     @patch("accounts.messaging.EmailMessage")
     def test_returns_zero_when_send_fails(self, mock_cls):

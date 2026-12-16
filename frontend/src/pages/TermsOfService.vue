@@ -8,6 +8,7 @@
             {{ t("termsOfService.title") }}
           </h1>
           <p class="mt-2 max-w-2xl text-sm text-slate-400">{{ t("termsOfService.lastUpdated") }}</p>
+          <p class="mt-3 max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2 text-xs leading-relaxed text-amber-200" role="note">{{ t("termsOfService.placeholderNote") }}</p>
         </div>
         <div class="grid gap-3 sm:grid-cols-3 md:grid-cols-1">
           <div class="ui-admin-subcard">

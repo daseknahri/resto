@@ -273,7 +273,7 @@ class MFASetupView(APIView):
                 confirmed=False,
             )
 
-        platform_name = getattr(settings, "PLATFORM_NAME", "Kepoli")
+        platform_name = getattr(settings, "PLATFORM_NAME", "Rostoy")
         account_name = user.email or user.username
         totp = pyotp.TOTP(device.secret)
         uri = totp.provisioning_uri(name=account_name, issuer_name=platform_name)

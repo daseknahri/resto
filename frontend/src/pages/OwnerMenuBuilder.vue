@@ -56,6 +56,9 @@
          counter, tables) and pastes into Google/Instagram/WhatsApp. -->
     <MenuQrCard />
 
+    <!-- Menu-only renewal proof: scans + WhatsApp orders started (30d). -->
+    <MenuOnlyRenewalCard v-if="tenant.isMenuOnlyMode" />
+
     <div
       :id="'owner-mb-panel-' + activeTab"
       ref="mbPanelRef"
@@ -239,6 +242,7 @@ import { useRoute, useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import TemplatePickerModal from "../components/TemplatePickerModal.vue";
 import MenuQrCard from "../components/MenuQrCard.vue";
+import MenuOnlyRenewalCard from "../components/MenuOnlyRenewalCard.vue";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useToastStore } from "../stores/toast";

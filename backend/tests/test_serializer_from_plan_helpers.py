@@ -84,6 +84,25 @@ class TierUpgradeTargetSerializerFromPlanTests(SimpleTestCase):
         result = self._call(entitlements=ents)
         self.assertEqual(result["max_dishes"], 0)
 
+    def test_founding_price_passed_through(self):
+        # Billing shows 99 menu-only / 249 full POS (config only).
+        from decimal import Decimal
+        plan = SimpleNamespace(
+            code="pro", name="Pro", is_active=False,
+            price_monthly=Decimal("249.00"), currency="MAD",
+            billing_period="monthly",
+        )
+        result = self._call(plan=plan)
+        self.assertEqual(result["price_monthly"], "249.00")
+        self.assertEqual(result["currency"], "MAD")
+        self.assertEqual(result["billing_period"], "monthly")
+
+    def test_unpriced_plan_price_is_none_with_defaults(self):
+        result = self._call()  # _plan() carries no price attrs
+        self.assertIsNone(result["price_monthly"])
+        self.assertEqual(result["currency"], "MAD")
+        self.assertEqual(result["billing_period"], "monthly")
+
     def test_max_staff_accounts_defaults_to_zero_when_absent(self):
         ents = {k: v for k, v in _BASE_ENTITLEMENTS.items() if k != "max_staff_accounts"}
         result = self._call(entitlements=ents)

@@ -1,7 +1,7 @@
 {
-  "name": "Kepoli Rider",
+  "name": "Rostoy Rider",
   "short_name": "Rider",
-  "description": "Accept deliveries, navigate, and track your earnings on Kepoli.",
+  "description": "Accept deliveries, navigate, and track your earnings on Rostoy.",
   "start_url": "/driver",
   "scope": "/",
   "display": "standalone",

@@ -1,7 +1,7 @@
 {
-  "name": "Kepoli — Order. Delivered. Earn.",
-  "short_name": "Kepoli",
-  "description": "Order from restaurants and shops near you and get it delivered — on Kepoli.",
+  "name": "Rostoy — Order. Delivered. Earn.",
+  "short_name": "Rostoy",
+  "description": "Order from restaurants and shops near you and get it delivered — on Rostoy.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

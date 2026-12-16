@@ -728,7 +728,7 @@ GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 # ── R7b: TOTP MFA ─────────────────────────────────────────────────────────────
 # PLATFORM_NAME is used as the issuer in the TOTP provisioning URI (shows in
 # authenticator apps next to the account).
-PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Kepoli").strip() or "Kepoli"
+PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Rostoy").strip() or "Rostoy"
 # MFA_REQUIRED_ROLES: CSV of role strings for which MFA is MANDATORY at login,
 # regardless of whether the user has enrolled a device.
 # Example:  DJANGO_MFA_REQUIRED_ROLES=platform_superadmin,tenant_owner
@@ -848,7 +848,7 @@ EMAIL_BACKEND = os.getenv(
     "DJANGO_EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend",
 )
-DEFAULT_FROM_EMAIL = os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "Kepoli <noreply@kepoli.app>")
+DEFAULT_FROM_EMAIL = os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "Rostoy <noreply@kepoli.app>")
 SERVER_EMAIL = os.getenv("DJANGO_SERVER_EMAIL", DEFAULT_FROM_EMAIL)
 # OPS-5f: server-authoritative canonical host for tenant-less links (e.g. the
 # password-reset link for an owner with no tenant). Used by build_frontend_base_url

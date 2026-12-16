@@ -45,6 +45,8 @@ const FindMyOrder = () => import("../pages/FindMyOrder.vue");
 
 const OwnerHome = () => import("../pages/OwnerHome.vue");
 const OwnerAnalytics = () => import("../pages/OwnerAnalytics.vue");
+const OwnerMenuAnalytics = () => import("../pages/OwnerMenuAnalytics.vue");
+const OwnerHelp = () => import("../pages/OwnerHelp.vue");
 const OwnerLaunchSuccess = () => import("../pages/OwnerLaunchSuccess.vue");
 const OwnerMenuBuilder = () => import("../pages/OwnerMenuBuilder.vue");
 const OwnerOrders = () => import("../pages/OwnerOrders.vue");
@@ -177,6 +179,20 @@ const routes = [
         path: "analytics",
         name: "owner-analytics",
         component: OwnerAnalytics,
+        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
+      },
+      {
+        // Menu-only renewal proof (scans, WhatsApp handoffs, join funnel).
+        // Deliberately NOT in MENU_ONLY_BLOCKED_ROUTES below.
+        path: "menu-analytics",
+        name: "owner-menu-analytics",
+        component: OwnerMenuAnalytics,
+        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
+      },
+      {
+        path: "help",
+        name: "owner-help",
+        component: OwnerHelp,
         meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
       },
       {

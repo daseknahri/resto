@@ -18,9 +18,17 @@ enforcement point so the mode is not just hidden navigation:
 What stays available in menu-only mode: the public menu + cart, the
 WhatsApp order handoff (``/api/order-handoff/``), tenant meta/profile,
 menu management (categories/dishes/options/sections/import/template),
-image upload, owner profile/billing/security, and read-only owner order
+image upload, owner profile/billing/security, read-only owner order
 history (GET list/detail — a tenant downgraded from full keeps sight of
-its historical orders; every mutation is blocked).
+its historical orders; every mutation is blocked), and the owner's own
+renewal proof + data portability (16 Dec completion fixes 2): the
+aggregate analytics summary (``/api/analytics/summary/`` — menu views,
+WhatsApp handoffs, join-prompt funnel; counts/top slugs only, no session
+or customer data), its CSV export (``/api/owner/analytics/export/``),
+and the full data export (``/api/owner/data-export/``) the Billing tab
+already offered — blocking those made the 99 MAD tier unprovable and
+its export button a 403. POS analytics (revenue chart, best sellers,
+repeat customers) stay blocked below.
 
 What is blocked: in-system order creation (place-order, checkout-intent,
 guest-COD eligibility, promo check), staff/kitchen/waiter surfaces,
@@ -55,7 +63,8 @@ _BLOCKED_EXACT = {
     "/api/owner/z-report.csv",
     "/api/owner/orders/bulk-status/",
     "/api/owner/orders/export/",
-    "/api/analytics/summary/",
+    # NOTE: /api/analytics/summary/ is deliberately NOT blocked — it is the
+    # menu-only renewal proof (aggregate counts only, owner-gated in view).
 }
 
 # Path prefixes blocked for every method.
@@ -78,11 +87,12 @@ _BLOCKED_PREFIXES = (
     "/api/owner/flash-sales/",
     "/api/owner/campaigns/",
     "/api/owner/staff/",
-    "/api/owner/analytics/",
+    # NOTE: /api/owner/analytics/export/ (aggregate CSV) and
+    # /api/owner/data-export/ (owner's own data) are deliberately NOT
+    # blocked — see module docstring. POS analytics stay blocked:
     "/api/owner/repeat-analytics/",
     "/api/owner/revenue-chart/",
     "/api/owner/best-sellers/",
-    "/api/owner/data-export/",
     "/api/owner/commission-statement/",
     "/api/tables/",
 )

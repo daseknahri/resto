@@ -272,7 +272,7 @@
           <p class="max-w-2xl text-sm leading-relaxed text-slate-300 md:text-base">{{ t("home.heroSubtitle") }}</p>
         </div>
       </div>
-      <div class="grid gap-5 md:grid-cols-3">
+      <div class="grid gap-5 md:mx-auto md:max-w-3xl md:grid-cols-2">
         <article
           v-for="(plan, planIndex) in plans"
           :key="plan.code"
@@ -361,7 +361,7 @@ import { useI18n } from "../composables/useI18n";
 import { useSessionStore } from "../stores/session";
 import { SERVICES } from "../lib/services";
 import { BRAND_DOMAIN, DEMO_MENU_URL } from "../lib/brand";
-import { PRICING_PLANS, fetchPlanPricing } from "../lib/pricing";
+import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
 
 // Full literal Tailwind class strings per accent — never compute by string concat
 // so that the Tailwind scanner can reliably detect these classes.
@@ -383,55 +383,40 @@ const brandDomain = BRAND_DOMAIN;
 const demoUrl = DEMO_MENU_URL;
 
 // Live pricing fetched from /api/public/plans/ — populated on mount.
-// Falls back to null (shows "Price TBD" badge) if the API is unreachable or unset.
+// Founding fallback (99 menu-only / 249 full POS, lib/pricing) covers an
+// unreachable API or unseeded tier, so a card never shows "Price TBD".
 const livePricing = ref({});
 onMounted(async () => {
   livePricing.value = await fetchPlanPricing();
 });
 
 /**
- * Merge i18n plan copy with live pricing from the backend.
- * price_monthly comes from the DB (set by owner in Django admin).
- * Falls back gracefully to null → "Price TBD" badge on the marketing page.
+ * The two founding tiers: menu-only (basic, 99 MAD/mo) and full POS
+ * (pro, 249 MAD/mo). Growth is not a founding tier and no longer gets a
+ * landing card. Price resolution (live API > founding fallback) lives in
+ * lib/pricing so landing, lead form and billing agree.
  */
-const plans = computed(() => [
-  {
-    code: "basic",
-    name: t("home.plans.basic.name"),
-    description: t("home.plans.basic.description"),
-    features: [t("home.plans.basic.feature1"), t("home.plans.basic.feature2"), t("home.plans.basic.feature3")],
+const planCard = (code, recommended) => {
+  const resolved = resolvePlanPricing(livePricing.value, code);
+  return {
+    code,
+    name: t(`home.plans.${code}.name`),
+    description: t(`home.plans.${code}.description`),
+    features: [
+      t(`home.plans.${code}.feature1`),
+      t(`home.plans.${code}.feature2`),
+      t(`home.plans.${code}.feature3`),
+    ],
     available: true,
-    recommended: true,
-    cta: t("home.plans.basic.cta"),
-    price: livePricing.value["basic"]?.price_monthly ?? null,
-    currency: livePricing.value["basic"]?.currency ?? "MAD",
-    period: livePricing.value["basic"]?.billing_period ?? (PRICING_PLANS.find((p) => p.code === "basic")?.period ?? "monthly"),
-  },
-  {
-    code: "growth",
-    name: t("home.plans.growth.name"),
-    description: t("home.plans.growth.description"),
-    features: [t("home.plans.growth.feature1"), t("home.plans.growth.feature2"), t("home.plans.growth.feature3")],
-    available: false,
-    recommended: false,
-    cta: t("home.plans.growth.cta"),
-    price: livePricing.value["growth"]?.price_monthly ?? null,
-    currency: livePricing.value["growth"]?.currency ?? "MAD",
-    period: livePricing.value["growth"]?.billing_period ?? (PRICING_PLANS.find((p) => p.code === "growth")?.period ?? "monthly"),
-  },
-  {
-    code: "pro",
-    name: t("home.plans.pro.name"),
-    description: t("home.plans.pro.description"),
-    features: [t("home.plans.pro.feature1"), t("home.plans.pro.feature2"), t("home.plans.pro.feature3")],
-    available: false,
-    recommended: false,
-    cta: t("home.plans.pro.cta"),
-    price: livePricing.value["pro"]?.price_monthly ?? null,
-    currency: livePricing.value["pro"]?.currency ?? "MAD",
-    period: livePricing.value["pro"]?.billing_period ?? (PRICING_PLANS.find((p) => p.code === "pro")?.period ?? "monthly"),
-  },
-]);
+    recommended,
+    cta: t(`home.plans.${code}.cta`),
+    price: formatPlanPrice(resolved.price),
+    currency: resolved.currency,
+    period: resolved.period,
+  };
+};
+
+const plans = computed(() => [planCard("basic", true), planCard("pro", false)]);
 
 const dismiss = () => {
   leadSuccess.value = false;

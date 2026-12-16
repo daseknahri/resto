@@ -216,7 +216,7 @@ def _send_owner_email(tenant, tenant_name: str, summary: dict, local_date: date)
             f"  Wallet:      {summary['wallet_revenue']:.2f}\n"
             f"  Cash:        {summary['cash_revenue']:.2f}\n"
             f"\nTop items:\n{top_lines}\n"
-            f"\n— Kepoli"
+            f"\n— Rostoy"
         )
         send_mail(
             subject=f"Daily summary — {tenant_name} ({local_date.strftime('%d %b')})",

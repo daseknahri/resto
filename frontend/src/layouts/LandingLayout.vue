@@ -7,7 +7,7 @@
     </div>
 
     <header class="ui-header ui-fade-up relative z-[2000] overflow-visible">
-      <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3">
+      <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-4">
         <RouterLink to="/" class="flex min-w-0 items-center gap-3" :aria-label="t('landingLayout.title')">
           <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-base font-bold text-slate-950 shadow-lg shadow-black/30" :style="logoStyle" aria-hidden="true">
             {{ brandMonogram }}
@@ -29,13 +29,13 @@
           <RouterLink class="ui-pill-nav whitespace-nowrap opacity-70 hover:opacity-100" to="/business" :data-active="$route.path === '/business'" :aria-current="$route.path === '/business' ? 'page' : undefined" active-class="" exact-active-class="">{{ t("landingLayout.navBusiness") }}</RouterLink>
         </nav>
 
-        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <div class="hidden items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1.5 text-[11px] font-medium text-emerald-100 xl:inline-flex">
             <span class="ui-live-dot bg-emerald-400" aria-hidden="true"></span>
             {{ t("home.heroLive") }}
           </div>
           <LanguageSwitcher dropdown />
-          <!-- Install the Kepoli app (PWA) — shown only when the browser offers it -->
+          <!-- Install the Rostoy app (PWA) — shown only when the browser offers it -->
           <button
             v-if="canInstall && !isStandalone"
             type="button"

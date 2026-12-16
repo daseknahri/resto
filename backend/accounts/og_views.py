@@ -10,7 +10,7 @@ Resolution order
 ----------------
 1. Host header → Domain → Tenant (name / tagline / hero/logo).
 2. ?path matches ^/order/([A-Za-z0-9_-]+) → look up Tenant by slug.
-3. Platform default ("Kepoli").
+3. Platform default ("Rostoy").
 
 Security
 --------
@@ -84,7 +84,7 @@ def _render_og(*, title: str, description: str, image: str, url: str, path: str)
         '<meta charset="utf-8">'
         '<meta name="robots" content="noindex">'
         '<meta property="og:type" content="website">'
-        '<meta property="og:site_name" content="Kepoli">'
+        '<meta property="og:site_name" content="Rostoy">'
         f'<meta property="og:title" content="{t}">'
         f'<meta property="og:description" content="{d}">'
         f'<meta property="og:image" content="{img}">'
@@ -175,7 +175,7 @@ class OGView(View):
 
         # Defaults (used when no tenant / no profile resolved).
         icon_url = f"https://{host}/icon-512.png"
-        title = "Kepoli"
+        title = "Rostoy"
         description = "Order food, shop local, send packages and book rides — one app, one wallet."
         image = icon_url
 

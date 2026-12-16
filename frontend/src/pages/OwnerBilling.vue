@@ -18,6 +18,9 @@
               <span class="ui-status-pill">
                 {{ t('ownerBilling.active') }}
               </span>
+              <span v-if="currentPlanPrice" class="text-sm font-semibold tabular-nums text-slate-200">
+                {{ currentPlanPrice }}
+              </span>
             </div>
             <ul class="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
               <li
@@ -147,9 +150,12 @@
           </span>
 
           <div class="space-y-4 pe-6">
-            <div>
+            <div class="flex flex-wrap items-center gap-2">
               <span class="rounded-full border border-slate-600 bg-slate-800 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-slate-200">
                 {{ target.name }}
+              </span>
+              <span v-if="targetPriceLabel(target)" class="text-sm font-semibold tabular-nums text-slate-100">
+                {{ targetPriceLabel(target) }}
               </span>
             </div>
             <ul class="space-y-2">
@@ -387,8 +393,9 @@
       </button>
     </section>
 
-    <!-- ── Commission statement ─────────────────────────────────────────── -->
-    <section class="ui-panel ui-reveal space-y-4 p-4" style="--ui-delay: 140ms">
+    <!-- ── Commission statement (full POS only: the API is menu-only
+         blocked, and a WhatsApp-only tenant has no platform commission) ── -->
+    <section v-if="!isMenuOnly" class="ui-panel ui-reveal space-y-4 p-4" style="--ui-delay: 140ms">
       <div class="space-y-0.5">
         <p class="ui-section-kicker">{{ t('ownerBilling.commissionSection') }}</p>
         <h2 class="ui-display text-lg font-semibold text-white">{{ t('ownerBilling.commissionTitle') }}</h2>
@@ -687,6 +694,7 @@ import { useBranchStore } from '../stores/branch'
 import { useToastStore } from '../stores/toast'
 import { useConfirmModal } from '../composables/useConfirmModal'
 import { bustCache, isFresh, readCache, writeCache } from '../lib/staleCache'
+import { formatPlanPrice, resolvePlanPricing } from '../lib/pricing'
 
 const { t, formatDateTime, currentLocale } = useI18n()
 const { itemPlural } = useVocabulary()
@@ -729,7 +737,7 @@ const targets = ref([])
 const targetsError = ref(false)
 const requestsError = ref(false)
 const requests = ref([])
-const upgradeMeta = ref({ current_tier_code: '', current_tier_name: '', has_pending_request: false })
+const upgradeMeta = ref({ current_tier_code: '', current_tier_name: '', has_pending_request: false, current_price_monthly: null, current_currency: 'MAD', current_billing_period: 'monthly' })
 const selectedCode = ref('')
 const note = ref('')
 const submitting = ref(false)
@@ -739,6 +747,7 @@ const submitError = ref('')
 const usageDishes = ref(null)   // current dish count
 const usageStaff = ref(null)    // current staff count
 
+const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true)
 const currentTierCode = computed(
   () => upgradeMeta.value.current_tier_code || tenant.entitlements?.tier_code || 'basic'
 )
@@ -753,6 +762,31 @@ const hasPendingRequest = computed(
 const selectedPlanName = computed(
   () => targets.value.find((t) => t.code === selectedCode.value)?.name || selectedCode.value
 )
+
+// Founding price display (99 menu-only / 249 full POS, config only):
+// API price wins; lib/pricing founding fallback covers an unseeded tier so
+// billing never shows a plan without its decided price.
+const priceLabel = (code, priceMonthly, currency, period) => {
+  const resolved = resolvePlanPricing(
+    priceMonthly !== null && priceMonthly !== undefined && priceMonthly !== ''
+      ? { [code]: { price_monthly: priceMonthly, currency, billing_period: period } }
+      : {},
+    code
+  )
+  const price = formatPlanPrice(resolved.price)
+  if (!price) return ''
+  return `${price} ${resolved.currency}/${t('pricing.period.' + resolved.period)}`
+}
+const currentPlanPrice = computed(() =>
+  priceLabel(
+    currentTierCode.value,
+    upgradeMeta.value.current_price_monthly,
+    upgradeMeta.value.current_currency,
+    upgradeMeta.value.current_billing_period
+  )
+)
+const targetPriceLabel = (target) =>
+  priceLabel(target.code, target.price_monthly, target.currency, target.billing_period)
 
 // ── Feature helpers ─────────────────────────────────────────────────────────
 
@@ -831,6 +865,9 @@ const applyBillingData = (d) => {
       current_tier_code:   d.current_tier_code   || currentTierCode.value,
       current_tier_name:   d.current_tier_name   || currentTierName.value,
       has_pending_request: d.has_pending_request === true,
+      current_price_monthly: d.current_price_monthly ?? null,
+      current_currency: d.current_currency || 'MAD',
+      current_billing_period: d.current_billing_period || 'monthly',
     }
   }
   if (d.requests !== undefined) {
@@ -859,7 +896,9 @@ const fetchAll = async (force = false) => {
       api.get('/tier-upgrade-targets/'),
       api.get('/tier-upgrade-requests/'),
       api.get('/dishes/', { params: { page_size: 1 } }),
-      api.get('/owner/staff/'),
+      // Staff surface is menu-only blocked (403): skip the call entirely
+      // for a WhatsApp-only tenant instead of logging a console error.
+      isMenuOnly.value ? Promise.resolve({ data: null }) : api.get('/owner/staff/'),
     ])
     const snapshot = {}
     if (targetsRes.status === 'fulfilled') {
@@ -867,6 +906,9 @@ const fetchAll = async (force = false) => {
       snapshot.targets            = Array.isArray(d?.targets) ? d.targets : []
       snapshot.current_tier_code  = d?.current_tier_code  || ''
       snapshot.current_tier_name  = d?.current_tier_name  || ''
+      snapshot.current_price_monthly = d?.current_price_monthly ?? null
+      snapshot.current_currency = d?.current_currency || 'MAD'
+      snapshot.current_billing_period = d?.current_billing_period || 'monthly'
       snapshot.has_pending_request = d?.has_pending_request === true
     }
     if (requestsRes.status === 'fulfilled') {
@@ -1072,6 +1114,7 @@ const isCurrentCommissionMonth = () =>
   commissionYear.value === currentYear && commissionMonth.value === currentMonth
 
 const fetchStatementPreview = async () => {
+  if (isMenuOnly.value) return
   if (statementLoading.value) return
   statementLoading.value = true
   statementError.value = ''

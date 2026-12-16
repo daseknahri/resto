@@ -76,8 +76,25 @@ class SurfaceClassifierTests(SimpleTestCase):
             "/api/staff/change-password/",
             "/api/owner/dashboard/",
             "/api/table-context/table-1/",
+            # Renewal proof + own-data portability (16 Dec fixes 2): the
+            # 99 MAD owner must see scans/handoffs and export their data.
+            "/api/analytics/summary/",
+            "/api/owner/analytics/export/",
+            "/api/owner/data-export/",
+            "/api/v1/analytics/summary/",
+            "/api/v1/owner/data-export/",
         ]:
             self.assertFalse(menu_only_blocked(path, "GET"), path)
+
+    def test_pos_analytics_still_blocked(self):
+        for path in [
+            "/api/owner/repeat-analytics/",
+            "/api/owner/revenue-chart/",
+            "/api/owner/best-sellers/",
+            "/api/owner/commission-statement/",
+            "/api/owner/orders/export/",
+        ]:
+            self.assertTrue(menu_only_blocked(path, "GET"), path)
 
 
 class MiddlewareTests(SimpleTestCase):

@@ -2891,7 +2891,7 @@ const downloadMyData = async () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'kepoli-data-export.json';
+    a.download = 'rostoy-data-export.json';
     a.click();
     URL.revokeObjectURL(url);
   } catch {

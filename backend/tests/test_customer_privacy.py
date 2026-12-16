@@ -121,7 +121,7 @@ class DataExportPayloadTests(SimpleTestCase):
         resp.renderer_context = {}
         resp.render()
         self.assertIn("attachment", resp["Content-Disposition"])
-        self.assertIn("kepoli-data-export.json", resp["Content-Disposition"])
+        self.assertIn("rostoy-data-export.json", resp["Content-Disposition"])
 
 
 class ErasureAuthTests(SimpleTestCase):

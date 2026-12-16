@@ -749,7 +749,7 @@ class PublishAccessMixin:
                     f"Hi,\n\nYour storefront menu for {tenant_name} was automatically "
                     "unpublished because it no longer has any published categories or "
                     "dishes. Add at least one published category and dish, then "
-                    "republish from your dashboard.\n\n— Kepoli"
+                    "republish from your dashboard.\n\n— Rostoy"
                 ),
                 settings.DEFAULT_FROM_EMAIL,
                 [owner_email],

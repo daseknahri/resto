@@ -691,6 +691,9 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
     code = serializers.CharField()
     name = serializers.CharField()
     is_active = serializers.BooleanField()
+    price_monthly = serializers.CharField(allow_null=True, required=False)
+    currency = serializers.CharField(required=False)
+    billing_period = serializers.CharField(required=False)
     ordering_mode = serializers.CharField()
     can_order = serializers.BooleanField()
     can_checkout = serializers.BooleanField()
@@ -707,6 +710,13 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
             "code": entitlements["tier_code"],
             "name": entitlements["tier_name"],
             "is_active": entitlements["is_active"],
+            "price_monthly": (
+                str(plan.price_monthly)
+                if getattr(plan, "price_monthly", None) is not None
+                else None
+            ),
+            "currency": getattr(plan, "currency", "") or "MAD",
+            "billing_period": getattr(plan, "billing_period", "") or "monthly",
             "ordering_mode": entitlements["ordering_mode"],
             "can_order": entitlements["can_order"],
             "can_checkout": entitlements["can_checkout"],

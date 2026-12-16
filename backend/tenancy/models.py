@@ -440,7 +440,7 @@ class Profile(models.Model):
         ),
     )
 
-    # ── Business type & capabilities (Kepoli super-app generalization seam) ─────
+    # ── Business type & capabilities (Rostoy super-app generalization seam) ─────
     # The platform began restaurant-only; business_type lets the same tenant
     # infrastructure serve other verticals (retail shops, bakeries, groceries) by
     # gating restaurant-specific features. Defaults to 'restaurant' so every

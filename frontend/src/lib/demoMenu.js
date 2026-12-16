@@ -1,8 +1,8 @@
 export const DEMO_TENANT_META = {
-  name: "Kepoli Demo Restaurant",
+  name: "Rostoy Demo Restaurant",
   slug: "demo",
   profile: {
-    restaurant_name: "Kepoli Demo Restaurant",
+    restaurant_name: "Rostoy Demo Restaurant",
     tagline: "Fresh menu, fast WhatsApp ordering",
     description: "A public demo that shows the customer menu flow before a real tenant is provisioned.",
     city: "Casablanca",

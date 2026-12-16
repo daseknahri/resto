@@ -1,7 +1,7 @@
 {
-  "name": "Kepoli Waiter",
+  "name": "Rostoy Waiter",
   "short_name": "Waiter",
-  "description": "Take and manage table orders from the floor on Kepoli.",
+  "description": "Take and manage table orders from the floor on Rostoy.",
   "start_url": "/waiter",
   "scope": "/",
   "display": "standalone",

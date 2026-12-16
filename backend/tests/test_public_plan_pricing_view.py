@@ -28,31 +28,52 @@ class PublicPlanPricingViewTests(SimpleTestCase):
         mock_plan_objs.filter.return_value.order_by.return_value.values.return_value = [
             {
                 "code": "starter",
-                "price_monthly": Decimal("199.00"),
+                "price_monthly": Decimal("99.00"),
                 "currency": "MAD",
                 "billing_period": "monthly",
+                "is_active": True,
+            },
+            {
+                # Priced but inactive founding tier (full POS 249): must
+                # still display its price, badged via is_active=False.
+                "code": "pro",
+                "price_monthly": Decimal("249.00"),
+                "currency": "MAD",
+                "billing_period": "monthly",
+                "is_active": False,
             },
         ]
 
         resp = self._get()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["code"], "starter")
-        self.assertEqual(resp.data[0]["price_monthly"], "199.00")
+        self.assertEqual(len(resp.data), 2)
+        # External code: internal "starter" must never leak to the landing
+        # (that mismatch showed "Price TBD" on every card).
+        self.assertEqual(resp.data[0]["code"], "basic")
+        self.assertEqual(resp.data[0]["price_monthly"], "99.00")
         self.assertEqual(resp.data[0]["currency"], "MAD")
         self.assertEqual(resp.data[0]["billing_period"], "monthly")
-        mock_plan_objs.filter.assert_called_once_with(is_active=True)
+        self.assertIs(resp.data[0]["is_active"], True)
+        self.assertEqual(resp.data[1]["code"], "pro")
+        self.assertEqual(resp.data[1]["price_monthly"], "249.00")
+        self.assertIs(resp.data[1]["is_active"], False)
+        # Displayable = active OR priced (unpriced inactive growth hidden).
+        filter_args = mock_plan_objs.filter.call_args
+        self.assertEqual(len(filter_args.args), 1)
+        self.assertIn("is_active", str(filter_args.args[0]))
+        self.assertIn("price_monthly__isnull", str(filter_args.args[0]))
 
     @patch("sales.views.Plan.objects")
     def test_null_price_monthly_serializes_to_none_with_defaults(self, mock_plan_objs):
         mock_plan_objs.filter.return_value.order_by.return_value.values.return_value = [
-            {"code": "starter", "price_monthly": None, "currency": None, "billing_period": None},
+            {"code": "starter", "price_monthly": None, "currency": None, "billing_period": None, "is_active": True},
         ]
 
         resp = self._get()
 
         row = resp.data[0]
+        self.assertEqual(row["code"], "basic")
         self.assertIsNone(row["price_monthly"])
         self.assertEqual(row["currency"], "MAD")
         self.assertEqual(row["billing_period"], "monthly")

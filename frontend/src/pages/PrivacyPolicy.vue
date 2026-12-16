@@ -8,6 +8,7 @@
             {{ t("privacyPolicy.title") }}
           </h1>
           <p class="mt-2 max-w-2xl text-sm text-slate-400">{{ t("privacyPolicy.lastUpdated") }}</p>
+          <p class="mt-3 max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2 text-xs leading-relaxed text-amber-200" role="note">{{ t("privacyPolicy.placeholderNote") }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="ui-chip">{{ t("privacyPolicy.kicker") }}</span>

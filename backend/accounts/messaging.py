@@ -33,7 +33,7 @@ def _brand_https_base() -> str:
 
 
 def send_password_reset_email(email: str, reset_url: str, token: str):
-    subject = "Reset your Kepoli account password"
+    subject = "Reset your Rostoy account password"
     body = (
         "Hello,\n\n"
         "We received a request to reset your password.\n"
@@ -97,7 +97,7 @@ def send_marketing_email(
     The unsubscribe host is taken from a server-authoritative setting (these are
     sent from a CRON — there is no request), never request.get_host().  When
     ``customer_id`` is omitted the headers/link are skipped (the message still
-    keeps the "manage in your Kepoli account" opt-out line); callers should
+    keeps the "manage in your Rostoy account" opt-out line); callers should
     always pass it.
     """
     who = tenant_name or "this restaurant"
@@ -116,7 +116,7 @@ def send_marketing_email(
         body,
         "",
         f"You're receiving this because you opted into promotions from {who}; "
-        "manage notifications in your Kepoli account.",
+        "manage notifications in your Rostoy account.",
     ]
     if unsubscribe_url:
         body_lines.append(f"Unsubscribe from promotional emails: {unsubscribe_url}")
@@ -167,7 +167,7 @@ def send_renewal_reminder_email(
     subject = f"Action required: renew your {tenant_name} subscription"
     body = (
         f"Hello,\n\n"
-        f"Your Kepoli subscription for {tenant_name} has lapsed.{end_note}\n"
+        f"Your Rostoy subscription for {tenant_name} has lapsed.{end_note}\n"
         f"You have {grace_days} day(s) remaining before your account is suspended.\n\n"
         f"To renew your subscription, please contact support or log in to your dashboard:\n"
         f"{brand_base}/admin\n\n"

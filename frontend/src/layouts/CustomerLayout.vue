@@ -140,7 +140,7 @@
         </Transition>
       </RouterView>
 
-      <!-- Super-app discovery: a tasteful "Kepoli · explore more" strip links the
+      <!-- Super-app discovery: a tasteful "Rostoy · explore more" strip links the
            restaurant storefront back into the wider super-app (so tenant pages are
            no longer a dead-end), plus a Drive switch for drivers. Inside <main> so
            it inherits the bottom-dock clearance. -->
@@ -153,7 +153,7 @@
             <span class="font-semibold text-slate-300">{{ platformName }}</span>
             <span aria-hidden="true" class="text-slate-600">·</span>
             <span class="inline-flex items-center gap-1">
-              {{ t('customerLayout.exploreKepoli') }}
+              {{ t('customerLayout.exploreRostoy') }}
               <AppIcon name="arrowRight" class="h-3 w-3 rtl:scale-x-[-1]" aria-hidden="true" />
             </span>
           </RouterLink>

@@ -147,7 +147,7 @@ REST_FRAMEWORK = {
 # SERVE_INCLUDE_SCHEMA=False: we don't mount a live /schema/ endpoint (no urls.py
 # wiring in this slice) — the CI step generates the file directly via the command.
 SPECTACULAR_SETTINGS = {
-    "TITLE": "Kepoli API",
+    "TITLE": "Rostoy API",
     "VERSION": "1.0.0",
     "COMPONENT_SPLIT_REQUEST": True,
     "SERVE_INCLUDE_SCHEMA": False,

@@ -401,7 +401,7 @@ class AppManifestViewTests(SimpleTestCase):
         return self.view(req)
 
     def test_no_tenant_returns_default_platform_manifest(self):
-        # Public super-app host (no single tenant): must serve a valid default Kepoli
+        # Public super-app host (no single tenant): must serve a valid default Rostoy
         # manifest — NOT a 4xx — so the shared shell's manifest <link> resolves and the
         # public super-app is installable.
         resp = self._get(tenant=None)
@@ -409,7 +409,7 @@ class AppManifestViewTests(SimpleTestCase):
         self.assertIn("application/manifest+json", resp.get("Content-Type", ""))
         import json
         data = json.loads(resp.content)
-        self.assertEqual(data["name"], "Kepoli")
+        self.assertEqual(data["name"], "Rostoy")
         for field in ("name", "short_name", "icons", "start_url", "display"):
             self.assertIn(field, data, f"Missing manifest field: {field}")
         self.assertTrue(len(data["icons"]) >= 1)
@@ -422,7 +422,7 @@ class AppManifestViewTests(SimpleTestCase):
         resp = self._get(tenant=_PublicTenant())
         self.assertEqual(resp.status_code, 200)
         import json
-        self.assertEqual(json.loads(resp.content)["name"], "Kepoli")
+        self.assertEqual(json.loads(resp.content)["name"], "Rostoy")
 
     def test_returns_manifest_json_content_type(self):
         t = _tenant()

@@ -106,9 +106,9 @@
               aria-required="true"
               @change="clearError('plan_code')"
             >
-              <option value="basic">{{ t("leadCapture.basicOption") }}</option>
+              <option value="basic">{{ planOptionLabel("basic", t("leadCapture.basicOption")) }}</option>
               <option value="growth">{{ t("leadCapture.growthOption") }}</option>
-              <option value="pro">{{ t("leadCapture.proOption") }}</option>
+              <option value="pro">{{ planOptionLabel("pro", t("leadCapture.proOption")) }}</option>
             </select>
             <p v-if="errors.plan_code" id="lead-capture-plan-error" class="text-xs text-red-300" role="alert">{{ errors.plan_code }}</p>
           </label>
@@ -229,10 +229,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import { useLeadStore } from "../stores/lead";
+import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
 
 const lead = useLeadStore();
 const route = useRoute();
@@ -254,6 +255,16 @@ const errors = reactive({
   plan_code: "",
   notes: "",
 });
+
+// Founding prices (99 menu-only / 249 full POS) on the plan picker:
+// live API price wins, lib/pricing founding fallback covers offline/unseeded.
+const livePricing = ref({});
+const planOptionLabel = (code, label) => {
+  const resolved = resolvePlanPricing(livePricing.value, code);
+  const price = formatPlanPrice(resolved.price);
+  if (!price) return label;
+  return `${label} - ${price} ${resolved.currency}/${t("pricing.period." + resolved.period)}`;
+};
 
 const selectedPlanLabel = computed(() => {
   if (form.plan_code === "growth") return t("leadCapture.planNameGrowth");
@@ -321,6 +332,9 @@ const submit = async () => {
   }
 };
 
-onMounted(applyPlanFromQuery);
+onMounted(async () => {
+  applyPlanFromQuery();
+  livePricing.value = await fetchPlanPricing();
+});
 watch(() => route.query.plan, applyPlanFromQuery);
 </script>

@@ -2819,6 +2819,16 @@ class TierUpgradeTargetsView(APIView):
                     getattr(current_plan, "code", ""),
                     fallback=getattr(current_plan, "name", ""),
                 ),
+                # Founding price display in billing (config only — no
+                # collection rail yet): the owner sees what their tier and
+                # each upgrade target cost, e.g. 99 menu-only / 249 full.
+                "current_price_monthly": (
+                    str(current_plan.price_monthly)
+                    if getattr(current_plan, "price_monthly", None) is not None
+                    else None
+                ),
+                "current_currency": getattr(current_plan, "currency", "") or "MAD",
+                "current_billing_period": getattr(current_plan, "billing_period", "") or "monthly",
                 "has_pending_request": pending_exists,
                 "targets": targets,
             }
@@ -3788,23 +3798,38 @@ class PublicPlanPricingView(APIView):
     """
     GET /api/public/plans/
 
-    Returns pricing data for all active plans — no authentication required.
+    Returns pricing data for displayable plans — no authentication required.
     Used by the marketing page (Home.vue) to show live prices set by the owner
-    in the Django admin. Returns price_monthly=null until the owner sets real amounts.
+    in the Django admin.
+
+    Displayable = active OR carrying a price. The founding tiers are
+    menu-only 99 MAD/mo (internal code "starter") and full POS 249 MAD/mo
+    ("pro", still is_active=False until sales open): a priced-but-inactive
+    tier must still show its decided price on the landing instead of
+    "Price TBD", with is_active telling the UI to badge it honestly.
+    An unpriced inactive tier (growth) stays hidden. To hide a tier
+    entirely, clear its price AND deactivate it.
+
+    Codes are EXTERNAL (starter -> basic, tenancy.tiering): returning the
+    raw internal code was the plan-code mismatch that made every landing
+    card fall back to "Price TBD" (16 Dec completeness hunt P0-2).
     """
     permission_classes = [AllowAny]
     throttle_classes = []
 
     def get(self, request):
-        plans = Plan.objects.filter(is_active=True).order_by("id").values(
-            "code", "price_monthly", "currency", "billing_period"
+        plans = (
+            Plan.objects.filter(Q(is_active=True) | Q(price_monthly__isnull=False))
+            .order_by("id")
+            .values("code", "price_monthly", "currency", "billing_period", "is_active")
         )
         response = Response([
             {
-                "code": p["code"],
+                "code": external_plan_code(p["code"]),
                 "price_monthly": str(p["price_monthly"]) if p["price_monthly"] is not None else None,
                 "currency": p["currency"] or "MAD",
                 "billing_period": p["billing_period"] or "monthly",
+                "is_active": bool(p["is_active"]),
             }
             for p in plans
         ])
