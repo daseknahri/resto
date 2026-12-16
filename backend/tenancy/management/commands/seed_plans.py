@@ -57,7 +57,9 @@ class Command(BaseCommand):
                 "can_checkout": True,
                 "can_whatsapp_order": True,
                 "max_languages": 4,
-                "is_active": False,
+                # Full POS launched for self-signup auto-provision
+                # (user decision 16 Dec 2026): menu-only 99 / full 249.
+                "is_active": True,
                 # Founding price (user decision 14 Dec 2026, reversible
                 # config only — no billing launch): full Rostoy 249 MAD/mo.
                 "price_monthly": "249.00",

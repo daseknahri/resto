@@ -1,334 +1,173 @@
 <template>
   <div class="ui-page-shell">
-  <section class="space-y-6 py-6 md:space-y-8 md:py-8">
-    <header class="ui-hero-ribbon ui-reveal overflow-hidden p-0">
-      <div class="grid gap-6 p-5 md:grid-cols-[1.15fr,0.85fr] md:p-6">
-        <div class="space-y-4">
-          <span class="ui-chip-strong w-fit">{{ t("leadCapture.kicker") }}</span>
-          <div class="space-y-2">
-            <h1 class="ui-display max-w-3xl text-3xl font-semibold text-white md:text-4xl">{{ t("leadCapture.title") }}</h1>
-            <p class="ui-subtle max-w-2xl leading-7 md:text-base">{{ t("leadCapture.description") }}</p>
+    <section class="space-y-6 py-6 md:space-y-8 md:py-8">
+      <header class="ui-hero-ribbon ui-reveal overflow-hidden p-0">
+        <div class="grid gap-6 p-5 md:grid-cols-[1.15fr,0.85fr] md:p-6">
+          <div class="space-y-4">
+            <span class="ui-chip-strong w-fit">{{ t("signup.kicker") }}</span>
+            <div class="space-y-2">
+              <h1 class="ui-display max-w-3xl text-3xl font-semibold text-white md:text-4xl">{{ t("signup.title") }}</h1>
+              <p class="ui-subtle max-w-2xl leading-7 md:text-base">{{ t("signup.description") }}</p>
+            </div>
+            <p class="text-sm text-emerald-300">{{ t("signup.trialNote") }}</p>
           </div>
-          <div class="flex flex-wrap gap-2 text-xs text-slate-300">
-            <span class="ui-data-strip">{{ t("leadCapture.planBasic") }}</span>
-            <span class="ui-data-strip">{{ t("leadCapture.planGrowth") }}</span>
-            <span class="ui-data-strip">{{ t("leadCapture.planPro") }}</span>
+          <div class="grid gap-3 sm:grid-cols-3 md:grid-cols-1">
+            <article class="ui-stat-tile">
+              <p class="ui-stat-label">{{ t("common.plan") }}</p>
+              <p class="ui-stat-value text-2xl">{{ selectedPlanLabel }}</p>
+              <p class="ui-stat-note">{{ selectedPlanDescription }}</p>
+            </article>
           </div>
         </div>
+      </header>
 
-        <div class="grid gap-3 sm:grid-cols-3 md:grid-cols-1">
-          <article class="ui-stat-tile">
-            <p class="ui-stat-label">{{ t("common.plan") }}</p>
-            <p class="ui-stat-value text-2xl">{{ selectedPlanLabel }}</p>
-            <p class="ui-stat-note">{{ selectedPlanDescription }}</p>
-          </article>
-          <article class="ui-stat-tile">
-            <p class="ui-stat-label">{{ t("leadCapture.whatHappensNext") }}</p>
-            <p class="ui-stat-value text-2xl">4</p>
-            <p class="ui-stat-note">{{ t("leadCapture.step4") }}</p>
-          </article>
-          <article class="ui-stat-tile">
-            <p class="ui-stat-label">{{ t("common.workspace") }}</p>
-            <p class="ui-stat-value text-2xl">{{ t("common.owner") }}</p>
-            <p class="ui-stat-note">{{ t("leadCapture.qualityRule") }}</p>
-          </article>
-        </div>
+      <div v-if="created" class="ui-command-deck space-y-4 p-5 md:p-6" role="status">
+        <h2 class="ui-display text-2xl font-semibold text-white">{{ t("signup.successTitle") }}</h2>
+        <p class="text-sm leading-6 text-slate-300">{{ t("signup.successBody") }}</p>
+        <p class="text-sm font-semibold text-slate-100">{{ created.tenant.name }} · {{ created.tenant.domain || created.tenant.slug }}</p>
+        <a :href="signinUrl" class="ui-btn-primary ui-touch-target inline-flex px-5 py-2 text-sm">{{ t("signup.goSignin") }}</a>
       </div>
-    </header>
 
-    <div class="grid gap-6 xl:grid-cols-[1.12fr,0.88fr]">
-      <form class="ui-command-deck space-y-4 p-5 md:p-6" novalidate @submit.prevent="submit">
-        <div class="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-800/80 bg-slate-950/45 px-4 py-3 text-sm text-slate-300">
-          <div>
-            <p class="font-medium text-white">{{ t("leadCapture.whatHappensNext") }}</p>
-            <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.qualityRule") }}</p>
-          </div>
-          <span class="ui-chip-strong">{{ t("common.getStarted") }}</span>
-        </div>
-
+      <form v-else class="ui-command-deck space-y-4 p-5 md:p-6" novalidate @submit.prevent="submit">
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="space-y-1 text-sm text-slate-200">
-            {{ t("leadCapture.ownerName") }}
-            <input
-              v-model.trim="form.name"
-              type="text"
-              class="ui-input mt-1"
-              :class="errors.name ? 'border-red-400' : 'border-slate-700'"
-              required
-              autocomplete="name"
-              :aria-invalid="errors.name ? 'true' : undefined"
-              :aria-describedby="errors.name ? 'lead-capture-name-error' : undefined"
-              @input="clearError('name')"
-            />
-            <p v-if="errors.name" id="lead-capture-name-error" class="text-xs text-red-300" role="alert">{{ errors.name }}</p>
+            {{ t("signup.restaurantName") }}
+            <input v-model.trim="form.restaurant_name" type="text" class="ui-input mt-1" required autocomplete="organization" @input="clearError('restaurant_name')" />
+            <p v-if="errors.restaurant_name" class="text-xs text-red-300" role="alert">{{ errors.restaurant_name }}</p>
+          </label>
+          <label class="space-y-1 text-sm text-slate-200">
+            {{ t("signup.ownerName") }}
+            <input v-model.trim="form.owner_name" type="text" class="ui-input mt-1" autocomplete="name" />
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("common.email") }}
-            <input
-              v-model.trim="form.email"
-              type="email"
-              class="ui-input mt-1"
-              :class="errors.email ? 'border-red-400' : 'border-slate-700'"
-              autocomplete="email"
-              inputmode="email"
-              spellcheck="false"
-              :aria-invalid="errors.email ? 'true' : undefined"
-              :aria-describedby="errors.email ? 'lead-capture-email-error' : undefined"
-              @input="clearError('email')"
-            />
-            <p v-if="errors.email" id="lead-capture-email-error" class="text-xs text-red-300" role="alert">{{ errors.email }}</p>
+            <input v-model.trim="form.email" type="email" class="ui-input mt-1" autocomplete="email" inputmode="email" spellcheck="false" @input="clearError('email')" />
+            <p v-if="errors.email" class="text-xs text-red-300" role="alert">{{ errors.email }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("leadCapture.phoneWhatsapp") }}
-            <input
-              v-model.trim="form.phone"
-              type="tel"
-              class="ui-input mt-1"
-              :class="errors.phone ? 'border-red-400' : 'border-slate-700'"
-              placeholder="+212..."
-              autocomplete="tel"
-              inputmode="tel"
-              :aria-invalid="errors.phone ? 'true' : undefined"
-              :aria-describedby="errors.phone ? 'lead-capture-phone-error' : undefined"
-              @input="clearError('phone')"
-            />
-            <p v-if="errors.phone" id="lead-capture-phone-error" class="text-xs text-red-300" role="alert">{{ errors.phone }}</p>
+            <input v-model.trim="form.phone" type="tel" class="ui-input mt-1" placeholder="+212..." autocomplete="tel" inputmode="tel" @input="clearError('phone')" />
+            <p v-if="errors.phone" class="text-xs text-red-300" role="alert">{{ errors.phone }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
-            {{ t("common.plan") }}
-            <select
-              v-model="form.plan_code"
-              class="ui-input mt-1"
-              :class="errors.plan_code ? 'border-red-400' : 'border-slate-700'"
-              required
-              :aria-invalid="errors.plan_code ? 'true' : undefined"
-              :aria-describedby="errors.plan_code ? 'lead-capture-plan-error' : undefined"
-              aria-required="true"
-              @change="clearError('plan_code')"
-            >
-              <option value="basic">{{ planOptionLabel("basic", t("leadCapture.basicOption")) }}</option>
-              <option value="growth">{{ t("leadCapture.growthOption") }}</option>
-              <option value="pro">{{ planOptionLabel("pro", t("leadCapture.proOption")) }}</option>
-            </select>
-            <p v-if="errors.plan_code" id="lead-capture-plan-error" class="text-xs text-red-300" role="alert">{{ errors.plan_code }}</p>
+            {{ t("signup.password") }}
+            <input v-model="form.password" type="password" class="ui-input mt-1" autocomplete="new-password" @input="clearError('password')" />
+            <span class="text-xs text-slate-500">{{ t("signup.passwordHint") }}</span>
+            <p v-if="errors.password" class="text-xs text-red-300" role="alert">{{ errors.password }}</p>
+          </label>
+          <label class="space-y-1 text-sm text-slate-200">
+            {{ t("signup.slug") }}
+            <input v-model.trim="form.slug" type="text" class="ui-input mt-1" autocomplete="off" spellcheck="false" @input="clearError('slug')" />
+            <span class="text-xs text-slate-500">{{ t("signup.slugHint") }}</span>
+            <p v-if="errors.slug" class="text-xs text-red-300" role="alert">{{ errors.slug }}</p>
           </label>
         </div>
 
-        <label class="space-y-1 text-sm text-slate-200">
-          {{ t("common.notes") }}
-          <textarea
-            v-model.trim="form.notes"
-            rows="4"
-            class="ui-textarea mt-1"
-            :class="errors.notes ? 'border-red-400' : 'border-slate-700'"
-            :placeholder="t('leadCapture.notesPlaceholder')"
-            :aria-invalid="errors.notes ? 'true' : undefined"
-            :aria-describedby="errors.notes ? 'lead-capture-notes-error' : undefined"
-            @input="clearError('notes')"
-          ></textarea>
-          <p v-if="errors.notes" id="lead-capture-notes-error" class="text-xs text-red-300" role="alert">{{ errors.notes }}</p>
-        </label>
+        <fieldset class="grid gap-3 sm:grid-cols-2">
+          <legend class="mb-2 text-sm text-slate-200">{{ t("common.plan") }}</legend>
+          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" @click="form.plan_code = 'basic'">
+            <p class="text-sm font-semibold text-white">{{ planOptionLabel("basic", t("leadCapture.planNameBasic")) }}</p>
+            <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planBasic") }}</p>
+          </button>
+          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" @click="form.plan_code = 'pro'">
+            <p class="text-sm font-semibold text-white">{{ planOptionLabel("pro", t("leadCapture.planNamePro")) }}</p>
+            <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planPro") }}</p>
+          </button>
+        </fieldset>
 
         <input v-model="form.hp" type="text" class="hidden" autocomplete="off" tabindex="-1" aria-hidden="true" />
-
-        <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <span class="text-slate-400">{{ t("leadCapture.responseTarget") }}</span>
-          <span v-if="lead.success" role="status" class="text-emerald-400">{{ t("leadCapture.submittedOk") }}</span>
-          <span v-else-if="lead.error" role="alert" class="text-red-400">{{ lead.error }}</span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <button type="submit" :disabled="lead.submitting || lead.success" :aria-busy="lead.submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
-            <svg v-if="lead.submitting" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
-            {{ lead.submitting ? t("leadCapture.submitting") : lead.success ? t("leadCapture.submitted") : t("leadCapture.submitLead") }}
-          </button>
-          <span class="text-xs text-slate-500">{{ t("leadCapture.step1") }}</span>
-        </div>
+        <p v-if="submitError" role="alert" class="text-sm text-red-300">{{ submitError }}</p>
+        <button type="submit" :disabled="submitting" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
+          {{ submitting ? t("signup.creating") : t("signup.submit") }}
+        </button>
       </form>
-
-      <aside class="space-y-4">
-        <article class="ui-command-deck ui-reveal p-5" :style="{ '--ui-delay': '60ms' }">
-          <p class="ui-kicker">{{ t("common.plan") }}</p>
-          <div class="mt-4 grid gap-3">
-            <button
-              type="button"
-              class="ui-selection-card p-4 text-start"
-              :data-active="form.plan_code === 'basic'"
-              :aria-pressed="form.plan_code === 'basic'"
-              @click="form.plan_code = 'basic'"
-            >
-              <p class="text-sm font-semibold text-white">{{ t("leadCapture.planNameBasic") }}</p>
-              <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planBasic") }}</p>
-            </button>
-            <button
-              type="button"
-              class="ui-selection-card p-4 text-start"
-              :data-active="form.plan_code === 'growth'"
-              :aria-pressed="form.plan_code === 'growth'"
-              @click="form.plan_code = 'growth'"
-            >
-              <p class="text-sm font-semibold text-white">{{ t("leadCapture.planNameGrowth") }}</p>
-              <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planGrowth") }}</p>
-            </button>
-            <button
-              type="button"
-              class="ui-selection-card p-4 text-start"
-              :data-active="form.plan_code === 'pro'"
-              :aria-pressed="form.plan_code === 'pro'"
-              @click="form.plan_code = 'pro'"
-            >
-              <p class="text-sm font-semibold text-white">{{ t("leadCapture.planNamePro") }}</p>
-              <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planPro") }}</p>
-            </button>
-          </div>
-        </article>
-
-        <article class="ui-spotlight-card ui-reveal p-5" :style="{ '--ui-delay': '120ms' }">
-          <p class="ui-kicker">{{ t("leadCapture.whatHappensNext") }}</p>
-          <ol class="mt-4 space-y-3 text-sm text-slate-200">
-            <li class="flex items-start gap-3"><span class="ui-step-badge shrink-0">1</span><span>{{ t("leadCapture.step1") }}</span></li>
-            <li class="flex items-start gap-3"><span class="ui-step-badge shrink-0">2</span><span>{{ t("leadCapture.step2") }}</span></li>
-            <li class="flex items-start gap-3"><span class="ui-step-badge shrink-0">3</span><span>{{ t("leadCapture.step3") }}</span></li>
-            <li class="flex items-start gap-3"><span class="ui-step-badge shrink-0">4</span><span>{{ t("leadCapture.step4") }}</span></li>
-          </ol>
-        </article>
-
-        <article class="ui-panel-soft ui-reveal p-5" :style="{ '--ui-delay': '180ms' }">
-          <p class="ui-kicker">{{ t("leadCapture.planGuidance") }}</p>
-          <div class="mt-4 space-y-3 text-sm text-slate-200">
-            <div
-              class="ui-selection-card p-3"
-              :data-active="form.plan_code === 'basic'"
-              role="presentation"
-            >
-              <p class="font-semibold text-white">{{ t("leadCapture.planNameBasic") }}</p>
-              <p class="mt-1 text-slate-400">{{ t("leadCapture.planBasic") }}</p>
-            </div>
-            <div
-              class="ui-selection-card p-3"
-              :data-active="form.plan_code === 'growth'"
-              role="presentation"
-            >
-              <p class="font-semibold text-white">{{ t("leadCapture.planNameGrowth") }}</p>
-              <p class="mt-1 text-slate-400">{{ t("leadCapture.planGrowth") }}</p>
-            </div>
-            <div
-              class="ui-selection-card p-3"
-              :data-active="form.plan_code === 'pro'"
-              role="presentation"
-            >
-              <p class="font-semibold text-white">{{ t("leadCapture.planNamePro") }}</p>
-              <p class="mt-1 text-slate-400">{{ t("leadCapture.planPro") }}</p>
-            </div>
-          </div>
-        </article>
-      </aside>
-    </div>
-  </section>
+    </section>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
-import { useLeadStore } from "../stores/lead";
 import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
 
-const lead = useLeadStore();
 const route = useRoute();
 const { t } = useI18n();
 
 const form = reactive({
-  name: "",
+  restaurant_name: "",
+  owner_name: "",
   email: "",
   phone: "",
+  password: "",
+  slug: "",
   plan_code: "basic",
-  notes: "",
   hp: "",
 });
-
-const errors = reactive({
-  name: "",
-  email: "",
-  phone: "",
-  plan_code: "",
-  notes: "",
-});
-
-// Founding prices (99 menu-only / 249 full POS) on the plan picker:
-// live API price wins, lib/pricing founding fallback covers offline/unseeded.
+const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "" });
+const submitting = ref(false);
+const submitError = ref("");
+const created = ref(null);
 const livePricing = ref({});
+
 const planOptionLabel = (code, label) => {
   const resolved = resolvePlanPricing(livePricing.value, code);
   const price = formatPlanPrice(resolved.price);
   if (!price) return label;
   return `${label} - ${price} ${resolved.currency}/${t("pricing.period." + resolved.period)}`;
 };
-
-const selectedPlanLabel = computed(() => {
-  if (form.plan_code === "growth") return t("leadCapture.planNameGrowth");
-  if (form.plan_code === "pro") return t("leadCapture.planNamePro");
-  return t("leadCapture.planNameBasic");
+const selectedPlanLabel = computed(() =>
+  form.plan_code === "pro" ? t("leadCapture.planNamePro") : t("leadCapture.planNameBasic"),
+);
+const selectedPlanDescription = computed(() =>
+  form.plan_code === "pro" ? t("leadCapture.planPro") : t("leadCapture.planBasic"),
+);
+const signinUrl = computed(() => {
+  if (!created.value) return "/signin";
+  const domain = created.value.tenant.domain || `${created.value.tenant.slug}.localhost`;
+  if (typeof window === "undefined") return `https://${domain}/signin?next=/owner/onboarding`;
+  const { protocol, port, hostname } = window.location;
+  const local = hostname === "localhost" || hostname.endsWith(".localhost");
+  const portPart = local && port ? `:${port}` : "";
+  return `${protocol}//${domain}${portPart}/signin?next=/owner/onboarding`;
 });
-
-const selectedPlanDescription = computed(() => {
-  if (form.plan_code === "growth") return t("leadCapture.planGrowth");
-  if (form.plan_code === "pro") return t("leadCapture.planPro");
-  return t("leadCapture.planBasic");
-});
-
-const applyPlanFromQuery = () => {
-  const requested = String(route.query.plan || "").toLowerCase();
-  if (requested === "starter") {
-    form.plan_code = "basic";
-    return;
-  }
-  if (["basic", "growth", "pro"].includes(requested)) {
-    form.plan_code = requested;
-  }
-};
 
 const clearError = (field) => {
   if (errors[field]) errors[field] = "";
 };
-
+const applyPlanFromQuery = () => {
+  const requested = String(route.query.plan || "").toLowerCase();
+  if (requested === "starter" || requested === "basic") form.plan_code = "basic";
+  if (requested === "pro") form.plan_code = "pro";
+};
 const validate = () => {
-  Object.keys(errors).forEach((k) => {
-    errors[k] = "";
-  });
-
+  Object.keys(errors).forEach((k) => { errors[k] = ""; });
   let valid = true;
-  if (!form.name || form.name.length < 2) {
-    errors.name = t("leadCapture.nameError");
-    valid = false;
-  }
-
-  if (!form.email && !form.phone) {
-    errors.email = t("leadCapture.contactRequired");
-    errors.phone = t("leadCapture.contactRequired");
-    valid = false;
-  }
-
-  if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
-    errors.email = t("leadCapture.invalidEmail");
-    valid = false;
-  }
-
-  if (!["basic", "growth", "pro"].includes(form.plan_code)) {
-    errors.plan_code = t("leadCapture.invalidPlan");
-    valid = false;
-  }
-
+  if (form.restaurant_name.length < 2) { errors.restaurant_name = t("signup.nameError"); valid = false; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) { errors.email = t("signup.emailError"); valid = false; }
+  if (form.phone.replace(/\D/g, "").length < 9) { errors.phone = t("signup.phoneError"); valid = false; }
+  if (form.password.length < 8) { errors.password = t("signup.passwordError"); valid = false; }
   return valid;
 };
-
 const submit = async () => {
-  if (!validate()) return;
-  await lead.submitLead({ ...form, source: "landing" });
-  if (lead.success) {
-    Object.assign(form, { name: "", email: "", phone: "", notes: "", hp: "" });
-    Object.keys(errors).forEach((k) => { errors[k] = ""; });
+  if (!validate() || submitting.value) return;
+  submitting.value = true;
+  submitError.value = "";
+  try {
+    const domainSuffix =
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname.endsWith(".localhost"))
+        ? "localhost"
+        : undefined;
+    const { data } = await api.post("/public/signup/", { ...form, domain_suffix: domainSuffix });
+    created.value = data;
+  } catch (err) {
+    const data = err?.response?.data || {};
+    if (data.errors) Object.assign(errors, data.errors);
+    submitError.value = data.detail || t("signup.failed");
+  } finally {
+    submitting.value = false;
   }
 };
 

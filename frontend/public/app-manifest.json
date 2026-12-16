@@ -1,7 +1,7 @@
 {
-  "name": "Rostoy — Order. Delivered. Earn.",
-  "short_name": "Rostoy",
-  "description": "Order from restaurants and shops near you and get it delivered — on Rostoy.",
+  "name": "Kepoli — Order. Delivered. Earn.",
+  "short_name": "Kepoli",
+  "description": "Order from restaurants and shops near you and get it delivered — on Kepoli.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -45,14 +45,28 @@
       "name": "Browse restaurants & shops",
       "short_name": "Browse",
       "url": "/order",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
       "name": "Book a ride",
       "short_name": "Ride",
       "url": "/ride",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     }
   ],
-  "categories": ["food", "shopping", "lifestyle"]
+  "categories": [
+    "food",
+    "shopping",
+    "lifestyle"
+  ]
 }

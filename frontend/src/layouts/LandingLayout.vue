@@ -35,7 +35,7 @@
             {{ t("home.heroLive") }}
           </div>
           <LanguageSwitcher dropdown />
-          <!-- Install the Rostoy app (PWA) — shown only when the browser offers it -->
+          <!-- Install the Kepoli app (PWA) — shown only when the browser offers it -->
           <button
             v-if="canInstall && !isStandalone"
             type="button"
@@ -181,6 +181,18 @@
                 <RouterLink class="ui-top-link inline-flex items-center gap-2" to="/contact">
                   <AppIcon name="chat" class="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{{ t("common.contact") }}</span>
+                </RouterLink>
+              </li>
+              <li>
+                <RouterLink class="ui-top-link inline-flex items-center gap-2" to="/blog">
+                  <AppIcon name="info" class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{{ t("blog.nav") }}</span>
+                </RouterLink>
+              </li>
+              <li>
+                <RouterLink class="ui-top-link inline-flex items-center gap-2" to="/about">
+                  <AppIcon name="info" class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{{ t("blog.aboutTitle") }}</span>
                 </RouterLink>
               </li>
               <li>

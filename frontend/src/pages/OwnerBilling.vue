@@ -87,6 +87,48 @@
     </section>
 
     <!-- ── Available upgrades ─────────────────────────────────────────── -->
+
+    <!-- Cash subscription (16 Dec 2026): trial countdown, amount due,
+         cash instructions + WhatsApp. No online payment rail. -->
+    <section v-if="cashBilling" class="ui-panel ui-reveal space-y-4 p-4">
+      <div class="space-y-0.5">
+        <p class="ui-section-kicker">{{ t('cashBilling.title') }}</p>
+        <h2 class="ui-display text-lg font-semibold text-white">
+          <span v-if="cashBilling.in_trial">{{ t('cashBilling.trialTitle') }}</span>
+          <span v-else-if="cashBilling.amount_due">{{ t('cashBilling.amountDue') }}: {{ cashBilling.amount_due }} {{ cashBilling.currency }}</span>
+          <span v-else>{{ t('cashBilling.statusPaid') }}</span>
+        </h2>
+        <p v-if="cashBilling.in_trial" class="ui-subtle text-sm">
+          {{ t('cashBilling.trialDaysLeft', { days: cashBilling.trial_days_left, date: cashBilling.trial_ends_at?.slice(0, 10) }) }}
+        </p>
+        <p v-if="cashBilling.status === 'grace'" role="alert" class="text-sm font-semibold text-amber-300">
+          {{ t('cashBilling.statusGrace', { date: cashBilling.grace_ends_at }) }}
+        </p>
+        <p v-if="cashBilling.status === 'suspended'" role="alert" class="text-sm font-semibold text-red-300">
+          {{ t('cashBilling.statusSuspended') }}
+        </p>
+      </div>
+      <div v-if="cashBilling.current_invoice" class="ui-glass space-y-2 p-4 text-sm text-slate-200">
+        <p>{{ t('cashBilling.amountDue') }}: <strong class="tabular-nums">{{ cashBilling.current_invoice.amount }} {{ cashBilling.current_invoice.currency }}</strong></p>
+        <p>{{ t('cashBilling.dueDate') }}: {{ cashBilling.current_invoice.due_date }} · {{ t('cashBilling.period') }}: {{ cashBilling.current_invoice.period_start }} → {{ cashBilling.current_invoice.period_end }}</p>
+        <p class="font-semibold text-white">{{ t('cashBilling.cashTitle') }}</p>
+        <p>{{ t('cashBilling.cashReference') }}: <code>{{ cashBilling.cash_instructions?.reference }}</code></p>
+        <a
+          v-if="cashBilling.whatsapp_reminder?.link"
+          :href="cashBilling.whatsapp_reminder.link"
+          target="_blank"
+          rel="noopener"
+          class="ui-btn-primary inline-flex px-4 py-2 text-sm"
+        >{{ t('cashBilling.whatsappCta') }}</a>
+        <p v-else class="text-xs text-slate-400">{{ t('cashBilling.whatsappNotConfigured') }}</p>
+      </div>
+      <div v-if="cashBilling.invoices?.length" class="space-y-1 text-xs text-slate-400">
+        <p class="ui-kicker">{{ t('cashBilling.historyTitle') }}</p>
+        <p v-for="inv in cashBilling.invoices" :key="inv.id" class="tabular-nums">
+          {{ inv.period_start }} → {{ inv.period_end }} · {{ inv.amount }} {{ inv.currency }} · {{ inv.status }}
+        </p>
+      </div>
+    </section>
     <section v-if="loading" class="ui-panel p-4 ui-reveal" style="--ui-delay: 56ms">
       <div class="mb-3 space-y-1">
         <div class="h-2.5 w-20 animate-pulse rounded bg-slate-700/50" />
@@ -707,6 +749,7 @@ const BILLING_CACHE_KEY = 'owner.billing'
 const BILLING_TTL_MS = 5 * 60 * 1000 // 5 min
 
 const loading = ref(false)
+const cashBilling = ref(null)
 const updating = ref(false)
 const exporting = ref(false)
 const downloadingInvoice = ref(null)
@@ -892,13 +935,14 @@ const fetchAll = async (force = false) => {
     loading.value = true
   }
   try {
-    const [targetsRes, requestsRes, dishesRes, staffRes] = await Promise.allSettled([
+    const [targetsRes, requestsRes, dishesRes, staffRes, cashRes] = await Promise.allSettled([
       api.get('/tier-upgrade-targets/'),
       api.get('/tier-upgrade-requests/'),
       api.get('/dishes/', { params: { page_size: 1 } }),
       // Staff surface is menu-only blocked (403): skip the call entirely
       // for a WhatsApp-only tenant instead of logging a console error.
       isMenuOnly.value ? Promise.resolve({ data: null }) : api.get('/owner/staff/'),
+      api.get('/owner/billing/'),
     ])
     const snapshot = {}
     if (targetsRes.status === 'fulfilled') {
@@ -921,6 +965,7 @@ const fetchAll = async (force = false) => {
     if (staffRes.status === 'fulfilled') {
       snapshot.usageStaff = staffRes.value.data?.count ?? null
     }
+    if (cashRes.status === 'fulfilled') cashBilling.value = cashRes.value.data
     applyBillingData(snapshot)
     // Surface a distinct error state when a section failed and nothing filled it
     // (no cache, no successful response) — otherwise it degrades to a misleading empty.
@@ -1192,7 +1237,7 @@ onMounted(() => {
   fetchAll()
   // Branch list for the statement filter (cached by the store; a failed
   // fetch just leaves the filter hidden — the download stays account-level).
-  branchStore.load()
+  if (!isMenuOnly.value) branchStore.load()
   fetchStatementPreview()
 })
 </script>

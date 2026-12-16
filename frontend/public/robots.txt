@@ -18,6 +18,10 @@ Allow: /directory
 Allow: /privacy
 Allow: /terms
 Allow: /contact
+Allow: /blog
+Allow: /blog/
+Allow: /about
+Allow: /business
 
 # Owner, admin, auth, and personal pages — no indexing
 Disallow: /owner/

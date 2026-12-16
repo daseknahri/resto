@@ -883,6 +883,8 @@ class TenantMetaSerializer(serializers.Serializer):
     # Grace period billing fields
     payment_overdue_since = serializers.DateTimeField(allow_null=True, read_only=True)
     grace_period_days = serializers.IntegerField(read_only=True)
+    # Cash billing state (trial countdown / grace / suspended) for banners.
+    billing = serializers.DictField(read_only=True)
     # Offboarding
     deletion_requested_at = serializers.DateTimeField(allow_null=True, read_only=True)
 
@@ -917,6 +919,25 @@ class TenantMetaSerializer(serializers.Serializer):
             return []
 
     @staticmethod
+    def _billing_state(tenant) -> dict:
+        try:
+            from django_tenants.utils import get_public_schema_name, schema_context
+
+            from sales.billing import sync_tenant_billing
+
+            with schema_context(get_public_schema_name()):
+                state = sync_tenant_billing(tenant)
+            return {
+                k: state.get(k)
+                for k in (
+                    "status", "is_suspended", "in_trial", "trial_ends_at",
+                    "trial_days_left", "grace_ends_at", "amount_due", "currency",
+                )
+            }
+        except Exception:
+            return {}
+
+    @staticmethod
     def from_tenant(tenant: Tenant, *, request=None):
         plan_flags = []
         if getattr(tenant, "plan", None) and hasattr(tenant.plan, "feature_flags"):
@@ -946,6 +967,7 @@ class TenantMetaSerializer(serializers.Serializer):
                 "recent_reviews": TenantMetaSerializer._recent_reviews(),
                 "payment_overdue_since": getattr(tenant, "payment_overdue_since", None),
                 "grace_period_days": Tenant.GRACE_PERIOD_DAYS,
+                "billing": TenantMetaSerializer._billing_state(tenant),
                 "deletion_requested_at": getattr(tenant, "deletion_requested_at", None),
             },
             context={"request": request},

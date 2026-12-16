@@ -199,6 +199,10 @@ MIDDLEWARE = [
     # surfaces for tenants with Profile.menu_only_mode on (default off =
     # no-op; only blocked paths ever query the profile). See tenancy/menu_only.py.
     "tenancy.menu_only.MenuOnlyModeMiddleware",
+    # Cash subscription guard: billing-suspended tenants (unpaid past the
+    # 7-day grace) lose public menu/ordering/POS; owner login/billing/
+    # export stay open. Only blocked paths query billing state.
+    "sales.billing.SubscriptionGuardMiddleware",
     "config.middleware.RequestLoggingMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -586,7 +590,7 @@ CORS_ALLOWED_ORIGINS = sorted(cors_origins)
 # behind DEBUG: dev (DEBUG=True) keeps the convenient *.localhost regex, while
 # prod (DEBUG=False) with a blank env var yields an EMPTY regex list.  An
 # explicit env value is always honoured in either mode.
-_cors_regex_default = r"^http://[a-z0-9-]+\.localhost:5173$" if DEBUG else ""
+_cors_regex_default = r"^http://([a-z0-9-]+\.)?localhost(:\d+)?$" if DEBUG else ""
 cors_origin_regexes = set(
     parse_csv_env(
         "DJANGO_CORS_ALLOWED_ORIGIN_REGEXES",
@@ -728,7 +732,13 @@ GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 # ── R7b: TOTP MFA ─────────────────────────────────────────────────────────────
 # PLATFORM_NAME is used as the issuer in the TOTP provisioning URI (shows in
 # authenticator apps next to the account).
-PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Rostoy").strip() or "Rostoy"
+# Brand architecture (16 Dec 2026): Kepoli = super app / platform,
+# Rostoy = restaurant vertical under Kepoli.
+PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Kepoli").strip() or "Kepoli"
+VERTICAL_NAME = os.getenv("VERTICAL_NAME", "Rostoy").strip() or "Rostoy"
+# Cash subscription collection contact (WhatsApp). PLACEHOLDER until the
+# owner sets the real collection number — never invent one in code.
+KEPOLI_CASH_WHATSAPP = os.getenv("KEPOLI_CASH_WHATSAPP", "").strip()
 # MFA_REQUIRED_ROLES: CSV of role strings for which MFA is MANDATORY at login,
 # regardless of whether the user has enrolled a device.
 # Example:  DJANGO_MFA_REQUIRED_ROLES=platform_superadmin,tenant_owner

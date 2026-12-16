@@ -44,6 +44,16 @@ from django.http import HttpResponse
 STATIC_PUBLIC_PATHS = (
     "/",
     "/browse",
+    "/business",
+    "/about",
+    "/blog",
+    # Kepoli blog articles — keep in sync with frontend/src/lib/blogContent.js.
+    "/blog/menu-qr-restaurant-maroc",
+    "/blog/commandes-whatsapp-restaurant",
+    "/blog/caisse-pos-restaurant-maroc",
+    "/blog/paiement-especes-cod-restaurant",
+    "/blog/photos-menu-qui-vendent",
+    "/blog/fideliser-clients-restaurant",
     "/privacy",
     "/terms",
     "/contact",

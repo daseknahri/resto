@@ -39,6 +39,10 @@ const Cart = () => import("../pages/Cart.vue");
 const ReservationPage = () => import("../pages/ReservationPage.vue");
 const ReservationManage = () => import("../pages/ReservationManage.vue");
 const LeadCapture = () => import("../pages/LeadCapture.vue");
+const BlogIndex = () => import("../pages/BlogIndex.vue");
+const BlogArticle = () => import("../pages/BlogArticle.vue");
+const AboutKepoli = () => import("../pages/AboutKepoli.vue");
+const AdminBilling = () => import("../pages/AdminBilling.vue");
 
 const WaiterPage = () => import("../pages/WaiterPage.vue");
 const FindMyOrder = () => import("../pages/FindMyOrder.vue");
@@ -111,6 +115,11 @@ const routes = [
       { path: "business", name: "business", component: Home, meta: { interface: "landing" } },
       { path: "demo", name: "demo", component: DemoLanding, meta: { interface: "landing" } },
       { path: "get-started", name: "lead", component: LeadCapture, meta: { interface: "landing" } },
+      { path: "signup", name: "signup", component: LeadCapture, meta: { interface: "landing" } },
+      // Kepoli super-app blog + about (AdSense-ready content section).
+      { path: "blog", name: "blog", component: BlogIndex, meta: { interface: "landing" } },
+      { path: "blog/:slug", name: "blog-article", component: BlogArticle, props: true, meta: { interface: "landing" } },
+      { path: "about", name: "about", component: AboutKepoli, meta: { interface: "landing" } },
       { path: "privacy", name: "privacy", component: PrivacyPolicy, meta: { interface: "landing" } },
       { path: "terms", name: "terms", component: TermsOfService, meta: { interface: "landing" } },
       { path: "contact", name: "contact", component: ContactPage, meta: { interface: "landing" } },
@@ -336,6 +345,7 @@ const routes = [
       { path: "admin-rides", name: "admin-rides", component: AdminRides, meta: { requiresAuth: true, adminOnly: true } },
       { path: "admin-flash-sales", name: "admin-flash-sales", component: AdminFlashSales, meta: { requiresAuth: true, adminOnly: true } },
       { path: "admin-rating-moderation", name: "admin-rating-moderation", component: AdminRatingModeration, meta: { requiresAuth: true, adminOnly: true } },
+      { path: "admin-billing", name: "admin-billing", component: AdminBilling, meta: { requiresAuth: true, adminOnly: true } },
     ],
   },
   // ── Standalone (chrome-less) routes ─────────────────────────────────────────

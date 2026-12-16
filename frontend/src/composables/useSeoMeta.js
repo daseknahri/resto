@@ -42,6 +42,10 @@ const INDEXABLE_ROUTE_NAMES = new Set([
   "privacy",
   "terms",
   "contact",
+  "business",
+  "about",
+  "blog",
+  "blog-article",
   // Customer storefront discovery
   "customer-home",
   "menu",

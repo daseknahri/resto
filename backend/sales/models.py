@@ -200,6 +200,57 @@ class Subscription(models.Model):
         return f"{self.tenant.slug} -> {self.plan.code}"
 
 
+class SubscriptionInvoice(models.Model):
+    """Cash subscription ledger row (16 Dec 2026: collection is cash).
+
+    One row per tenant per billing period (unique together = idempotent
+    generation: re-running the sync/cron can never double-bill a period).
+    Status lifecycle: due (issued, due date ahead) -> overdue (due date
+    passed, inside the 7-day grace window, tenant still operating) ->
+    suspended (grace elapsed unpaid, public ordering/POS blocked, owner
+    login/export/billing stay open) -> paid (admin recorded cash received).
+    ``grace`` is exposed as the phase during overdue (see sales.billing).
+    """
+
+    class Status(models.TextChoices):
+        DUE = "due", "Due"
+        OVERDUE = "overdue", "Overdue (grace)"
+        GRACE = "grace", "Grace"
+        SUSPENDED = "suspended", "Suspended"
+        PAID = "paid", "Paid"
+        VOID = "void", "Void"
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="subscription_invoices")
+    plan = models.ForeignKey(Plan, on_delete=models.PROTECT, related_name="subscription_invoices")
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=10, default="MAD")
+    period_start = models.DateField()
+    period_end = models.DateField()
+    due_date = models.DateField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DUE, db_index=True)
+    payment_method = models.CharField(max_length=24, default="cash")
+    paid_at = models.DateTimeField(null=True, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="recorded_subscription_payments",
+    )
+    payment_note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-period_start", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("tenant", "period_start"), name="unique_invoice_per_tenant_period"
+            )
+        ]
+        indexes = [models.Index(fields=["status", "due_date"], name="sub_invoice_status_due_idx")]
+
+    def __str__(self):
+        return f"{self.tenant.slug} {self.period_start} {self.amount} {self.currency} ({self.status})"
+
+
 class TierUpgradeRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -427,6 +478,9 @@ class AdminAuditLog(models.Model):
         COMMISSION_SETTLEMENT_REVERSED = "commission_settlement_reversed", "Commission settlement reversed"
         TENANT_CUSTOMER_LINKED = "tenant_customer_linked", "Tenant customer linked"
         TENANT_CUSTOMER_UNLINKED = "tenant_customer_unlinked", "Tenant customer unlinked"
+        # Kepoli/Rostoy cash subscription collection (16 Dec 2026 decisions).
+        SUBSCRIPTION_CASH_RECORDED = "subscription_cash_recorded", "Subscription cash recorded"
+        SELF_SIGNUP_PROVISIONED = "self_signup_provisioned", "Self-signup provisioned"
 
     action = models.CharField(max_length=64, choices=Actions.choices)
     actor = models.ForeignKey(

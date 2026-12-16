@@ -1,62 +1,64 @@
 /**
- * Central platform brand constants — single source of truth for the umbrella
- * "Rostoy" platform brand used across code (document titles, PWA join pages,
- * fallbacks). Per-tenant restaurant/store names are NOT controlled here — each
- * tenant keeps its own name (tenant.meta.name); this is only the PLATFORM brand.
+ * Brand architecture (user decision, 16 Dec 2026):
+ *   Kepoli = super app / platform (hub, blog, platform legal/manifests)
+ *   Rostoy = restaurant vertical under Kepoli (restaurant landing,
+ *            owner workspace, POS, public menu)
+ * Per-tenant restaurant names are NOT controlled here (tenant.meta.name).
  *
- * Displayed marketing copy lives in i18n (so it can be localized); use these
- * constants for code-level references that should stay consistent everywhere.
- *
- * Domain / contact are read from VITE_* env vars so a single .env change
- * rebrands every user-facing marketing string. Fallbacks are Rostoy-branded
- * (never a dev subdomain).
+ * Domain / contact read from VITE_* env vars. PLACEHOLDER: fallback
+ * domain + mailbox stay on kepoli.app until the owner confirms the
+ * production domain/mailbox — do not invent one. Legal entity: none
+ * for now (16 Dec 2026), legal pages carry the placeholder note.
  */
 
-export const PLATFORM_NAME = "Rostoy";
-export const PLATFORM_NAME_LOWER = "rostoy";
-// Short positioning line for the everything/super app (food, shops, delivery).
-export const PLATFORM_TAGLINE = "Order. Delivered. Earn.";
-// Longer descriptor used in PWA/app-store style contexts.
-export const PLATFORM_DESCRIPTION =
-  "Order from restaurants and shops, get it delivered, or earn as a rider — all on Rostoy.";
-// Monogram shown in the logo tile.
-export const PLATFORM_MONOGRAM = "R";
+export const BRAND = {
+  platform: {
+    name: "Kepoli",
+    nameLower: "kepoli",
+    monogram: "K",
+    tagline: "Order. Delivered. Earn.",
+    description:
+      "Order from restaurants and shops, get it delivered, or earn as a rider — all on Kepoli.",
+  },
+  verticals: {
+    restaurant: {
+      name: "Rostoy",
+      nameLower: "rostoy",
+      monogram: "R",
+      description: "Rostoy by Kepoli — QR menu, WhatsApp ordering and POS for restaurants.",
+    },
+  },
+};
 
-/**
- * Public-facing brand domain shown in hero/CTA copy.
- * Set VITE_BRAND_DOMAIN in .env to override.
- * PLACEHOLDER (16 Dec brand sweep): the fallback domain below is the old
- * Kepoli domain, kept only until the owner picks/buys the Rostoy domain —
- * do not invent a Rostoy domain here; set VITE_BRAND_DOMAIN instead.
- */
+export const PLATFORM_NAME = BRAND.platform.name;
+export const PLATFORM_NAME_LOWER = BRAND.platform.nameLower;
+export const PLATFORM_TAGLINE = BRAND.platform.tagline;
+export const PLATFORM_DESCRIPTION = BRAND.platform.description;
+export const PLATFORM_MONOGRAM = BRAND.platform.monogram;
+export const VERTICAL_NAME = BRAND.verticals.restaurant.name;
+export const VERTICAL_NAME_LOWER = BRAND.verticals.restaurant.nameLower;
+export const VERTICAL_MONOGRAM = BRAND.verticals.restaurant.monogram;
+
 export const BRAND_DOMAIN =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_BRAND_DOMAIN) ||
   "menu.kepoli.app";
 
-/**
- * Support / contact email shown in legal pages, landing footer, etc.
- * Set VITE_SUPPORT_EMAIL in .env to override.
- * PLACEHOLDER: fallback mailbox is on the old domain for the same reason
- * as BRAND_DOMAIN above — owner to confirm the real Rostoy mailbox.
- */
 export const SUPPORT_EMAIL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPPORT_EMAIL) ||
   "contact@kepoli.app";
 
-/**
- * Public demo menu URL (used in hero cards and demo landing).
- * Set VITE_PUBLIC_DEMO_URL in .env to override.
- */
 export const DEMO_MENU_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_PUBLIC_DEMO_URL) ||
   `https://${BRAND_DOMAIN}/menu`;
 
 export default {
+  BRAND,
   PLATFORM_NAME,
   PLATFORM_NAME_LOWER,
   PLATFORM_TAGLINE,
   PLATFORM_DESCRIPTION,
   PLATFORM_MONOGRAM,
+  VERTICAL_NAME,
   BRAND_DOMAIN,
   SUPPORT_EMAIL,
   DEMO_MENU_URL,

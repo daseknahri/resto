@@ -805,13 +805,13 @@ class AppManifestView(APIView):
         tenant = getattr(request, "tenant", None)
         # On the PUBLIC super-app host there is no single tenant (tenant is None, or the
         # public schema), so a per-restaurant manifest can't be built. Return a default
-        # Rostoy platform manifest instead of a 4xx — otherwise the manifest <link> in
+        # Kepoli platform manifest instead of a 4xx — otherwise the manifest <link> in
         # the shared shell resolves to an error and the public super-app is not
         # installable / has no PWA branding. Per-tenant manifests are unchanged below.
         if tenant is None or getattr(tenant, "schema_name", "") == "public":
             manifest = {
-                "name": "Rostoy",
-                "short_name": "Rostoy",
+                "name": "Kepoli",
+                "short_name": "Kepoli",
                 "description": "Order food, shop locally, and get around — one app, one wallet.",
                 "start_url": "/",
                 "scope": "/",

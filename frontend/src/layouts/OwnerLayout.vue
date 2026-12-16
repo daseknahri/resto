@@ -278,25 +278,23 @@
       </div>
     </header>
 
-    <!-- Grace period / payment overdue banner -->
+    <!-- Trial / grace / suspended cash-billing banner (16 Dec 2026) -->
     <Transition name="ui-fade">
       <div
-        v-if="tenant.isInGracePeriod || tenant.graceExpired"
+        v-if="billingBanner"
         role="alert"
         class="sticky top-0 z-[1900] w-full border-b px-4 py-2.5 text-center text-xs font-semibold"
-        :class="tenant.graceExpired
+        :class="billingBanner.kind === 'suspended'
           ? 'border-red-500/40 bg-red-500/15 text-red-200'
-          : tenant.graceDaysRemaining <= 1
-            ? 'border-orange-500/40 bg-orange-500/15 text-orange-200'
-            : 'border-amber-500/40 bg-amber-500/12 text-amber-200'"
+          : billingBanner.kind === 'grace'
+            ? 'border-amber-500/40 bg-amber-500/12 text-amber-200'
+            : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-200'"
       >
-        <span v-if="tenant.graceExpired">{{ t('ownerLayout.graceExpiredWarning') }}</span>
-        <span v-else-if="tenant.graceDaysRemaining <= 1">{{ t('ownerLayout.gracePeriodCritical') }}</span>
-        <span v-else>{{ t('ownerLayout.gracePeriodWarning', { days: tenant.graceDaysRemaining }) }}</span>
+        <span>{{ billingBanner.text }}</span>
         <RouterLink
           :to="{ name: 'owner-profile', query: { tab: 'billing' } }"
           class="ms-2 underline opacity-80 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current focus-visible:ring-offset-1 focus-visible:ring-offset-transparent rounded"
-        >{{ t('ownerLayout.gracePeriodCta') }}</RouterLink>
+        >{{ t('cashBilling.bannerCta') }}</RouterLink>
       </div>
     </Transition>
 
@@ -832,6 +830,22 @@ watch(
     closeSettingsMenu();
   }
 );
+
+const billingBanner = computed(() => {
+  const b = tenant.meta?.billing;
+  if (b?.status === "suspended") return { kind: "suspended", text: t("cashBilling.bannerSuspended") };
+  if (b?.status === "grace") return { kind: "grace", text: t("cashBilling.bannerGrace", { date: b.grace_ends_at || "" }) };
+  if (b?.in_trial) return { kind: "trial", text: t("cashBilling.bannerTrial", { days: b.trial_days_left ?? "" }) };
+  if (tenant.isInGracePeriod || tenant.graceExpired) {
+    return {
+      kind: tenant.graceExpired ? "suspended" : "grace",
+      text: tenant.graceExpired
+        ? t("ownerLayout.graceExpiredWarning")
+        : t("ownerLayout.gracePeriodWarning", { days: tenant.graceDaysRemaining }),
+    };
+  }
+  return null;
+});
 </script>
 
 <style scoped>

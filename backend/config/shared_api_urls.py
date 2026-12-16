@@ -133,6 +133,12 @@ from accounts.views import (
     EmailSuppressionWebhookView,
 )
 from config.api import health_view
+from sales.billing_views import (
+    AdminBillingInvoicesView,
+    AdminRecordCashView,
+    OwnerBillingView,
+    PublicSignupView,
+)
 from menu.views import AdminWalletListView, AnalyticsEventIngestView
 from sales.views import (
     AdminReservationAlertsView,
@@ -176,6 +182,15 @@ shared_api_urlpatterns = [
     path("api/password-reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
     path("api/analytics/events/", AnalyticsEventIngestView.as_view(), name="analytics-events"),
     path("api/public/plans/", PublicPlanPricingView.as_view(), name="public-plan-pricing"),
+    # Kepoli/Rostoy self-signup auto-provision + cash billing (16 Dec 2026).
+    path("api/public/signup/", PublicSignupView.as_view(), name="public-signup"),
+    path("api/owner/billing/", OwnerBillingView.as_view(), name="owner-billing"),
+    path("api/admin/billing/invoices/", AdminBillingInvoicesView.as_view(), name="admin-billing-invoices"),
+    path(
+        "api/admin/billing/invoices/<int:invoice_id>/record-cash/",
+        AdminRecordCashView.as_view(),
+        name="admin-billing-record-cash",
+    ),
     path("api/public/email/suppression/", EmailSuppressionWebhookView.as_view(), name="email-suppression-webhook"),
     path("api/reservations/manage/<uuid:token>/", PublicReservationManageView.as_view(), name="reservation-manage"),
     path("api/customer/session/", CustomerSessionView.as_view(), name="customer-session"),

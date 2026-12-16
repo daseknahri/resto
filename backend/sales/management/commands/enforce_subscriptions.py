@@ -76,9 +76,27 @@ class Command(BaseCommand):
         # A subscription is "currently valid" if it's active and either open-ended
         # (no end_date) or ends today or later.
         def valid_filter(as_of_date):
-            return Q(status="active") & (Q(end_date__isnull=True) | Q(end_date__gte=as_of_date))
+            # Active paid subscription, or a self-signup trial still running
+            # (16 Dec 2026: 14-day trial, then cash invoice + 7-day grace).
+            return (
+                Q(status="active") & (Q(end_date__isnull=True) | Q(end_date__gte=as_of_date))
+            ) | (
+                Q(status="trialing")
+                & Q(trial_ends_at__isnull=False)
+                & Q(trial_ends_at__date__gte=as_of_date)
+            )
 
         apply = options["apply"]
+        if apply:
+            # Generate cash invoices + apply grace/suspend transitions for
+            # trial/renewal tenants (idempotent; see sales.billing).
+            from sales.billing import sync_tenant_billing
+
+            for _tenant in Tenant.objects.exclude(schema_name="public"):
+                try:
+                    sync_tenant_billing(_tenant)
+                except Exception:
+                    continue
         grace_days = options["grace_days"]
         if grace_days is None:
             grace_days = Tenant.GRACE_PERIOD_DAYS

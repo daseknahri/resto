@@ -95,12 +95,12 @@ describe("LeadCapture — mount smoke", () => {
 
     const text = wrapper.text();
     // Own-template hero heading + kicker (leadCapture.* — verbatim via the mocked t).
-    expect(text).toContain("leadCapture.title");
-    expect(text).toContain("leadCapture.kicker");
+    expect(text).toContain("signup.title");
+    expect(text).toContain("signup.kicker");
     // No ?plan → default plan; the first .ui-stat-value renders selectedPlanLabel.
     expect(wrapper.find(".ui-stat-value").text()).toBe("leadCapture.planNameBasic");
     // A fresh mount is not in the submitted state (lead.success is false).
-    expect(text).not.toContain("leadCapture.submittedOk");
+    expect(text).not.toContain("signup.successTitle");
   });
 
   // ── (2) deep-linked plan — ?plan=pro ────────────────────────────────────────
@@ -122,6 +122,6 @@ describe("LeadCapture — mount smoke", () => {
     // selectedPlanLabel recomputed from the applied ?plan=pro.
     expect(wrapper.find(".ui-stat-value").text()).toBe("leadCapture.planNamePro");
     // Heading still renders in this variation.
-    expect(wrapper.text()).toContain("leadCapture.title");
+    expect(wrapper.text()).toContain("signup.title");
   });
 });

@@ -1,0 +1,337 @@
+"""Self-signup auto-provision + cash billing API (16 Dec 2026 decisions).
+
+POST /api/public/signup/            public restaurant signup -> owner +
+                                    tenant provisioned immediately, 14-day
+                                    trial, first cash invoice issued.
+GET  /api/owner/billing/            owner billing state (trial countdown,
+                                    amount due, cash instructions, WhatsApp).
+GET  /api/admin/billing/invoices/   platform-admin cash ledger.
+POST /api/admin/billing/invoices/<id>/record-cash/
+                                    admin records cash received (audit).
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import urllib.parse
+import urllib.request
+import json as jsonlib
+from datetime import timedelta
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+from django.utils.text import slugify
+from django_tenants.utils import get_public_schema_name, schema_context
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle
+from rest_framework.views import APIView
+
+from accounts.phone import normalize_e164
+from tenancy.models import Plan, Profile, Tenant
+from tenancy.tiering import external_plan_code
+
+from .billing import (
+    TRIAL_DAYS,
+    record_cash_payment,
+    serialize_invoice,
+    sync_tenant_billing,
+)
+from .models import AdminAuditLog, Lead, Subscription, SubscriptionInvoice
+from .permissions import IsPlatformAdmin, IsTenantEditor
+from .services import is_reserved_slug, provision_lead
+
+SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "pro": "pro"}
+_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])?$")
+
+
+class PublicSignupThrottle(SimpleRateThrottle):
+    """Per-IP signup throttle keyed on the trusted client IP (same rule
+    as PublicLeadThrottle — rotating XFF must not reset the bucket)."""
+
+    scope = "public_signup"
+
+    def get_cache_key(self, request, view):
+        from sales.audit import get_request_ip
+
+        ident = get_request_ip(request) or self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+def _verify_captcha(token: str, request) -> bool:
+    """Captcha seam: enforced only when a secret is configured.
+
+    No provider account exists yet, so by default this is a no-op seam
+    (honeypot + throttles + uniqueness guards carry abuse defence).
+    Set ``KEPOLI_CAPTCHA_SECRET`` (Cloudflare Turnstile secret) and the
+    signup form must send ``captcha_token``; verification then fails
+    closed. Flagged in docs/KEPOLI_ADSENSE_READINESS.md / billing docs.
+    """
+    secret = os.getenv("KEPOLI_CAPTCHA_SECRET", "").strip()
+    if not secret:
+        return True
+    if not token:
+        return False
+    try:
+        data = urllib.parse.urlencode({"secret": secret, "response": token}).encode()
+        req = urllib.request.Request(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify", data=data
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - fixed provider URL
+            payload = jsonlib.loads(resp.read().decode("utf-8"))
+        return bool(payload.get("success"))
+    except Exception:
+        return False
+
+
+def _phone_digits(value: str) -> str:
+    e164 = normalize_e164(value or "", "212")
+    return e164[1:] if e164 else "".join(ch for ch in (value or "") if ch.isdigit())
+
+
+def _existing_tenant_for_retry(email: str, password: str):
+    """Idempotent retry: same email + correct password + live self-signup
+    tenant returns that tenant instead of provisioning a duplicate."""
+    User = get_user_model()
+    user = User.objects.filter(username__iexact=email).first() or User.objects.filter(
+        email__iexact=email
+    ).first()
+    if user is None:
+        return None, None
+    tenant_id = getattr(user, "tenant_id", None)
+    if tenant_id and user.check_password(password):
+        tenant = Tenant.objects.filter(pk=tenant_id).select_related("plan").first()
+        if tenant is not None:
+            return user, tenant
+    return user, None
+
+
+class PublicSignupView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicSignupThrottle]
+
+    def post(self, request):
+        data = request.data or {}
+        if str(data.get("hp") or "").strip():
+            return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
+        if not _verify_captcha(str(data.get("captcha_token") or ""), request):
+            return Response(
+                {"detail": "Captcha verification failed.", "code": "captcha_failed"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        restaurant_name = str(data.get("restaurant_name") or data.get("name") or "").strip()
+        owner_name = str(data.get("owner_name") or "").strip()
+        email = str(data.get("email") or "").strip().lower()
+        phone_raw = str(data.get("phone") or "").strip()
+        password = str(data.get("password") or "")
+        plan_code_raw = str(data.get("plan_code") or "basic").strip().lower()
+        requested_slug = slugify(str(data.get("slug") or ""))[:50]
+
+        errors = {}
+        if len(restaurant_name) < 2:
+            errors["restaurant_name"] = "Restaurant name is required."
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            errors["email"] = "A valid email is required."
+        phone_e164 = normalize_e164(phone_raw, "212")
+        if not phone_e164:
+            errors["phone"] = "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...)."
+        if plan_code_raw not in SIGNUP_PLANS:
+            errors["plan_code"] = "Choose menu-only (basic) or full POS (pro)."
+        if requested_slug:
+            if not _SLUG_RE.match(requested_slug) or is_reserved_slug(requested_slug):
+                errors["slug"] = "This address is invalid or reserved."
+        try:
+            validate_password(password)
+        except ValidationError as exc:
+            errors["password"] = " ".join(exc.messages)
+        if errors:
+            return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Per-identity abuse counters (distributed IPs, same email/phone).
+        for label, value in (("email", email), ("phone", _phone_digits(phone_raw))):
+            key = "signup:" + label + ":" + hashlib.sha256(value.encode()).hexdigest()
+            count = cache.get(key, 0)
+            if count >= 5:
+                return Response(
+                    {"detail": "Too many signup attempts. Try again later.", "code": "rate_limited"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            cache.set(key, count + 1, timeout=3600)
+
+        with schema_context(get_public_schema_name()):
+            user, existing_tenant = _existing_tenant_for_retry(email, password)
+            if existing_tenant is not None:
+                return Response(
+                    self._payload(existing_tenant, user, created=False),
+                    status=status.HTTP_200_OK,
+                )
+            if user is not None:
+                return Response(
+                    {
+                        "detail": "This email already has an account. Sign in instead.",
+                        "code": "email_exists",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            # Phone uniqueness across live restaurants (WhatsApp identity).
+            digits = _phone_digits(phone_raw)
+            phone_taken = any(
+                _phone_digits(p.whatsapp or p.phone) == digits
+                for p in Profile.objects.exclude(whatsapp="", phone="").only("whatsapp", "phone")
+                if digits
+            )
+            if phone_taken:
+                return Response(
+                    {
+                        "detail": "This WhatsApp number already has a restaurant. Sign in instead.",
+                        "code": "phone_exists",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if requested_slug and Tenant.objects.filter(slug=requested_slug).exists():
+                return Response(
+                    {"detail": "This restaurant address is taken.", "code": "slug_taken"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            plan = Plan.objects.filter(code=SIGNUP_PLANS[plan_code_raw]).first()
+            if plan is None:
+                return Response(
+                    {"detail": "Plan is not available yet.", "code": "plan_unavailable"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            lead = Lead.objects.create(
+                name=restaurant_name[:150],
+                email=email,
+                phone=phone_e164,
+                source="self_signup",
+                plan=plan,
+                notes=f"Self-signup owner: {owner_name}"[:500] if owner_name else "Self-signup",
+            )
+            try:
+                result = provision_lead(
+                    lead,
+                    domain_suffix=str(data.get("domain_suffix") or "localhost"),
+                    requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
+                )
+            except ValueError as exc:
+                lead.status = Lead.Status.LOST
+                lead.save(update_fields=["status", "updated_at"])
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+            tenant = result.tenant
+            owner = result.user
+            owner.set_password(password)
+            owner.save(update_fields=["password"])
+            Tenant.objects.filter(pk=tenant.pk).update(owner_id=owner.id)
+            tenant.owner_id = owner.id
+
+            menu_only = SIGNUP_PLANS[plan_code_raw] == "starter"
+            profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
+            profile.menu_only_mode = menu_only
+            profile.whatsapp = phone_e164
+            profile.phone = phone_e164
+            profile.language = "fr"
+            profile.save(update_fields=["menu_only_mode", "whatsapp", "phone", "language"])
+
+            trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
+            sub, _ = Subscription.objects.get_or_create(tenant_id=tenant.id, plan=plan)
+            sub.status = "trialing"
+            sub.trial_ends_at = trial_ends
+            sub.end_date = timezone.localtime(trial_ends).date()
+            sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+            lead.tenant_id = tenant.id
+            lead.save(update_fields=["tenant", "updated_at"])
+            AdminAuditLog.objects.create(
+                action=AdminAuditLog.Actions.SELF_SIGNUP_PROVISIONED,
+                actor=owner,
+                tenant_id=tenant.id,
+                lead_id=lead.id,
+                target_repr=f"{tenant.slug} ({tenant.name})",
+                metadata={"plan": external_plan_code(plan.code), "trial_days": TRIAL_DAYS},
+            )
+            state = sync_tenant_billing(tenant)
+            payload = self._payload(tenant, owner, created=True)
+            payload["billing"] = state
+            return Response(payload, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _payload(tenant, owner, created: bool) -> dict:
+        domain = None
+        try:
+            row = tenant.domains.filter(is_primary=True).first() or tenant.domains.first()
+            domain = row.domain if row else None
+        except Exception:
+            domain = None
+        return {
+            "created": created,
+            "tenant": {
+                "slug": tenant.slug,
+                "name": tenant.name,
+                "domain": domain,
+                "plan_code": external_plan_code(getattr(tenant.plan, "code", "")),
+            },
+            "owner_email": getattr(owner, "email", ""),
+            "trial_days": TRIAL_DAYS,
+            "next": "/owner/onboarding",
+            "signin_next": "/signin?next=/owner/onboarding",
+        }
+
+
+class OwnerBillingView(APIView):
+    permission_classes = [IsAuthenticated, IsTenantEditor]
+
+    def get(self, request):
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+            state = sync_tenant_billing(tenant_obj)
+        state["tenant_slug"] = tenant_obj.slug
+        state["plan_code"] = external_plan_code(getattr(tenant_obj.plan, "code", ""))
+        return Response(state)
+
+
+class AdminBillingInvoicesView(APIView):
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def get(self, request):
+        with schema_context(get_public_schema_name()):
+            # Sync first so statuses/invoices are current in the ledger.
+            for tenant in Tenant.objects.exclude(schema_name=get_public_schema_name()).select_related("plan"):
+                try:
+                    sync_tenant_billing(tenant)
+                except Exception:
+                    continue
+            qs = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by")
+            status_filter = (request.query_params.get("status") or "").strip().lower()
+            if status_filter:
+                qs = qs.filter(status=status_filter)
+            rows = [serialize_invoice(i) for i in qs.order_by("-period_start", "-id")[:200]]
+        return Response({"invoices": rows})
+
+
+class AdminRecordCashView(APIView):
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, invoice_id):
+        try:
+            invoice = record_cash_payment(
+                invoice_id,
+                actor=request.user,
+                amount=(request.data or {}).get("amount"),
+                note=str((request.data or {}).get("note") or ""),
+                request=request,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            invoice = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by").get(pk=invoice.pk)
+            return Response({"invoice": serialize_invoice(invoice)})

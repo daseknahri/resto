@@ -28,6 +28,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
         "public_leads": "100/hour",
+        "public_signup": "20/hour",
         "user_leads": "1000/hour",
         "order_handoff": "120/hour",
         "checkout_intent": "60/hour",
@@ -147,7 +148,7 @@ REST_FRAMEWORK = {
 # SERVE_INCLUDE_SCHEMA=False: we don't mount a live /schema/ endpoint (no urls.py
 # wiring in this slice) — the CI step generates the file directly via the command.
 SPECTACULAR_SETTINGS = {
-    "TITLE": "Rostoy API",
+    "TITLE": "Kepoli API",
     "VERSION": "1.0.0",
     "COMPONENT_SPLIT_REQUEST": True,
     "SERVE_INCLUDE_SCHEMA": False,
