@@ -115,6 +115,37 @@ describe("extractApiErrorMessage", () => {
   });
 
   // ── C-06: unmapped code → fallback / "" ────────────────────────────────────
+  it("maps owner profile / publish-gate field-error codes (carried P2)", () => {
+    expect(
+      extractApiErrorMessage(
+        errWith({ code: "whatsapp_missing_country_code", whatsapp: ["raw english"] }),
+        "f"
+      )
+    ).toBe(translate("apiClient.whatsappMissingCountryCode"));
+    expect(
+      extractApiErrorMessage(errWith({ code: "publish_needs_content" }), "f")
+    ).toBe(translate("apiClient.publishNeedsContent"));
+    expect(
+      extractApiErrorMessage(
+        errWith({ code: "publish_delivery_fee_unconfigured" }),
+        "f"
+      )
+    ).toBe(translate("apiClient.publishDeliveryFeeUnconfigured"));
+    expect(extractApiErrorMessage(errWith({ code: "not_clocked_in" }), "f")).toBe(
+      translate("apiClient.notClockedIn")
+    );
+  });
+
+  it("falls back to the first mapped field_codes entry", () => {
+    const err = errWith({
+      whatsapp: ["WhatsApp number must include the country code..."],
+      field_codes: { whatsapp: "whatsapp_missing_country_code" },
+    });
+    expect(extractApiErrorMessage(err, "fallback")).toBe(
+      translate("apiClient.whatsappMissingCountryCode")
+    );
+  });
+
   it("returns the fallback for an unknown code, even when detail is present", () => {
     const err = errWith({ code: "something_new", detail: "Brand new backend wording." });
     expect(extractApiErrorMessage(err, "fallback")).toBe("fallback");

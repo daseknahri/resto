@@ -53,8 +53,65 @@ def _principal_label(user):
     return f"{user.__class__.__name__.lower()}:{getattr(user, 'pk', '?')}"
 
 
+# Carried P2 (15 Dec audit): BE field errors were English-only in the
+# fr/ar owner UI because DRF serializes {field: ["message"]} and drops
+# the ErrorDetail code. ProfileSerializer raises now carry stable codes;
+# surface them as top-level "code" (first) + "field_codes" {field: code}
+# so the FE maps them to localized copy (lib/api API_ERROR_CODE_MESSAGES)
+# while the legacy field->[messages] shape stays byte-identical.
+# Allowlist only: DRF built-in codes (required/max_length/...) and every
+# other endpoint's body are untouched.
+SURFACED_FIELD_ERROR_CODES = frozenset({
+    "auto_cancel_range",
+    "color_invalid",
+    "cutover_hour_range",
+    "delivery_amount_range",
+    "directory_city_required",
+    "directory_location_required",
+    "hours_schedule_invalid",
+    "i18n_map_invalid",
+    "language_unsupported",
+    "menu_card_layout_invalid",
+    "menu_disabled_note_required",
+    "phone_invalid_chars",
+    "phone_too_short",
+    "publish_delivery_fee_unconfigured",
+    "publish_needs_content",
+    "tags_invalid",
+    "whatsapp_invalid_chars",
+    "whatsapp_missing_country_code",
+    "whatsapp_required_publish",
+    "winback_weeks_range",
+})
+
+
+def _surface_field_error_codes(exc, response):
+    detail = getattr(exc, "detail", None)
+    if response is None or not isinstance(detail, dict):
+        return
+    if not isinstance(getattr(response, "data", None), dict):
+        return
+    field_codes = {}
+    for field, errors in detail.items():
+        if field in ("code", "field_codes"):
+            continue
+        items = errors if isinstance(errors, (list, tuple)) else [errors]
+        for item in items:
+            code = getattr(item, "code", None)
+            if code in SURFACED_FIELD_ERROR_CODES:
+                field_codes[field] = code
+                break
+    if not field_codes:
+        return
+    data = {**response.data, "field_codes": field_codes}
+    if "code" not in data:
+        data["code"] = next(iter(field_codes.values()))
+    response.data = data
+
+
 def exception_handler(exc, context):
     response = drf_exception_handler(exc, context)
+    _surface_field_error_codes(exc, response)
     if isinstance(exc, Throttled):
         request = context.get("request")
         view = context.get("view")

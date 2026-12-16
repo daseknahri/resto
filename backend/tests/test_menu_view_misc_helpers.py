@@ -93,8 +93,15 @@ class CanViewTests(SimpleTestCase):
         u = _user(tenant_id=1, role="tenant_owner")
         self.assertTrue(self._v()._can_view(_req(u), _tenant(tid=1)))
 
-    def test_tenant_staff_on_same_tenant_returns_true(self):
+    def test_tenant_staff_without_revenue_perm_returns_false(self):
+        # Carried P2 (15 Dec audit): analytics is owner/revenue-perm only.
         u = _user(tenant_id=1, role="tenant_staff")
+        u.effective_perm_view_revenue = MagicMock(return_value=False)
+        self.assertFalse(self._v()._can_view(_req(u), _tenant(tid=1)))
+
+    def test_tenant_staff_with_revenue_perm_returns_true(self):
+        u = _user(tenant_id=1, role="tenant_staff")
+        u.effective_perm_view_revenue = MagicMock(return_value=True)
         self.assertTrue(self._v()._can_view(_req(u), _tenant(tid=1)))
 
     # ── wrong tenant ──────────────────────────────────────────────────────────

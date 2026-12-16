@@ -15,6 +15,10 @@ vi.mock("../api", () => ({
     post: vi.fn(() => Promise.resolve({ data: { id: 101, slug: "new" } })),
   },
   extractApiErrorMessage: (err, fallback = "") => fallback,
+  mapApiErrorCode: (code) =>
+    code === "whatsapp_missing_country_code"
+      ? "apiClient.whatsappMissingCountryCode"
+      : "",
 }));
 vi.mock("../slug", () => ({ slugify: (s) => String(s || "") }));
 vi.mock("../staleCache", () => ({ bustCache: vi.fn() }));
@@ -180,5 +184,32 @@ describe("categoryApi.upsert — prep station is sent", () => {
     expect(api.put.mock.calls[0][1].station).toBe("x".repeat(40));
     await categoryApi.upsert({ id: 5, name: "Drinks", super_category: 1 });
     expect(api.put.mock.calls[1][1].station).toBe("");
+  });
+});
+
+describe("profileApi.save - localized field errors (carried P2)", () => {
+  it("maps field_codes to the localized message, not raw English", async () => {
+    api.put.mockRejectedValueOnce({
+      response: {
+        status: 400,
+        data: {
+          whatsapp: ["WhatsApp number must include the country code or start with 0."],
+          code: "whatsapp_missing_country_code",
+          field_codes: { whatsapp: "whatsapp_missing_country_code" },
+        },
+      },
+    });
+    await expect(profileApi.save({ whatsapp: "612345678" })).rejects.toMatchObject({
+      fieldErrors: { whatsapp: "apiClient.whatsappMissingCountryCode" },
+    });
+  });
+
+  it("keeps the raw message for uncoded field errors", async () => {
+    api.put.mockRejectedValueOnce({
+      response: { status: 400, data: { name: ["Some backend wording."] } },
+    });
+    await expect(profileApi.save({})).rejects.toMatchObject({
+      fieldErrors: { name: "Some backend wording." },
+    });
   });
 });

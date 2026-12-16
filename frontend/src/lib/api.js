@@ -126,6 +126,31 @@ export const API_ERROR_CODE_MESSAGES = {
   dine_in_unavailable: "apiClient.dineInUnavailable",
   delivery_unavailable: "apiClient.deliveryUnavailable",
   delivery_fee_unconfigured: "apiClient.deliveryFeeUnconfigured",
+  // Owner profile / publish-gate field errors (carried P2, 16 Dec):
+  // ProfileSerializer codes surfaced by config.exceptions as
+  // code + field_codes; localized here, never raw English.
+  phone_too_short: "apiClient.phoneTooShort",
+  phone_invalid_chars: "apiClient.phoneInvalidChars",
+  whatsapp_invalid_chars: "apiClient.whatsappInvalidChars",
+  whatsapp_missing_country_code: "apiClient.whatsappMissingCountryCode",
+  whatsapp_required_publish: "apiClient.whatsappRequiredPublish",
+  publish_needs_content: "apiClient.publishNeedsContent",
+  publish_delivery_fee_unconfigured: "apiClient.publishDeliveryFeeUnconfigured",
+  color_invalid: "apiClient.colorInvalid",
+  menu_card_layout_invalid: "apiClient.menuCardLayoutInvalid",
+  language_unsupported: "apiClient.languageUnsupported",
+  tags_invalid: "apiClient.tagsInvalid",
+  winback_weeks_range: "apiClient.winbackWeeksRange",
+  cutover_hour_range: "apiClient.cutoverHourRange",
+  hours_schedule_invalid: "apiClient.hoursScheduleInvalid",
+  delivery_amount_range: "apiClient.deliveryAmountRange",
+  menu_disabled_note_required: "apiClient.menuDisabledNoteRequired",
+  directory_city_required: "apiClient.directoryCityRequired",
+  directory_location_required: "apiClient.directoryLocationRequired",
+  auto_cancel_range: "apiClient.autoCancelRange",
+  i18n_map_invalid: "apiClient.i18nMapInvalid",
+  not_clocked_in: "apiClient.notClockedIn",
+  invalid_clock_out: "apiClient.invalidClockOut",
   schedule_invalid: "apiClient.scheduleInvalid",
   currency_unsupported: "apiClient.currencyUnsupported",
   loyalty_insufficient_points: "apiClient.loyaltyError",
@@ -193,8 +218,18 @@ export const mapApiErrorCode = (code) => {
 // strings (`detail`, `non_field_errors`, field errors, bare-list bodies, plain-string
 // bodies) are NEVER returned.
 export const extractApiErrorMessage = (err, fallback = "") => {
-  const key = mapApiErrorCode(err?.response?.data?.code);
+  const data = err?.response?.data;
+  const key = mapApiErrorCode(data?.code);
   if (key) return translate(key);
+  // Field-error bodies carry field_codes {field: code} (config.exceptions);
+  // the first mapped code wins over the generic fallback.
+  const fieldCodes = data?.field_codes;
+  if (fieldCodes && typeof fieldCodes === "object") {
+    for (const code of Object.values(fieldCodes)) {
+      const fieldKey = mapApiErrorCode(code);
+      if (fieldKey) return translate(fieldKey);
+    }
+  }
   return fallback;
 };
 

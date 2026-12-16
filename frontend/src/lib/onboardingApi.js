@@ -1,4 +1,4 @@
-import api, { extractApiErrorMessage } from "../lib/api";
+import api, { extractApiErrorMessage, mapApiErrorCode } from "../lib/api";
 import { slugify } from "../lib/slug";
 import { translate } from "../i18n/translate";
 import { bustCache } from "../lib/staleCache";
@@ -14,8 +14,19 @@ const extractApiMessage = extractApiErrorMessage;  // shared canonical extractor
 const extractFieldErrors = (err) => {
   const data = err?.response?.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  // Carried P2 (16 Dec): prefer the localized message for the field's
+  // backend error code (field_codes from config.exceptions) over the raw
+  // English serializer string, which stays only as the last resort for
+  // uncoded errors.
+  const fieldCodes =
+    data.field_codes && typeof data.field_codes === "object" ? data.field_codes : {};
   const entries = Object.entries(data).filter(([key, value]) => key !== "detail" && Array.isArray(value) && value.length);
-  return Object.fromEntries(entries.map(([key, value]) => [key, String(value[0])]));
+  return Object.fromEntries(
+    entries.map(([key, value]) => {
+      const i18nKey = mapApiErrorCode(fieldCodes[key]);
+      return [key, i18nKey ? translate(i18nKey) : String(value[0])];
+    })
+  );
 };
 
 const asValidationError = (err, fallback) => {

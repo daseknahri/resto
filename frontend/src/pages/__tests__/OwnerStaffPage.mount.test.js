@@ -71,6 +71,7 @@ vi.mock("../../lib/api", () => ({
     patch: vi.fn(() => Promise.resolve({ data: {} })),
     delete: vi.fn(() => Promise.resolve({ data: {} })),
   },
+  extractApiErrorMessage: (err, fallback = "") => fallback,
 }));
 
 import OwnerStaffPage from "../OwnerStaffPage.vue";
@@ -253,5 +254,27 @@ describe("OwnerStaffPage — G4b-C (B-36 / B-17)", () => {
     await flushPromises();
     expect(api.delete).toHaveBeenCalledWith("/owner/staff/1/");
     expect(wrapper.text()).not.toContain("Sara Alami");
+  });
+
+  // Carried P2 (16 Dec): owner force clock-out for a forgotten shift.
+  it("force clock-out confirms, posts, and clears the clocked-in state", async () => {
+    await _mountAndExpand({
+      shift: { is_clocked_in: true, clock_in: "2026-09-05T08:00:00Z" },
+    });
+    const btn = findButtonByText(wrapper, "ownerStaff.forceClockOut");
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalled();
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/owner/staff/1/force-clock-out/", {});
+    expect(findButtonByText(wrapper, "ownerStaff.forceClockOut")).toBeUndefined();
+  });
+
+  it("no force clock-out button when the staffer is not clocked in", async () => {
+    await _mountAndExpand();
+    expect(findButtonByText(wrapper, "ownerStaff.forceClockOut")).toBeUndefined();
   });
 });

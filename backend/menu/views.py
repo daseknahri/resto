@@ -1954,7 +1954,17 @@ class AnalyticsSummaryView(APIView):
             return True
         if tenant is None or getattr(user, "tenant_id", None) != tenant.id:
             return False
-        return user.role in {user.Roles.TENANT_OWNER, user.Roles.TENANT_STAFF}
+        if user.role == user.Roles.TENANT_OWNER:
+            return True
+        # Carried P2 (15 Dec audit): this is an owner-dashboard surface —
+        # plain staff no longer read analytics counts/top dishes. Staff
+        # need the view-revenue permission (same gate as revenue reads,
+        # _can_view_revenue; the perm's own description promises
+        # "revenue analytics"). Owner/superuser/platform-admin unchanged.
+        if user.role == user.Roles.TENANT_STAFF:
+            perm = getattr(user, "effective_perm_view_revenue", None)
+            return bool(callable(perm) and perm())
+        return False
 
     def get(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
@@ -8801,8 +8811,16 @@ class StaffClockOutView(APIView):
         if not shift:
             return Response({"detail": "No open shift found.", "code": "not_clocked_in"}, status=status.HTTP_404_NOT_FOUND)
 
-        shift.clock_out = _tz.now()
-        shift.save(update_fields=["clock_out", "updated_at"])
+        # Carried P2 (15 Dec audit): compare-and-swap on clock_out IS NULL
+        # so a concurrent double clock-out (or an owner force clock-out)
+        # can never overwrite the first close time and drift labor hours.
+        now = _tz.now()
+        closed = _Shift.objects.filter(id=shift.id, clock_out__isnull=True).update(
+            clock_out=now, updated_at=now
+        )
+        if not closed:
+            return Response({"detail": "No open shift found.", "code": "not_clocked_in"}, status=status.HTTP_404_NOT_FOUND)
+        shift.clock_out = now
         return Response(_shift_payload(shift))
 
 

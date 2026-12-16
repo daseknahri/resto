@@ -53,7 +53,7 @@ def _outsider(tenant_id=99):
     return u
 
 
-def _staff(tenant_id=1):
+def _staff(tenant_id=1, view_revenue=False):
     u = MagicMock(spec=User)
     u.is_authenticated = True
     u.is_superuser = False
@@ -62,6 +62,7 @@ def _staff(tenant_id=1):
     u.role = User.Roles.TENANT_STAFF
     u.tenant_id = tenant_id
     u.Roles = User.Roles
+    u.effective_perm_view_revenue = MagicMock(return_value=view_revenue)
     return u
 
 
@@ -250,15 +251,21 @@ class AnalyticsSummaryViewTests(SimpleTestCase):
         resp = self._get(user=_outsider())
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_staff_can_access(self):
-        """Staff (TENANT_STAFF) in the same tenant can access analytics."""
+    def test_staff_without_revenue_perm_is_403(self):
+        """Carried P2 (15 Dec audit): plain staff no longer read the
+        owner-dashboard analytics summary."""
+        resp = self._get(user=_staff(view_revenue=False))
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_staff_with_revenue_perm_can_access(self):
+        """Staff with the view-revenue permission keep access."""
         with patch("menu.views.AnalyticsEvent") as mock_ae:
             qs = MagicMock()
             mock_ae.objects.filter.return_value = qs
             qs.values.return_value.annotate.return_value = []
             qs.count.return_value = 0
             qs.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value.__getitem__.return_value = []
-            resp = self._get(user=_staff())
+            resp = self._get(user=_staff(view_revenue=True))
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
 

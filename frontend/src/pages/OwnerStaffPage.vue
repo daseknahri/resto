@@ -252,6 +252,22 @@
               </div>
             </div>
 
+            <!-- Force clock-out (forgotten shift) -->
+            <div
+              v-if="member.shift?.is_clocked_in"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-3"
+            >
+              <p class="text-xs text-emerald-300">
+                {{ t("ownerStaff.clockedIn") }} · {{ t("ownerStaff.clockedInSince", { time: fmtTime(member.shift.clock_in) }) }}
+              </p>
+              <button
+                type="button"
+                class="rounded-xl border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/10 disabled:opacity-40 ui-touch-target ui-press"
+                :disabled="forceClockOutId === member.id"
+                @click="forceClockOut(member)"
+              >{{ forceClockOutId === member.id ? t("ownerStaff.forceClockOutWorking") : t("ownerStaff.forceClockOut") }}</button>
+            </div>
+
             <!-- Permission toggles -->
             <div class="space-y-1">
               <p class="ui-kicker mb-2">{{ t("ownerStaff.permissionsTitle") }}</p>
@@ -358,7 +374,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
 import { useNowTicker } from "../composables/useNowTicker";
 import { useVocabulary } from "../composables/useVocabulary";
-import api from "../lib/api";
+import api, { extractApiErrorMessage } from "../lib/api";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { useToastStore } from "../stores/toast";
 import { isFresh, readCache, writeCache } from "../lib/staleCache";
@@ -413,6 +429,7 @@ const expandedIds = ref(new Set());
 const savingId = ref(null);
 const saveError = reactive({});
 const removingId = ref(null);
+const forceClockOutId = ref(null);
 const { confirm } = useConfirmModal();
 
 const form = ref({ name: "", email: "" });
@@ -636,6 +653,28 @@ const removeStaff = async (member) => {
     toast.show(t("ownerStaff.removeFailed"), "error");
   } finally {
     removingId.value = null;
+  }
+};
+
+// ── Force clock-out (forgotten shift, carried P2 16 Dec) ──────────────────
+const forceClockOut = async (member) => {
+  const ok = await confirm({
+    title: t("ownerStaff.forceClockOutTitle"),
+    body: t("ownerStaff.forceClockOutBody", { name: member.name }),
+    confirmLabel: t("ownerStaff.forceClockOut"),
+  });
+  if (!ok) return;
+  forceClockOutId.value = member.id;
+  try {
+    await api.post(`/owner/staff/${member.id}/force-clock-out/`, {});
+    member.shift = { is_clocked_in: false, clock_in: null };
+    writeCache(STAFF_CACHE_KEY, staffList.value);
+    toast.show(t("ownerStaff.forceClockOutDone"), "success");
+  } catch (err) {
+    toast.show(extractApiErrorMessage(err, t("ownerStaff.forceClockOutFailed")), "error");
+    fetchStaff(true);
+  } finally {
+    forceClockOutId.value = null;
   }
 };
 

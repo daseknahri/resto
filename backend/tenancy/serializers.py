@@ -3,6 +3,7 @@ from urllib.parse import urlparse
 
 from django.core.exceptions import DisallowedHost
 from rest_framework import serializers
+from rest_framework.exceptions import ErrorDetail
 from django.utils import timezone
 
 from .models import Plan, Profile, Tenant
@@ -103,28 +104,31 @@ class LocalizedProfileContentMixin:
         if value in (None, ""):
             return {}
         if not isinstance(value, dict):
-            raise serializers.ValidationError(f"{field_label} translations must be a JSON object.")
+            raise serializers.ValidationError(f"{field_label} translations must be a JSON object.", code="i18n_map_invalid")
 
         cleaned = {}
         for raw_locale, raw_text in value.items():
             locale = self._normalize_locale(raw_locale)
             if not locale:
                 raise serializers.ValidationError(
-                    f"{field_label} translation locale must be like 'en', 'fr', or 'ar'."
+                    f"{field_label} translation locale must be like 'en', 'fr', or 'ar'.",
+                    code="i18n_map_invalid",
                 )
             text = str(raw_text or "").strip()
             if not text:
                 continue
             if len(text) > max_length:
                 raise serializers.ValidationError(
-                    f"{field_label} translation for '{locale}' must be {max_length} characters or fewer."
+                    f"{field_label} translation for '{locale}' must be {max_length} characters or fewer.",
+                    code="i18n_map_invalid",
                 )
             cleaned[locale] = text
 
         max_languages = self._tenant_max_languages()
         if len(cleaned) > max_languages:
             raise serializers.ValidationError(
-                f"Current plan supports up to {max_languages} translated language entries for {field_label}."
+                f"Current plan supports up to {max_languages} translated language entries for {field_label}.",
+                code="i18n_map_invalid",
             )
         return cleaned
 
@@ -454,9 +458,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             return ""
         digits = "".join(ch for ch in cleaned if ch.isdigit())
         if len(digits) < 6:
-            raise serializers.ValidationError("Phone number looks too short.")
+            raise serializers.ValidationError("Phone number looks too short.", code="phone_too_short")
         if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
-            raise serializers.ValidationError("Phone can only contain digits and + - ( ) characters.")
+            raise serializers.ValidationError("Phone can only contain digits and + - ( ) characters.", code="phone_invalid_chars")
         return cleaned
 
     def validate_whatsapp(self, value):
@@ -464,7 +468,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         if not cleaned:
             return ""
         if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
-            raise serializers.ValidationError("WhatsApp can only contain digits and + - ( ) characters.")
+            raise serializers.ValidationError("WhatsApp can only contain digits and + - ( ) characters.", code="whatsapp_invalid_chars")
         # The number must resolve to a wa.me link (same rule as the FE
         # contact link + order handoff): a bare national number with no
         # trunk 0 / country code ("612345678") or a short typo would
@@ -475,28 +479,29 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         if not whatsapp_digits(cleaned):
             raise serializers.ValidationError(
                 "WhatsApp number must include the country code or start "
-                "with 0 (e.g. 0612345678 or +212612345678)."
+                "with 0 (e.g. 0612345678 or +212612345678).",
+                code="whatsapp_missing_country_code",
             )
         return cleaned
 
     def validate_primary_color(self, value):
         color = (value or "").strip()
         if len(color) != 7 or not color.startswith("#"):
-            raise serializers.ValidationError("Primary color must be a hex value like #0F766E.")
+            raise serializers.ValidationError("Primary color must be a hex value like #0F766E.", code="color_invalid")
         try:
             int(color[1:], 16)
         except ValueError:
-            raise serializers.ValidationError("Primary color must be a valid hex value.")
+            raise serializers.ValidationError("Primary color must be a valid hex value.", code="color_invalid")
         return color.upper()
 
     def validate_secondary_color(self, value):
         color = (value or "").strip()
         if len(color) != 7 or not color.startswith("#"):
-            raise serializers.ValidationError("Secondary color must be a hex value like #F59E0B.")
+            raise serializers.ValidationError("Secondary color must be a hex value like #F59E0B.", code="color_invalid")
         try:
             int(color[1:], 16)
         except ValueError:
-            raise serializers.ValidationError("Secondary color must be a valid hex value.")
+            raise serializers.ValidationError("Secondary color must be a valid hex value.", code="color_invalid")
         return color.upper()
 
     def validate_menu_card_layout(self, value):
@@ -506,7 +511,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = str(value or "").strip().lower()
         cleaned = {"grid": "card", "list": "compact"}.get(cleaned, cleaned or "row")
         if cleaned not in {"row", "card", "compact"}:
-            raise serializers.ValidationError("Menu card layout must be row, card, or compact.")
+            raise serializers.ValidationError("Menu card layout must be row, card, or compact.", code="menu_card_layout_invalid")
         return cleaned
 
     def validate_language(self, value):
@@ -515,7 +520,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             return "en"
         primary = cleaned.split("-")[0]
         if primary not in SUPPORTED_PROFILE_LANGUAGES:
-            raise serializers.ValidationError("Language must be one of: en, fr, ar.")
+            raise serializers.ValidationError("Language must be one of: en, fr, ar.", code="language_unsupported")
         return primary
 
     def validate_tagline_i18n(self, value):
@@ -537,7 +542,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         if value in (None, ""):
             return []
         if not isinstance(value, list):
-            raise serializers.ValidationError("Tags must be a list.")
+            raise serializers.ValidationError("Tags must be a list.", code="tags_invalid")
         return [str(t).strip()[:50] for t in value if str(t).strip()]
 
     def validate_receipt_message(self, value):
@@ -546,7 +551,7 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
     def validate_winback_inactive_weeks(self, value):
         v = int(value) if value is not None else 4
         if not (1 <= v <= 52):
-            raise serializers.ValidationError("winback_inactive_weeks must be between 1 and 52.")
+            raise serializers.ValidationError("winback_inactive_weeks must be between 1 and 52.", code="winback_weeks_range")
         return v
 
     def validate_service_day_cutover_hour(self, value):
@@ -554,7 +559,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         v = int(value) if value is not None else 0
         if not (0 <= v <= 11):
             raise serializers.ValidationError(
-                "service_day_cutover_hour must be between 0 (midnight) and 11."
+                "service_day_cutover_hour must be between 0 (midnight) and 11.",
+                code="cutover_hour_range",
             )
         return v
 
@@ -562,17 +568,18 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         if value in (None, ""):
             return {}
         if not isinstance(value, dict):
-            raise serializers.ValidationError("Business hours schedule must be a JSON object.")
+            raise serializers.ValidationError("Business hours schedule must be a JSON object.", code="hours_schedule_invalid")
 
         cleaned = {}
         for raw_day, raw_entry in value.items():
             day = str(raw_day or "").strip().lower()
             if day not in _BUSINESS_HOURS_DAYS:
                 raise serializers.ValidationError(
-                    f"Business hours day must be one of: {', '.join(_BUSINESS_HOURS_DAYS)}."
+                    f"Business hours day must be one of: {', '.join(_BUSINESS_HOURS_DAYS)}.",
+                    code="hours_schedule_invalid",
                 )
             if not isinstance(raw_entry, dict):
-                raise serializers.ValidationError("Business hours day entry must be an object.")
+                raise serializers.ValidationError("Business hours day entry must be an object.", code="hours_schedule_invalid")
 
             enabled = bool(raw_entry.get("enabled", False))
             open_time = str(raw_entry.get("open", "") or "").strip()
@@ -580,12 +587,13 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
 
             if enabled:
                 if not _TIME_RE.match(open_time):
-                    raise serializers.ValidationError(f"Opening time for '{day}' must use HH:MM format.")
+                    raise serializers.ValidationError(f"Opening time for '{day}' must use HH:MM format.", code="hours_schedule_invalid")
                 if not _TIME_RE.match(close_time):
-                    raise serializers.ValidationError(f"Closing time for '{day}' must use HH:MM format.")
+                    raise serializers.ValidationError(f"Closing time for '{day}' must use HH:MM format.", code="hours_schedule_invalid")
                 if open_time == close_time:
                     raise serializers.ValidationError(
-                        f"Opening and closing times for '{day}' cannot be the same."
+                        f"Opening and closing times for '{day}' cannot be the same.",
+                        code="hours_schedule_invalid",
                     )
 
             cleaned[day] = {
@@ -617,7 +625,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                 _val = attrs[_field]
                 if _val is None or _val < 0 or _val > 10000:
                     raise serializers.ValidationError(
-                        {_field: "Enter an amount between 0 and 10000."}
+                        {_field: "Enter an amount between 0 and 10000."},
+                        code="delivery_amount_range",
                     )
             elif self.instance is not None:
                 attrs[_field] = getattr(self.instance, _field)
@@ -636,7 +645,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # Enforce disable-note only when disable/note fields are explicitly part of this update.
         if (disabled_in_payload or note_in_payload) and disabled_value and not (note_value or "").strip():
             raise serializers.ValidationError(
-                {"menu_disabled_note": "Add a short message while menu is temporarily disabled."}
+                {"menu_disabled_note": "Add a short message while menu is temporarily disabled."},
+                code="menu_disabled_note_required",
             )
 
         publish_value = attrs.get(
@@ -666,7 +676,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                             "(with country code or starting with 0) before "
                             "publishing a menu-only menu."
                         )
-                    }
+                    },
+                    code="whatsapp_required_publish",
                 )
         if publish_value:
             from menu.models import Category, Dish
@@ -695,7 +706,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                             "Add at least 1 published category and 1 published dish that customers "
                             "can see (in a menu section that is published and not paused) before publishing."
                         )
-                    }
+                    },
+                    code="publish_needs_content",
                 )
             # Free-delivery trap (15 Dec): a FRESH publish with delivery on
             # but pricing never set would quote/charge 0 for every delivery.
@@ -727,7 +739,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                                 "would get free delivery. Set a delivery fee first, or "
                                 "switch delivery off before publishing."
                             )
-                        }
+                        },
+                        code="publish_delivery_fee_unconfigured",
                     )
 
         # Normalise restaurant coordinates: drop an out-of-range or null-island (0,0)
@@ -766,9 +779,15 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             d_lng = attrs.get("lng") if "lng" in attrs else getattr(self.instance, "lng", None)
             missing = {}
             if not str(eff_city or "").strip():
-                missing["city"] = "Add your city before listing in the public directory."
+                missing["city"] = ErrorDetail(
+                    "Add your city before listing in the public directory.",
+                    code="directory_city_required",
+                )
             if not valid_coord(d_lat, d_lng):
-                missing["lat"] = "Set your location on the map before listing in the public directory."
+                missing["lat"] = ErrorDetail(
+                    "Set your location on the map before listing in the public directory.",
+                    code="directory_location_required",
+                )
             if missing:
                 raise serializers.ValidationError(missing)
         # R6-16: auto-cancel must exceed the escalation SLA to take effect (the
@@ -796,7 +815,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                             "Auto-cancel must be more than the escalation time "
                             f"({_sla} min) — or 0 to never auto-cancel."
                         )
-                    }
+                    },
+                    code="auto_cancel_range",
                 )
         return attrs
 

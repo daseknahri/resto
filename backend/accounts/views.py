@@ -2503,6 +2503,113 @@ class OwnerStaffDeleteView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class OwnerStaffForceClockOutView(APIView):
+    """POST /api/owner/staff/<staff_id>/force-clock-out/ — owner closes a
+    staffer's open shift(s): the forgotten clock-out / stale-shift fix
+    (carried P2, 15 Dec audit). Without it a forgotten shift stays open
+    indefinitely, the next clock-in 409s, Z-report labor inflates, and
+    the only remedy was deleting the staffer.
+
+    Body (optional): {"clock_out": ISO-8601 datetime} — the actual end
+    time when the owner knows it; defaults to now. Must not be in the
+    future and must be after every open shift's clock_in.
+    404 not_found (staff not in this tenant) / not_clocked_in (no open
+    shift), 400 invalid_clock_out. Closes ALL open shifts for the
+    staffer (pre-advisory-lock duplicates included), each with a
+    compare-and-swap on clock_out IS NULL so a concurrent self
+    clock-out is never overwritten. Audit-logged.
+    """
+
+    permission_classes = [IsTenantOwnerStaffForbidden]
+
+    def post(self, request, staff_id, *args, **kwargs):
+        tenant = getattr(request, "tenant", None)
+        from .models import User
+
+        staff_user = User.objects.filter(
+            id=staff_id, tenant=tenant, role=User.Roles.TENANT_STAFF
+        ).first()
+        if staff_user is None:
+            return Response(
+                {"detail": "Staff member not found.", "code": "not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        from django.utils import timezone as _tz
+        from menu.models import Shift
+
+        open_shifts = list(
+            Shift.objects.filter(user_id=staff_user.id, clock_out__isnull=True)
+            .order_by("clock_in")
+        )
+        if not open_shifts:
+            return Response(
+                {"detail": "No open shift found.", "code": "not_clocked_in"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        now = _tz.now()
+        clock_out = now
+        raw = request.data.get("clock_out") if hasattr(request.data, "get") else None
+        if raw:
+            from datetime import timezone as _dt_tz
+
+            from django.utils.dateparse import parse_datetime
+
+            parsed = parse_datetime(str(raw).strip())
+            if parsed is None:
+                return Response(
+                    {"detail": "clock_out must be an ISO-8601 datetime.", "code": "invalid_clock_out"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _tz.is_naive(parsed):
+                parsed = _tz.make_aware(parsed, _dt_tz.utc)
+            clock_out = parsed
+        if clock_out > now or any(clock_out <= s.clock_in for s in open_shifts):
+            return Response(
+                {
+                    "detail": "clock_out must be after clock-in and not in the future.",
+                    "code": "invalid_clock_out",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        closed = 0
+        marker = "[force clock-out by owner]"
+        for shift in open_shifts:
+            note = (shift.note or "").strip()
+            new_note = note if marker in note else f"{note} {marker}".strip()
+            closed += Shift.objects.filter(id=shift.id, clock_out__isnull=True).update(
+                clock_out=clock_out, note=new_note[:200], updated_at=now
+            )
+        if not closed:
+            # A concurrent self clock-out closed every row first.
+            return Response(
+                {"detail": "No open shift found.", "code": "not_clocked_in"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        log_admin_action(
+            action="staff_force_clock_out",
+            request=request,
+            tenant=tenant,
+            target_repr=f"user:{staff_user.id}",
+            metadata={
+                "staff_id": staff_user.id,
+                "shifts_closed": closed,
+                "clock_out": clock_out.isoformat(),
+            },
+        )
+        return Response(
+            {
+                "staff_id": staff_user.id,
+                "shifts_closed": closed,
+                "clock_out": clock_out.isoformat(),
+                "shift": {"is_clocked_in": False, "clock_in": None},
+            }
+        )
+
+
 class StaffChangePasswordView(APIView):
     """POST /api/staff/change-password/ — let an authenticated staff (or owner) change
     their own password after verifying the current one.
@@ -15504,6 +15611,25 @@ class CustomerTopUpWebhookView(APIView):
         # A session never fires async_payment_succeeded after a paid completion for the
         # same payment — and even if it did, the topup:<session_id> key (R7-23) dedups
         # the two events against each other (the old stripe:<event_id> key could not).
+        # Carried P2 (15 Dec audit): a refund/dispute of a credited top-up.
+        # Clawback policy is a pending product ruling (decision prep
+        # 16 Dec) — NO money moves here. Log at ERROR on the payments
+        # channel so the operator sees it and can recover manually,
+        # instead of the generic ignored-event INFO line below.
+        if event_type in ("charge.refunded", "charge.dispute.created"):
+            _charge = event.get("data", {}).get("object", {}) or {}
+            payments_logger.error(
+                "TOPUP_REFUND_OR_DISPUTE type=%s event_id=%s charge_id=%s "
+                "payment_intent=%s amount_refunded=%s currency=%s - wallet "
+                "credit NOT clawed back automatically (policy pending)",
+                event_type,
+                event.get("id", ""),
+                _charge.get("id", ""),
+                _charge.get("payment_intent", ""),
+                _charge.get("amount_refunded", _charge.get("amount", "")),
+                _charge.get("currency", ""),
+            )
+            return Response({"ok": True})
         if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             payments_logger.info(
                 "Stripe webhook ignored event type=%s event_id=%s",

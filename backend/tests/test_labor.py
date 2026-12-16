@@ -145,10 +145,25 @@ class StaffClockOutViewTests(SimpleTestCase):
         with patch("menu.models.Shift") as _S, patch("django.utils.timezone.now") as _now:
             _now.return_value = now
             _S.objects.filter.return_value.first.return_value = shift
+            _S.objects.filter.return_value.update.return_value = 1
             resp = self._post()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(shift.save.call_count, 1)
+        # Carried P2: close is a CAS update on clock_out IS NULL, not save().
+        _S.objects.filter.return_value.update.assert_called_once_with(
+            clock_out=now, updated_at=now
+        )
         self.assertEqual(shift.clock_out, now)
+
+    def test_concurrent_close_is_404_not_overwrite(self):
+        # CAS matched 0 rows: someone else closed it first; the first
+        # close time stands and this caller hears not_clocked_in.
+        shift = _make_shift()
+        with patch("menu.models.Shift") as _S:
+            _S.objects.filter.return_value.first.return_value = shift
+            _S.objects.filter.return_value.update.return_value = 0
+            resp = self._post()
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(resp.data["code"], "not_clocked_in")
 
     def test_not_clocked_in_is_404(self):
         with patch("menu.models.Shift") as _S:
