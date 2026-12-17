@@ -84,6 +84,19 @@ function _saveQueue(queue) {
   }
 }
 
+// ── Staff identity binding (hardening loop 17 Dec) ─────────────────────────
+// The queue persists across sessions on a shared tablet, and PIN
+// quick-switch changes the signed-in staff member in place. Entries are
+// stamped with the staff id that queued them and only flush under that
+// same identity — waiter A's offline advance must never replay under
+// waiter B (wrong audit attribution; B's clock-in would satisfy the
+// guard for A's op). Mirrors the driver queue's P1-8 binding. Legacy
+// unstamped entries keep flushing (pre-binding queue on the device).
+function _isOwnEntry(entry, staffId) {
+  if (entry.staffId == null || entry.staffId === "") return true;
+  return staffId != null && String(entry.staffId) === String(staffId);
+}
+
 // ── Store ────────────────────────────────────────────────────────────────────
 export const useWaiterStore = defineStore("waiter", {
   state: () => ({
@@ -95,6 +108,10 @@ export const useWaiterStore = defineStore("waiter", {
     error: null,
     lastSyncAt: null,          // ISO string of last successful full fetch (silent or not); drives the kitchen "board not updating" staleness alarm — untouched on failure so its age grows during an outage
     offlineQueue: _loadQueue(), // persisted across refreshes via localStorage
+    // Signed-in staff id, wired by WaiterLayout/OwnerKitchen from the
+    // session store (driver-queue setDriverId pattern; importing the
+    // session store here would couple every waiter consumer/test mock).
+    staffId: null,
     isSyncing: false,
     isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
     updatingOrderIds: new Set(),
@@ -131,6 +148,12 @@ export const useWaiterStore = defineStore("waiter", {
     },
 
     queueLength: (state) => state.offlineQueue.length,
+
+    // Entries queued by another staff member (shared tablet): held, not
+    // flushed, until that member signs back in. Counted in queueLength
+    // so the pending indicator never hides them.
+    foreignEntries: (state) =>
+      state.offlineQueue.filter((e) => !_isOwnEntry(e, state.staffId)),
 
     nextStatus: () => (order) => nextStatusFor(order),
 
@@ -173,6 +196,23 @@ export const useWaiterStore = defineStore("waiter", {
     // Call once from WaiterPage.vue (or any consumer) after store init.
     setFlushCallbacks({ onPermError = null, onConflict = null, onClockInRequired = null } = {}) {
       this._flushCallbacks = { onPermError, onConflict, onClockInRequired };
+    },
+
+    // Identity wiring: called by the layout/kitchen whenever the session
+    // user changes (sign-in, PIN quick-switch, sign-out). When a known
+    // identity arrives, that member's held ops flush promptly.
+    setStaffId(staffId) {
+      const next = staffId == null ? null : String(staffId);
+      if (next === this.staffId) return;
+      this.staffId = next;
+      if (next != null && this.isOnline && this.offlineQueue.length) {
+        const cbs = this._flushCallbacks || {};
+        this.flushQueue({
+          onPermError: cbs.onPermError,
+          onConflict: cbs.onConflict,
+          onClockInRequired: cbs.onClockInRequired,
+        });
+      }
     },
 
     _onOffline() {
@@ -271,7 +311,9 @@ export const useWaiterStore = defineStore("waiter", {
 
       let success = false;
       try {
-        const entry = this.offlineQueue.find((e) => e.orderId === orderId && e.newStatus === next);
+        const entry = this.offlineQueue.find(
+          (e) => e.orderId === orderId && e.newStatus === next && _isOwnEntry(e, this.staffId)
+        );
         const idemKey = entry?.idempotency_key || newIdempotencyKey();
         await api.patch(`/owner/orders/${orderId}/status/`, {
           status: next,
@@ -305,13 +347,20 @@ export const useWaiterStore = defineStore("waiter", {
     // Offline queue management
     // -------------------------------------------------------
     _enqueue(orderId, newStatus) {
-      // Replace any existing queued update for the same order (newest intent wins)
-      const existing = this.offlineQueue.find((e) => e.orderId === orderId);
+      // Replace any existing queued update for the same order by the SAME
+      // staff member (newest intent wins). Another member's queued op for
+      // the same order is theirs: never deleted, never key-reused.
+      const staffId = this.staffId;
+      const existing = this.offlineQueue.find(
+        (e) => e.orderId === orderId && _isOwnEntry(e, staffId)
+      );
       const idempotency_key = existing?.idempotency_key || newIdempotencyKey();
 
       this.offlineQueue = [
-        ...this.offlineQueue.filter((e) => e.orderId !== orderId),
-        { orderId, newStatus, queuedAt: Date.now(), idempotency_key },
+        ...this.offlineQueue.filter(
+          (e) => !(e.orderId === orderId && _isOwnEntry(e, staffId))
+        ),
+        { orderId, newStatus, queuedAt: Date.now(), idempotency_key, staffId },
       ];
 
       // Cap queue size — drop oldest entries if overflow
@@ -549,10 +598,14 @@ export const useWaiterStore = defineStore("waiter", {
     // -------------------------------------------------------
     async flushQueue({ onPermError = null, onConflict = null, onClockInRequired = null } = {}) {
       if (this.isSyncing || !this.offlineQueue.length) return;
+      // Foreign entries (another staff member's, or stamped while the
+      // current identity is still unknown) stay queued untouched.
+      const staffId = this.staffId;
+      const toFlush = this.offlineQueue.filter((e) => _isOwnEntry(e, staffId));
+      if (!toFlush.length) return;
       this.isSyncing = true;
 
-      const toFlush = [...this.offlineQueue];
-      this.offlineQueue = [];
+      this.offlineQueue = this.offlineQueue.filter((e) => !_isOwnEntry(e, staffId));
       this._persistQueue();
 
       let hadTransient = false;

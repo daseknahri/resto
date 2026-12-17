@@ -345,6 +345,14 @@ defineOptions({ name: "OwnerKitchen" });
 const { t, formatDateTime, currentLocale } = useI18n();
 const waiter = useWaiterStore();
 const session = useSessionStore();
+
+// Offline-queue identity binding (shared KDS tablet, PIN quick-switch):
+// queued advances only flush under the staff member who queued them.
+watch(
+  () => session.user?.id,
+  (id) => waiter.setStaffId(id ?? null),
+  { immediate: true }
+);
 const toast = useToastStore();
 const { printKitchenTicket, printKitchenTicketSilent } = usePrintTicket();
 const { confirm } = useConfirmModal();
