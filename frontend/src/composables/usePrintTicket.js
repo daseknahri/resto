@@ -11,6 +11,14 @@ import { useI18n } from "./useI18n";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import { escapeHtml } from "../lib/escape";
+import {
+  PAPER_WIDTHS,
+  buildFiscalReceiptHtml,
+  buildKitchenTicketHtml,
+  getPaperWidth,
+  normalizePaperWidth,
+  printHtml,
+} from "../lib/thermal";
 
 export function usePrintTicket() {
   const { t, formatNumber, currentLocale } = useI18n();
@@ -35,7 +43,8 @@ export function usePrintTicket() {
     return "";
   };
 
-  const _buildHtml = (o) => {
+  const _buildHtml = (o, widthMm = getPaperWidth()) => {
+    const paper = PAPER_WIDTHS[normalizePaperWidth(widthMm)];
     const cur = o.currency;
     // Voided items are excluded from the printed ticket entirely (nothing to cook).
     // Held-course items (not yet fired) are flagged so the kitchen doesn't start
@@ -137,14 +146,14 @@ export function usePrintTicket() {
       <meta charset="utf-8"><title>Order ${escapeHtml(o.order_number)}</title>
       <style>
         * { margin:0; padding:0; box-sizing:border-box; }
-        body { font-family: 'Courier New', monospace; font-size: 13px; width: 300px; padding: 12px; }
+        body { font-family: 'Courier New', monospace; font-size: ${paper.fontPx}px; width: ${paper.printablePx}px; padding: 8px; }
         h1 { font-size: 18px; text-align: center; letter-spacing: 1px; border-bottom: 2px dashed #000; padding-bottom: 8px; margin-bottom: 8px; }
         .meta { font-size: 11px; margin-bottom: 8px; line-height: 1.6; }
         table { width: 100%; border-collapse: collapse; }
         .divider { border-top: 1px dashed #000; margin: 8px 0; }
         .total td { font-weight: bold; font-size: 15px; padding: 4px 0; }
         .footer { text-align: center; font-size: 10px; color: #666; margin-top: 12px; border-top: 1px dashed #000; padding-top: 8px; }
-        @media print { @page { margin: 0; size: 80mm auto; } }
+        @media print { @page { margin: 0; size: ${paper.mm}mm auto; } }
       </style></head><body>
       <h1>#${escapeHtml(o.order_number)}</h1>
       <div class="meta">${meta}</div>
@@ -186,7 +195,10 @@ export function usePrintTicket() {
   // silently (kiosk/thermal-printer setup). Each call prints one receipt.
   const printTicketSilent = (o) => {
     if (!o) return;
-    const html = _buildHtml(o);
+    _printSilentHtml(_buildHtml(o));
+  };
+
+  const _printSilentHtml = (html) => {
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:none;";
     document.body.appendChild(iframe);
@@ -207,12 +219,13 @@ export function usePrintTicket() {
 
   // Bulk print: combine N tickets into one print window, separated by page breaks.
   // Requires a user gesture (popup) — use from a button click handler.
-  const printBulkTickets = (orders) => {
+  const printBulkTickets = (orders, widthMm = getPaperWidth()) => {
+    const paper = PAPER_WIDTHS[normalizePaperWidth(widthMm)];
     if (!orders?.length) return;
     const bodies = orders
       .map((o) => {
         if (!o) return '';
-        const full = _buildHtml(o);
+        const full = _buildHtml(o, widthMm);
         const m = full.match(/<body[^>]*>([\s\S]*)<\/body>/i);
         return m ? m[1] : '';
       })
@@ -226,7 +239,7 @@ export function usePrintTicket() {
       <meta charset="utf-8"><title>Kitchen Tickets</title>
       <style>
         * { margin:0; padding:0; box-sizing:border-box; }
-        body { font-family:'Courier New',monospace; font-size:13px; width:300px; padding:12px; }
+        body { font-family:'Courier New',monospace; font-size:${paper.fontPx}px; width:${paper.printablePx}px; padding:8px; }
         h1 { font-size:18px; text-align:center; letter-spacing:1px; border-bottom:2px dashed #000; padding-bottom:8px; margin-bottom:8px; }
         .meta { font-size:11px; margin-bottom:8px; line-height:1.6; }
         table { width:100%; border-collapse:collapse; }
@@ -235,7 +248,7 @@ export function usePrintTicket() {
         .footer { text-align:center; font-size:10px; color:#666; margin-top:12px; border-top:1px dashed #000; padding-top:8px; }
         .ticket { page-break-after:always; }
         .ticket:last-child { page-break-after:avoid; }
-        @media print { @page { margin:0; size:80mm auto; } }
+        @media print { @page { margin:0; size:${paper.mm}mm auto; } }
       </style></head><body>
       ${bodies.map((b) => `<div class="ticket">${b}</div>`).join('')}
     </body></html>`;
@@ -246,5 +259,51 @@ export function usePrintTicket() {
     setTimeout(() => { win.print(); win.close(); }, 300);
   };
 
-  return { printTicket, printTicketSilent, printBulkTickets };
+  const thermalLabels = () => ({
+    kitchen: t("thermal.kitchen"),
+    kitchenTicket: t("thermal.kitchenTicket"),
+    held: t("waiterPage.heldChip"),
+    table: t("thermal.table"),
+    note: t("ownerOrders.ticketNote"),
+    printedAt: t("ownerOrders.ticketPrinted"),
+    invoice: t("thermal.invoice"),
+    order: t("thermal.order"),
+    customer: t("ownerOrders.ticketCustomer"),
+    discount: t("thermal.discount"),
+    delivery: t("ownerOrders.deliveryFee"),
+    tip: t("ownerOrders.tip"),
+    payment: t("thermal.payment"),
+    comped: t("thermal.comped"),
+  });
+
+  // Kitchen ticket: station-grouped, no prices (16 Dec thermal round).
+  const printKitchenTicket = (o, widthMm = getPaperWidth()) => {
+    if (!o) return;
+    const html = buildKitchenTicketHtml(o, {
+      widthMm, locale: currentLocale.value, labels: thermalLabels(),
+    });
+    if (!printHtml(html)) toast.show(t("ownerOrders.printBlocked"), "error");
+  };
+
+  // Fiscal receipt (facture) from the issued-receipt payload.
+  const printFiscalReceipt = (receipt, widthMm = getPaperWidth()) => {
+    if (!receipt) return;
+    const html = buildFiscalReceiptHtml(receipt, {
+      widthMm, locale: currentLocale.value, labels: thermalLabels(),
+    });
+    if (!printHtml(html)) toast.show(t("ownerOrders.printBlocked"), "error");
+  };
+
+  // Auto-print kitchen ticket for new orders (no prices, station-grouped).
+  const printKitchenTicketSilent = (o, widthMm = getPaperWidth()) => {
+    if (!o) return;
+    _printSilentHtml(buildKitchenTicketHtml(o, {
+      widthMm, locale: currentLocale.value, labels: thermalLabels(),
+    }));
+  };
+
+  return {
+    printTicket, printTicketSilent, printBulkTickets,
+    printKitchenTicket, printKitchenTicketSilent, printFiscalReceipt,
+  };
 }

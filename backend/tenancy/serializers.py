@@ -335,6 +335,11 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "receipt_message",
             "vat_rate",
             "vat_label",
+            "legal_name",
+            "ice",
+            "rc_number",
+            "if_number",
+            "patente_number",
             "menu_theme",
             "sms_notifications_enabled",
             "auto_confirm_reservations",
@@ -547,6 +552,29 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
 
     def validate_receipt_message(self, value):
         return str(value or "").strip()[:300]
+
+    def validate_ice(self, value):
+        # Moroccan ICE is exactly 15 digits. Blank stays allowed (menu-only
+        # tenants never issue factures); a partial ICE on a printed facture
+        # is worse than none, so reject malformed values at the write.
+        v = "".join(str(value or "").split())
+        if v and not (v.isdigit() and len(v) == 15):
+            raise serializers.ValidationError(
+                "ICE must be exactly 15 digits.", code="ice_invalid"
+            )
+        return v
+
+    def validate_legal_name(self, value):
+        return str(value or "").strip()[:200]
+
+    def validate_rc_number(self, value):
+        return str(value or "").strip()[:40]
+
+    def validate_if_number(self, value):
+        return str(value or "").strip()[:40]
+
+    def validate_patente_number(self, value):
+        return str(value or "").strip()[:40]
 
     def validate_winback_inactive_weeks(self, value):
         v = int(value) if value is not None else 4

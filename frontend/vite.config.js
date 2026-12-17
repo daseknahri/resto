@@ -50,19 +50,32 @@ export default defineConfig({
       target: "esnext",
     },
   },
+  // Dev server (agent-skills audit 16 Dec 2026, P0): the stock
+  // `npm run dev` MUST talk to a LOCAL backend only. It previously proxied
+  // /api to a live production tenant and bound 0.0.0.0, so a plain dev run
+  // browsed/ordered/wrote analytics against production from the whole LAN.
+  // Pointing dev at a remote tenant is now an explicit opt-in:
+  //   VITE_DEV_API_TARGET=https://<tenant-host> npm run dev
+  //   VITE_DEV_HOST=0.0.0.0 npm run dev   (LAN exposure, deliberate only)
   server: {
-    host: "0.0.0.0",
+    host: process.env.VITE_DEV_HOST || "127.0.0.1",
     port: 5180,
     proxy: {
+      // Local target: preserve the browser Host (<tenant>.localhost) so
+      // django-tenants resolves the tenant schema; rewriting Origin/Host to
+      // 127.0.0.1 lands every request in the public schema (login 404s).
+      // Remote opt-in target: rewrite to the tenant host as before.
       '/api': {
-        target: 'https://daseknahri.menu.ibnbatoutaweb.com',
-        changeOrigin: true,
+        target: process.env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000',
+        changeOrigin: Boolean(process.env.VITE_DEV_API_TARGET) &&
+          !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(process.env.VITE_DEV_API_TARGET),
         secure: true,
         cookieDomainRewrite: 'localhost',
       },
       '/api-auth': {
-        target: 'https://daseknahri.menu.ibnbatoutaweb.com',
-        changeOrigin: true,
+        target: process.env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000',
+        changeOrigin: Boolean(process.env.VITE_DEV_API_TARGET) &&
+          !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(process.env.VITE_DEV_API_TARGET),
         secure: true,
       },
     },

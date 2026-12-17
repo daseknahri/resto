@@ -229,6 +229,34 @@ class Profile(models.Model):
         default="",
         help_text="Label for the tax line on receipts (e.g. 'VAT', 'TVA'). Defaults to 'VAT' when blank.",
     )
+    # ── Moroccan fiscal identity (16 Dec 2026) ─────────────────────────────
+    # Printed on the fiscal receipt (facture) next to the sequential number
+    # and the per-rate TVA breakdown. All optional: a menu-only tenant that
+    # never issues receipts leaves them blank and nothing changes. ICE is
+    # the 15-digit Identifiant Commun de l'Entreprise; RC = registre de
+    # commerce, IF = identifiant fiscal, patente = taxe professionnelle.
+    # FLAGGED: exact mandatory mentions need the owner's accountant check
+    # before these receipts are relied on for tax filing.
+    legal_name = models.CharField(
+        max_length=200, blank=True, default="",
+        help_text="Legal business name (raison sociale) printed on fiscal receipts. Blank = tenant name.",
+    )
+    ice = models.CharField(
+        max_length=15, blank=True, default="",
+        help_text="ICE — Identifiant Commun de l'Entreprise (15 digits), printed on fiscal receipts.",
+    )
+    rc_number = models.CharField(
+        max_length=40, blank=True, default="",
+        help_text="RC — registre de commerce number, printed on fiscal receipts.",
+    )
+    if_number = models.CharField(
+        max_length=40, blank=True, default="",
+        help_text="IF — identifiant fiscal, printed on fiscal receipts.",
+    )
+    patente_number = models.CharField(
+        max_length=40, blank=True, default="",
+        help_text="Patente / taxe professionnelle number, printed on fiscal receipts.",
+    )
     MENU_THEME_CHOICES = [
         ("dark", "Dark (default)"),
         ("light", "Light"),

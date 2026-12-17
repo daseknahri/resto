@@ -63,6 +63,7 @@ REST_FRAMEWORK = {
         "marketplace_order_status": "300/hour",
         "marketplace_browse": "120/min",
         "translate": "30/hour",
+        "menu_photo_import": "20/hour",
         "waiter_call": "10/min",
         "wallet_transfer": "20/hour",
         # Settlement (8 Dec 2026): admin cash top-up / settle-commission

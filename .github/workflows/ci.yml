@@ -2,9 +2,13 @@ name: ci
 
 on:
   push:
-    branches: [ main ]
+    # gap-hunt/** added 16 Dec 2026 (agent-skills audit P0): all real work
+    # lives on gap-hunt branches while merge-to-main is held, so CI must run
+    # there too — otherwise the code that ships is never independently gated.
+    branches: [ main, 'gap-hunt/**' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   backend:

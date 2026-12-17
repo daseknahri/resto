@@ -161,6 +161,17 @@ const missingDarija = Object.keys(rawEnglish).filter(
   (key) => (isDriverKey(key) || ARY_COMMON.includes(key.replace("common.", "")) && key.startsWith("common."))
     && !(key in rawDarija));
 console.log(`Darija (driver) missing keys: ${missingDarija.length}`);
+// Darija owner core (16 Dec 2026): nav/menu-builder/help/analytics/thermal/
+// photo-import must stay translated; the rest of the owner surface falls
+// back to French by design until the native checker pass.
+const ARY_OWNER_NS = ["ownerLayout.", "ownerSections.", "ownerMenuBuilder.",
+  "ownerHelp.", "menuAnalytics.", "thermal.", "photoImport."];
+const missingDarijaOwner = Object.keys(rawEnglish).filter(
+  (key) => ARY_OWNER_NS.some((ns) => key.startsWith(ns)) && !(key in rawDarija));
+console.log(`Darija (owner core) missing keys: ${missingDarijaOwner.length}`);
+if (missingDarijaOwner.length) {
+  missingDarijaOwner.slice(0, 50).forEach((key) => console.log(`- ${key}`));
+}
 if (missingDarija.length) {
   missingDarija.slice(0, 50).forEach((key) => console.log(`- ${key}`));
 }
@@ -190,9 +201,10 @@ if (
   sourceIssues.length ||
   frNonAscii.length ||
   missingDarija.length ||
+  missingDarijaOwner.length ||
   placeholderIssues.length
 ) {
   process.exitCode = 1;
 } else {
-  console.log("Locale verification passed (FR complete, ASCII-only outside driver namespaces; AR complete; Darija driver-complete).");
+  console.log("Locale verification passed (FR complete, ASCII-only outside driver namespaces; AR complete; Darija driver+owner-core complete).");
 }

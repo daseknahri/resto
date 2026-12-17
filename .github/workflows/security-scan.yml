@@ -33,9 +33,12 @@ name: security-scan
 
 "on":
   push:
-    branches: [main]
+    # gap-hunt/** added 16 Dec 2026 (agent-skills audit P0): security scans
+    # must cover the branches where work actually happens, not only main.
+    branches: [main, 'gap-hunt/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
   schedule:
     # Weekly scan on Monday 06:00 UTC so newly-disclosed CVEs in unchanged
     # deps are caught even without a code push.

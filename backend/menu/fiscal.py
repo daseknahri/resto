@@ -1,0 +1,266 @@
+"""Moroccan fiscal receipt (facture) service — 16 Dec 2026.
+
+Issue-once semantics: the first issue allocates the next sequential number
+for the calendar year (FiscalCounter locked inside the transaction) and
+freezes an immutable snapshot; every later call returns the same receipt.
+A reprint is never a new facture.
+
+Money rules (mirrors menu/tax.py): menu prices are TVA-inclusive, the
+charged total never changes. Per-line rate resolution at issue time:
+OrderItem.tva_rate snapshot (category rate at placement) → legacy fallback
+via dish→category → profile default vat_rate. Discounts (promotion/loyalty)
+are allocated pro-rata across lines before the TVA breakout so HT+TVA
+reconciles to what the customer actually paid for food; delivery fee and
+tip are shown separately and excluded from the TVA base (existing rule in
+order_vat_fields).
+
+FLAGGED for the owner's accountant: exact mandatory mentions / TVA rates
+per category are configuration here, not legal advice.
+"""
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.db import transaction
+from django.utils import timezone
+
+from .models import Dish, FiscalCounter, FiscalReceipt
+from .tax import tva_breakdown_by_rate
+
+_CENT = Decimal("0.01")
+
+
+def _dec(value) -> Decimal:
+    try:
+        return Decimal(str(value if value is not None else 0))
+    except Exception:
+        return Decimal(0)
+
+
+def _money(value) -> str:
+    return str(_dec(value).quantize(_CENT, ROUND_HALF_UP))
+
+
+def build_snapshot(order, profile, tenant_name=""):
+    """Freeze everything the printed facture shows. Pure read, no writes."""
+    items = [i for i in order.items.all() if not i.is_voided]
+    # Legacy lines (pre-snapshot) resolve their category rate by dish slug.
+    legacy_slugs = [i.dish_slug for i in items if i.tva_rate is None]
+    legacy_rates = {}
+    if legacy_slugs:
+        for dish in Dish.objects.filter(slug__in=legacy_slugs).select_related("category"):
+            if dish.category is not None and dish.category.tva_rate is not None:
+                legacy_rates[dish.slug] = dish.category.tva_rate
+    default_rate = _dec(getattr(profile, "vat_rate", 0)) if profile else Decimal(0)
+
+    lines = []
+    gross_total = Decimal(0)
+    for item in items:
+        gross = Decimal(0) if item.is_comped else _dec(item.subtotal)
+        rate = item.tva_rate
+        if rate is None:
+            rate = legacy_rates.get(item.dish_slug, default_rate)
+        gross_total += gross
+        lines.append({
+            "name": item.dish_name,
+            "qty": item.qty,
+            "unit_price": _money(item.unit_price),
+            "gross_ttc": _money(gross),
+            "tva_rate": str(_dec(rate).quantize(_CENT, ROUND_HALF_UP)),
+            "comped": bool(item.is_comped),
+            "_gross": gross,
+            "_rate": _dec(rate),
+        })
+
+    # Allocate order-level discounts pro-rata so the TVA base is the food
+    # amount actually paid (total - delivery - tip), matching order_vat_fields.
+    discount = _dec(order.promotion_discount) + _dec(order.loyalty_discount)
+    taxable = _dec(order.total) - _dec(order.delivery_fee) - _dec(order.tip_amount)
+    if taxable < 0:
+        taxable = Decimal(0)
+    if gross_total > 0 and discount > 0:
+        factor = max(Decimal(0), (gross_total - discount) / gross_total)
+    elif gross_total > 0 and taxable < gross_total and discount == 0:
+        # Totals recomputed elsewhere (void/comp paths): trust the order total.
+        factor = taxable / gross_total
+    else:
+        factor = Decimal(1)
+    tva_lines = []
+    allocated = Decimal(0)
+    for idx, line in enumerate(lines):
+        if idx == len(lines) - 1 and lines:
+            net_gross = taxable - allocated  # last line absorbs rounding
+            if net_gross < 0:
+                net_gross = Decimal(0)
+        else:
+            net_gross = (line["_gross"] * factor).quantize(_CENT, ROUND_HALF_UP)
+            allocated += net_gross
+        line["paid_ttc"] = _money(net_gross)
+        tva_lines.append((net_gross, line["_rate"]))
+        del line["_gross"], line["_rate"]
+
+    breakdown = tva_breakdown_by_rate(tva_lines)
+    total_ht = sum((_dec(b["net_ht"]) for b in breakdown), Decimal(0))
+    total_tva = sum((_dec(b["tva_amount"]) for b in breakdown), Decimal(0))
+
+    payments = [
+        {"method": p.method, "amount": _money(p.amount)}
+        for p in order.payments.all()
+    ]
+    return {
+        "legal_name": (getattr(profile, "legal_name", "") or "").strip() or tenant_name,
+        "tenant_name": tenant_name,
+        "address": (getattr(profile, "address", "") or "") if profile else "",
+        "phone": (getattr(profile, "phone", "") or "") if profile else "",
+        "ice": (getattr(profile, "ice", "") or "") if profile else "",
+        "rc_number": (getattr(profile, "rc_number", "") or "") if profile else "",
+        "if_number": (getattr(profile, "if_number", "") or "") if profile else "",
+        "patente_number": (getattr(profile, "patente_number", "") or "") if profile else "",
+        "vat_label": ((getattr(profile, "vat_label", "") or "").strip() or "TVA") if profile else "TVA",
+        "receipt_message": (getattr(profile, "receipt_message", "") or "") if profile else "",
+        "order_number": order.order_number,
+        "fulfillment_type": order.fulfillment_type,
+        "table_label": order.table_label,
+        "customer_name": order.customer_name,
+        "currency": order.currency or "MAD",
+        "lines": lines,
+        "discount": _money(discount),
+        "delivery_fee": _money(order.delivery_fee),
+        "tip_amount": _money(order.tip_amount),
+        "total_ttc": _money(order.total),
+        "total_ht": _money(total_ht),
+        "total_tva": _money(total_tva),
+        "tva_breakdown": breakdown,
+        "payments": payments,
+        "payment_status": order.payment_status,
+    }
+
+
+def issue_receipt(order, profile, tenant_name="", user_id=None):
+    """Return (receipt, created). Idempotent per order; gapless per year."""
+    existing = FiscalReceipt.objects.filter(order=order).first()
+    if existing is not None:
+        return existing, False
+    snapshot = build_snapshot(order, profile, tenant_name=tenant_name)
+    year = timezone.localtime().year
+    with transaction.atomic():
+        # Re-check under lock: two concurrent issues for the same order must
+        # not mint two numbers (the OneToOne would also refuse the second).
+        existing = (
+            FiscalReceipt.objects.select_for_update().filter(order=order).first()
+        )
+        if existing is not None:
+            return existing, False
+        counter, _ = FiscalCounter.objects.select_for_update().get_or_create(
+            year=year, defaults={"last_number": 0}
+        )
+        counter.last_number += 1
+        counter.save(update_fields=["last_number", "updated_at"])
+        receipt = FiscalReceipt.objects.create(
+            order=order,
+            year=year,
+            number=counter.last_number,
+            snapshot=snapshot,
+            issued_by_user_id=user_id,
+        )
+    return receipt, True
+
+
+def receipt_payload(receipt, created=False):
+    return {
+        "id": receipt.id,
+        "number": receipt.number,
+        "year": receipt.year,
+        "display_number": receipt.display_number,
+        "issued_at": receipt.issued_at.isoformat() if receipt.issued_at else None,
+        "created": created,
+        **receipt.snapshot,
+    }
+
+
+def render_receipt_pdf(receipt) -> bytes:
+    """A4 facture PDF via reportlab (already a dependency). Latin script:
+    Arabic/Darija names are transliterated by omission of glyphs reportlab's
+    Helvetica cannot draw — the thermal/browser print view is the RTL path."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    s = receipt.snapshot or {}
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+    x = 20 * mm
+    y = height - 20 * mm
+
+    def line(text, size=10, bold=False, dy=6 * mm, align_x=None):
+        nonlocal y
+        c.setFont("Helvetica-Bold" if bold else "Helvetica", size)
+        safe = str(text or "").encode("latin-1", "replace").decode("latin-1")
+        c.drawString(align_x if align_x is not None else x, y, safe)
+        y -= dy
+
+    def money(v):
+        return f"{_dec(v):.2f} {s.get('currency', 'MAD')}"
+
+    line(s.get("legal_name") or s.get("tenant_name"), size=16, bold=True, dy=8 * mm)
+    if s.get("address"):
+        line(s["address"])
+    if s.get("phone"):
+        line(f"Tel: {s['phone']}")
+    fiscal_bits = [
+        f"ICE: {s['ice']}" if s.get("ice") else "",
+        f"RC: {s['rc_number']}" if s.get("rc_number") else "",
+        f"IF: {s['if_number']}" if s.get("if_number") else "",
+        f"Patente: {s['patente_number']}" if s.get("patente_number") else "",
+    ]
+    fiscal_bits = [b for b in fiscal_bits if b]
+    if fiscal_bits:
+        line("  |  ".join(fiscal_bits), size=9)
+    y -= 4 * mm
+    line(f"Facture N° {receipt.display_number}", size=13, bold=True, dy=8 * mm)
+    issued = receipt.issued_at.strftime("%d/%m/%Y %H:%M") if receipt.issued_at else ""
+    line(f"Date: {issued}    Commande: {s.get('order_number', '')}")
+    if s.get("table_label"):
+        line(f"Table: {s['table_label']}")
+    if s.get("customer_name"):
+        line(f"Client: {s['customer_name']}")
+    y -= 4 * mm
+    line("Designation", bold=True, dy=0)
+    line("Qte", bold=True, dy=0, align_x=120 * mm)
+    line("PU TTC", bold=True, dy=0, align_x=140 * mm)
+    line("Total TTC", bold=True, dy=7 * mm, align_x=165 * mm)
+    for item in s.get("lines", []):
+        line(str(item.get("name", ""))[:48], dy=0)
+        line(str(item.get("qty", "")), dy=0, align_x=120 * mm)
+        line(f"{_dec(item.get('unit_price')):.2f}", dy=0, align_x=140 * mm)
+        line(f"{_dec(item.get('paid_ttc')):.2f}", dy=6 * mm, align_x=165 * mm)
+        if y < 45 * mm:
+            c.showPage()
+            y = height - 20 * mm
+    y -= 2 * mm
+    if _dec(s.get("discount")) > 0:
+        line(f"Remise: -{money(s['discount'])}")
+    if _dec(s.get("delivery_fee")) > 0:
+        line(f"Frais de livraison: {money(s['delivery_fee'])}")
+    if _dec(s.get("tip_amount")) > 0:
+        line(f"Pourboire: {money(s['tip_amount'])}")
+    label = s.get("vat_label") or "TVA"
+    for b in s.get("tva_breakdown", []):
+        if _dec(b.get("rate")) > 0:
+            line(
+                f"{label} {b['rate']}% — Base HT {money(b['net_ht'])}  "
+                f"{label} {money(b['tva_amount'])}  TTC {money(b['gross_ttc'])}",
+                size=9,
+            )
+    line(f"Total HT: {money(s.get('total_ht'))}")
+    line(f"Total {label}: {money(s.get('total_tva'))}")
+    line(f"TOTAL TTC: {money(s.get('total_ttc'))}", size=12, bold=True, dy=8 * mm)
+    for p in s.get("payments", []):
+        line(f"Paiement {p.get('method', '')}: {money(p.get('amount'))}", size=9)
+    if s.get("receipt_message"):
+        y -= 3 * mm
+        line(s["receipt_message"], size=9)
+    c.showPage()
+    c.save()
+    return buf.getvalue()

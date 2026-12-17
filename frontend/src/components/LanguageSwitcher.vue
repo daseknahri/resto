@@ -77,12 +77,19 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  // Override the offered locales (owner layout adds Darija). Null = default
+  // customer set from useI18n.
+  options: {
+    type: Array,
+    default: null,
+  },
 });
 
-const { currentLocale, localeOptions, setLocale, t } = useI18n();
+const { currentLocale, localeOptions: defaultLocaleOptions, setLocale, t } = useI18n();
+const localeOptions = computed(() => props.options || defaultLocaleOptions);
 const currentLocaleValue = computed(() => currentLocale.value);
 const currentLocaleLabel = computed(() => {
-  const opt = localeOptions.find((o) => o.code === currentLocale.value);
+  const opt = localeOptions.value.find((o) => o.code === currentLocale.value);
   return opt ? opt.nativeLabel : String(currentLocale.value || "").toUpperCase();
 });
 const open = ref(false);
@@ -103,7 +110,7 @@ const toggle = () => {
     optionRefs.value = [];
     nextTick(() => {
       // Focus the currently selected option, or the first one
-      const selectedIdx = localeOptions.findIndex(o => o.code === currentLocaleValue.value);
+      const selectedIdx = localeOptions.value.findIndex(o => o.code === currentLocaleValue.value);
       const focusIdx = selectedIdx >= 0 ? selectedIdx : 0;
       optionRefs.value[focusIdx]?.focus();
     });

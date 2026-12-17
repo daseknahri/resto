@@ -519,10 +519,17 @@
             @assigned="reloadHistory()"
           />
 
-          <!-- Print button for historical orders -->
-          <div class="flex gap-2">
+          <!-- Print buttons for historical orders -->
+          <div class="flex flex-wrap gap-2">
             <button class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" @click="printTicket(o)">
               <span aria-hidden="true">🖨</span> {{ t("ownerOrders.printTicket") }}
+            </button>
+            <button
+              v-if="o.status !== 'cancelled'"
+              class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              @click="fiscalOrder = o"
+            >
+              <span aria-hidden="true">🧾</span> {{ t("thermal.invoice") }}
             </button>
           </div>
         </article>
@@ -1243,6 +1250,19 @@
           >
             <span aria-hidden="true">🖨</span> {{ t("ownerOrders.printTicket") }}
           </button>
+          <button
+            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            @click="printKitchenTicket(o)"
+          >
+            <span aria-hidden="true">👨‍🍳</span> {{ t("thermal.kitchenTicket") }}
+          </button>
+          <button
+            v-if="o.status !== 'cancelled'"
+            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            @click="fiscalOrder = o"
+          >
+            <span aria-hidden="true">🧾</span> {{ t("thermal.invoice") }}
+          </button>
 
           <!-- Settle / Mark paid — record payment collected (cash/card); on a
                ready dine-in order this also closes the open tab. -->
@@ -1408,6 +1428,9 @@
       @close="cashierOrder = null"
       @settle="settleOrder($event); cashierOrder = null"
     />
+
+    <!-- Fiscal receipt (facture ICE/RC/IF + TVA) — issue/print/PDF -->
+    <FiscalReceiptDialog :order="fiscalOrder" @close="fiscalOrder = null" />
   </div>
 </template>
 
@@ -1421,6 +1444,7 @@ import OwnerOrdersTrackModal from "../components/OwnerOrdersTrackModal.vue";
 import OwnerOrders86Board from "../components/OwnerOrders86Board.vue";
 import OwnerOrdersFilterSheet from "../components/OwnerOrdersFilterSheet.vue";
 import OwnerOrdersCashierModal from "../components/OwnerOrdersCashierModal.vue";
+import FiscalReceiptDialog from "../components/FiscalReceiptDialog.vue";
 import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useNowTicker } from "../composables/useNowTicker";
@@ -2518,7 +2542,9 @@ const submitCorrectMethod = async () => {
 // ── Print ticket ──────────────────────────────────────────────────────────────
 // Thermal-friendly receipt printer (shared with OwnerKitchen). Includes tip + the
 // restaurant thank-you note.
-const { printTicket, printBulkTickets } = usePrintTicket();
+const { printTicket, printBulkTickets, printKitchenTicket } = usePrintTicket();
+// Fiscal receipt (facture) dialog target order — null = closed.
+const fiscalOrder = ref(null);
 
 // ── CSV export ────────────────────────────────────────────────────────────────
 // Calls the server export endpoint (up to 5 000 rows, BOM-prefixed for Excel)

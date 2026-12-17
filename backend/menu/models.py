@@ -71,6 +71,18 @@ class Category(models.Model):
             "kitchen screen can filter by station. Leave blank to show everywhere."
         ),
     )
+    tva_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        help_text=(
+            "Per-category TVA rate % for the fiscal receipt breakdown "
+            "(e.g. 10.00 restauration, 20.00 boissons/alcool in Morocco). "
+            "Blank = use the profile default VAT rate. Prices stay TVA-inclusive."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -897,6 +909,14 @@ class OrderItem(models.Model):
         blank=True,
         default="",
         help_text="Prep station snapshot from Category.station at order placement.",
+    )
+    # Per-category TVA snapshot (16 Dec 2026): Category.tva_rate at placement
+    # time, so a later category edit never rewrites a past receipt's tax
+    # breakdown. Null = category had no own rate; the fiscal receipt falls
+    # back to the profile default rate at issue time and freezes it there.
+    tva_rate = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True, default=None,
+        help_text="TVA rate % snapshot from the dish category at order placement. Null = profile default.",
     )
     # Seat-level ordering — captures which seat (cover) ordered this item at a
     # dine-in table.  0 = unassigned (default; today's behavior; one-bill flow).
@@ -1888,3 +1908,52 @@ class Branch(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class FiscalCounter(models.Model):
+    """Sequential fiscal-receipt numbering, one row per calendar year.
+
+    Moroccan factures must carry a continuous sequential number. The counter
+    row is locked with select_for_update inside the issue transaction, so
+    concurrent issues can never mint the same number or skip one on rollback
+    (the increment rolls back with the receipt). Tenant-schema scoped: each
+    restaurant numbers its own receipts from 1 each year.
+    """
+
+    year = models.PositiveIntegerField(unique=True)
+    last_number = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f"fiscal {self.year}: {self.last_number}"
+
+
+class FiscalReceipt(models.Model):
+    """Issued fiscal receipt (facture) for one order — immutable snapshot.
+
+    Issued once per order (re-issue returns the same receipt/number: a
+    reprint is not a new facture). ``snapshot`` freezes everything printed:
+    legal identity (name/ICE/RC/IF/patente/address), lines, per-rate TVA
+    breakdown (HT/TVA/TTC), payment methods and totals, so later profile or
+    menu edits never alter an issued document.
+    """
+
+    order = models.OneToOneField(Order, on_delete=models.PROTECT, related_name="fiscal_receipt")
+    year = models.PositiveIntegerField(db_index=True)
+    number = models.PositiveIntegerField()
+    snapshot = models.JSONField(default=dict)
+    issued_by_user_id = models.IntegerField(null=True, blank=True)
+    issued_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-issued_at",)
+        constraints = [
+            models.UniqueConstraint(fields=["year", "number"], name="uniq_fiscal_year_number"),
+        ]
+
+    @property
+    def display_number(self) -> str:
+        return f"{self.year}-{self.number:06d}"
+
+    def __str__(self) -> str:
+        return f"Facture {self.display_number} (order {self.order_id})"

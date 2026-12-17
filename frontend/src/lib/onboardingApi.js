@@ -243,6 +243,8 @@ export const categoryApi = {
       course: Number(cat.course) || 0,
       // Prep station (kitchen-screen filter) — free text, capped like the model (40).
       station: String(cat.station || "").trim().slice(0, 40),
+      // Per-category TVA % for the fiscal receipt; blank/null = profile default.
+      tva_rate: cat.tva_rate === "" || cat.tva_rate == null ? null : Number(cat.tva_rate),
     };
     try {
       let result;
