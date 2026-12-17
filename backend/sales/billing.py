@@ -159,7 +159,9 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             invoice.save(update_fields=["status", "updated_at"])
 
     unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
-    current = unpaid[0] if unpaid else (invoices[0] if invoices else None)
+    # Oldest unpaid first: cash collection settles the earliest debt, and
+    # a newer due invoice must never mask an older suspended one.
+    current = unpaid[-1] if unpaid else (invoices[0] if invoices else None)
     suspended_invoice = next(
         (i for i in unpaid if i.status == SubscriptionInvoice.Status.SUSPENDED), None
     )
@@ -208,9 +210,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             .select_related("plan", "recorded_by")
             .order_by("-period_start", "-id")
         )
+    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
     if current is None and invoices:
-        unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
-        current = unpaid[0] if unpaid else invoices[0]
+        current = unpaid[-1] if unpaid else invoices[0]
 
     trial_ends_at = getattr(sub, "trial_ends_at", None) if sub else None
     in_trial = bool(trial_ends_at and timezone.now() < trial_ends_at)
@@ -219,9 +221,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         trial_days_left = max(0, (timezone.localtime(trial_ends_at).date() - today).days)
 
     status = "active"
-    if current is not None and current.status == SubscriptionInvoice.Status.SUSPENDED:
+    if any(i.status == SubscriptionInvoice.Status.SUSPENDED for i in unpaid):
         status = "suspended"
-    elif current is not None and current.status == SubscriptionInvoice.Status.OVERDUE:
+    elif any(i.status == SubscriptionInvoice.Status.OVERDUE for i in unpaid):
         status = "grace"
     elif in_trial:
         status = "trialing"
@@ -451,6 +453,8 @@ def tenant_billing_suspended(tenant) -> bool:
     tenancy.menu_only: unknown state must never take a restaurant down.
     """
     if tenant is None or getattr(tenant, "schema_name", "") in ("", get_public_schema_name()):
+        return False
+    if not isinstance(getattr(tenant, "id", None), int):
         return False
     try:
         with schema_context(get_public_schema_name()):

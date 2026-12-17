@@ -6048,7 +6048,11 @@ class MarketplaceMenuView(APIView):
         except Tenant.DoesNotExist:
             return Response({"detail": "Restaurant not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
         # Suspended/canceled tenants are not reachable via the marketplace.
-        if tenant.lifecycle_status != Tenant.LifecycleStatus.ACTIVE:
+        # Sync billing first: a past-grace tenant whose lifecycle row has
+        # not been flipped yet (cron/owner-read not run) is still refused.
+        from sales.billing import tenant_billing_suspended
+
+        if tenant_billing_suspended(tenant) or tenant.lifecycle_status != Tenant.LifecycleStatus.ACTIVE:
             return Response({"detail": "Restaurant is not available.", "code": "unavailable"}, status=status.HTTP_404_NOT_FOUND)
 
         # ONE key per tenant — see the cache notes above _mkt_menu_cache_key. Locale is
@@ -6429,8 +6433,12 @@ class MarketplacePlaceOrderView(APIView):
             tenant = Tenant.objects.get(slug=restaurant_slug)
         except Tenant.DoesNotExist:
             return Response({"detail": "Restaurant not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
-        # Refuse marketplace orders to suspended/canceled tenants.
-        if tenant.lifecycle_status != Tenant.LifecycleStatus.ACTIVE:
+        # Refuse marketplace orders to suspended/canceled tenants. Sync
+        # billing first (see MarketplaceMenuView): past-grace unpaid must
+        # refuse even before the daily enforcement cron flips lifecycle.
+        from sales.billing import tenant_billing_suspended
+
+        if tenant_billing_suspended(tenant) or tenant.lifecycle_status != Tenant.LifecycleStatus.ACTIVE:
             return Response({"detail": "Restaurant is not available.", "code": "unavailable"}, status=status.HTTP_404_NOT_FOUND)
 
         # IDENTITY-1: the signed-in customer (if any) is request.user, hydrated by

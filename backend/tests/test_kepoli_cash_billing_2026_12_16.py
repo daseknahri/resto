@@ -269,3 +269,82 @@ class CommercialFinalGapTests(TransactionTestCase):
         self.assertEqual(_signup_domain_suffix("demo.localhost"), "localhost")
         self.assertEqual(_signup_domain_suffix("kepoli.example.com"), "")
         self.assertEqual(_signup_domain_suffix("evil.example"), "")
+
+
+class LaunchTomorrowGapTests(TransactionTestCase):
+    """17 Dec launch-tomorrow hunt: suspension enforcement seams."""
+
+    def setUp(self):
+        from tenancy.models import Plan
+
+        self.plan = Plan.objects.create(
+            name="Basic", code="starter", price_monthly=Decimal("99.00"), currency="MAD"
+        )
+        self.tenant = _tenant("launch-resto", self.plan)
+        from sales.models import Subscription
+
+        Subscription.objects.create(
+            tenant=self.tenant, plan=self.plan, status="active",
+            end_date=timezone.localdate() + timedelta(days=60),
+        )
+
+    def _invoice(self, days_ago, amount="99.00"):
+        from sales.models import SubscriptionInvoice
+
+        start = timezone.localdate() - timedelta(days=days_ago)
+        return SubscriptionInvoice.objects.create(
+            tenant=self.tenant, plan=self.plan, amount=Decimal(amount),
+            currency="MAD", period_start=start,
+            period_end=start + timedelta(days=30), due_date=start, status="due",
+        )
+
+    def test_newer_due_invoice_never_masks_older_suspended(self):
+        from sales.billing import sync_tenant_billing, tenant_billing_suspended
+        from tenancy.models import Tenant
+
+        old = self._invoice(days_ago=40, amount="99.00")   # past grace
+        self._invoice(days_ago=-20, amount="249.00")        # newer, not due
+        state = sync_tenant_billing(self.tenant)
+        self.assertEqual(state["status"], "suspended")
+        self.assertTrue(state["is_suspended"])
+        # Cash collection settles the oldest debt first.
+        self.assertEqual(state["current_invoice"]["id"], old.id)
+        self.assertEqual(state["amount_due"], "99.00")
+        self.assertEqual(
+            Tenant.objects.get(pk=self.tenant.pk).lifecycle_status,
+            Tenant.LifecycleStatus.SUSPENDED,
+        )
+        self.assertTrue(tenant_billing_suspended(self.tenant))
+
+    def test_marketplace_refuses_past_grace_before_cron_flips_lifecycle(self):
+        from rest_framework.test import APIRequestFactory
+
+        from accounts.views import MarketplaceMenuView, MarketplacePlaceOrderView
+        from tenancy.models import Tenant
+
+        self._invoice(days_ago=40)
+        # Lifecycle row still ACTIVE: daily cron / owner billing read has
+        # not run yet. Marketplace must sync billing and refuse anyway.
+        self.assertEqual(
+            Tenant.objects.get(pk=self.tenant.pk).lifecycle_status,
+            Tenant.LifecycleStatus.ACTIVE,
+        )
+        factory = APIRequestFactory()
+        resp = MarketplacePlaceOrderView.as_view()(
+            factory.post(
+                "/api/marketplace/order/",
+                {"restaurant": "launch-resto", "items": [{"slug": "x", "qty": 1}]},
+                format="json",
+            )
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.data["code"], "unavailable")
+        self.assertEqual(
+            Tenant.objects.get(pk=self.tenant.pk).lifecycle_status,
+            Tenant.LifecycleStatus.SUSPENDED,
+        )
+        resp = MarketplaceMenuView.as_view()(
+            factory.get("/api/marketplace/menu/launch-resto/"), slug="launch-resto"
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.data["code"], "unavailable")
