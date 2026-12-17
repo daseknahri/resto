@@ -169,7 +169,7 @@ class SlugPathResolutionTests(SimpleTestCase):
             resp = OGView.as_view()(req)
 
         html = resp.content.decode()
-        self.assertIn("Rostoy", html)
+        self.assertIn("Kepoli", html)
 
 
 # ── Platform fallback ─────────────────────────────────────────────────────────
@@ -177,7 +177,7 @@ class SlugPathResolutionTests(SimpleTestCase):
 class PlatformFallbackTests(SimpleTestCase):
 
     def test_platform_defaults_when_nothing_matches(self):
-        """When no tenant is found, the platform Rostoy defaults are used."""
+        """When no tenant is found, the platform Kepoli defaults are used."""
         with patch("accounts.og_views.cache") as mock_cache, \
              patch("accounts.og_views.Domain") as MockDomain:
             MockDomain.objects.select_related.return_value.get.side_effect = Exception("no domain")
@@ -188,7 +188,7 @@ class PlatformFallbackTests(SimpleTestCase):
             resp = OGView.as_view()(req)
 
         html = resp.content.decode()
-        self.assertIn("Rostoy", html)
+        self.assertIn("Kepoli", html)
         self.assertIn("Order food, shop local", html)
         self.assertIn("icon-512.png", html)
 

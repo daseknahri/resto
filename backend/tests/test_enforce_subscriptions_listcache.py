@@ -55,6 +55,13 @@ class _FakeTenantManager:
         qs.update = MagicMock(return_value=len(rows))
         return qs
 
+    def exclude(self, *args, **kwargs):
+        # --apply first syncs cash billing for every non-public tenant
+        # (Tenant.objects.exclude(schema_name="public")). That loop is
+        # covered by the DB-backed billing tests; these mock-only tests
+        # assert only the list-cache bust, so yield no tenants to sync.
+        return []
+
 
 def _run_command(*, active=None, billing_suspended=None, sub_valid_map=None,
                  has_any_sub=True, apply=True):
