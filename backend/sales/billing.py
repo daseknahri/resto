@@ -29,6 +29,7 @@ from decimal import Decimal
 from urllib.parse import quote_plus
 
 from django.conf import settings
+from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
@@ -38,7 +39,17 @@ from tenancy.tiering import external_plan_code
 
 from .models import AdminAuditLog, Subscription, SubscriptionInvoice
 
-TRIAL_DAYS = int(os.getenv("ROSTOY_TRIAL_DAYS", "14") or 14)
+def _trial_days_from_env(value) -> int:
+    """Parse ROSTOY_TRIAL_DAYS fail-safe: a typo must never crash import
+    (whole API down) or grant a zero/absurd trial. Default 14, clamp 1..90."""
+    try:
+        days = int(str(value or "").strip() or 14)
+    except (TypeError, ValueError):
+        return 14
+    return max(1, min(days, 90))
+
+
+TRIAL_DAYS = _trial_days_from_env(os.getenv("ROSTOY_TRIAL_DAYS", "14"))
 FOUNDING_PRICES = {"starter": Decimal("99.00"), "basic": Decimal("99.00"), "pro": Decimal("249.00")}
 
 
@@ -57,7 +68,14 @@ def add_one_month(d: date) -> date:
 def plan_amount(plan) -> Decimal:
     price = getattr(plan, "price_monthly", None)
     if price is not None:
-        return Decimal(str(price))
+        try:
+            amount = Decimal(str(price))
+        except Exception:
+            amount = Decimal("0.00")
+        if amount > 0:
+            return amount
+    # A zero/negative/misconfigured plan price must never silently bill
+    # 0 MAD forever: fall back to the founding price for known plans.
     return FOUNDING_PRICES.get((getattr(plan, "code", "") or "").lower(), Decimal("0.00"))
 
 
@@ -72,12 +90,18 @@ def latest_subscription(tenant):
 
 def ensure_invoice_for_period(tenant, plan, period_start: date) -> SubscriptionInvoice:
     """Idempotent: unique (tenant, period_start) — retries never double-bill."""
+    amount = plan_amount(plan)
+    if amount <= 0:
+        raise ValueError(
+            "Plan price is not configured; refusing to issue a zero-amount "
+            "subscription invoice."
+        )
     invoice, _created = SubscriptionInvoice.objects.get_or_create(
         tenant_id=tenant.id,
         period_start=period_start,
         defaults={
             "plan": plan,
-            "amount": plan_amount(plan),
+            "amount": amount,
             "currency": getattr(plan, "currency", "") or "MAD",
             "period_end": add_one_month(period_start),
             "due_date": period_start,
@@ -313,20 +337,32 @@ def whatsapp_reminder(tenant, invoice) -> dict | None:
 
 def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", request=None):
     """Admin records cash received -> paid + subscription extended + reactivated."""
-    with schema_context(get_public_schema_name()):
+    with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
-            SubscriptionInvoice.objects.select_related("tenant", "plan")
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
             .filter(pk=invoice_id)
             .first()
         )
         if invoice is None:
             raise ValueError("Invoice not found.")
-        if invoice.status == SubscriptionInvoice.Status.PAID:
-            return invoice  # idempotent re-record: already in the ledger
-        if amount is not None and Decimal(str(amount)) != invoice.amount:
+        if amount is None or str(amount).strip() == "":
+            raise ValueError(
+                f"Cash amount is required and must equal the invoice amount "
+                f"({invoice.amount} {invoice.currency})."
+            )
+        try:
+            amount_dec = Decimal(str(amount))
+        except Exception:
+            raise ValueError("Cash amount must be a number.") from None
+        if amount_dec != invoice.amount:
             raise ValueError(
                 f"Cash amount must equal the invoice amount ({invoice.amount} {invoice.currency})."
             )
+        if invoice.status == SubscriptionInvoice.Status.PAID:
+            return invoice  # idempotent re-record: already in the ledger
+        if invoice.status == SubscriptionInvoice.Status.VOID:
+            raise ValueError("This invoice is void and cannot be paid; issue a new invoice.")
         now = timezone.now()
         invoice.status = SubscriptionInvoice.Status.PAID
         invoice.payment_method = "cash"
@@ -338,9 +374,13 @@ def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", req
         )
         sub = latest_subscription(invoice.tenant)
         if sub is not None:
+            sub = Subscription.objects.select_for_update().get(pk=sub.pk)
             sub.status = "active"
             sub.plan = invoice.plan
-            sub.end_date = invoice.period_end
+            # Paying an older invoice must never shorten a subscription
+            # that a newer payment already extended.
+            if sub.end_date is None or invoice.period_end > sub.end_date:
+                sub.end_date = invoice.period_end
             sub.trial_ends_at = None
             sub.save(update_fields=["status", "plan", "end_date", "trial_ends_at"])
         AdminAuditLog.objects.create(

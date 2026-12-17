@@ -111,6 +111,20 @@ def _existing_tenant_for_retry(email: str, password: str):
     return user, None
 
 
+def _signup_domain_suffix(request_host: str) -> str:
+    """Tenant suffix for public signup is server-decided, never client input.
+
+    A client-supplied suffix would let anyone provision a tenant under an
+    arbitrary domain (brand apex, a victim domain) instead of the configured
+    TENANT_DOMAIN_SUFFIX. Local dev hosts keep the localhost suffix; every
+    other host returns "" so provision_lead uses the configured fallback.
+    """
+    host = (request_host or "").strip().lower().split(":")[0].strip(".")
+    if host in {"localhost", "127.0.0.1"} or host.endswith(".localhost"):
+        return "localhost"
+    return ""
+
+
 class PublicSignupView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [PublicSignupThrottle]
@@ -217,7 +231,7 @@ class PublicSignupView(APIView):
             try:
                 result = provision_lead(
                     lead,
-                    domain_suffix=str(data.get("domain_suffix") or "localhost"),
+                    domain_suffix=_signup_domain_suffix(request.get_host()),
                     requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
                 )
             except ValueError as exc:

@@ -67,7 +67,15 @@ $requiredKeys = @(
     "VITE_API_BASE_URL",
     "VITE_ADMIN_API_BASE_URL",
     "VITE_PLATFORM_PUBLIC_HOSTS",
-    "VITE_APP_NAME"
+    "VITE_APP_NAME",
+    "CELERY_BROKER_URL",
+    "KEPOLI_CASH_WHATSAPP",
+    "KEPOLI_CAPTCHA_SECRET",
+    "ROSTOY_TRIAL_DAYS",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_VISION_MODEL",
+    "VITE_BRAND_DOMAIN",
+    "VITE_SUPPORT_EMAIL"
 )
 
 $missing = @()
@@ -211,6 +219,32 @@ if ($smtpBackend -eq "django.core.mail.backends.smtp.EmailBackend") {
 }
 
 if ($ExpectProductionValues) {
+    # Commercial hard gates: without these, cash collection has no contact
+    # number and Celery beat/worker idle, so subscription enforcement
+    # (enforce_subscriptions) silently never runs.
+    $cashDigits = ([string]$envMap["KEPOLI_CASH_WHATSAPP"]) -replace "[^0-9]", ""
+    if ($cashDigits.Length -lt 9) {
+        Write-Host "KEPOLI_CASH_WHATSAPP must be the real cash-collection number (country code + digits) before public signup/billing opens." -ForegroundColor Red
+        exit 1
+    }
+    if (-not [string]$envMap["CELERY_BROKER_URL"]) {
+        Write-Host "CELERY_BROKER_URL is required in production: without it worker/beat idle and subscription enforcement never runs." -ForegroundColor Red
+        exit 1
+    }
+    if ([string]$envMap["DJANGO_DEBUG"] -ne "False") {
+        Write-Host "DJANGO_DEBUG must be False in production." -ForegroundColor Red
+        exit 1
+    }
+    if (-not [string]$envMap["KEPOLI_CAPTCHA_SECRET"]) {
+        $warnings += "KEPOLI_CAPTCHA_SECRET is empty: public signup has no captcha (throttle/honeypot only)."
+    }
+    if (-not [string]$envMap["OPENROUTER_API_KEY"]) {
+        $warnings += "OPENROUTER_API_KEY is empty: menu-photo import will return not_configured."
+    }
+    [int]$trialDays = 0
+    if (-not [int]::TryParse([string]$envMap["ROSTOY_TRIAL_DAYS"], [ref]$trialDays) -or $trialDays -lt 1 -or $trialDays -gt 90) {
+        $warnings += "ROSTOY_TRIAL_DAYS should be an integer in 1..90 (code defaults to 14 on invalid values)."
+    }
     if (-not ([string]$envMap["PUBLIC_MENU_BASE_URL"]).StartsWith("https://")) {
         $warnings += "PUBLIC_MENU_BASE_URL should use https:// in production."
     }

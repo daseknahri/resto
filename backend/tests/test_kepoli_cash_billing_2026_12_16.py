@@ -193,3 +193,79 @@ class SignupGuardTests(TransactionTestCase):
         self.assertFalse(resp.data["created"])
         self.assertEqual(resp.data["tenant"]["slug"], "retry-resto")
         provision.assert_not_called()
+
+
+class CommercialFinalGapTests(TransactionTestCase):
+    """17 Dec commercial gap hunt: cash ledger + signup suffix hardening."""
+
+    def setUp(self):
+        from tenancy.models import Plan
+
+        self.plan = Plan.objects.create(
+            name="Basic", code="starter", price_monthly=Decimal("99.00"), currency="MAD"
+        )
+        self.tenant = _tenant("gap-resto", self.plan)
+
+    def _invoice(self, status="due", period_start=None):
+        from sales.models import SubscriptionInvoice
+
+        start = period_start or timezone.localdate()
+        return SubscriptionInvoice.objects.create(
+            tenant=self.tenant, plan=self.plan, amount=Decimal("99.00"),
+            currency="MAD", period_start=start,
+            period_end=start + timedelta(days=30), due_date=start, status=status,
+        )
+
+    def test_void_invoice_cannot_be_paid_and_amount_is_required(self):
+        from sales.billing import record_cash_payment
+
+        void = self._invoice(status="void")
+        with self.assertRaises(ValueError):
+            record_cash_payment(void.id, actor=None, amount="99.00")
+        due = self._invoice(period_start=timezone.localdate() + timedelta(days=40))
+        with self.assertRaises(ValueError):
+            record_cash_payment(due.id, actor=None, amount=None)
+        with self.assertRaises(ValueError):
+            record_cash_payment(due.id, actor=None, amount="not-a-number")
+
+    def test_paying_older_invoice_never_shortens_subscription(self):
+        from sales.billing import record_cash_payment
+        from sales.models import Subscription
+
+        far_end = timezone.localdate() + timedelta(days=300)
+        Subscription.objects.create(
+            tenant=self.tenant, plan=self.plan, status="active", end_date=far_end
+        )
+        old = self._invoice()
+        record_cash_payment(old.id, actor=None, amount="99.00")
+        sub = Subscription.objects.get(tenant=self.tenant)
+        self.assertEqual(sub.end_date, far_end)
+
+    def test_zero_plan_price_falls_back_and_unknown_plan_refuses_zero_invoice(self):
+        from sales.billing import ensure_invoice_for_period, plan_amount
+        from tenancy.models import Plan
+
+        self.plan.price_monthly = Decimal("0.00")
+        self.assertEqual(plan_amount(self.plan), Decimal("99.00"))
+        unknown = Plan.objects.create(
+            name="Mystery", code="mystery", price_monthly=Decimal("0.00")
+        )
+        with self.assertRaises(ValueError):
+            ensure_invoice_for_period(self.tenant, unknown, timezone.localdate())
+
+    def test_trial_days_env_parse_is_fail_safe(self):
+        from sales.billing import _trial_days_from_env
+
+        self.assertEqual(_trial_days_from_env("14"), 14)
+        self.assertEqual(_trial_days_from_env(""), 14)
+        self.assertEqual(_trial_days_from_env("fourteen"), 14)
+        self.assertEqual(_trial_days_from_env("0"), 1)
+        self.assertEqual(_trial_days_from_env("365"), 90)
+
+    def test_signup_domain_suffix_is_server_decided(self):
+        from sales.billing_views import _signup_domain_suffix
+
+        self.assertEqual(_signup_domain_suffix("localhost:5180"), "localhost")
+        self.assertEqual(_signup_domain_suffix("demo.localhost"), "localhost")
+        self.assertEqual(_signup_domain_suffix("kepoli.example.com"), "")
+        self.assertEqual(_signup_domain_suffix("evil.example"), "")
