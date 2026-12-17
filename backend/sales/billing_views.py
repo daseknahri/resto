@@ -1,4 +1,4 @@
-"""Self-signup auto-provision + cash billing API (16 Dec 2026 decisions).
+"""Self-signup auto-provision + cash/bank-transfer billing API (16-17 Dec 2026).
 
 POST /api/public/signup/            public restaurant signup -> owner +
                                     tenant provisioned immediately, 14-day
@@ -7,7 +7,8 @@ GET  /api/owner/billing/            owner billing state (trial countdown,
                                     amount due, cash instructions, WhatsApp).
 GET  /api/admin/billing/invoices/   platform-admin cash ledger.
 POST /api/admin/billing/invoices/<id>/record-cash/
-                                    admin records cash received (audit).
+                                    admin records a received payment
+                                    (method cash|bank_transfer, audit).
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from tenancy.tiering import external_plan_code
 
 from .billing import (
     TRIAL_DAYS,
-    record_cash_payment,
+    record_payment,
     serialize_invoice,
     sync_tenant_billing,
 )
@@ -337,12 +338,13 @@ class AdminRecordCashView(APIView):
 
     def post(self, request, invoice_id):
         try:
-            invoice = record_cash_payment(
+            invoice = record_payment(
                 invoice_id,
                 actor=request.user,
                 amount=(request.data or {}).get("amount"),
                 note=str((request.data or {}).get("note") or ""),
                 request=request,
+                method=str((request.data or {}).get("method") or "cash"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

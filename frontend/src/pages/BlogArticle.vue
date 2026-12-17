@@ -15,6 +15,14 @@
         <h2 class="ui-display text-xl font-semibold text-white">{{ section.heading }}</h2>
         <p v-for="(para, i) in section.paragraphs" :key="i" class="leading-7 text-slate-200">{{ para }}</p>
       </section>
+      <aside class="ui-command-deck space-y-3 p-5">
+        <h2 class="ui-display text-lg font-semibold text-white">{{ t("blog.ctaTitle") }}</h2>
+        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody") }}</p>
+        <div class="flex flex-wrap gap-2">
+          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup") }}</RouterLink>
+          <RouterLink :to="{ name: 'business' }" class="ui-btn-outline ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaBusiness") }}</RouterLink>
+        </div>
+      </aside>
       <footer class="space-y-3 border-t border-slate-800 pt-5">
         <h2 class="ui-display text-lg font-semibold text-white">{{ t("blog.moreArticles") }}</h2>
         <ul class="space-y-2 text-sm">

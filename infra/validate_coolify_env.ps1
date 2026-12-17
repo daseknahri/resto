@@ -70,6 +70,9 @@ $requiredKeys = @(
     "VITE_APP_NAME",
     "CELERY_BROKER_URL",
     "KEPOLI_CASH_WHATSAPP",
+    "KEPOLI_BANK_BENEFICIARY",
+    "KEPOLI_BANK_NAME",
+    "KEPOLI_BANK_RIB",
     "KEPOLI_CAPTCHA_SECRET",
     "ROSTOY_TRIAL_DAYS",
     "OPENROUTER_API_KEY",
@@ -222,6 +225,10 @@ if ($ExpectProductionValues) {
     # Commercial hard gates: without these, cash collection has no contact
     # number and Celery beat/worker idle, so subscription enforcement
     # (enforce_subscriptions) silently never runs.
+    $bankRibDigits = ([string]$envMap["KEPOLI_BANK_RIB"]) -replace "[^0-9]", ""
+    if (($bankRibDigits.Length -gt 0 -and $bankRibDigits.Length -ne 24) -or ($bankRibDigits.Length -eq 24 -and -not ([string]$envMap["KEPOLI_BANK_BENEFICIARY"]).Trim())) {
+        Write-Host "WARNING: KEPOLI_BANK_RIB must be 24 digits with KEPOLI_BANK_BENEFICIARY set, or bank-transfer instructions stay hidden (cash only)." -ForegroundColor Yellow
+    }
     $cashDigits = ([string]$envMap["KEPOLI_CASH_WHATSAPP"]) -replace "[^0-9]", ""
     if ($cashDigits.Length -lt 9) {
         Write-Host "KEPOLI_CASH_WHATSAPP must be the real cash-collection number (country code + digits) before public signup/billing opens." -ForegroundColor Red

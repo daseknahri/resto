@@ -121,11 +121,22 @@
           class="ui-btn-primary inline-flex px-4 py-2 text-sm"
         >{{ t('cashBilling.whatsappCta') }}</a>
         <p v-else class="text-xs text-slate-400">{{ t('cashBilling.whatsappNotConfigured') }}</p>
+        <div class="border-t border-slate-800 pt-3">
+          <p class="font-semibold text-white">{{ t('cashBilling.wireTitle') }}</p>
+          <template v-if="cashBilling.bank_instructions?.configured">
+            <p>{{ t('cashBilling.wireBeneficiary') }}: <strong>{{ cashBilling.bank_instructions.beneficiary }}</strong></p>
+            <p v-if="cashBilling.bank_instructions.bank_name">{{ t('cashBilling.wireBank') }}: {{ cashBilling.bank_instructions.bank_name }}</p>
+            <p>{{ t('cashBilling.wireRib') }}: <code class="break-all">{{ cashBilling.bank_instructions.rib }}</code></p>
+            <p>{{ t('cashBilling.wireReference') }}: <code>{{ cashBilling.bank_instructions.reference }}</code></p>
+            <p class="text-xs text-slate-400">{{ t('cashBilling.wireProof') }}</p>
+          </template>
+          <p v-else class="text-xs text-slate-400">{{ t('cashBilling.wireNotConfigured') }}</p>
+        </div>
       </div>
       <div v-if="cashBilling.invoices?.length" class="space-y-1 text-xs text-slate-400">
         <p class="ui-kicker">{{ t('cashBilling.historyTitle') }}</p>
         <p v-for="inv in cashBilling.invoices" :key="inv.id" class="tabular-nums">
-          {{ inv.period_start }} → {{ inv.period_end }} · {{ inv.amount }} {{ inv.currency }} · {{ inv.status }}
+          {{ inv.period_start }} → {{ inv.period_end }} · {{ inv.amount }} {{ inv.currency }} · {{ inv.status }}<span v-if="inv.status === 'paid'"> · {{ inv.payment_method === 'bank_transfer' ? t('cashBilling.methodWire') : t('cashBilling.methodCash') }}</span>
         </p>
       </div>
     </section>

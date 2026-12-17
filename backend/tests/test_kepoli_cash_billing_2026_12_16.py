@@ -348,3 +348,70 @@ class LaunchTomorrowGapTests(TransactionTestCase):
         )
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(resp.data["code"], "unavailable")
+
+
+class OwnerJourneyWireTests(TransactionTestCase):
+    """17 Dec owner journey: bank transfer (virement) beside cash."""
+
+    def setUp(self):
+        from tenancy.models import Plan
+
+        self.plan = Plan.objects.create(
+            name="Basic", code="starter", price_monthly=Decimal("99.00"), currency="MAD"
+        )
+        self.tenant = _tenant("wire-resto", self.plan)
+        from sales.models import Subscription
+
+        trial_end = timezone.now() + timedelta(days=14)
+        Subscription.objects.create(
+            tenant=self.tenant, plan=self.plan, status="trialing",
+            trial_ends_at=trial_end, end_date=trial_end.date(),
+        )
+
+    def test_bank_instructions_hidden_until_valid_rib_and_beneficiary(self):
+        from sales.billing import sync_tenant_billing
+
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+
+            for k in ("KEPOLI_BANK_RIB", "KEPOLI_BANK_BENEFICIARY", "KEPOLI_BANK_NAME"):
+                os.environ.pop(k, None)
+            state = sync_tenant_billing(self.tenant)
+            self.assertFalse(state["bank_instructions"]["configured"])
+            self.assertIsNone(state["bank_instructions"]["rib"])
+            self.assertEqual(state["payment_methods"], ["cash", "bank_transfer"])
+        # Partial / wrong-length RIB is never shown as payable.
+        with patch.dict("os.environ", {"KEPOLI_BANK_RIB": "12345", "KEPOLI_BANK_BENEFICIARY": "Kepoli"}):
+            state = sync_tenant_billing(self.tenant)
+            self.assertFalse(state["bank_instructions"]["configured"])
+            self.assertIsNone(state["bank_instructions"]["rib"])
+        # Valid 24-digit RIB + beneficiary -> shown with reference motif.
+        rib = "007780000123456789012345"
+        with patch.dict(
+            "os.environ",
+            {"KEPOLI_BANK_RIB": rib, "KEPOLI_BANK_BENEFICIARY": "Kepoli SARL", "KEPOLI_BANK_NAME": "Banque Test"},
+        ):
+            state = sync_tenant_billing(self.tenant)
+            info = state["bank_instructions"]
+            self.assertTrue(info["configured"])
+            self.assertEqual(info["rib"], rib)
+            self.assertEqual(info["beneficiary"], "Kepoli SARL")
+            self.assertTrue(info["reference"].startswith("wire-resto-"))
+
+    def test_record_bank_transfer_reactivates_and_audits_method(self):
+        from sales.billing import record_payment, sync_tenant_billing
+        from sales.models import AdminAuditLog, SubscriptionInvoice
+
+        sync_tenant_billing(self.tenant)
+        invoice = SubscriptionInvoice.objects.get(tenant=self.tenant)
+        with self.assertRaises(ValueError):
+            record_payment(invoice.id, actor=None, amount="99.00", method="card")
+        paid = record_payment(
+            invoice.id, actor=None, amount="99.00", method="bank_transfer", note="virement recu"
+        )
+        self.assertEqual(paid.status, "paid")
+        self.assertEqual(paid.payment_method, "bank_transfer")
+        log = AdminAuditLog.objects.filter(
+            action="subscription_cash_recorded", tenant_id=self.tenant.id
+        ).latest("id")
+        self.assertEqual(log.metadata.get("method"), "bank_transfer")

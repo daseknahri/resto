@@ -25,6 +25,13 @@
         <h2 class="ui-display text-2xl font-semibold text-white">{{ t("signup.successTitle") }}</h2>
         <p class="text-sm leading-6 text-slate-300">{{ t("signup.successBody") }}</p>
         <p class="text-sm font-semibold text-slate-100">{{ created.tenant.name }} · {{ created.tenant.domain || created.tenant.slug }}</p>
+        <ol class="list-decimal space-y-1 ps-5 text-sm leading-6 text-slate-300">
+          <li>{{ t("signup.successStep1") }}</li>
+          <li>{{ t("signup.successStep2") }}</li>
+          <li>{{ t("signup.successStep3") }}</li>
+          <li>{{ t("signup.successStep4") }}</li>
+        </ol>
+        <p class="text-xs text-slate-400">{{ t("signup.successKeep") }}</p>
         <a :href="signinUrl" class="ui-btn-primary ui-touch-target inline-flex px-5 py-2 text-sm">{{ t("signup.goSignin") }}</a>
       </div>
 

@@ -1,12 +1,14 @@
-"""Cash subscription billing + trial enforcement (user decisions, 16 Dec 2026).
+"""Cash / bank-transfer subscription billing + trial enforcement (16-17 Dec 2026).
 
 Decisions implemented here:
 * Auto-provision self-signup starts a 14-day trial (``TRIAL_DAYS``,
   env ``ROSTOY_TRIAL_DAYS``).
-* Collection is CASH: an invoice is generated for the first paid period
-  (due at trial end) and for each renewal (due at subscription end).
-  The owner sees the amount due + cash instructions + a WhatsApp link;
-  a platform admin records cash received in the ledger
+* Collection is CASH or BANK TRANSFER (virement): an invoice is
+  generated for the first paid period (due at trial end) and for each
+  renewal (due at subscription end). The owner sees the amount due +
+  cash instructions (WhatsApp) and, when configured, bank-transfer
+  instructions (beneficiary / bank / RIB from env, never invented);
+  a platform admin records the received payment in the ledger
   (``SubscriptionInvoice`` + ``AdminAuditLog``).
 * Grace: 7 days after the due date (``Tenant.GRACE_PERIOD_DAYS``) the
   tenant keeps operating with a banner (invoice ``overdue``, phase
@@ -256,6 +258,8 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         ),
         "currency": current.currency if current is not None else "MAD",
         "cash_instructions": cash_instructions(tenant, current),
+        "bank_instructions": bank_instructions(tenant, current),
+        "payment_methods": ["cash", "bank_transfer"],
         "whatsapp_reminder": whatsapp_reminder(tenant, current),
     }
 
@@ -321,6 +325,46 @@ def cash_instructions(tenant, invoice) -> dict:
     }
 
 
+def _payment_reference(tenant, invoice) -> str:
+    if invoice is not None:
+        return f"{getattr(tenant, 'slug', '')}-{invoice.period_start.isoformat()}"
+    return getattr(tenant, "slug", "")
+
+
+def bank_instructions(tenant, invoice) -> dict:
+    """Honest bank-transfer (virement) instructions — no invented RIB.
+
+    Beneficiary / bank / RIB come from env ``KEPOLI_BANK_BENEFICIARY`` /
+    ``KEPOLI_BANK_NAME`` / ``KEPOLI_BANK_RIB``. A Moroccan RIB is 24
+    digits; anything else is reported as not configured (never shown to
+    the owner as payable), so a typo can never send money to a wrong
+    account. The owner quotes the payment reference as the transfer
+    motif and sends the proof on WhatsApp; activation is recorded by
+    the admin once the transfer is seen on the account.
+    """
+    rib_digits = "".join(ch for ch in os.getenv("KEPOLI_BANK_RIB", "") if ch.isdigit())
+    beneficiary = os.getenv("KEPOLI_BANK_BENEFICIARY", "").strip()
+    bank_name = os.getenv("KEPOLI_BANK_NAME", "").strip()
+    configured = len(rib_digits) == 24 and bool(beneficiary)
+    return {
+        "method": "bank_transfer",
+        "configured": configured,
+        "beneficiary": beneficiary or None,
+        "bank_name": bank_name or None,
+        "rib": rib_digits if configured else None,
+        "reference": _payment_reference(tenant, invoice),
+        "note": (
+            "Transfer the exact amount and put the reference as the motif, "
+            "then send the proof on WhatsApp. Activation is recorded by "
+            "the Kepoli team once the transfer is received."
+            if configured
+            else "Bank transfer is not configured yet "
+            "(set KEPOLI_BANK_RIB + KEPOLI_BANK_BENEFICIARY). "
+            "Pay in cash instead, quoting your reference."
+        ),
+    }
+
+
 def whatsapp_reminder(tenant, invoice) -> dict | None:
     """wa.me link + message the owner (or admin) can send about cash due."""
     info = cash_instructions(tenant, invoice)
@@ -329,16 +373,24 @@ def whatsapp_reminder(tenant, invoice) -> dict | None:
         return None
     message = (
         f"Bonjour, je suis {getattr(tenant, 'name', '')} ({getattr(tenant, 'slug', '')}). "
-        f"Je veux payer mon abonnement Rostoy en especes: {invoice.amount} {invoice.currency} "
+        f"Je veux payer mon abonnement Kepoli (Rostoy) en especes ou par virement: "
+        f"{invoice.amount} {invoice.currency} "
         f"pour la periode {invoice.period_start.isoformat()} au {invoice.period_end.isoformat()} "
-        f"(reference {info['reference']}). Merci de me confirmer ou et quand payer."
+        f"(reference {info['reference']}). Merci de me confirmer comment payer "
+        f"et de valider mon paiement."
     )
     link = f"https://wa.me/{number}?text={quote_plus(message)}" if number else None
     return {"message": message, "link": link, "number_configured": bool(number)}
 
 
-def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", request=None):
-    """Admin records cash received -> paid + subscription extended + reactivated."""
+PAYMENT_METHODS = ("cash", "bank_transfer")
+
+
+def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=None, method: str = "cash"):
+    """Admin records a received payment (cash or bank transfer) -> paid +
+    subscription extended + reactivated. Exact amount only; the method is
+    stored on the invoice and in the audit log so cash-in-hand and bank
+    receipts reconcile separately."""
     with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
@@ -348,18 +400,21 @@ def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", req
         )
         if invoice is None:
             raise ValueError("Invoice not found.")
+        method = str(method or "cash").strip().lower()
+        if method not in PAYMENT_METHODS:
+            raise ValueError("Payment method must be cash or bank_transfer.")
         if amount is None or str(amount).strip() == "":
             raise ValueError(
-                f"Cash amount is required and must equal the invoice amount "
+                f"Payment amount is required and must equal the invoice amount "
                 f"({invoice.amount} {invoice.currency})."
             )
         try:
             amount_dec = Decimal(str(amount))
         except Exception:
-            raise ValueError("Cash amount must be a number.") from None
+            raise ValueError("Payment amount must be a number.") from None
         if amount_dec != invoice.amount:
             raise ValueError(
-                f"Cash amount must equal the invoice amount ({invoice.amount} {invoice.currency})."
+                f"Payment amount must equal the invoice amount ({invoice.amount} {invoice.currency})."
             )
         if invoice.status == SubscriptionInvoice.Status.PAID:
             return invoice  # idempotent re-record: already in the ledger
@@ -367,7 +422,7 @@ def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", req
             raise ValueError("This invoice is void and cannot be paid; issue a new invoice.")
         now = timezone.now()
         invoice.status = SubscriptionInvoice.Status.PAID
-        invoice.payment_method = "cash"
+        invoice.payment_method = method
         invoice.paid_at = now
         invoice.recorded_by = actor if getattr(actor, "pk", None) else None
         invoice.payment_note = (note or "")[:500]
@@ -395,13 +450,18 @@ def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", req
                 "currency": invoice.currency,
                 "period_start": invoice.period_start.isoformat(),
                 "period_end": invoice.period_end.isoformat(),
-                "method": "cash",
+                "method": method,
                 "note": invoice.payment_note,
             },
         )
         sync_tenant_billing(invoice.tenant)
         invoice.refresh_from_db()
         return invoice
+
+
+def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", request=None):
+    """Back-compat alias: cash is the default recorded method."""
+    return record_payment(invoice_id, actor, amount=amount, note=note, request=request, method="cash")
 
 
 # ── Enforcement guard ────────────────────────────────────────────────────────

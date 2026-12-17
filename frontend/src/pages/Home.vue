@@ -264,6 +264,25 @@
       </article>
     </section>
 
+    <section class="ui-glass p-7 md:p-10 ui-reveal" aria-labelledby="journey-heading">
+      <div class="space-y-2">
+        <p class="ui-kicker">{{ t("home.journeyKicker") }}</p>
+        <h2 id="journey-heading" class="ui-display text-2xl font-bold tracking-tight text-white md:text-3xl">{{ t("home.journeyTitle") }}</h2>
+        <p class="max-w-2xl text-sm leading-relaxed text-slate-300 md:text-base">{{ t("home.journeySubtitle") }}</p>
+      </div>
+      <ol class="mt-6 grid gap-4 md:grid-cols-4">
+        <li v-for="(step, i) in journeySteps" :key="step.title" class="ui-admin-subcard space-y-2 p-4">
+          <p class="text-xs font-bold uppercase tracking-[0.14em] text-[var(--color-secondary)]">{{ i + 1 }}</p>
+          <p class="text-sm font-semibold leading-snug text-white">{{ step.title }}</p>
+          <p class="text-sm leading-relaxed text-slate-400">{{ step.text }}</p>
+        </li>
+      </ol>
+      <div class="mt-6 flex flex-wrap items-center gap-3">
+        <RouterLink to="/get-started" class="ui-btn-primary ui-touch-target">{{ t("home.journeyCta") }}</RouterLink>
+        <p class="text-sm text-slate-300">{{ t("home.journeyPayNote") }}</p>
+      </div>
+    </section>
+
     <section id="plans" class="space-y-5" aria-labelledby="plans-heading">
       <div class="ui-section-band flex flex-col gap-5 p-6 md:flex-row md:items-end md:justify-between md:p-8">
         <div class="space-y-2">
@@ -417,6 +436,12 @@ const planCard = (code, recommended) => {
 };
 
 const plans = computed(() => [planCard("basic", true), planCard("pro", false)]);
+const journeySteps = computed(() => [
+  { title: t("home.journeyStep1Title"), text: t("home.journeyStep1Text") },
+  { title: t("home.journeyStep2Title"), text: t("home.journeyStep2Text") },
+  { title: t("home.journeyStep3Title"), text: t("home.journeyStep3Text") },
+  { title: t("home.journeyStep4Title"), text: t("home.journeyStep4Text") },
+]);
 
 const dismiss = () => {
   leadSuccess.value = false;

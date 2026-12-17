@@ -81,6 +81,14 @@
          owner looks for it; without this they must hunt the menu builder. -->
     <MenuQrCard v-if="isPublished" />
 
+    <article v-if="isPublished" class="ui-action-tile ui-reveal space-y-3 p-4">
+      <p class="ui-kicker">{{ t("ownerLaunchSuccess.testOrderTitle") }}</p>
+      <p class="text-sm leading-6 text-slate-300">{{ t("ownerLaunchSuccess.testOrderText") }}</p>
+      <a :href="menuUrl" target="_blank" rel="noopener noreferrer" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">
+        {{ t("ownerLaunchSuccess.testOrderCta") }}
+      </a>
+    </article>
+
     <div class="grid gap-4 xl:grid-cols-[minmax(0,1.1fr),420px]">
       <article
         v-if="isPublished"

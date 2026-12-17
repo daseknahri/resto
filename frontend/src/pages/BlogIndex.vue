@@ -49,6 +49,14 @@
           </RouterLink>
         </article>
       </div>
+      <aside class="ui-command-deck space-y-3 p-5">
+        <h2 class="ui-display text-lg font-semibold text-white">{{ t("blog.ctaTitle") }}</h2>
+        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody") }}</p>
+        <div class="flex flex-wrap gap-2">
+          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup") }}</RouterLink>
+          <RouterLink :to="{ name: 'business' }" class="ui-btn-outline ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaBusiness") }}</RouterLink>
+        </div>
+      </aside>
     </section>
   </div>
 </template>

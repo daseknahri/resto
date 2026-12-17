@@ -32,7 +32,8 @@
               {{ t("adminBilling.due") }}: {{ inv.due_date }} · {{ inv.plan_code }}
             </p>
             <p v-if="inv.recorded_by" class="text-xs text-slate-500">
-              {{ t("adminBilling.recordedBy") }}: {{ inv.recorded_by }} · {{ inv.paid_at }}
+              {{ t("adminBilling.recordedBy") }}: {{ inv.recorded_by }} · {{ inv.paid_at }} ·
+              {{ inv.payment_method === "bank_transfer" ? t("adminBilling.methodWire") : t("adminBilling.methodCash") }}
             </p>
           </div>
           <div class="text-end">
@@ -41,6 +42,14 @@
           </div>
         </div>
         <div v-if="inv.status !== 'paid'" class="flex flex-wrap items-center gap-2">
+          <select
+            v-model="methods[inv.id]"
+            class="ui-input max-w-[12rem] text-sm"
+            :aria-label="t('adminBilling.method')"
+          >
+            <option value="cash">{{ t("adminBilling.methodCash") }}</option>
+            <option value="bank_transfer">{{ t("adminBilling.methodWire") }}</option>
+          </select>
           <input
             v-model.trim="notes[inv.id]"
             type="text"
@@ -54,7 +63,7 @@
             :disabled="recordingId === inv.id"
             @click="recordCash(inv)"
           >
-            {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordCash") }}
+            {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
           </button>
         </div>
       </article>
@@ -73,6 +82,7 @@ const loading = ref(true);
 const filter = ref("");
 const filters = ["", "due", "overdue", "suspended", "paid"];
 const notes = reactive({});
+const methods = reactive({});
 const recordingId = ref(null);
 const message = ref("");
 const error = ref("");
@@ -102,8 +112,9 @@ const recordCash = async (inv) => {
     await api.post(`/admin/billing/invoices/${inv.id}/record-cash/`, {
       amount: inv.amount,
       note: notes[inv.id] || "",
+      method: methods[inv.id] || "cash",
     });
-    message.value = t("adminBilling.recorded");
+    message.value = t("adminBilling.recordedPayment");
     await load();
   } catch {
     error.value = t("adminBilling.failed");
