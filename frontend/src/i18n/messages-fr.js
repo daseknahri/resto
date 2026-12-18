@@ -4787,6 +4787,7 @@ ownerBilling: {
   upgradeSection: "Montee en gamme",
   upgradeTitle: "Offres disponibles",
   upgradeHint: "Selectionnez une offre pour voir ses fonctionnalites et faire une demande.",
+  upgradeApprovalsHeld: "L'activation des upgrades est en pause pour le moment : vous pouvez envoyer une demande et nous vous contacterons avant toute activation. Votre plan actuel continue de fonctionner.",
   requestFormTitle: "Demander la montee vers {plan}",
   requestFormHint: "Votre demande sera examinee par notre equipe. Nous confirmerons le paiement et activerons la nouvelle offre.",
   notePlaceholder: "Facultatif : message pour l'admin — details de paiement, questions, etc.",

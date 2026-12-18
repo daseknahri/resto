@@ -4841,6 +4841,7 @@ ownerBilling: {
   upgradeSection: "Upgrade",
   upgradeTitle: "Available upgrades",
   upgradeHint: "Select a plan to see features and request an upgrade.",
+  upgradeApprovalsHeld: "Upgrade activation is paused for now: you can send a request and we will contact you before activating anything. Your current plan keeps working.",
   requestFormTitle: "Request upgrade to {plan}",
   requestFormHint: "Your request will be reviewed by our team. We'll confirm your payment and activate the new plan.",
   notePlaceholder: "Optional: message for the admin — payment details, questions, etc.",

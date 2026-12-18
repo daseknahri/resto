@@ -164,6 +164,7 @@
         <p class="ui-section-kicker">{{ t('ownerBilling.upgradeSection') }}</p>
         <h2 class="ui-display text-lg font-semibold text-white">{{ t('ownerBilling.upgradeTitle') }}</h2>
         <p class="ui-subtle">{{ t('ownerBilling.upgradeHint') }}</p>
+        <p class="text-xs text-amber-300">{{ t('ownerBilling.upgradeApprovalsHeld') }}</p>
       </div>
 
       <div
