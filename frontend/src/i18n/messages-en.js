@@ -5124,6 +5124,7 @@ adminConsole: {
   paymentMethodBankTransfer: "Bank transfer",
   paymentMethodOther: "Other",
   targetPlanInactive: "Target plan is inactive.",
+  upgradeApprovalsHeld: "Upgrade approvals are on hold until the proration policy is decided. Requests can be rejected, but not approved yet.",
   approve: "Approve",
   reject: "Reject",
   noUpgradeRequestsYet: "No upgrade requests yet.",

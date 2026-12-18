@@ -129,6 +129,91 @@ def _signup_domain_suffix(request_host: str) -> str:
     return ""
 
 
+def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> bool:
+    """Finish a self-signup that crashed after provisioning (18 Dec 2026).
+
+    provision_lead commits tenant+owner+an open-ended Subscription, then
+    this view sets the owner password, Profile (menu_only_mode + WhatsApp
+    order number) and the trial. A crash in between left a tenant that
+    looked "legacy" to billing (open-ended = never suspended, free
+    forever), with no WhatsApp number for menu-only orders -- and the
+    idempotent retry returned it as-is, healing nothing.
+
+    Signature of that partial state, all required: a self-signup Lead for
+    this email, a subscription with no trial and no end date, and no
+    invoice ever issued. A legacy founding tenant (no self-signup lead)
+    or a completed signup (trial/invoice present) is never touched, so
+    healing can never start billing someone who was not self-signing up.
+    Only missing pieces are filled; trial starts at heal time.
+    Returns True when healing ran. Caller holds public schema.
+    """
+    lead = (
+        Lead.objects.filter(email__iexact=email, source="self_signup")
+        .order_by("-id")
+        .first()
+    )
+    if lead is None or (lead.tenant_id and lead.tenant_id != tenant.id):
+        return False
+    sub = (
+        Subscription.objects.filter(tenant_id=tenant.id)
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if sub is not None and (sub.trial_ends_at is not None or sub.end_date is not None):
+        return False
+    if SubscriptionInvoice.objects.filter(tenant_id=tenant.id).exists():
+        return False
+    if tenant.plan_id is None:
+        return False
+
+    plan_code = (getattr(tenant.plan, "code", "") or "").lower()
+    profile, _created = Profile.objects.get_or_create(tenant_id=tenant.id)
+    updates = []
+    if not (profile.whatsapp or "").strip():
+        profile.whatsapp = phone_e164
+        updates.append("whatsapp")
+    if not (profile.phone or "").strip():
+        profile.phone = phone_e164
+        updates.append("phone")
+    # menu_only_mode is only forced when the signup finishing step clearly
+    # never ran (no WhatsApp number was ever recorded for this profile).
+    if "whatsapp" in updates and profile.menu_only_mode != (plan_code == "starter"):
+        profile.menu_only_mode = plan_code == "starter"
+        updates.append("menu_only_mode")
+    if updates:
+        profile.save(update_fields=updates)
+
+    trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
+    if sub is None:
+        sub, _ = Subscription.objects.get_or_create(tenant_id=tenant.id, plan_id=tenant.plan_id)
+    sub.status = "trialing"
+    sub.trial_ends_at = trial_ends
+    sub.end_date = timezone.localtime(trial_ends).date()
+    sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+    if lead.tenant_id != tenant.id:
+        lead.tenant_id = tenant.id
+        lead.save(update_fields=["tenant", "updated_at"])
+    if not AdminAuditLog.objects.filter(
+        tenant_id=tenant.id, action=AdminAuditLog.Actions.SELF_SIGNUP_PROVISIONED
+    ).exists():
+        AdminAuditLog.objects.create(
+            action=AdminAuditLog.Actions.SELF_SIGNUP_PROVISIONED,
+            actor=owner,
+            tenant_id=tenant.id,
+            lead_id=lead.id,
+            target_repr=f"{tenant.slug} ({tenant.name})",
+            metadata={
+                "plan": external_plan_code(plan_code),
+                "trial_days": TRIAL_DAYS,
+                "healed_partial_signup": True,
+            },
+        )
+    logger.warning(
+        "healed partial self-signup tenant_id=%s slug=%s", tenant.id, tenant.slug
+    )
+    return True
+
+
 class PublicSignupView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [PublicSignupThrottle]
@@ -185,10 +270,10 @@ class PublicSignupView(APIView):
         with schema_context(get_public_schema_name()):
             user, existing_tenant = _existing_tenant_for_retry(email, password)
             if existing_tenant is not None:
-                return Response(
-                    self._payload(existing_tenant, user, created=False),
-                    status=status.HTTP_200_OK,
-                )
+                payload = self._payload(existing_tenant, user, created=False)
+                if _heal_partial_self_signup(existing_tenant, user, email, phone_e164):
+                    payload["billing"] = sync_tenant_billing(existing_tenant)
+                return Response(payload, status=status.HTTP_200_OK)
             if user is not None:
                 return Response(
                     {

@@ -98,7 +98,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
     @patch("sales.services.schema_context")
     @patch("sales.services.Subscription.objects")
     @patch("sales.services.TierUpgradeRequest.objects")
-    def test_decide_upgrade_approve_updates_tenant_plan(
+    def test_decide_upgrade_approve_is_held_until_proration_ruled(
         self,
         upgrade_objects,
         subscription_objects,
@@ -122,21 +122,23 @@ class TierUpgradeServiceTests(SimpleTestCase):
         upgrade_objects.select_for_update.return_value.select_related.return_value.get.return_value = request_obj
 
         actor = Mock(is_authenticated=True)
-        result = decide_tier_upgrade_request(
-            request_id=3,
-            decision="approve",
-            actor=actor,
-            admin_note="cash confirmed",
-            payment_reference="cash-2026-03-06",
-        )
+        # 18 Dec 2026 hard hold: approval used to create an open-ended,
+        # never-billed subscription (full plan free forever). Until the
+        # proration policy is ruled, approve must refuse BEFORE any
+        # mutation: request stays pending, tenant/subscription untouched.
+        with self.assertRaisesMessage(ValueError, "on hold until the proration"):
+            decide_tier_upgrade_request(
+                request_id=3,
+                decision="approve",
+                actor=actor,
+                admin_note="cash confirmed",
+                payment_reference="cash-2026-03-06",
+            )
 
-        self.assertEqual(request_obj.status, TierUpgradeRequest.Status.APPROVED)
-        self.assertEqual(request_obj.approved_by, actor)
-        tenant_obj.save.assert_called_once()
-        subscription_objects.filter.assert_called_once()
-        subscription_objects.update_or_create.assert_called_once()
-        self.assertEqual(result.previous_plan, current_plan)
-        self.assertEqual(result.new_plan, target_plan)
+        self.assertEqual(request_obj.status, TierUpgradeRequest.Status.PENDING)
+        tenant_obj.save.assert_not_called()
+        subscription_objects.filter.assert_not_called()
+        subscription_objects.update_or_create.assert_not_called()
 
     @patch("sales.services.transaction.atomic")
     @patch("sales.services.schema_context")

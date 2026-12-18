@@ -415,3 +415,126 @@ class OwnerJourneyWireTests(TransactionTestCase):
             action="subscription_cash_recorded", tenant_id=self.tenant.id
         ).latest("id")
         self.assertEqual(log.metadata.get("method"), "bank_transfer")
+
+
+class Hardening18bTests(TransactionTestCase):
+    """18 Dec 2026 commercial gap hunt: tier-upgrade hold + signup healing."""
+
+    def setUp(self):
+        from tenancy.models import Plan
+
+        self.starter = Plan.objects.create(
+            name="Basic", code="starter", price_monthly=Decimal("99.00")
+        )
+        self.pro = Plan.objects.create(
+            name="Pro", code="pro", price_monthly=Decimal("249.00"), is_active=True
+        )
+
+    def _post_signup(self, payload):
+        from rest_framework.test import APIRequestFactory
+
+        from sales.billing_views import PublicSignupView
+
+        request = APIRequestFactory().post("/api/public/signup/", payload, format="json")
+        return PublicSignupView.as_view()(request)
+
+    def _owner(self, tenant, email):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        user = User.objects.create(
+            username=email, email=email,
+            role=User.Roles.TENANT_OWNER, tenant=tenant,
+        )
+        user.set_password("correct-horse-9")
+        user.save()
+        return user
+
+    def test_partial_self_signup_retry_heals_profile_trial_and_invoice(self):
+        from sales.models import Lead, Subscription, SubscriptionInvoice
+        from tenancy.models import Profile
+
+        tenant = _tenant("heal-resto", self.starter)
+        self._owner(tenant, "heal@example.com")
+        Lead.objects.create(
+            name="Heal Resto", email="heal@example.com",
+            phone="+212612345678", source="self_signup", plan=self.starter,
+        )
+        # provision_lead's leftover: open-ended subscription, nothing else.
+        Subscription.objects.create(tenant=tenant, plan=self.starter, status="active")
+
+        resp = self._post_signup({
+            "restaurant_name": "Heal Resto", "email": "heal@example.com",
+            "phone": "0612345678", "password": "correct-horse-9",
+            "plan_code": "basic",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["created"])
+        profile = Profile.objects.get(tenant=tenant)
+        self.assertTrue(profile.menu_only_mode)
+        self.assertEqual(profile.whatsapp, "+212612345678")
+        sub = Subscription.objects.get(tenant=tenant)
+        self.assertEqual(sub.status, "trialing")
+        self.assertIsNotNone(sub.trial_ends_at)
+        self.assertIsNotNone(sub.end_date)
+        invoice = SubscriptionInvoice.objects.get(tenant=tenant)
+        self.assertEqual(invoice.amount, Decimal("99.00"))
+        # Second retry is a no-op: trial/invoice already exist.
+        resp2 = self._post_signup({
+            "restaurant_name": "Heal Resto", "email": "heal@example.com",
+            "phone": "0612345678", "password": "correct-horse-9",
+            "plan_code": "basic",
+        })
+        self.assertEqual(resp2.status_code, 200)
+        self.assertEqual(SubscriptionInvoice.objects.filter(tenant=tenant).count(), 1)
+
+    def test_legacy_tenant_retry_is_never_healed_into_billing(self):
+        from sales.models import Subscription, SubscriptionInvoice
+        from tenancy.models import Profile
+
+        tenant = _tenant("legacy-resto", self.starter)
+        self._owner(tenant, "legacy@example.com")
+        resp = self._post_signup({
+            "restaurant_name": "Legacy Resto", "email": "legacy@example.com",
+            "phone": "0612345679", "password": "correct-horse-9",
+            "plan_code": "basic",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(Subscription.objects.filter(tenant=tenant).exists())
+        self.assertFalse(SubscriptionInvoice.objects.filter(tenant=tenant).exists())
+        self.assertFalse(Profile.objects.filter(tenant=tenant).exists())
+
+    def test_tier_upgrade_approve_refused_and_nothing_mutates(self):
+        from sales.models import Subscription, TierUpgradeRequest
+        from sales.services import decide_tier_upgrade_request
+
+        tenant = _tenant("upgrade-resto", self.starter)
+        actor = self._owner(tenant, "upgrade@example.com")
+        sub = Subscription.objects.create(
+            tenant=tenant, plan=self.starter, status="active",
+            end_date=timezone.localdate() + timedelta(days=20),
+        )
+        req = TierUpgradeRequest.objects.create(
+            tenant=tenant, requester=actor,
+            current_plan=self.starter, target_plan=self.pro,
+            payment_method="cash", payment_reference="cash-1",
+        )
+        with self.assertRaisesMessage(ValueError, "on hold until the proration"):
+            decide_tier_upgrade_request(
+                request_id=req.id, decision="approve", actor=actor,
+                payment_reference="cash-1", invoice_amount="249.00",
+            )
+        req.refresh_from_db()
+        tenant.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertEqual(req.status, TierUpgradeRequest.Status.PENDING)
+        self.assertEqual(tenant.plan_id, self.starter.id)
+        self.assertEqual(sub.status, "active")
+        self.assertIsNotNone(sub.end_date)
+        self.assertEqual(Subscription.objects.filter(tenant=tenant).count(), 1)
+        # Rejection still works under the hold.
+        result = decide_tier_upgrade_request(
+            request_id=req.id, decision="reject", actor=actor,
+            admin_note="approvals on hold",
+        )
+        self.assertEqual(result.upgrade_request.status, TierUpgradeRequest.Status.REJECTED)

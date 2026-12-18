@@ -5069,6 +5069,7 @@ adminConsole: {
   paymentMethodBankTransfer: "Virement bancaire",
   paymentMethodOther: "Autre",
   targetPlanInactive: "Le plan cible est inactif.",
+  upgradeApprovalsHeld: "Les validations d'upgrade sont en pause jusqu'a la decision sur le prorata. Les demandes peuvent etre refusees, pas encore validees.",
   approve: "Approuver",
   reject: "Refuser",
   noUpgradeRequestsYet: "Aucune demande d upgrade.",

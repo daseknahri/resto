@@ -312,12 +312,6 @@ describe("AdminConsole — provision confirms first (A2-12)", () => {
   });
 });
 
-// usePromptModal is imported here (hoisted) for the A2-40 approve test only:
-// the base tests above never call prompt(). The prompt singleton mirrors
-// useConfirmModal (module-level ref singleton, resolved on user action via
-// _settle); the test resolves it through _settle with a fallback chain and
-// fails loudly if the API differs — see the A2-40 test note.
-import { usePromptModal } from "../../composables/usePromptModal";
 
 describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
   let wrapper;
@@ -444,7 +438,7 @@ describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
   // NOTE: assumes usePromptModal mirrors useConfirmModal's _settle(value)
   // resolver (both are module-level ref singletons per this file's header).
   // If the prompt API differs, this test fails loudly — fix the resolver here.
-  it("A2-40 approve sends the prompted invoice amount", async () => {
+  it("A2-40 approve is held until proration is ruled (18 Dec 2026)", async () => {
     _routes = {
       "/leads/": { data: [] },
       "/admin-tier-upgrade-requests/": {
@@ -465,24 +459,18 @@ describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
     };
     wrapper = mountConsole();
     await flushPromises();
-    const approveBtn = wrapper.findAll("button").find((b) => b.text().trim() === "adminConsole.approve");
-    expect(approveBtn).toBeTruthy();
-    await approveBtn.trigger("click");
-    await flushPromises();
-    const promptModal = usePromptModal();
-    const settlePrompt = promptModal._settle ?? promptModal._resolve ?? promptModal.resolve;
-    expect(typeof settlePrompt).toBe("function");
-    settlePrompt("TXN-9"); // payment reference
-    await flushPromises();
-    settlePrompt("ok"); // admin note
-    await flushPromises();
-    settlePrompt("499.00"); // invoice amount
+    expect(wrapper.text()).toContain("adminConsole.upgradeApprovalsHeld");
+    const approveBtns = wrapper.findAll("button").filter((b) => b.text().trim() === "adminConsole.approve");
+    expect(approveBtns.length).toBeGreaterThan(0);
+    for (const btn of approveBtns) {
+      expect(btn.attributes("disabled")).toBeDefined();
+      await btn.trigger("click");
+    }
     await flushPromises();
     const putCall = adminApi.put.mock.calls.find(([url]) =>
       url.includes("/admin-tier-upgrade-requests/10/decision/")
     );
-    expect(putCall).toBeTruthy();
-    expect(putCall[1]).toEqual(expect.objectContaining({ decision: "approve", invoice_amount: 499 }));
+    expect(putCall).toBeFalsy();
   });
 
   // ── A2-41: alerts fetch 200, page at 30, and surface the cap ──

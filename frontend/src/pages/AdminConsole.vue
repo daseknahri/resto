@@ -698,6 +698,7 @@
           {{ t("common.refresh") }}
         </button>
       </div>
+      <p role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">{{ t("adminConsole.upgradeApprovalsHeld") }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <label class="text-xs text-slate-400">
           {{ t("adminConsole.upgradeStatusFilterLabel") }}
@@ -755,7 +756,8 @@
           <div class="grid grid-cols-2 gap-2">
             <button
               class="ui-btn-primary ui-press px-3 py-1.5 text-xs disabled:opacity-50"
-              :disabled="request.status !== 'pending' || request.target_plan_is_active === false || !!decisionLoading[request.id]"
+              :disabled="true"
+              :title="t('adminConsole.upgradeApprovalsHeld')"
               @click="decideUpgradeRequest(request, 'approve')"
             >
               {{ t("adminConsole.approve") }}
@@ -802,7 +804,8 @@
                 <div class="flex items-center gap-2">
                   <button
                     class="ui-btn-primary ui-press px-3 py-1 text-xs disabled:opacity-50"
-                    :disabled="request.status !== 'pending' || request.target_plan_is_active === false || !!decisionLoading[request.id]"
+                    :disabled="true"
+              :title="t('adminConsole.upgradeApprovalsHeld')"
                     @click="decideUpgradeRequest(request, 'approve')"
                   >
                     {{ t("adminConsole.approve") }}

@@ -1361,6 +1361,7 @@ const arabicMessages = {
     "paymentMethodBankTransfer": "تحويل بنكي",
     "paymentMethodOther": "أخرى",
     "targetPlanInactive": "الباقة المستهدفة غير مفعلة.",
+    "upgradeApprovalsHeld": "الموافقات على الترقية متوقفة مؤقتا حتى يتم تحديد سياسة احتساب الفرق. يمكن رفض الطلبات، لكن لا يمكن اعتمادها بعد.",
     "approve": "موافقة",
     "reject": "رفض",
     "noUpgradeRequestsYet": "لا توجد طلبات ترقية بعد.",

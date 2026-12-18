@@ -27,6 +27,7 @@ Sentinel: max_dishes=0 / max_staff_accounts=0 → unlimited (falsy guard in both
 """
 from __future__ import annotations
 
+import unittest
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -519,6 +520,12 @@ class TestAdminLiveOrdersView(SimpleTestCase):
 # G — Billing: invoice_amount persisted on approve
 # ═══════════════════════════════════════════════════════════════════════════════
 
+@unittest.skip(
+    "18 Dec 2026: tier-upgrade approvals hard-held until proration is ruled "
+    "(approve created an open-ended never-billed subscription). Re-enable "
+    "with the ruled billing policy; hold behaviour is covered in "
+    "test_tier_upgrade_flow + Hardening18bTests."
+)
 class TestInvoiceAmountOnApprove(SimpleTestCase):
     """decide_tier_upgrade_request must set invoice_amount on the upgrade_request
     when invoice_amount is provided, and must save it via update_fields.

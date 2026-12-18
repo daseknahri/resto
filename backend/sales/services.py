@@ -1070,6 +1070,23 @@ def decide_tier_upgrade_request(
                     new_plan=previous_plan,
                 )
 
+            # HARD HOLD (18 Dec 2026): tier-upgrade proration is unruled.
+            # Approving here used to end the current subscription today and
+            # create an OPEN-ENDED (end_date=None) subscription on the target
+            # plan with no invoice and no payment required -- i.e. the full
+            # 249 MAD plan free forever, remaining paid/trial time erased,
+            # and Profile.menu_only_mode never cleared so a 99->249 owner
+            # stayed POS-blocked anyway. Until the owner rules on proration
+            # (credit for remaining period? full price? switch at renewal?)
+            # approvals are refused in code, not just SOP. Rejection stays
+            # available; requests still record demand. Removing this guard
+            # must ship WITH the ruled billing policy + menu_only clearing.
+            raise ValueError(
+                "Tier-upgrade approvals are on hold until the proration "
+                "policy is decided. This request stays pending; it can be "
+                "rejected, but not approved yet."
+            )
+
             if not getattr(target_plan, "is_active", True):
                 raise ValueError(
                     f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. Activate this plan before approval."
