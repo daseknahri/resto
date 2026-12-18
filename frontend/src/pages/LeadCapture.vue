@@ -83,6 +83,10 @@
         </fieldset>
 
         <input v-model="form.hp" type="text" class="hidden" autocomplete="off" tabindex="-1" aria-hidden="true" />
+        <div v-if="captchaSiteKey" class="space-y-1">
+          <div ref="captchaEl"></div>
+          <p v-if="errors.captcha" class="text-xs text-red-300" role="alert">{{ errors.captcha }}</p>
+        </div>
         <p v-if="submitError" role="alert" class="text-sm text-red-300">{{ submitError }}</p>
         <button type="submit" :disabled="submitting" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
           {{ submitting ? t("signup.creating") : t("signup.submit") }}
@@ -98,6 +102,7 @@ import { useRoute } from "vue-router";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
+import { renderTurnstile, resetTurnstile, turnstileSiteKey } from "../lib/turnstile";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -112,7 +117,11 @@ const form = reactive({
   plan_code: "basic",
   hp: "",
 });
-const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "" });
+const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "", captcha: "" });
+const captchaSiteKey = turnstileSiteKey();
+const captchaEl = ref(null);
+const captchaToken = ref("");
+let captchaWidgetId = null;
 const submitting = ref(false);
 const submitError = ref("");
 const created = ref(null);
@@ -155,6 +164,7 @@ const validate = () => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) { errors.email = t("signup.emailError"); valid = false; }
   if (form.phone.replace(/\D/g, "").length < 9) { errors.phone = t("signup.phoneError"); valid = false; }
   if (form.password.length < 8) { errors.password = t("signup.passwordError"); valid = false; }
+  if (captchaSiteKey && !captchaToken.value) { errors.captcha = t("signup.captchaRequired"); valid = false; }
   return valid;
 };
 const submit = async () => {
@@ -167,12 +177,18 @@ const submit = async () => {
       (window.location.hostname === "localhost" || window.location.hostname.endsWith(".localhost"))
         ? "localhost"
         : undefined;
-    const { data } = await api.post("/public/signup/", { ...form, domain_suffix: domainSuffix });
+    const { data } = await api.post("/public/signup/", {
+      ...form,
+      domain_suffix: domainSuffix,
+      ...(captchaSiteKey ? { captcha_token: captchaToken.value } : {}),
+    });
     created.value = data;
   } catch (err) {
     const data = err?.response?.data || {};
     if (data.errors) Object.assign(errors, data.errors);
     submitError.value = data.detail || t("signup.failed");
+    captchaToken.value = "";
+    resetTurnstile(captchaWidgetId);
   } finally {
     submitting.value = false;
   }
@@ -180,6 +196,17 @@ const submit = async () => {
 
 onMounted(async () => {
   applyPlanFromQuery();
+  if (captchaSiteKey && captchaEl.value) {
+    try {
+      captchaWidgetId = await renderTurnstile(captchaEl.value, {
+        siteKey: captchaSiteKey,
+        onToken: (token) => { captchaToken.value = token; errors.captcha = ""; },
+        onExpire: () => { captchaToken.value = ""; },
+      });
+    } catch {
+      errors.captcha = t("signup.captchaRequired");
+    }
+  }
   livePricing.value = await fetchPlanPricing();
 });
 watch(() => route.query.plan, applyPlanFromQuery);
