@@ -112,6 +112,9 @@ const profileData = (overrides = {}) => ({
   // Delivery pricing configured (admin-set flat fee) so Publish can enable;
   // the unconfigured case has its own test below (15 Dec trap).
   delivery_enabled: true,
+  delivery_provider: "own",
+  own_rider_name: "Yassine",
+  own_rider_phone: "0612345678",
   delivery_fee: 10,
   delivery_base_fee: 0,
   delivery_per_km: 0,

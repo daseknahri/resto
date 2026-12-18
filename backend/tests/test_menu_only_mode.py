@@ -32,7 +32,6 @@ class SurfaceClassifierTests(SimpleTestCase):
             "/api/waiter-call/",
             "/api/owner/waiter-calls/",
             "/api/owner/chat/",
-            "/api/owner/reservations/",
             "/api/availability/",
             "/api/tables/",
             "/api/tables/4/",
@@ -170,7 +169,7 @@ class CapabilityTests(SimpleTestCase):
         self.assertEqual(
             profile.capabilities,
             {"tables": False, "dine_in": False, "waiter": False,
-             "kitchen": False, "reservations": False},
+             "kitchen": False, "reservations": True},
         )
 
     def test_default_restaurant_unchanged(self):

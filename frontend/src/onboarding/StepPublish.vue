@@ -310,6 +310,38 @@
             <input id="sp-delivery-enabled" v-model="form.delivery_enabled" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
           </label>
 
+          <!-- Product1: delivery needs a carrier -- own rider or platform
+               signed riders (admin-enrolled). Backend refuses activation
+               without one. -->
+          <div v-if="form.delivery_enabled" class="space-y-3">
+            <div class="space-y-1">
+              <label for="sp-delivery-provider" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryProvider") }}</label>
+              <select id="sp-delivery-provider" v-model="form.delivery_provider" class="w-full ui-input">
+                <option value="">{{ t("stepPublish.deliveryProviderNone") }}</option>
+                <option value="own">{{ t("stepPublish.deliveryProviderOwn") }}</option>
+                <option value="platform" :disabled="!form.platform_delivery_enabled">{{ t("stepPublish.deliveryProviderPlatform") }}</option>
+              </select>
+              <p v-if="!form.platform_delivery_enabled" class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryProviderPlatformHint") }}</p>
+            </div>
+            <div v-if="form.delivery_provider === 'own'" class="grid gap-3 sm:grid-cols-2">
+              <div class="space-y-1">
+                <label for="sp-own-rider-name" class="text-xs font-medium text-slate-300">{{ t("stepPublish.ownRiderName") }}</label>
+                <input id="sp-own-rider-name" v-model="form.own_rider_name" type="text" maxlength="80" class="w-full ui-input" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-own-rider-phone" class="text-xs font-medium text-slate-300">{{ t("stepPublish.ownRiderPhone") }}</label>
+                <input id="sp-own-rider-phone" v-model="form.own_rider_phone" type="tel" maxlength="50" class="w-full ui-input" />
+              </div>
+            </div>
+          </div>
+          <label for="sp-account-required" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3">
+            <div class="space-y-0.5 min-w-0">
+              <span class="text-sm font-medium text-slate-200">{{ t("stepPublish.accountRequired") }}</span>
+              <p class="text-xs text-slate-500">{{ t("stepPublish.accountRequiredHint") }}</p>
+            </div>
+            <input id="sp-account-required" v-model="form.account_required_pickup_delivery" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+          </label>
+
           <!-- Delivery pricing (per-km, fees, radius) + platform enrollment are
                admin-managed; the owner only toggles whether delivery is offered.
                Menu-only exception: the owner runs their own WhatsApp delivery,
@@ -773,7 +805,11 @@ const form = reactive({
   auto_confirm_min_hours: 24,
   reservation_reminders_enabled: false,
   menu_card_layout: "row",
-  delivery_enabled: true,
+  delivery_enabled: false,
+  delivery_provider: "",
+  own_rider_name: "",
+  own_rider_phone: "",
+  account_required_pickup_delivery: false,
   delivery_fee: 0,
   delivery_base_fee: 0,
   delivery_per_km: 0,
@@ -840,9 +876,11 @@ const hasBrand = computed(() => {
 // the live form so a menu-only owner typing their fee unblocks publish.
 const deliveryOk = computed(() =>
   !form.delivery_enabled ||
+  ((form.delivery_provider === "platform" && form.platform_delivery_enabled) ||
+    (form.delivery_provider === "own" && form.own_rider_name.trim() && form.own_rider_phone.trim())) && (
   Number(form.delivery_fee) > 0 ||
   Number(form.delivery_base_fee) > 0 ||
-  Number(form.delivery_per_km) > 0
+  Number(form.delivery_per_km) > 0)
 );
 
 const checks = computed(() => {
@@ -923,7 +961,11 @@ const load = async () => {
     form.auto_confirm_min_hours = normalizeAutoConfirmHours(data?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = data?.reservation_reminders_enabled === true;
     form.menu_card_layout = data?.menu_card_layout || "row";
-    form.delivery_enabled = data?.delivery_enabled !== false;
+    form.delivery_enabled = data?.delivery_enabled === true;
+    form.delivery_provider = data?.delivery_provider || "";
+    form.own_rider_name = data?.own_rider_name || "";
+    form.own_rider_phone = data?.own_rider_phone || "";
+    form.account_required_pickup_delivery = data?.account_required_pickup_delivery === true;
     form.delivery_fee = Number(data?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(data?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(data?.delivery_per_km ?? 0);
@@ -992,6 +1034,10 @@ const saveProfile = async (publishFlag = null) => {
     menu_card_layout: form.menu_card_layout,
     business_type: form.business_type,
     delivery_enabled: form.delivery_enabled,
+    delivery_provider: form.delivery_provider || "",
+    own_rider_name: form.own_rider_name || "",
+    own_rider_phone: form.own_rider_phone || "",
+    account_required_pickup_delivery: Boolean(form.account_required_pickup_delivery),
     delivery_fee: Number(form.delivery_fee) || 0,
     delivery_base_fee: Number(form.delivery_base_fee) || 0,
     delivery_per_km: Number(form.delivery_per_km) || 0,
@@ -1030,7 +1076,11 @@ const saveStatus = async () => {
     form.auto_confirm_min_hours = normalizeAutoConfirmHours(saved?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = saved?.reservation_reminders_enabled === true;
     form.menu_card_layout = saved?.menu_card_layout || "row";
-    form.delivery_enabled = saved?.delivery_enabled !== false;
+    form.delivery_enabled = saved?.delivery_enabled === true;
+    form.delivery_provider = saved?.delivery_provider || "";
+    form.own_rider_name = saved?.own_rider_name || "";
+    form.own_rider_phone = saved?.own_rider_phone || "";
+    form.account_required_pickup_delivery = saved?.account_required_pickup_delivery === true;
     form.delivery_fee = Number(saved?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(saved?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(saved?.delivery_per_km ?? 0);
@@ -1173,7 +1223,11 @@ const publish = async () => {
     form.auto_confirm_min_hours = normalizeAutoConfirmHours(saved?.auto_confirm_min_hours);
     form.reservation_reminders_enabled = saved?.reservation_reminders_enabled === true;
     form.menu_card_layout = saved?.menu_card_layout || "row";
-    form.delivery_enabled = saved?.delivery_enabled !== false;
+    form.delivery_enabled = saved?.delivery_enabled === true;
+    form.delivery_provider = saved?.delivery_provider || "";
+    form.own_rider_name = saved?.own_rider_name || "";
+    form.own_rider_phone = saved?.own_rider_phone || "";
+    form.account_required_pickup_delivery = saved?.account_required_pickup_delivery === true;
     form.delivery_fee = Number(saved?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(saved?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(saved?.delivery_per_km ?? 0);

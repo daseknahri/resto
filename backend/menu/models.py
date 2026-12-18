@@ -741,6 +741,10 @@ class Order(models.Model):
     guest_ip = models.GenericIPAddressField(null=True, blank=True)
     confirmation_decided_at = models.DateTimeField(null=True, blank=True)
     confirmation_decided_by_user_id = models.IntegerField(null=True, blank=True)
+    # Product1 own-rider snapshot, stamped at owner confirm.
+    own_rider_name = models.CharField(max_length=80, blank=True, default="")
+    own_rider_phone = models.CharField(max_length=50, blank=True, default="")
+    own_rider_assigned_at = models.DateTimeField(null=True, blank=True)
     handled_by_user_id = models.IntegerField(
         null=True,
         blank=True,

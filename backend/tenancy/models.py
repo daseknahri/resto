@@ -147,7 +147,7 @@ class Profile(models.Model):
     logo_url = models.URLField(blank=True)
     hero_url = models.URLField(blank=True)
     delivery_enabled = models.BooleanField(
-        default=True,
+        default=False,
         help_text="When False, the delivery fulfillment option is hidden from the customer checkout.",
     )
     delivery_fee = models.DecimalField(
@@ -206,6 +206,29 @@ class Profile(models.Model):
             "When enabled, each delivery order automatically creates a job for the "
             "platform driver network. Leave off if the restaurant handles its own delivery."
         ),
+    )
+    # Product1 (18 Dec 2026): delivery activates only with a real carrier --
+    # the restaurant's own rider (declared name+phone) or the platform's
+    # signed rider pool (platform_delivery_enabled, admin-enrolled).
+    # Blank = undeclared; checkout refuses delivery. Existing tenants were
+    # grandfathered by migration 0060 (platform if enrolled, else own).
+    DELIVERY_PROVIDER_CHOICES = [
+        ("", "Not declared"),
+        ("own", "Own delivery rider"),
+        ("platform", "Platform signed riders"),
+    ]
+    delivery_provider = models.CharField(
+        max_length=10, blank=True, default="", choices=DELIVERY_PROVIDER_CHOICES,
+        help_text="Who carries delivery orders: own rider or platform signed riders. Blank = delivery cannot activate.",
+    )
+    own_rider_name = models.CharField(max_length=80, blank=True, default="")
+    own_rider_phone = models.CharField(max_length=50, blank=True, default="")
+    # Product1: pickup/delivery need a client account (no guest stranger
+    # orders). New self-signups get this ON; existing tenants keep their
+    # guest-COD choice until the owner flips it.
+    account_required_pickup_delivery = models.BooleanField(
+        default=False,
+        help_text="Pickup/delivery orders require a signed-in client account (guest cash orders refused).",
     )
     receipt_message = models.CharField(
         max_length=300,
@@ -517,10 +540,13 @@ class Profile(models.Model):
         default behaviour can never silently disable an existing restaurant.
         """
         if getattr(self, "menu_only_mode", False):
-            # Menu-only tenants get NO restaurant-service capabilities,
-            # whatever their business_type: the menu + WhatsApp handoff is
-            # the whole product.
-            return dict(self._SHOP_CAPABILITIES)
+            # Menu-only tenants get no POS service capabilities, but simple
+            # reservations are part of Product1 (request + owner confirm).
+            caps = dict(self._SHOP_CAPABILITIES)
+            base = self._CAPABILITIES_BY_TYPE.get(
+                self.business_type, self._FULL_CAPABILITIES)
+            caps["reservations"] = bool(base.get("reservations"))
+            return caps
         return dict(self._CAPABILITIES_BY_TYPE.get(self.business_type, self._FULL_CAPABILITIES))
 
     # ── Delivery zone & radius ─────────────────────────────────────────────────

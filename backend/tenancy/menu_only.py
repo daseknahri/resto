@@ -70,7 +70,6 @@ _BLOCKED_EXACT = {
 # Path prefixes blocked for every method.
 _BLOCKED_PREFIXES = (
     "/api/owner/waiter-calls/",
-    "/api/owner/reservations/",
     "/api/owner/driver-cashout/",
     "/api/owner/driver-cash-handin/",
     "/api/owner/drivers/",

@@ -3909,6 +3909,17 @@ class PlaceOrderView(APIView):
         # not staff preview, pickup/delivery, paying cash. Explicit
         # guest_cod=true or payment_method=cash both count; the profile
         # switch (default ON, flagged) decides whether it is honoured.
+        # Product1 account rule: pickup/delivery need a client account
+        # when set (staff preview exempt). Guest COD never bypasses it.
+        if (_linked_customer is None and not can_preview
+                and fulfillment_type in (Order.FulfillmentType.PICKUP,
+                                         Order.FulfillmentType.DELIVERY)
+                and getattr(profile, "account_required_pickup_delivery", False)):
+            return Response(
+                {"detail": "Please create an account or sign in to order for pickup or delivery.",
+                 "code": "auth_required"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         _pm_raw = str(request.data.get("payment_method") or "").strip().lower()
         _guest_cod = bool(
             _linked_customer is None
@@ -3994,6 +4005,13 @@ class PlaceOrderView(APIView):
         # created delivery orders take the same guard: there is no manual
         # fee at creation, the fee defaults from this same profile pricing.
         if fulfillment_type == Order.FulfillmentType.DELIVERY:
+            from tenancy.product1 import delivery_activation_error as _dae2
+            if _dae2(profile):
+                return Response(
+                    {"detail": "Delivery is not available right now. Please choose pickup.",
+                     "code": "delivery_rider_required"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             from tenancy.delivery_pricing import delivery_pricing_configured
             if not delivery_pricing_configured(profile):
                 return Response(
@@ -12595,6 +12613,21 @@ class OwnerOrderStatusUpdateView(APIView):
                     ).first()
                     if _job_confirm is not None:
                         _start_dispatch(_job_confirm)
+            except Exception:
+                pass
+        # Product1 own-rider: owner confirm sends the order to the
+        # restaurant's own delivery guy -- stamp who it went to (snapshot
+        # from profile) so the board can call/WhatsApp them. Pool orders
+        # dispatch via start_dispatch above instead.
+        if new_status == Order.Status.CONFIRMED and order.fulfillment_type == Order.FulfillmentType.DELIVERY:
+            try:
+                _prof_rider = getattr(getattr(request, "tenant", None), "profile", None)
+                if _prof_rider is not None and getattr(_prof_rider, "delivery_provider", "") == "own":
+                    Order.objects.filter(pk=order.pk).update(
+                        own_rider_name=(getattr(_prof_rider, "own_rider_name", "") or "")[:80],
+                        own_rider_phone=(getattr(_prof_rider, "own_rider_phone", "") or "")[:50],
+                        own_rider_assigned_at=timezone.now(),
+                    )
             except Exception:
                 pass
         if new_status == Order.Status.CANCELLED:

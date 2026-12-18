@@ -341,7 +341,12 @@ class PublicSignupView(APIView):
             profile.whatsapp = phone_e164
             profile.phone = phone_e164
             profile.language = "fr"
-            profile.save(update_fields=["menu_only_mode", "whatsapp", "phone", "language"])
+            # Product1 defaults for new tenants: account required for
+            # pickup/delivery, delivery OFF until a carrier is declared.
+            profile.account_required_pickup_delivery = True
+            profile.delivery_enabled = False
+            profile.save(update_fields=["menu_only_mode", "whatsapp", "phone", "language",
+                                        "account_required_pickup_delivery", "delivery_enabled"])
 
             trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
             sub, _ = Subscription.objects.get_or_create(tenant_id=tenant.id, plan=plan)

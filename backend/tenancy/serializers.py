@@ -225,6 +225,26 @@ def _get_publish_warnings(profile_instance) -> list:
     except Exception:
         pass
     try:
+        from .product1 import delivery_activation_error, own_rider_declared
+        if getattr(profile_instance, "delivery_enabled", False):
+            if delivery_activation_error(profile_instance):
+                warnings.append({
+                    "code": "delivery_rider_required",
+                    "message": (
+                        "Delivery is on but nobody is declared to carry it. "
+                        "Add your own delivery rider, or ask the platform to "
+                        "enrol you with its signed riders."
+                    ),
+                })
+            elif (getattr(profile_instance, "delivery_provider", "") == "own"
+                    and not own_rider_declared(profile_instance)):
+                warnings.append({
+                    "code": "own_rider_details_missing",
+                    "message": "Add your delivery rider's name and phone so confirmed orders can be sent to them.",
+                })
+    except Exception:
+        pass
+    try:
         from menu.models import Dish as _Dish
         zero_price_count = _Dish.objects.filter(
             is_published=True,
@@ -314,6 +334,10 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "logo_url",
             "hero_url",
             "delivery_enabled",
+            "delivery_provider",
+            "own_rider_name",
+            "own_rider_phone",
+            "account_required_pickup_delivery",
             "delivery_fee",
             "delivery_base_fee",
             "delivery_per_km",
@@ -770,6 +794,56 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                         },
                         code="publish_delivery_fee_unconfigured",
                     )
+
+        # Product1 delivery activation: turning delivery ON (or changing
+        # who carries it while on) requires a real carrier -- own declared
+        # rider or admin-enrolled platform riders. Transition-scoped like
+        # the directory rule so legacy whole-profile PUTs keep saving
+        # (publish_warnings flags them instead).
+        _p1_keys = {"delivery_enabled", "delivery_provider",
+                    "own_rider_name", "own_rider_phone"}
+        if _p1_keys & set(attrs):
+            from types import SimpleNamespace as _NS2
+            from .product1 import delivery_activation_error, own_rider_declared
+            _eff = _NS2(
+                delivery_enabled=attrs.get(
+                    "delivery_enabled",
+                    getattr(self.instance, "delivery_enabled", False) if self.instance else False),
+                delivery_provider=attrs.get(
+                    "delivery_provider",
+                    getattr(self.instance, "delivery_provider", "") if self.instance else ""),
+                own_rider_name=attrs.get(
+                    "own_rider_name",
+                    getattr(self.instance, "own_rider_name", "") if self.instance else ""),
+                own_rider_phone=attrs.get(
+                    "own_rider_phone",
+                    getattr(self.instance, "own_rider_phone", "") if self.instance else ""),
+                platform_delivery_enabled=getattr(
+                    self.instance, "platform_delivery_enabled", False) if self.instance else False,
+            )
+            _was_on = bool(getattr(self.instance, "delivery_enabled", False)) if self.instance else False
+            _carrier_changed = bool(
+                {"delivery_provider", "own_rider_name", "own_rider_phone"} & set(attrs))
+            if _eff.delivery_enabled and (not _was_on or _carrier_changed):
+                _err = delivery_activation_error(_eff)
+                if _err == "delivery_platform_not_enrolled":
+                    raise serializers.ValidationError(
+                        {"delivery_provider": (
+                            "Platform riders are not enrolled for this restaurant yet. "
+                            "Ask the platform to sign you up, or declare your own rider.")},
+                        code=_err)
+                if _err:
+                    raise serializers.ValidationError(
+                        {"delivery_provider": (
+                            "Delivery needs somebody to carry it: declare your own "
+                            "delivery rider, or enrol with the platform's signed riders.")},
+                        code=_err)
+                if _eff.delivery_provider == "own" and not own_rider_declared(_eff):
+                    raise serializers.ValidationError(
+                        {"own_rider_phone": (
+                            "Add your delivery rider's name and a valid phone "
+                            "(with country code or starting with 0).")},
+                        code="own_rider_details_missing")
 
         # Normalise restaurant coordinates: drop an out-of-range or null-island (0,0)
         # pair to None so a bad map-picker / failed-geolocation value never persists and

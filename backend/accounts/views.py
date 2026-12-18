@@ -6557,6 +6557,23 @@ class MarketplacePlaceOrderView(APIView):
                         {"detail": "Delivery is not available for this business.", "code": "delivery_unavailable"},
                         status=status.HTTP_403_FORBIDDEN,
                     )
+                # Product1: no carrier declared = no delivery order, and
+                # pickup/delivery may require a client account (no guest
+                # stranger orders) when the owner/platform set it.
+                if fulfillment_type == "delivery":
+                    from tenancy.product1 import delivery_activation_error as _dae
+                    if _dae(profile):
+                        return Response(
+                            {"detail": "Delivery is not available for this business.", "code": "delivery_rider_required"},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+                if (_linked_customer is None
+                        and getattr(profile, "account_required_pickup_delivery", False)):
+                    return Response(
+                        {"detail": "Please create an account or sign in to order for pickup or delivery.",
+                         "code": "auth_required"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
                 # Advance/scheduled order — may be placed while currently closed (it's for a
                 # future open slot); the time is validated against business hours below.

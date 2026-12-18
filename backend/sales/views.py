@@ -729,17 +729,9 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         # Menu-only product has no reservations surface (owner route/API are
         # blocked): refuse the booking instead of storing it, emailing the
         # customer a confirmation, and pushing the owner to a blocked page.
-        if tenant_for_lead is not None and str(
-            serializer.validated_data.get("source", "") or ""
-        ).strip().lower() in RESERVATION_SOURCES:
-            from tenancy.menu_only import tenant_menu_only_mode
-
-            if tenant_menu_only_mode(tenant_for_lead):
-                return Response(
-                    {"detail": "Reservations are not available for this business.",
-                     "code": "reservations_unavailable"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+        # Product1: simple reservations (request + owner confirm) are
+        # available to menu-only tenants too; capability gate below still
+        # excludes non-restaurant types.
 
         incoming_booked_for = serializer.validated_data.get("booked_for")
         incoming_party_size = int(serializer.validated_data.get("party_size") or 0)

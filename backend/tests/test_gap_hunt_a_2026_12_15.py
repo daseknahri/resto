@@ -140,19 +140,11 @@ class HandoffGapATests(SimpleTestCase):
 
 
 class MenuOnlyReservationLeadTests(SimpleTestCase):
-    def test_reservation_lead_refused_for_menu_only_tenant(self):
-        from sales.views import LeadViewSet
-
-        factory = APIRequestFactory()
-        req = factory.post(
-            "/api/leads/",
-            {"name": "Guest", "phone": "0612345678", "source": "table_reservation"},
-            format="json",
-        )
-        req.tenant = SimpleNamespace(id=1, schema_name="tenant1")
-        with patch(
-            "tenancy.menu_only.tenant_menu_only_mode", return_value=True
-        ):
-            response = LeadViewSet.as_view({"post": "create"})(req)
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(response.data["code"], "reservations_unavailable")
+    def test_reservations_open_to_menu_only_product1(self):
+        # Product1 18 Dec: simple reservations are part of the online
+        # product -- owner surface unblocked, capability kept.
+        from tenancy.menu_only import menu_only_blocked
+        from tenancy.models import Profile
+        self.assertFalse(menu_only_blocked("/api/owner/reservations/", "GET"))
+        caps = Profile(menu_only_mode=True, business_type="restaurant").capabilities
+        self.assertTrue(caps["reservations"])

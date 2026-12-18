@@ -90,6 +90,18 @@
                 <AppIcon name="calendar" class="owner-nav-icon" />
                 <span>{{ t("ownerLayout.reservations") }}</span>
               </RouterLink>
+              <RouterLink
+                v-if="isMenuOnly && showReservations"
+                :to="{ name: 'owner-reservations' }"
+                class="owner-main-nav-item"
+                :data-active="$route.path.startsWith('/owner/reservations')"
+                :aria-current="$route.path.startsWith('/owner/reservations') ? 'page' : undefined"
+                active-class=""
+                exact-active-class=""
+              >
+                <AppIcon name="calendar" class="owner-nav-icon" />
+                <span>{{ t("ownerLayout.reservations") }}</span>
+              </RouterLink>
               <!-- Menu-only: renewal-proof analytics + help basics -->
               <RouterLink
                 v-if="isMenuOnly"

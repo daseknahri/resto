@@ -434,7 +434,7 @@ router.beforeEach(async (to) => {
   // this keeps the SPA honest. Owner home (POS dashboard) forwards too.
   const MENU_ONLY_BLOCKED_ROUTES = new Set([
     "owner-home", "owner-orders", "owner-analytics", "owner-tables",
-    "owner-reservations", "owner-notifications", "owner-staff",
+    "owner-notifications", "owner-staff",
     "owner-ratings", "owner-kitchen", "owner-promotions", "owner-loyalty",
     "owner-wallet", "owner-customers", "owner-z-report", "waiter",
     "waiter-join",

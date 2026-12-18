@@ -88,6 +88,8 @@ def _profile(cod_enabled=True):
     p = MagicMock()
     p.is_menu_published = True
     p.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
+    p.account_required_pickup_delivery = False  # Product1: MagicMock attr is truthy
+    p.delivery_provider = "own"
     p.cod_enabled = cod_enabled
     p.cod_min_paid_orders = 3
     # No distance pricing / not delivery in these tests → flat path not exercised.
