@@ -135,7 +135,7 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, computed, ref } from "vue";
+import { onMounted, onUnmounted, computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import LanguageSwitcher from "../components/LanguageSwitcher.vue";
 import StaffPinSwitch from "../components/StaffPinSwitch.vue";
@@ -154,6 +154,14 @@ const session = useSessionStore();
 const tenant = useTenantStore();
 const waiter = useWaiterStore();
 const toast = useToastStore();
+
+// Offline-queue identity binding: queued ops only flush under the staff
+// member who queued them (PIN quick-switch changes session.user in place).
+watch(
+  () => session.user?.id,
+  (id) => waiter.setStaffId(id ?? null),
+  { immediate: true }
+);
 
 // Waiter-call bell alerts — a table pressed the QR "call waiter" bell. These were
 // previously visible ONLY to the owner; floor staff now see + acknowledge them here.

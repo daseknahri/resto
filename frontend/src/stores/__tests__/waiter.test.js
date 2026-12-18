@@ -467,6 +467,60 @@ describe("useWaiterStore", () => {
     expect(store.offlineQueue).toHaveLength(0);
   });
 
+  // ── staff identity binding (hardening loop 17 Dec) ─────────────────────
+  // Shared tablet + PIN quick-switch: a queued op must only flush under
+  // the staff member who queued it (driver queue P1-8 precedent).
+
+  it("queued op is stamped and held under another staff member, flushes for its owner", async () => {
+    api.patch.mockResolvedValue({ data: {} });
+    const store = useWaiterStore();
+    store.setStaffId(11);
+    store.orders = [makeOrder(1, "pending")];
+    store._enqueue(1, "confirmed");
+    expect(store.offlineQueue[0].staffId).toBe("11");
+
+    // PIN switch to waiter B: A's op must not replay under B.
+    store.setStaffId(22);
+    await store.flushQueue();
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(store.offlineQueue).toHaveLength(1);
+    expect(store.foreignEntries).toHaveLength(1);
+    expect(store.queueLength).toBe(1);
+
+    // A signs back in: the held op flushes with its original key.
+    store.setStaffId(11); // identity arrival auto-flushes held own ops
+    await vi.waitFor(() => expect(store.offlineQueue).toHaveLength(0));
+    expect(api.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stamped op is held while identity is unknown (session not loaded)", async () => {
+    api.patch.mockResolvedValue({ data: {} });
+    const store = useWaiterStore();
+    store.setStaffId(11);
+    store._enqueue(1, "confirmed");
+    store.setStaffId(null);
+    await store.flushQueue();
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(store.offlineQueue).toHaveLength(1);
+  });
+
+  it("enqueue by another member neither deletes nor reuses the foreign op", async () => {
+    const store = useWaiterStore();
+    store.setStaffId(11);
+    store._enqueue(1, "confirmed");
+    const foreignKey = store.offlineQueue[0].idempotency_key;
+
+    store.setStaffId(22);
+    store._enqueue(1, "preparing");
+    expect(store.offlineQueue).toHaveLength(2);
+    const foreign = store.offlineQueue.find((e) => e.staffId === "11");
+    const own = store.offlineQueue.find((e) => e.staffId === "22");
+    expect(foreign.newStatus).toBe("confirmed");
+    expect(foreign.idempotency_key).toBe(foreignKey);
+    expect(own.newStatus).toBe("preparing");
+    expect(own.idempotency_key).not.toBe(foreignKey);
+  });
+
   it("flushQueue does nothing when queue is empty", async () => {
     const store = useWaiterStore();
     await store.flushQueue();

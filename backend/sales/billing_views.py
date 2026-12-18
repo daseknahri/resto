@@ -13,6 +13,7 @@ POST /api/admin/billing/invoices/<id>/record-cash/
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import urllib.parse
@@ -48,6 +49,8 @@ from .permissions import IsPlatformAdmin, IsTenantEditor
 from .services import is_reserved_slug, provision_lead
 
 SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "pro": "pro"}
+
+logger = logging.getLogger(__name__)
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])?$")
 
 
@@ -324,6 +327,14 @@ class AdminBillingInvoicesView(APIView):
                 try:
                     sync_tenant_billing(tenant)
                 except Exception:
+                    # Never silent: a tenant whose billing sync throws
+                    # daily must be visible in logs, not just missing
+                    # from the ledger (hardening loop 17 Dec).
+                    logger.exception(
+                        "admin billing ledger: sync_tenant_billing failed tenant_id=%s slug=%s",
+                        tenant.id,
+                        tenant.slug,
+                    )
                     continue
             qs = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by")
             status_filter = (request.query_params.get("status") or "").strip().lower()
