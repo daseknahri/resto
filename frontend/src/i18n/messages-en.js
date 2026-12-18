@@ -7271,6 +7271,7 @@ signup: {
   successStep3: "Publish your menu and print or share your QR code.",
   successStep4: "Send yourself a test order so you see exactly what your first client sees.",
   successKeep: "Keep this address and your password safe. Your 14-day free trial starts now; no card is charged.",
+  captchaRequired: "Please complete the anti-spam check.",
   nameError: "Restaurant name must be at least 2 characters.",
   emailError: "Enter a valid email address.",
   phoneError: "Enter a valid WhatsApp number (06xxxxxxxx or +212...).",

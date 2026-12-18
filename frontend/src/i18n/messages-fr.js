@@ -7259,6 +7259,7 @@ signup: {
   successStep3: "Publiez votre menu et imprimez ou partagez votre QR code.",
   successStep4: "Envoyez-vous une commande test pour voir exactement ce que voit votre premier client.",
   successKeep: "Gardez cette adresse et votre mot de passe. Votre essai gratuit de 14 jours commence maintenant ; aucune carte n est debitee.",
+  captchaRequired: "Veuillez completer la verification anti-spam.",
   nameError: "Le nom du restaurant doit contenir au moins 2 caracteres.",
   emailError: "Entrez une adresse email valide.",
   phoneError: "Entrez un numero WhatsApp valide (06xxxxxxxx ou +212...).",
