@@ -97,9 +97,13 @@ class SerializerActivationGateTests(SimpleTestCase):
 
 
 class MenuOnlyReservationTests(SimpleTestCase):
-    def test_owner_reservations_not_blocked(self):
-        self.assertFalse(menu_only_blocked("/api/owner/reservations/", "GET"))
-        self.assertFalse(menu_only_blocked("/api/owner/reservations/7/", "PUT"))
+    def test_owner_reservations_board_blocked(self):
+        # Superseded 19 Dec 2026 (three-products ruling): P1 reservations
+        # land on the owner's WhatsApp; the board is Product 2/3. The
+        # reservations *capability* stays on so the customer reserve page
+        # (WhatsApp handoff) remains reachable.
+        self.assertTrue(menu_only_blocked("/api/owner/reservations/", "GET"))
+        self.assertTrue(menu_only_blocked("/api/owner/reservations/7/", "PUT"))
 
     def test_pos_still_blocked(self):
         self.assertTrue(menu_only_blocked("/api/place-order/", "POST"))

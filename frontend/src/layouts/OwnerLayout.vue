@@ -90,18 +90,6 @@
                 <AppIcon name="calendar" class="owner-nav-icon" />
                 <span>{{ t("ownerLayout.reservations") }}</span>
               </RouterLink>
-              <RouterLink
-                v-if="isMenuOnly && showReservations"
-                :to="{ name: 'owner-reservations' }"
-                class="owner-main-nav-item"
-                :data-active="$route.path.startsWith('/owner/reservations')"
-                :aria-current="$route.path.startsWith('/owner/reservations') ? 'page' : undefined"
-                active-class=""
-                exact-active-class=""
-              >
-                <AppIcon name="calendar" class="owner-nav-icon" />
-                <span>{{ t("ownerLayout.reservations") }}</span>
-              </RouterLink>
               <!-- Menu-only: renewal-proof analytics + help basics -->
               <RouterLink
                 v-if="isMenuOnly"
@@ -517,14 +505,24 @@ const tenantLogo = computed(() => String(tenant.meta?.profile?.logo_url || "").t
 // Restaurant-only features are gated by the tenant's business_type capabilities
 // (served in the profile meta). Non-restaurant verticals (retail, grocery) hide
 // table/dine-in service navigation. Restaurants keep everything (defaults all true).
-const showTables = computed(() => tenant.capabilities.tables !== false);
-const showReservations = computed(() => tenant.capabilities.reservations !== false);
-const showWaiter = computed(() => tenant.capabilities.waiter !== false);
-const showKitchen = computed(() => tenant.capabilities.kitchen !== false);
 // Menu-only product: owner surface is menu builder + profile/billing only.
-// POS nav (dashboard/orders/analytics/reports/marketing/operations/staff)
-// is hidden here and route-guarded in the router; backend guard is real.
-const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true);
+  // POS nav (dashboard/orders/analytics/reports/marketing/operations/staff)
+  // is hidden here and route-guarded in the router; backend guard is real.
+  const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true);
+  // Menu-only (Product 1): dashboard is the menu builder only -- no tables,
+  // waiter or reservations board (orders + reservations land on WhatsApp).
+  // These computeds must fold in menu-only or the nav leaks POS surfaces
+  // the backend guard then 403s.
+  const showTables = computed(
+    () => !isMenuOnly.value && tenant.capabilities.tables !== false
+  );
+  const showReservations = computed(
+    () => !isMenuOnly.value && tenant.capabilities.reservations !== false
+  );
+  const showWaiter = computed(
+    () => !isMenuOnly.value && tenant.capabilities.waiter !== false
+  );
+const showKitchen = computed(() => tenant.capabilities.kitchen !== false);
 const pendingOrdersCount = computed(() => order.orders.filter((o) => o.status === "pending").length);
 const activeWorkspaceLabel = computed(() => {
   const path = router.currentRoute.value.path || "";
