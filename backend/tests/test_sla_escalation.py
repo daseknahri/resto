@@ -323,7 +323,9 @@ class TestAutoCancelStalePendingOrders(SimpleTestCase):
         out, mock_push, mock_cancel, _ = self._run(
             tenant=tenant, orders=[order], to_cancel=[order])
         mock_push.assert_called_once()
-        mock_cancel.assert_called_once_with(order, tenant.id)
+        # 93538756: auto-cancel records the stage cancel_reason.
+        mock_cancel.assert_called_once_with(
+            order, tenant.id, cancel_reason='no_response')
         self.assertIn("auto-cancelled", out)
 
     def test_cancel_query_uses_the_configured_threshold(self):
