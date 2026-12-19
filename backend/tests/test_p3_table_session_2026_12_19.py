@@ -280,7 +280,10 @@ class TableSessionPgTests(TransactionTestCase):
             s2 = svc.attach_round(self._round(t2, "30.00"),
                                   participant_token="b")
             merged = svc.merge_sessions(s2, s1)
-            self.assertEqual(svc.bill(merged)["total"], Decimal("80.00"))
+            # Pending-confirm rounds are not billable yet (19 Dec harden):
+            merged_bill = svc.bill(merged)
+            self.assertEqual(merged_bill["total"], Decimal("0.00"))
+            self.assertEqual(merged_bill["pending_total"], Decimal("80.00"))
             s2.refresh_from_db()
             self.assertEqual(s2.status, "merged")
             svc.move_session(merged, t3)

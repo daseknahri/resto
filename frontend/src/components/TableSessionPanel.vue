@@ -14,6 +14,8 @@ const store = useTableSessionStore();
 const splitMode = ref("full");
 const shares = ref(2);
 const busy = ref(false);
+const pickedItems = ref([]);
+const payError = ref(null);
 
 const pending = computed(() =>
   (props.session.rounds || []).filter(
@@ -25,10 +27,16 @@ const canClean = computed(() =>
 );
 
 async function run(fn) {
+  if (busy.value) return; // double-tap guard: one tender at a time
   busy.value = true;
+  payError.value = null;
   try {
-    await fn();
+    const out = await fn();
+    if (out && out.errorCode && !out.queued) payError.value = out.errorCode;
+    else if (out?.queued) payError.value = "queued_offline";
     emit("changed");
+  } catch (err) {
+    payError.value = err?.response?.data?.code || "action_failed";
   } finally {
     busy.value = false;
   }
@@ -37,14 +45,21 @@ const confirm = (orderId) => run(() => store.confirmRound(orderId));
 const reject = (orderId) => run(() => store.rejectRound(orderId));
 const askBill = () => run(() => store.action(props.session.id, "ask-bill"));
 const clean = () => run(() => store.action(props.session.id, "clean"));
-const payCash = () =>
+const payCash = (extra = {}) =>
   run(() =>
     store.pay(props.session.id, {
       method: "cash",
       splitMode: splitMode.value,
       shares: splitMode.value === "equal" ? shares.value : null,
+      itemIds: splitMode.value === "item" ? pickedItems.value : null,
+      ...extra,
     })
   );
+const billableItems = computed(() =>
+  (props.session.rounds || [])
+    .filter((r) => r.confirm_state !== "pending_confirm")
+    .flatMap((r) => (r.items || []).filter((i) => !i.is_voided && !i.is_comped))
+);
 const showSplit = () =>
   run(() =>
     store.fetchSplit(props.session.id, splitMode.value, {
@@ -166,6 +181,31 @@ const showSplit = () =>
       <span class="text-[11px] text-slate-500">
         {{ t("tableSession.walletOnlineOnly") }}
       </span>
+      <p v-if="payError" class="w-full text-xs text-rose-300">{{ payError }}</p>
+      <div v-if="splitMode === 'item'" class="w-full space-y-1">
+        <label v-for="it in billableItems" :key="it.id" class="flex gap-2 text-xs text-slate-300">
+          <input v-model="pickedItems" type="checkbox" :value="it.id" />
+          {{ it.dish_name }} · {{ it.amount }}
+        </label>
+      </div>
+      <div v-if="store.split?.seats" class="flex w-full flex-wrap gap-1.5">
+        <button
+          v-for="seat in store.split.seats" :key="seat.split_key"
+          class="ui-touch-target rounded-lg bg-slate-700 px-3 text-xs font-semibold text-white disabled:opacity-40"
+          :disabled="busy || seat.paid"
+          @click="payCash({ splitKey: seat.split_key })">
+          {{ seat.seat }} · {{ seat.amount }}
+        </button>
+      </div>
+      <div v-if="store.split?.shares" class="flex w-full flex-wrap gap-1.5">
+        <button
+          v-for="share in store.split.shares" :key="share.split_key"
+          class="ui-touch-target rounded-lg bg-slate-700 px-3 text-xs font-semibold text-white disabled:opacity-40"
+          :disabled="busy || share.paid"
+          @click="payCash({ splitKey: share.split_key })">
+          {{ share.index }} · {{ share.amount }}
+        </button>
+      </div>
     </div>
   </section>
 </template>

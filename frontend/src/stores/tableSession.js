@@ -112,6 +112,22 @@ export const useTableSessionStore = defineStore("tableSession", {
       if (itemIds) body.item_ids = itemIds;
       if (shares) body.shares = shares;
       if (customerId) body.customer_id = customerId;
+      // Offline cash/card queues with the SAME idempotency key (wallet
+      // never queues). Network failure queues too; a server 4xx verdict
+      // does not (it would only replay the same refusal).
+      const queueOffline = async () => {
+        if (method === "wallet") return false;
+        const { useWaiterStore } = await import("./waiter");
+        return useWaiterStore().enqueueSessionOp({
+          action: "pay", sessionId, body,
+          idempotency_key: body.idempotency_key,
+        });
+      };
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const queued = await queueOffline();
+        this.lastErrorCode = queued ? "queued_offline" : "queue_full";
+        return { data: null, errorCode: this.lastErrorCode, queued };
+      }
       try {
         const res = await api.post(
           `/staff/table-sessions/${sessionId}/pay/`,
@@ -121,6 +137,11 @@ export const useTableSessionStore = defineStore("tableSession", {
         this.lastErrorCode = null;
         return { data: res.data, errorCode: null };
       } catch (err) {
+        if (!err?.response) {
+          const queued = await queueOffline();
+          this.lastErrorCode = queued ? "queued_offline" : "queue_full";
+          return { data: null, errorCode: this.lastErrorCode, queued };
+        }
         this.lastErrorCode = err?.response?.data?.code ?? null;
         return { data: null, errorCode: this.lastErrorCode };
       }
