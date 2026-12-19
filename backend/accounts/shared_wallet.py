@@ -33,6 +33,16 @@ def _cfg(name, default):
         return Decimal(default)
 
 
+def _amount(value):
+    try:
+        amount = Decimal(str(value)).quantize(CENT)
+    except (InvalidOperation, ValueError, TypeError):
+        raise WalletError("invalid amount")
+    if not amount.is_finite():
+        raise WalletError("invalid amount")
+    return amount
+
+
 def _require_enabled():
     if not enabled():
         raise WalletError("shared wallet is disabled (license gate)")
@@ -87,11 +97,15 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
                   idempotency_key, reference="", note=""):
     _require_enabled()
     _require_p2_tenant(tenant_id)
-    amount = Decimal(str(amount)).quantize(CENT)
+    amount = _amount(amount)
     if amount < _cfg("SHARED_WALLET_TOPUP_MIN_MAD", "10"):
         raise WalletError("top-up below minimum")
     if amount > _cfg("SHARED_WALLET_TOPUP_MAX_MAD", "2000"):
         raise WalletError("top-up above maximum")
+    from .wallet_service import resolve_partner_customer
+    partner = resolve_partner_customer(tenant_id)
+    if partner is not None and partner.id == int(customer_id):
+        raise WalletError("owner cannot top up their own linked wallet at the counter")
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     if cust.is_suspended:
         raise WalletError("account suspended")
@@ -132,10 +146,54 @@ def post_refund(*, tenant_id, customer_id, amount, group_key, reference=""):
 
 @transaction.atomic
 def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
-                          idempotency_key, reference="", note=""):
+                          idempotency_key, original_group_key=None, reference="", note=""):
+    """Reverse (part of) ONE earlier counter top-up at the same counter.
+
+    Bounded: the original group must be a counter_topup by this tenant for
+    this customer, cumulative reversals against it never exceed the
+    original amount, and only inside SHARED_WALLET_REVERSAL_WINDOW_HOURS
+    (default 24) — after that the client spends/refunds through support,
+    an owner can never debit a client wallet at will.
+    """
     _require_enabled()
     _require_p2_tenant(tenant_id)
-    amount = Decimal(str(amount)).quantize(CENT)
+    amount = _amount(amount)
+    if amount <= 0:
+        raise WalletError("reversal amount must be positive")
+    if SharedWalletEntry.objects.filter(group_key=idempotency_key).exists():
+        tx = None
+        from .models import WalletTransaction
+        tx = WalletTransaction.objects.filter(
+            idempotency_key=f"{idempotency_key}:w").first()
+        return tx, list(SharedWalletEntry.objects.filter(group_key=idempotency_key))
+    _orig_qs = SharedWalletEntry.objects.filter(
+        kind=SharedWalletEntry.Kind.COUNTER_TOPUP,
+        account=SharedWalletEntry.Account.CUSTOMER,
+        tenant_id=tenant_id, customer_id=customer_id)
+    if original_group_key:
+        _orig_qs = _orig_qs.filter(group_key=original_group_key)
+    original = _orig_qs.order_by("-created_at", "-id").first()
+    if original is not None:
+        original_group_key = original.group_key
+    if original is None:
+        raise WalletError("original counter top-up not found for this tenant/customer")
+    from datetime import timedelta
+    from django.utils import timezone
+    try:
+        window_h = float(getattr(settings, "SHARED_WALLET_REVERSAL_WINDOW_HOURS", 24))
+    except (TypeError, ValueError):
+        window_h = 24.0
+    if timezone.now() - original.created_at > timedelta(hours=window_h):
+        raise WalletError("reversal window closed; use support refund")
+    # Lock the customer row so concurrent reversals serialise on the bound.
+    Customer.objects.select_for_update().get(pk=customer_id)
+    already = SharedWalletEntry.objects.filter(
+        kind=SharedWalletEntry.Kind.REVERSAL,
+        account=SharedWalletEntry.Account.CUSTOMER,
+        reference=f"reverses:{original_group_key}"[:160],
+    ).aggregate(s=Sum("signed_amount"))["s"] or Decimal("0")
+    if -already + amount > original.signed_amount:
+        raise WalletError("reversal exceeds the original top-up")
     tx = debit_wallet(customer_id, amount, tx_type="adjustment", idempotency_key=f"{idempotency_key}:w",
                       reference=reference or "counter_topup_reversal",
                       tenant_id=tenant_id, note=note or "Counter top-up reversal")
@@ -143,7 +201,11 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         (SharedWalletEntry.Account.CUSTOMER, -amount),
         (SharedWalletEntry.Account.OWNER, amount),
     ], customer_id=customer_id, tenant_id=tenant_id,
-        actor_user_id=actor_user_id, reference=reference, note=note)
+        actor_user_id=actor_user_id,
+        reference=f"reverses:{original_group_key}"[:160], note=note)
+    _audit("customer_wallet_credited", tenant_id, actor_user_id,
+           {"kind": "shared_counter_topup_reversal", "customer_id": customer_id,
+            "amount": str(amount), "original_group_key": original_group_key})
     return tx, entries
 
 
@@ -151,9 +213,13 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
 def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
                         idempotency_key, method="cash", reference=""):
     _require_enabled()
-    amount = Decimal(str(amount)).quantize(CENT)
+    amount = _amount(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
+    # Serialise concurrent payouts for one tenant on its row lock, so the
+    # balance check below cannot be raced into an overdraft.
+    from tenancy.models import Tenant
+    Tenant.objects.select_for_update().filter(pk=tenant_id).first()
     existing = OwnerSettlementPayout.objects.filter(
         idempotency_key=idempotency_key).first()
     if existing:
