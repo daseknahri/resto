@@ -1,0 +1,87 @@
+# P3 POS table sessions (19 Dec 2026): TableSession + participants +
+# session payments; Order gains session FK / round number / confirm gate.
+from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    dependencies = [("menu", "0092_order_own_rider")]
+    operations = [
+        migrations.CreateModel(
+            name="TableSession",
+            fields=[
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("display_name", models.CharField(blank=True, default="", max_length=80)),
+                ("status", models.CharField(choices=[("open", "Open (seated, no round yet)"), ("dining", "Dining (rounds accumulating)"), ("billing", "Billing (bill asked)"), ("paid", "Paid (guests leaving)"), ("dirty", "Dirty (needs cleaning)"), ("closed", "Closed (cleaned, table empty)"), ("merged", "Merged into another session")], db_index=True, default="open", max_length=12)),
+                ("covers", models.PositiveSmallIntegerField(default=0)),
+                ("opened_by_user_id", models.IntegerField(blank=True, null=True)),
+                ("assigned_waiter_user_id", models.IntegerField(blank=True, db_index=True, null=True)),
+                ("opened_via", models.CharField(default="waiter", help_text="waiter | qr_scan | qr_round", max_length=16)),
+                ("waiter_verified_at", models.DateTimeField(blank=True, null=True)),
+                ("waiter_verified_by_user_id", models.IntegerField(blank=True, null=True)),
+                ("bill_requested_at", models.DateTimeField(blank=True, null=True)),
+                ("paid_at", models.DateTimeField(blank=True, null=True)),
+                ("dirty_at", models.DateTimeField(blank=True, null=True)),
+                ("cleaned_at", models.DateTimeField(blank=True, null=True)),
+                ("cleaned_by_user_id", models.IntegerField(blank=True, null=True)),
+                ("closed_at", models.DateTimeField(blank=True, null=True)),
+                ("close_reason", models.CharField(blank=True, choices=[("paid", "Paid"), ("walkout", "Walkout / unpaid force-close"), ("void", "Voided by manager"), ("merged", "Merged")], default="", max_length=12)),
+                ("close_note", models.CharField(blank=True, default="", max_length=300)),
+                ("version", models.PositiveIntegerField(default=1)),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("merged_into", models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name="merged_from", to="menu.tablesession")),
+                ("table", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="sessions", to="menu.tablelink")),
+            ],
+            options={"ordering": ("-created_at",)},
+        ),
+        migrations.CreateModel(
+            name="SessionParticipant",
+            fields=[
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("token_hash", models.CharField(blank=True, db_index=True, default="", max_length=64)),
+                ("guest_label", models.CharField(blank=True, default="", max_length=40)),
+                ("customer_id", models.IntegerField(blank=True, db_index=True, null=True)),
+                ("seat", models.PositiveSmallIntegerField(default=0)),
+                ("first_seen_at", models.DateTimeField(auto_now_add=True)),
+                ("last_seen_at", models.DateTimeField(auto_now=True)),
+                ("session", models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name="participants", to="menu.tablesession")),
+            ],
+            options={"ordering": ("id",)},
+        ),
+        migrations.CreateModel(
+            name="SessionPayment",
+            fields=[
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=10)),
+                ("method", models.CharField(choices=[("wallet", "Wallet"), ("cash", "Cash"), ("card", "Card (TPE)")], max_length=8)),
+                ("split_mode", models.CharField(choices=[("full", "Full / partial amount"), ("seat", "By seat"), ("item", "By item pick"), ("equal", "Equal shares")], default="full", max_length=8)),
+                ("split_key", models.CharField(blank=True, default="", help_text="seat:<n> | equal:<n>/<total> | item:<ids> -- repeat guard.", max_length=80)),
+                ("paid_item_ids", models.JSONField(blank=True, default=list)),
+                ("customer_id", models.IntegerField(blank=True, db_index=True, null=True)),
+                ("recorded_by_user_id", models.IntegerField(blank=True, null=True)),
+                ("recorded_by_name", models.CharField(blank=True, default="", max_length=80)),
+                ("note", models.CharField(blank=True, default="", max_length=120)),
+                ("idempotency_key", models.CharField(blank=True, max_length=96, null=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("session", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="payments", to="menu.tablesession")),
+            ],
+            options={"ordering": ("created_at",)},
+        ),
+        migrations.AddField(model_name="order", name="session",
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name="rounds", to="menu.tablesession")),
+        migrations.AddField(model_name="order", name="round_number",
+            field=models.PositiveSmallIntegerField(default=0)),
+        migrations.AddField(model_name="order", name="confirm_state",
+            field=models.CharField(choices=[("none", "Not a table round"), ("pending_confirm", "Awaiting waiter confirmation"), ("confirmed", "Confirmed"), ("rejected", "Rejected by waiter")], db_index=True, default="none", max_length=16)),
+        migrations.AddField(model_name="order", name="participant_label",
+            field=models.CharField(blank=True, default="", max_length=40)),
+        migrations.AddConstraint(model_name="tablesession",
+            constraint=models.UniqueConstraint(condition=models.Q(status__in=["open", "dining", "billing", "paid", "dirty"]), fields=["table"], name="uniq_one_live_session_per_table")),
+        migrations.AddIndex(model_name="tablesession",
+            index=models.Index(fields=["status", "created_at"], name="tablesession_status_created_idx")),
+        migrations.AddConstraint(model_name="sessionparticipant",
+            constraint=models.UniqueConstraint(condition=models.Q(token_hash__gt=""), fields=["session", "token_hash"], name="uniq_session_participant_token")),
+        migrations.AddConstraint(model_name="sessionpayment",
+            constraint=models.UniqueConstraint(condition=models.Q(idempotency_key__isnull=False), fields=["idempotency_key"], name="uniq_sessionpayment_idempotency_key")),
+    ]

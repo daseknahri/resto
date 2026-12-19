@@ -573,7 +573,10 @@ const ACTIVE_STATUSES = new Set(["pending", "confirmed", "preparing", "ready"]);
 const kitchenSearch = ref("");
 
 const allActiveOrders = computed(() =>
-  waiter.orders.filter((o) => ACTIVE_STATUSES.has(o.status))
+  // P3: unsigned rounds awaiting waiter confirmation are not kitchen work.
+  waiter.orders.filter(
+    (o) => ACTIVE_STATUSES.has(o.status) && o.confirm_state !== "pending_confirm"
+  )
 );
 
 const activeOrders = computed(() => {

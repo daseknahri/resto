@@ -131,6 +131,11 @@
             :key="expandedFloorTable"
             class="space-y-2 rounded-2xl border border-slate-700/60 bg-slate-900/60 p-3"
           >
+            <TableSessionPanel
+              v-if="tableSessionStore.session && expandedFloorTileData.orders.some((o) => o.session_id === tableSessionStore.session.id)"
+              :session="tableSessionStore.session"
+              @changed="waiter.fetchOrders({ silent: true })"
+            />
             <!-- Expanded header with same table-group action buttons as the list view -->
             <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
               <div class="flex items-center gap-2 min-w-0">
@@ -1103,6 +1108,8 @@ import WaiterIdleTableAlert from "../components/WaiterIdleTableAlert.vue";
 import WaiterStaleTablesWarning from "../components/WaiterStaleTablesWarning.vue";
 import WaiterCustomerRatingForm from "../components/WaiterCustomerRatingForm.vue";
 import WaiterSettleSheet from "../components/WaiterSettleSheet.vue";
+import TableSessionPanel from "../components/TableSessionPanel.vue";
+import { useTableSessionStore } from "../stores/tableSession";
 import api from "../lib/api";
 import { chipClass as _statusChipClass } from "../lib/orderStatusMeta";
 import { loadQRCode } from "../lib/qr";
@@ -1613,11 +1620,15 @@ const expandedFloorTileData = computed(() =>
 );
 
 // Tap on a floor tile: toggle expansion. If it has no orders, open "New Order"
+const tableSessionStore = useTableSessionStore();
 const toggleFloorTile = (tile) => {
   if (expandedFloorTable.value === tile.tableKey) {
     expandedFloorTable.value = null;
   } else {
     expandedFloorTable.value = tile.tableKey;
+    // P3: load the live session bill for the panel (best-effort).
+    const sessionId = (tile.orders || []).find((o) => o.session_id)?.session_id;
+    if (sessionId) tableSessionStore.fetchSession(sessionId).catch(() => {});
   }
 };
 

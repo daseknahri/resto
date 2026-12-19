@@ -4,7 +4,7 @@ import { newIdempotencyKey } from "../lib/idempotency";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const QUEUE_STORAGE_KEY = "kepoli.waiterQueue.v1";
-const QUEUE_MAX_SIZE = 50;         // drop oldest if the queue grows beyond this
+const QUEUE_MAX_SIZE = 50;         // P3: never drop oldest silently; full = block + banner
 const FLUSH_BASE_DELAY_MS = 1000;  // 1s → 2s → 4s → 8s → 16s (max)
 const FLUSH_MAX_DELAY_MS = 16000;
 
@@ -132,6 +132,7 @@ export const useWaiterStore = defineStore("waiter", {
     //          not dropped, so the page must tell the waiter to clock in
     //          rather than report a conflict).
     _flushCallbacks: null,
+    queueFull: false, // P3: offline queue at cap; new offline ops are refused, none dropped
   }),
 
   getters: {
@@ -301,7 +302,11 @@ export const useWaiterStore = defineStore("waiter", {
       this.updatingOrderIds = new Set([...this.updatingOrderIds, orderId]);
 
       if (!this.isOnline) {
-        this._enqueue(orderId, next);
+        if (!this._enqueue(orderId, next)) {
+          order.status = prev;
+          this.updatingOrderIds = new Set([...this.updatingOrderIds].filter((id) => id !== orderId));
+          return false;
+        }
         this.updatingOrderIds = new Set([...this.updatingOrderIds].filter((id) => id !== orderId));
         // Optimistically applied + queued for sync — NOT a failure. Return a
         // truthy sentinel so `if (!ok)` in callers does not fire a false
@@ -347,6 +352,14 @@ export const useWaiterStore = defineStore("waiter", {
     // Offline queue management
     // -------------------------------------------------------
     _enqueue(orderId, newStatus) {
+      const replacing = this.offlineQueue.some(
+        (e) => e.orderId === orderId && _isOwnEntry(e, this.staffId)
+      );
+      if (!replacing && this.offlineQueue.length >= QUEUE_MAX_SIZE) {
+        this.queueFull = true;
+        console.warn("[waiterQueue] Queue full; refusing new offline op (none dropped).");
+        return false;
+      }
       // Replace any existing queued update for the same order by the SAME
       // staff member (newest intent wins). Another member's queued op for
       // the same order is theirs: never deleted, never key-reused.
@@ -363,16 +376,36 @@ export const useWaiterStore = defineStore("waiter", {
         { orderId, newStatus, queuedAt: Date.now(), idempotency_key, staffId },
       ];
 
-      // Cap queue size — drop oldest entries if overflow
-      if (this.offlineQueue.length > QUEUE_MAX_SIZE) {
-        const dropped = this.offlineQueue.splice(0, this.offlineQueue.length - QUEUE_MAX_SIZE);
-        console.warn(
-          `[waiterQueue] Queue exceeded ${QUEUE_MAX_SIZE} entries; dropped ${dropped.length} oldest ops:`,
-          dropped.map((e) => `order=${e.orderId} status=${e.newStatus}`)
-        );
-      }
-
+      this.queueFull = this.offlineQueue.length >= QUEUE_MAX_SIZE;
       this._persistQueue();
+      return true;
+    },
+
+    // P3 session ops (confirm round / clean / cash pay) queue offline with
+    // the same staff-identity binding. Wallet is NEVER queued (server
+    // ledger; double-spend risk) -- caller must refuse it offline.
+    enqueueSessionOp(op) {
+      if (!op || op.method === "wallet") return false;
+      if (this.offlineQueue.length >= QUEUE_MAX_SIZE) {
+        this.queueFull = true;
+        return false;
+      }
+      this.offlineQueue = [
+        ...this.offlineQueue,
+        {
+          kind: "session",
+          sessionId: op.sessionId ?? null,
+          orderId: op.orderId ?? null,
+          action: op.action,
+          body: op.body || {},
+          queuedAt: Date.now(),
+          idempotency_key: op.idempotency_key || newIdempotencyKey(),
+          staffId: this.staffId,
+        },
+      ];
+      this.queueFull = this.offlineQueue.length >= QUEUE_MAX_SIZE;
+      this._persistQueue();
+      return true;
     },
 
     // -------------------------------------------------------
@@ -616,10 +649,23 @@ export const useWaiterStore = defineStore("waiter", {
         for (let idx = 0; idx < toFlush.length; idx++) {
           const entry = toFlush[idx];
           try {
-            await api.patch(`/owner/orders/${entry.orderId}/status/`, {
-              status: entry.newStatus,
-              idempotency_key: entry.idempotency_key,
-            });
+            if (entry.kind === "session") {
+              const url =
+                entry.action === "confirm-round" || entry.action === "reject-round"
+                  ? `/staff/orders/${entry.orderId}/${entry.action}/`
+                  : entry.action === "pay"
+                    ? `/staff/table-sessions/${entry.sessionId}/pay/`
+                    : `/staff/table-sessions/${entry.sessionId}/${entry.action}/`;
+              await api.post(url, {
+                ...entry.body,
+                idempotency_key: entry.idempotency_key,
+              });
+            } else {
+              await api.patch(`/owner/orders/${entry.orderId}/status/`, {
+                status: entry.newStatus,
+                idempotency_key: entry.idempotency_key,
+              });
+            }
             // Success — update in-memory order
             if (entry.newStatus === "completed") {
               this.orders = this.orders.filter((o) => o.id !== entry.orderId);
