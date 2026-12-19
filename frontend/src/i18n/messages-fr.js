@@ -5732,6 +5732,8 @@ ownerOrders: {
   cancelReason_item_unavailable: "Article indisponible",
   cancelReason_address_issue: "Probleme d'adresse",
   cancelReason_customer_request: "Demande du client",
+  cancelReason_confirmation_failed: "Appel de confirmation sans reponse",
+  cancelReason_no_response: "Non confirme a temps (annulation auto)",
   cancelReason_other: "Autre",
   voidedBadge: "Annule",
   voidReason: "Motif d'annulation",

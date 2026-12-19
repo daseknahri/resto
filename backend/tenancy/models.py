@@ -723,15 +723,18 @@ class Profile(models.Model):
     # (the owner was pushed first) is auto-refunded & cancelled by
     # escalate_stale_pending_orders, reusing the same idempotent path as the
     # owner's manual "refund & cancel". 0 = never (OFF, the default — today's
-    # behaviour). Must exceed pending_sla_minutes to take effect: an order is
+    # behaviour for existing tenants; new tenants default to 15). Must exceed
+    # pending_sla_minutes to take effect: an order is
     # only auto-cancelled after it has been escalated, so the owner is always
     # warned before money moves.
     pending_auto_cancel_minutes = models.PositiveIntegerField(
-        default=0,
+        default=15,
         help_text=(
             "Minutes a 'pending' order may wait after being escalated before the "
-            "platform auto-refunds & cancels it. 0 = never auto-cancel (OFF, the "
-            "default). Must exceed pending_sla_minutes to take effect."
+            "platform auto-refunds & cancels it. 0 = never auto-cancel (OFF). "
+            "Default 15 for new tenants (P2 marketplace norm: accept fast or the "
+            "customer is refunded, never left hanging); existing tenants keep "
+            "their stored value. Must exceed pending_sla_minutes to take effect."
         ),
     )
 

@@ -520,6 +520,7 @@ class Order(models.Model):
         ADDRESS_ISSUE = "address_issue", "Address issue"
         CUSTOMER_REQUEST = "customer_request", "Customer request"
         CONFIRMATION_FAILED = "confirmation_failed", "Confirmation call failed"
+        NO_RESPONSE = "no_response", "Restaurant did not confirm in time"
         OTHER = "other", "Other"
 
     order_number = models.CharField(max_length=20, unique=True, db_index=True)

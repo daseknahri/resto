@@ -1465,6 +1465,7 @@ class CustomerOrdersView(APIView):
 
         # Import Order + OrderItem from menu app — cross-app import is intentional here.
         from menu.models import Order
+        from menu.views import _customer_can_cancel
 
         PAGE_SIZE = 20
         try:
@@ -1527,10 +1528,8 @@ class CustomerOrdersView(APIView):
                 "promotion_discount": str(order.promotion_discount),
                 "loyalty_discount": str(order.loyalty_discount),
                 "wallet_amount_paid": str(order.wallet_amount_paid),
-                "can_cancel": (
-                    order.status in ("scheduled", "pending", "confirmed")
-                    and order.fulfillment_type != "table"
-                ),
+                # Single source: stage-based policy in menu.views (grace/late).
+                "can_cancel": _customer_can_cancel(order),
             })
 
         # Reviews summary over the customer's WHOLE history at this
@@ -1611,8 +1610,11 @@ class CustomerMarketplaceOrdersView(APIView):
                     "created_at": r.order_created_at.isoformat() if r.order_created_at else None,
                     "scheduled_for": r.scheduled_for.isoformat() if r.scheduled_for else None,
                     "items_snapshot": r.items_snapshot or [],
+                    # Index rows carry no status/ETA timestamps, so this is
+                    # conservative (pre-accept only); the order-status endpoint
+                    # is authoritative for grace/late cancels.
                     "can_cancel": (
-                        r.status in ("scheduled", "pending", "confirmed")
+                        r.status in ("scheduled", "pending")
                         and r.fulfillment_type != "table"
                     ),
                 }
@@ -7919,7 +7921,11 @@ class MarketplaceOrderCancelView(APIView):
                         # R7-01: a cancelled order holds no payment (see menu/views.py).
                         locked.payment_status = _Order.PaymentStatus.UNPAID
                         locked.paid_at = None
-                        locked.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
+                        _mfields = ["status", "status_updated_at", "payment_status", "paid_at", "updated_at"]
+                        if not getattr(locked, "cancel_reason", ""):
+                            locked.cancel_reason = _Order.CancelReason.CUSTOMER_REQUEST
+                            _mfields.append("cancel_reason")
+                        locked.save(update_fields=_mfields)
                     order = locked
                     # tenant_id tags the refund WalletTransaction (shared/public schema)
                     # to this tenant so it shows up in the tenant's per-tenant refund

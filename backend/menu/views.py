@@ -5368,7 +5368,11 @@ class CustomerOrderCancelView(APIView):
                 # money predicates (the refund above already returned the money).
                 order.payment_status = Order.PaymentStatus.UNPAID
                 order.paid_at = None
-                order.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
+                _cfields = ["status", "status_updated_at", "payment_status", "paid_at", "updated_at"]
+                if not getattr(order, "cancel_reason", ""):
+                    order.cancel_reason = Order.CancelReason.CUSTOMER_REQUEST
+                    _cfields.append("cancel_reason")
+                order.save(update_fields=_cfields)
                 _newly_cancelled = True
             else:
                 order.status = Order.Status.CANCELLED  # already cancelled by a peer — reflect it for the caller
@@ -5629,6 +5633,8 @@ def _send_order_status_email(order, tenant, new_status: str) -> None:
                 Order.CancelReason.ITEM_UNAVAILABLE: "an item was unavailable",
                 Order.CancelReason.ADDRESS_ISSUE: "there was an issue with the delivery address",
                 Order.CancelReason.CUSTOMER_REQUEST: "it was cancelled at the customer's request",
+                Order.CancelReason.CONFIRMATION_FAILED: "we could not reach you to confirm it",
+                Order.CancelReason.NO_RESPONSE: "the restaurant did not confirm it in time",
                 Order.CancelReason.OTHER: "of an issue on our end",
             }
             _reason_phrase = _CANCEL_REASON_PHRASES.get(order.cancel_reason)
@@ -11968,7 +11974,8 @@ def _delivery_job_is_returned(tenant_id, order_number, *, locked=False) -> bool:
 
 
 def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=False,
-                                     allow_returned_picked_up=False) -> bool:
+                                     allow_returned_picked_up=False,
+                                     cancel_reason="") -> bool:
     """Refund + cancel a delivery order — the ONE idempotent implementation shared by
     the owner's manual "refund & cancel" action (OwnerDeliveryJobActionView) and the
     stuck-job auto-refund sweep (accounts.sweep_delivery_jobs).
@@ -12069,7 +12076,11 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
             # R7-01: a cancelled order holds no payment (see customer-cancel site).
             order.payment_status = Order.PaymentStatus.UNPAID
             order.paid_at = None
-            order.save(update_fields=["status", "status_updated_at", "payment_status", "paid_at", "updated_at"])
+            _fields = ["status", "status_updated_at", "payment_status", "paid_at", "updated_at"]
+            if cancel_reason and not getattr(order, "cancel_reason", ""):
+                order.cancel_reason = cancel_reason
+                _fields.append("cancel_reason")
+            order.save(update_fields=_fields)
             newly_cancelled = True
         else:
             order.status = Order.Status.CANCELLED  # already cancelled by a peer — reflect it for the caller
@@ -12128,14 +12139,43 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
     return newly_cancelled
 
 
-def _customer_can_cancel(order) -> bool:
-    """A customer may self-cancel only while the order is still early (scheduled, pending or
-    confirmed) and is a pickup/delivery order — dine-in tabs are settled by staff, not
-    self-cancelled. Advance/scheduled orders are cancellable until released to the kitchen."""
-    return (
-        order.status in (Order.Status.SCHEDULED, Order.Status.PENDING, Order.Status.CONFIRMED)
-        and order.fulfillment_type != Order.FulfillmentType.TABLE
-    )
+# P2 marketplace cancel policy (research-decided 19 Dec, Glovo/marketplace norm):
+# free self-cancel before the restaurant accepts; a short grace after acceptance
+# for the "wrong tap" case; after that the kitchen has committed ingredients, so
+# cancelling is a restaurant decision (contact them) — EXCEPT when the order is
+# very late (20+ min past the quoted ready time and not out for delivery), where
+# the customer may cancel with a full refund regardless of stage.
+CUSTOMER_CANCEL_GRACE_MINUTES = 2
+CUSTOMER_LATE_CANCEL_MINUTES = 20
+
+
+def _customer_can_cancel(order, now=None) -> bool:
+    """Stage-based self-cancel (see policy above). Dine-in tabs are settled by
+    staff, never self-cancelled. Legacy rows without timestamps keep the old
+    early-stage behaviour (fail open only where no time evidence exists)."""
+    if order.fulfillment_type == Order.FulfillmentType.TABLE:
+        return False
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
+    from django.utils import timezone as _tz
+
+    now = now or _tz.now()
+    eta = getattr(order, "estimated_ready_at", None)
+    if (
+        order.status in (Order.Status.CONFIRMED, Order.Status.PREPARING, Order.Status.READY)
+        and isinstance(eta, _dt)
+        and now >= eta + _td(minutes=CUSTOMER_LATE_CANCEL_MINUTES)
+    ):
+        return True
+    if order.status in (Order.Status.SCHEDULED, Order.Status.PENDING):
+        return True
+    if order.status == Order.Status.CONFIRMED:
+        since = getattr(order, "status_updated_at", None)
+        if not isinstance(since, _dt):
+            return True
+        return now <= since + _td(minutes=CUSTOMER_CANCEL_GRACE_MINUTES)
+    return False
 
 
 class OwnerOrderStatusUpdateView(APIView):
