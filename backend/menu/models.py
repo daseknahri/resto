@@ -501,6 +501,14 @@ class Order(models.Model):
         UNPAID = "unpaid", "Unpaid"
         PAID = "paid", "Paid"
 
+    # P3 table-session round gate: an unsigned QR round waits for the waiter
+    # before it fires to the kitchen; signed/staff rounds confirm at once.
+    class ConfirmState(models.TextChoices):
+        NONE = "none", "Not a table round"
+        PENDING_CONFIRM = "pending_confirm", "Awaiting waiter confirmation"
+        CONFIRMED = "confirmed", "Confirmed"
+        REJECTED = "rejected", "Rejected by waiter"
+
     # K-8: canned cancel-reason codes — a required pick-list for staff-initiated
     # cancellations (decline-new-order and cancel-in-progress). Backend stores the
     # CODE; the frontend renders localized labels and sends the code back.
@@ -534,6 +542,18 @@ class Order(models.Model):
     fulfillment_type = models.CharField(max_length=20, choices=FulfillmentType.choices, blank=True)
     table_label = models.CharField(max_length=40, blank=True)
     table_slug = models.SlugField(max_length=55, blank=True)
+    # P3: this order is one round of a table session (null = pickup/delivery
+    # or legacy free-text table). table_label/slug stay as snapshots.
+    session = models.ForeignKey(
+        "menu.TableSession", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="rounds",
+    )
+    round_number = models.PositiveSmallIntegerField(default=0)
+    confirm_state = models.CharField(
+        max_length=16, choices=ConfirmState.choices,
+        default=ConfirmState.NONE, db_index=True,
+    )
+    participant_label = models.CharField(max_length=40, blank=True, default="")
     # Multi-branch (Phase 3): the location this order belongs to. Stamped
     # at creation (dine-in via its TableSection's branch, otherwise the
     # storefront's selected branch or the tenant default); historical orders
@@ -1961,3 +1981,12 @@ class FiscalReceipt(models.Model):
 
     def __str__(self) -> str:
         return f"Facture {self.display_number} (order {self.order_id})"
+
+
+# P3 table-session models live in their own module (parallel-track diff
+# hygiene); imported here so the menu app registry + migrations see them.
+from .table_session_models import (  # noqa: E402,F401
+    SessionParticipant,
+    SessionPayment,
+    TableSession,
+)

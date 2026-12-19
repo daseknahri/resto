@@ -385,17 +385,15 @@ describe("useWaiterStore", () => {
     expect(store.offlineQueue).toHaveLength(0);
   });
 
-  it("queue cap: drops oldest entries when exceeding QUEUE_MAX_SIZE", () => {
+  it("queue cap: refuses new ops, drops nothing (P3)", () => {
     const store = useWaiterStore();
-    // Enqueue 52 distinct order IDs (cap is 50)
-    for (let i = 1; i <= 52; i++) {
-      // Directly manipulate to bypass dedup logic for different orderIds
-      store.offlineQueue.push({ orderId: i, newStatus: "confirmed", queuedAt: Date.now(), idempotency_key: `key-${i}` });
+    for (let i = 1; i <= 50; i++) {
+      store.offlineQueue.push({ orderId: i, newStatus: "confirmed", queuedAt: Date.now(), idempotency_key: "key-" + i });
     }
-    // Now call _persistQueue via _enqueue for orderId 100 (triggering cap check)
-    store._enqueue(100, "preparing");
-    // Queue should be trimmed to 50
-    expect(store.offlineQueue.length).toBeLessThanOrEqual(50);
+    expect(store._enqueue(100, "preparing")).toBe(false);
+    expect(store.offlineQueue).toHaveLength(50);
+    expect(store.offlineQueue[0].orderId).toBe(1);
+    expect(store.queueFull).toBe(true);
   });
 
   // ── flushQueue ─────────────────────────────────────────────────────────────

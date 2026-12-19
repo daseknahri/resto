@@ -1,0 +1,383 @@
+"""P3 table-session API (19 Dec 2026). Staff endpoints reuse the waiter
+gates (perm_manage_orders + clock-in); guest endpoints are token-scoped and
+collect no personal data for unsigned guests."""
+from decimal import Decimal, InvalidOperation
+
+from django.db.models import Sum
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.authentication import CustomerSessionAuthentication
+from accounts.permissions import customer_or_none
+
+from . import table_session_service as svc
+from .models import Order, TableLink, TableSession
+from .views import _can_edit_tenant_order, _staff_clocked_in
+
+
+def _err(exc: svc.SessionError):
+    return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
+
+
+def _staff_gate(request, *, clock_in=True):
+    if not _can_edit_tenant_order(request):
+        return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+    if clock_in and not _staff_clocked_in(request):
+        return Response(
+            {"detail": "You are not clocked in. Clock in before handling orders.",
+             "code": "not_clocked_in"},
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
+
+
+def _get_session(session_id):
+    return TableSession.objects.select_related("table").filter(pk=session_id).first()
+
+
+def _not_found():
+    return Response({"detail": "Session not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
+
+
+class StaffTableSessionFloorView(APIView):
+    """GET /api/staff/table-sessions/ -- floor: every table + live session."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        denied = _staff_gate(request, clock_in=False)
+        if denied:
+            return denied
+        live = {
+            s.table_id: s
+            for s in TableSession.objects.filter(
+                status__in=TableSession.LIVE_STATUSES
+            ).select_related("table")
+        }
+        rows = []
+        for t in TableLink.objects.filter(is_active=True).select_related("section"):
+            session = live.get(t.pk)
+            rows.append({
+                "table_id": t.pk, "slug": t.slug, "label": t.label,
+                "capacity": t.capacity,
+                "section": t.section.name if t.section_id else None,
+                "table_status": t.status,
+                "floor_state": session.status if session else "empty",
+                "session": svc.session_payload(session, include_rounds=False)
+                if session else None,
+            })
+        return Response(rows)
+
+
+class StaffTableSessionOpenView(APIView):
+    """POST /api/staff/tables/<table_id>/session/open/ {covers}"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, table_id):
+        denied = _staff_gate(request)
+        if denied:
+            return denied
+        table = TableLink.objects.filter(pk=table_id, is_active=True).first()
+        if table is None:
+            return Response({"detail": "Table not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        try:
+            session, created = svc.open_session(
+                table, covers=request.data.get("covers") or 0,
+                opened_by_user_id=request.user.id, opened_via="waiter",
+            )
+        except svc.SessionError as exc:
+            return _err(exc)
+        return Response(svc.session_payload(session),
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class StaffTableSessionDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, session_id):
+        denied = _staff_gate(request, clock_in=False)
+        if denied:
+            return denied
+        session = _get_session(session_id)
+        return Response(svc.session_payload(session)) if session else _not_found()
+
+
+class StaffRoundConfirmView(APIView):
+    """POST /api/staff/orders/<order_id>/confirm-round/ | reject-round/"""
+
+    permission_classes = [IsAuthenticated]
+    action = "confirm"
+
+    def post(self, request, order_id):
+        denied = _staff_gate(request)
+        if denied:
+            return denied
+        order = Order.objects.filter(pk=order_id).first()
+        if order is None:
+            return Response({"detail": "Order not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        try:
+            if self.action == "confirm":
+                svc.confirm_round(order, waiter_user_id=request.user.id)
+            else:
+                svc.reject_round(order, waiter_user_id=request.user.id,
+                                 reason=str(request.data.get("reason") or ""))
+        except svc.SessionError as exc:
+            return _err(exc)
+        order.refresh_from_db()
+        return Response({
+            "order_id": order.pk, "status": order.status,
+            "confirm_state": order.confirm_state, "session_id": order.session_id,
+        })
+
+
+class StaffTableSessionActionView(APIView):
+    """POST /api/staff/table-sessions/<id>/<action>/
+    action: ask-bill | leave | clean | force-close | merge | move"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id, action):
+        denied = _staff_gate(request)
+        if denied:
+            return denied
+        session = _get_session(session_id)
+        if session is None:
+            return _not_found()
+        try:
+            if action == "ask-bill":
+                session = svc.ask_bill(session)
+            elif action == "leave":
+                session = svc.leave_table(session)
+            elif action == "clean":
+                session = svc.clean_table(session, waiter_user_id=request.user.id)
+            elif action == "force-close":
+                user = request.user
+                is_manager = (
+                    user.is_superuser or getattr(user, "is_platform_admin", False)
+                    or getattr(user, "role", "") == "tenant_owner"
+                    or bool(getattr(user, "perm_void", False))
+                )
+                if not is_manager:
+                    return Response(
+                        {"detail": "Manager PIN/permission required.",
+                         "code": "manager_required"},
+                        status=status.HTTP_403_FORBIDDEN)
+                session = svc.force_close(
+                    session, manager_user_id=user.id,
+                    reason=str(request.data.get("reason") or ""),
+                    note=str(request.data.get("note") or ""),
+                )
+            elif action == "merge":
+                target = _get_session(request.data.get("target_session_id"))
+                if target is None:
+                    return _not_found()
+                session = svc.merge_sessions(session, target)
+            elif action == "move":
+                table = TableLink.objects.filter(
+                    pk=request.data.get("table_id"), is_active=True).first()
+                if table is None:
+                    return Response({"detail": "Table not found.", "code": "not_found"},
+                                    status=status.HTTP_404_NOT_FOUND)
+                session = svc.move_session(session, table)
+            else:
+                return Response({"detail": "Unknown action.", "code": "bad_action"},
+                                status=status.HTTP_400_BAD_REQUEST)
+        except svc.SessionError as exc:
+            return _err(exc)
+        session.refresh_from_db()
+        return Response(svc.session_payload(session))
+
+
+class StaffTableSessionSplitView(APIView):
+    """GET /api/staff/table-sessions/<id>/split/?mode=seat|equal&shares=3
+       POST same with {mode:item, item_ids:[...]} for item pick."""
+
+    permission_classes = [IsAuthenticated]
+
+    def _preview(self, request, session_id, data):
+        denied = _staff_gate(request, clock_in=False)
+        if denied:
+            return denied
+        session = _get_session(session_id)
+        if session is None:
+            return _not_found()
+        try:
+            return Response(svc.split_preview(
+                session, str(data.get("mode") or "seat"),
+                item_ids=data.get("item_ids"), shares=data.get("shares"),
+            ))
+        except svc.SessionError as exc:
+            return _err(exc)
+
+    def get(self, request, session_id):
+        return self._preview(request, session_id, request.query_params)
+
+    def post(self, request, session_id):
+        return self._preview(request, session_id, request.data)
+
+
+class StaffTableSessionPayView(APIView):
+    """POST /api/staff/table-sessions/<id>/pay/
+    {method: cash|card|wallet, amount?, split_mode?, split_key?, item_ids?,
+     shares?, customer_id? (wallet), idempotency_key?}"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id):
+        denied = _staff_gate(request)
+        if denied:
+            return denied
+        session = _get_session(session_id)
+        if session is None:
+            return _not_found()
+        raw_amount = request.data.get("amount")
+        amount = None
+        if raw_amount is not None:
+            try:
+                amount = Decimal(str(raw_amount))
+            except InvalidOperation:
+                return Response({"detail": "amount must be a decimal.",
+                                 "code": "bad_amount"},
+                                status=status.HTTP_400_BAD_REQUEST)
+        try:
+            payment, _after = svc.pay_session(
+                session,
+                method=str(request.data.get("method") or "").lower(),
+                amount=amount,
+                split_mode=str(request.data.get("split_mode") or "full"),
+                split_key=str(request.data.get("split_key") or ""),
+                item_ids=request.data.get("item_ids"),
+                shares=request.data.get("shares"),
+                customer_id=request.data.get("customer_id"),
+                recorded_by_user_id=request.user.id,
+                recorded_by_name=getattr(request.user, "name", "") or "",
+                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                tenant_id=getattr(getattr(request, "tenant", None), "id", None),
+                note=str(request.data.get("note") or ""),
+            )
+        except svc.SessionError as exc:
+            return _err(exc)
+        session.refresh_from_db()
+        payload = svc.session_payload(session)
+        payload["payment_id"] = payment.pk
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class StaffTableSessionZSummaryView(APIView):
+    """GET /api/staff/table-sessions/z-summary/ -- session layer of the
+    Z-report. Money itself is already in OwnerZReport via round ledgers;
+    this adds sittings, walkouts (shrinkage), split mix, tender mix."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        denied = _staff_gate(request, clock_in=False)
+        if denied:
+            return denied
+        today = timezone.localdate()
+        sessions = TableSession.objects.filter(created_at__date=today)
+        from .models import SessionPayment
+        payments = SessionPayment.objects.filter(created_at__date=today)
+        by_method = {
+            row["method"]: str(row["total"] or Decimal("0"))
+            for row in payments.values("method").annotate(total=Sum("amount"))
+        }
+        return Response({
+            "date": today.isoformat(),
+            "sessions_opened": sessions.count(),
+            "sessions_paid": sessions.filter(status__in=["paid", "dirty", "closed"],
+                                             close_reason="paid").count(),
+            "walkouts": sessions.filter(close_reason="walkout").count(),
+            "voids": sessions.filter(close_reason="void").count(),
+            "live_now": TableSession.objects.filter(
+                status__in=TableSession.LIVE_STATUSES).count(),
+            "payments_by_method": by_method,
+            "split_payments": payments.exclude(split_mode="full").count(),
+            "covers": sessions.aggregate(n=Sum("covers"))["n"] or 0,
+        })
+
+
+# ------------------------------------------------------------------- guests
+class GuestTableSessionView(APIView):
+    """GET /api/table-session/<slug>/ -- QR scan context. Auto-opens the
+    session for snacks (waiter still confirms unsigned rounds). Returns the
+    running bill; unsigned guests see labels only, never personal data."""
+
+    authentication_classes = [SessionAuthentication, CustomerSessionAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request, table_slug):
+        table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
+        if table is None:
+            return Response({"detail": "Table not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        session = svc.live_session_for_table(table.pk)
+        if session is None:
+            try:
+                session, _ = svc.open_session(table, opened_via="qr_scan")
+            except svc.SessionError as exc:
+                return _err(exc)
+        payload = svc.session_payload(session)
+        payload["signed"] = customer_or_none(request) is not None
+        return Response(payload)
+
+
+class GuestTableSessionActionView(APIView):
+    """POST /api/table-session/<slug>/ask-bill/ | pay-wallet/
+    pay-wallet is signed-only (account + wallet); unsigned pays via waiter."""
+
+    authentication_classes = [SessionAuthentication, CustomerSessionAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request, table_slug, action):
+        table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
+        if table is None:
+            return Response({"detail": "Table not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        session = svc.live_session_for_table(table.pk)
+        if session is None:
+            return Response({"detail": "No live session.", "code": "no_session"},
+                            status=status.HTTP_409_CONFLICT)
+        try:
+            if action == "ask-bill":
+                session = svc.ask_bill(session)
+                return Response(svc.session_payload(session))
+            if action == "pay-wallet":
+                customer = customer_or_none(request)
+                if customer is None:
+                    return Response(
+                        {"detail": "Sign in to pay by wallet, or pay the waiter.",
+                         "code": "sign_in_required"},
+                        status=status.HTTP_403_FORBIDDEN)
+                raw_amount = request.data.get("amount")
+                amount = Decimal(str(raw_amount)) if raw_amount is not None else None
+                payment, _ = svc.pay_session(
+                    session, method="wallet", amount=amount,
+                    split_mode=str(request.data.get("split_mode") or "full"),
+                    split_key=str(request.data.get("split_key") or ""),
+                    item_ids=request.data.get("item_ids"),
+                    shares=request.data.get("shares"),
+                    customer_id=customer.pk,
+                    idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                    tenant_id=getattr(getattr(request, "tenant", None), "id", None),
+                )
+                session.refresh_from_db()
+                payload = svc.session_payload(session)
+                payload["payment_id"] = payment.pk
+                return Response(payload, status=status.HTTP_201_CREATED)
+        except svc.SessionError as exc:
+            return _err(exc)
+        except InvalidOperation:
+            return Response({"detail": "amount must be a decimal.",
+                             "code": "bad_amount"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "Unknown action.", "code": "bad_action"},
+                        status=status.HTTP_400_BAD_REQUEST)

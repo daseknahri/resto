@@ -25,6 +25,18 @@ from menu.waiter_views import (
     OwnerWaiterCallListView,
     WaiterCallCreateView,
 )
+from menu.table_session_views import (
+    GuestTableSessionActionView,
+    GuestTableSessionView,
+    StaffRoundConfirmView,
+    StaffTableSessionActionView,
+    StaffTableSessionDetailView,
+    StaffTableSessionFloorView,
+    StaffTableSessionOpenView,
+    StaffTableSessionPayView,
+    StaffTableSessionSplitView,
+    StaffTableSessionZSummaryView,
+)
 from menu.views import (
     AnalyticsSummaryView,
     DrawerCloseView,
@@ -207,6 +219,18 @@ urlpatterns = [
     path("api/staff/orders/<int:order_id>/payments/<int:payment_id>/correct-method/", StaffPaymentMethodCorrectionView.as_view(), name="staff-payment-correct-method"),
     path("api/staff/orders/<int:order_id>/seat-split/", StaffSeatSplitView.as_view(), name="staff-order-seat-split"),
     path("api/staff/tables/", StaffTableListView.as_view(), name="staff-tables"),
+    # P3 table sessions (POS): floor, open, detail, actions, split, pay, Z.
+    path("api/staff/table-sessions/", StaffTableSessionFloorView.as_view(), name="staff-table-sessions"),
+    path("api/staff/table-sessions/z-summary/", StaffTableSessionZSummaryView.as_view(), name="staff-table-session-z-summary"),
+    path("api/staff/table-sessions/<int:session_id>/", StaffTableSessionDetailView.as_view(), name="staff-table-session-detail"),
+    path("api/staff/table-sessions/<int:session_id>/split/", StaffTableSessionSplitView.as_view(), name="staff-table-session-split"),
+    path("api/staff/table-sessions/<int:session_id>/pay/", StaffTableSessionPayView.as_view(), name="staff-table-session-pay"),
+    path("api/staff/table-sessions/<int:session_id>/<str:action>/", StaffTableSessionActionView.as_view(), name="staff-table-session-action"),
+    path("api/staff/tables/<int:table_id>/session/open/", StaffTableSessionOpenView.as_view(), name="staff-table-session-open"),
+    path("api/staff/orders/<int:order_id>/confirm-round/", StaffRoundConfirmView.as_view(), name="staff-confirm-round"),
+    path("api/staff/orders/<int:order_id>/reject-round/", StaffRoundConfirmView.as_view(action="reject"), name="staff-reject-round"),
+    path("api/table-session/<slug:table_slug>/", GuestTableSessionView.as_view(), name="guest-table-session"),
+    path("api/table-session/<slug:table_slug>/<str:action>/", GuestTableSessionActionView.as_view(), name="guest-table-session-action"),
     path("api/staff/tables/<int:table_id>/status/", StaffTableStatusView.as_view(), name="staff-table-status"),
     path("api/staff/orders/<int:src_order_id>/transfer-items/", StaffTransferItemsView.as_view(), name="staff-order-transfer-items"),
     path("api/staff/orders/<int:dest_order_id>/merge/", StaffMergeOrdersView.as_view(), name="staff-order-merge"),

@@ -4249,6 +4249,12 @@ class PlaceOrderView(APIView):
             def __init__(self, err):
                 self.err = err
 
+        class _TableSessionRejected(Exception):
+            """P3: table-session gate refused the round (dirty table / caps)."""
+
+            def __init__(self, err):
+                self.err = err
+
         class _PrepayUnpaid(Exception):
             """Raised inside the atomic block when a pickup/delivery order can't be
             fully prepaid from the wallet — rolls back any partial debit + the order."""
@@ -4531,6 +4537,28 @@ class PlaceOrderView(APIView):
                     [OrderItem(order_id=order.pk, **item_data) for item_data in order_items_data]
                 )
 
+                # P3 table session: a table order becomes a round on the
+                # table's live session (auto-open for snacks). Unsigned
+                # rounds land pending_confirm and stay kitchen-hidden until
+                # the waiter confirms; signed/staff rounds confirm at once.
+                if fulfillment_type == Order.FulfillmentType.TABLE and table_slug:
+                    from .table_session_service import (
+                        SessionError as _SessionError,
+                        attach_round as _attach_round,
+                    )
+                    try:
+                        _attach_round(
+                            order,
+                            participant_token=str(
+                                request.data.get("participant_token")
+                                or request.headers.get("X-Participant-Token")
+                                or ""
+                            )[:128],
+                            staff_created=bool(_staff_creator_id),
+                        )
+                    except _SessionError as _se:
+                        raise _TableSessionRejected(_se) from None
+
                 # (Promo use_count increment was performed before Order.create() — see OPS-4 F.)
 
                 # Deduct wallet balance (select_for_update prevents race conditions)
@@ -4720,6 +4748,11 @@ class PlaceOrderView(APIView):
                 {"detail": "Wallet payment is only available for orders priced in MAD.",
                  "code": "currency_unsupported"},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+        except _TableSessionRejected as _e:
+            return Response(
+                {"detail": _e.err.detail, "code": _e.err.code},
+                status=_e.err.http_status,
             )
         except _PrepayUnpaid:
             return Response(
@@ -6028,6 +6061,10 @@ class StaffOrderListView(APIView):
         # POS-KITCHEN 15 Dec: kitchen-only staff see every section (see
         # _can_access_order) -- the waiter section filter would hide
         # claimed-section table tickets from the cook.
+        # P3: unconfirmed unsigned rounds are waiter-only; the kitchen
+        # board must not fire food nobody verified at the physical table.
+        if _is_kitchen_only(request):
+            qs = qs.exclude(confirm_state=Order.ConfirmState.PENDING_CONFIRM)
         if not _is_tenant_owner(request) and not _is_kitchen_only(request):
             from .waiter_views import _section_slugs_for
             my_slugs, claimed_slugs = _section_slugs_for(request.user)
@@ -6528,6 +6565,11 @@ def _staff_order_payload(order, tenant_id=None):
         "customer_name": order.customer_name,
         "customer_phone": order.customer_phone,
         "confirmation_state": getattr(order, "confirmation_state", "none"),
+        # P3 table-session round identity (KDS grouping + waiter confirm).
+        "session_id": getattr(order, "session_id", None),
+        "round_number": getattr(order, "round_number", 0),
+        "confirm_state": getattr(order, "confirm_state", "none"),
+        "participant_label": getattr(order, "participant_label", ""),
         "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
         "customer_id": order.customer_id,
         "customer_note": order.customer_note,
