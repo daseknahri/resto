@@ -78,6 +78,12 @@ def pick_nearest_driver(job, exclude_ids):
             driver_position_updated_at__gte=fresh_since,
             driver_lat__isnull=False,
             driver_lng__isnull=False,
+        ).exclude(
+            # Expired licence/insurance papers never receive offers
+            # (null expiry = not recorded, grandfathered).
+            driver_licence_expiry__lt=timezone.localdate(),
+        ).exclude(
+            driver_insurance_expiry__lt=timezone.localdate(),
         )
         .exclude(id__in=list(exclude_ids or []))
         # Only id/driver_lat/driver_lng are read below (and by every caller of this

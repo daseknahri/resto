@@ -9338,6 +9338,20 @@ class DriverStatusView(APIView):
                 {"detail": "Your driver application is pending approval.", "code": "pending_approval"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if online:
+            from django.utils import timezone as _tz2
+            _today = _tz2.localdate()
+            _expired = [
+                name for name, exp in (
+                    ("licence", customer.driver_licence_expiry),
+                    ("insurance", customer.driver_insurance_expiry))
+                if exp is not None and exp < _today]
+            if _expired:
+                return Response(
+                    {"detail": "Driver papers expired: " + ", ".join(_expired),
+                     "code": "papers_expired", "expired": _expired},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         # Wave D-D shifts: enforcement (default off) binds only drivers
         # WITH a schedule; going offline is always allowed.
         if online:

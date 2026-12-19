@@ -105,6 +105,7 @@ from menu.views import (
     OwnerDriverListView,
     OwnerWalletFloatView,
     OwnerSharedWalletView,
+    OwnerSharedWalletReverseView,
     OwnerRevenueChartView,
     OwnerPushSubscribeView,
     OwnerPushVapidKeyView,
@@ -307,6 +308,7 @@ urlpatterns = [
     path("api/owner/drivers/", OwnerDriverListView.as_view(), name="owner-drivers"),
     path("api/owner/wallet/float/", OwnerWalletFloatView.as_view(), name="owner-wallet-float"),
     path("api/owner/wallet/shared/", OwnerSharedWalletView.as_view(), name="owner-shared-wallet"),
+    path("api/owner/wallet/shared/reverse/", OwnerSharedWalletReverseView.as_view(), name="owner-shared-wallet-reverse"),
     # Cash drawer
     path("api/owner/drawer/current/", DrawerCurrentView.as_view(), name="owner-drawer-current"),
     path("api/owner/drawer/open/", DrawerOpenView.as_view(), name="owner-drawer-open"),
