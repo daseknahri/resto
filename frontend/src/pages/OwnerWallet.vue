@@ -35,6 +35,12 @@
       </div>
     </div>
 
+    <section v-if="sharedEnabled" class="ui-panel ui-reveal space-y-1 p-4 md:p-5">
+      <p class="ui-kicker">{{ t('ownerWallet.sharedTitle') }}</p>
+      <p class="text-2xl font-bold tabular-nums text-emerald-400">{{ fmtBalance(sharedSettlement) }}</p>
+      <p class="text-xs text-slate-500">{{ t('ownerWallet.sharedHint') }}</p>
+    </section>
+
     <!-- Driver COD hand-in (cash IN) + commission owed — daily readiness -->
     <OwnerDriverCashHandIn :held-by-driver="heldByDriver" @confirmed="fetchCommission" />
     <section v-if="commission" class="ui-panel ui-reveal space-y-1 p-4 md:p-5" style="--ui-delay:70ms">
@@ -303,6 +309,14 @@
           <svg v-if="saving" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
           {{ saving ? t('ownerWallet.saving') : t('ownerWallet.topupBtn') }}
         </button>
+        <button
+          v-if="sharedEnabled"
+          class="ui-btn-outline ui-press inline-flex w-full items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50"
+          :disabled="saving || !topupAmount"
+          @click="doCounterTopup"
+        >
+          {{ t('ownerWallet.sharedCounterBtn') }}
+        </button>
 
         <!-- Transaction history -->
         <div class="space-y-3 border-t border-slate-700/40 pt-4">
@@ -400,6 +414,29 @@ const loadingFloat = ref(true);
 // headline rendered a fake "MAD 0.00" — indistinguishable from a genuinely empty float,
 // which could make an owner think they can't hand out any cash.
 const floatError = ref(false);
+const sharedEnabled = ref(false);
+const sharedSettlement = ref('0.00');
+const fetchShared = async () => {
+  try {
+    const res = await api.get('/owner/wallet/shared/');
+    sharedEnabled.value = res.data?.enabled === true;
+    sharedSettlement.value = res.data?.settlement_balance_owed_to_owner ?? '0.00';
+  } catch { sharedEnabled.value = false; }
+};
+const doCounterTopup = async () => {
+  if (!selected.value || saving.value) return;
+  saving.value = true; topupError.value = '';
+  try {
+    const res = await api.post('/owner/wallet/shared/', {
+      customer_id: selected.value.id, amount: topupAmount.value,
+      note: topupNote.value.trim(), idempotency_key: newIdempotencyKey(),
+    });
+    selected.value = { ...selected.value, wallet_balance: res.data.new_balance };
+    sharedSettlement.value = res.data.settlement_balance_owed_to_owner;
+  } catch (e) {
+    topupError.value = e?.response?.data?.detail || t('ownerWallet.floatError');
+  } finally { saving.value = false; }
+};
 
 const fetchFloat = async () => {
   loadingFloat.value = true;
@@ -714,6 +751,7 @@ const cashoutHeldAmount = computed(() =>
 
 onMounted(() => {
   fetchFloat();
+  fetchShared();
   fetchCommission();
   const q = (route.query.q || '').toString().trim();
   if (q.length >= 2) {

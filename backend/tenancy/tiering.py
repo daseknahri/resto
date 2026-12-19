@@ -1,11 +1,62 @@
 from __future__ import annotations
 
 
+# Three-products ruling (19 Dec 2026). Internal Plan codes stay
+# starter/growth/pro for billing/DB compatibility; the product codes below
+# are the public names. This module is the single source of truth.
+PRODUCTS = {
+    "menu_whatsapp": {
+        "plan_code": "starter", "external_code": "basic", "order": 1,
+        "name": "Menu + WhatsApp", "price_monthly_mad": "99.00",
+        "price_status": "decided",
+        "capabilities": {
+            "online_menu": True, "menu_builder": True,
+            "whatsapp_orders": True, "whatsapp_reservations": True,
+            "in_system_checkout": False, "order_dashboard": False,
+            "reservations_dashboard": False, "delivery": False,
+            "marketplace_ordering": False, "wallet": False,
+            "pos": False, "tables": False, "waiter": False,
+            "kitchen": False, "cashier": False,
+        },
+    },
+    "online_ordering": {
+        "plan_code": "growth", "external_code": "growth", "order": 2,
+        "name": "Online ordering",
+        # PLACEHOLDER ONLY (TBD, user to decide): 149 MAD/mo suggested.
+        # Market anchor 19 Dec: Amplify Commandes 100 DH/mo + 500 once,
+        # Amplify POS 199 HT / Restaurant 349 HT, inyad Food Lite 199 HT.
+        "price_monthly_mad": "149.00", "price_status": "tbd_placeholder",
+        "capabilities": {
+            "online_menu": True, "menu_builder": True,
+            "whatsapp_orders": True, "whatsapp_reservations": True,
+            "in_system_checkout": True, "order_dashboard": True,
+            "reservations_dashboard": True, "delivery": True,
+            "marketplace_ordering": True, "wallet": True,
+            "pos": False, "tables": False, "waiter": False,
+            "kitchen": False, "cashier": False,
+        },
+    },
+    "full_pos": {
+        "plan_code": "pro", "external_code": "pro", "order": 3,
+        "name": "Full POS", "price_monthly_mad": "249.00",
+        "price_status": "decided",
+        "capabilities": {
+            "online_menu": True, "menu_builder": True,
+            "whatsapp_orders": True, "whatsapp_reservations": True,
+            "in_system_checkout": True, "order_dashboard": True,
+            "reservations_dashboard": True, "delivery": True,
+            "marketplace_ordering": True, "wallet": True,
+            "pos": True, "tables": True, "waiter": True,
+            "kitchen": True, "cashier": True,
+        },
+    },
+}
+PRODUCT_BY_PLAN = {v["plan_code"]: k for k, v in PRODUCTS.items()}
+
 PLAN_CODE_CANONICAL = {
-    "basic": "starter",
-    "starter": "starter",
-    "growth": "growth",
-    "pro": "pro",
+    "basic": "starter", "starter": "starter", "menu_whatsapp": "starter",
+    "growth": "growth", "online_ordering": "growth",
+    "pro": "pro", "full_pos": "pro",
 }
 
 PLAN_CODE_EXTERNAL = {
@@ -85,6 +136,23 @@ def is_plan_upgrade(current_code: str | None, target_code: str | None) -> bool:
     return plan_tier_order(target_code) > plan_tier_order(current_code)
 
 
+def product_code_for_plan(code, menu_only_mode=False):
+    """Effective product. menu_only_mode (legacy P1 flag) wins over plan."""
+    if menu_only_mode:
+        return "menu_whatsapp"
+    return PRODUCT_BY_PLAN.get(canonical_plan_code(code), "full_pos")
+
+
+def product_definition(code, menu_only_mode=False):
+    pc = product_code_for_plan(code, menu_only_mode)
+    return {"product_code": pc, **PRODUCTS[pc],
+            "capabilities": dict(PRODUCTS[pc]["capabilities"])}
+
+
+def product_capabilities(code, menu_only_mode=False):
+    return dict(PRODUCTS[product_code_for_plan(code, menu_only_mode)]["capabilities"])
+
+
 def normalize_plan_feature_flag_key(key: str | None) -> str:
     return str(key or "").strip().lower()
 
@@ -135,7 +203,26 @@ def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
         ordering_mode = "menu_only"
 
     canonical = canonical_plan_code(getattr(plan, "code", ""))
+    product = product_definition(canonical, menu_only_mode)
+    caps = product["capabilities"]
+    if caps["in_system_checkout"]:
+        # P2/P3 checkout is a product right, not a stale Plan flag.
+        can_checkout = True
+        can_in_app_order = True
+        can_order = True
+        ordering_mode = "checkout"
+    try:
+        from django.conf import settings as _s
+        shared_wallet = bool(getattr(_s, "SHARED_WALLET_ENABLED", False))
+    except Exception:
+        shared_wallet = False
     return {
+        "product_code": product["product_code"],
+        "product_name": product["name"],
+        "product_price_monthly_mad": product["price_monthly_mad"],
+        "product_price_status": product["price_status"],
+        "product_capabilities": caps,
+        "shared_wallet_enabled": bool(shared_wallet and caps["wallet"]),
         "tier_code": external_plan_code(canonical),
         "tier_name": plan_display_name(canonical, fallback=getattr(plan, "name", "")),
         "ordering_mode": ordering_mode,

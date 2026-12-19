@@ -37,8 +37,11 @@ class TieringUtilsTests(SimpleTestCase):
         self.assertEqual(plan_display_name("starter"), "Basic")
         entitlements = plan_entitlements(growth)
         self.assertEqual(entitlements["tier_code"], "growth")
-        # Per-plan gating: this plan has WhatsApp ordering (but not checkout) → in_app mode.
-        self.assertEqual(entitlements["ordering_mode"], "in_app")
+        # P2 online ordering (19 Dec): checkout is a product right even if
+        # a stale Plan flag says otherwise.
+        self.assertEqual(entitlements["ordering_mode"], "checkout")
+        self.assertEqual(entitlements["product_code"], "online_ordering")
+        self.assertEqual(entitlements["product_price_status"], "tbd_placeholder")
         self.assertTrue(entitlements["can_order"])
         self.assertTrue(entitlements["can_whatsapp_order"])
         self.assertFalse(entitlements["is_active"])

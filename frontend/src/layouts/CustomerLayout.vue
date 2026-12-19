@@ -250,6 +250,7 @@ const navItems = computed(() => [
   { key: "cart", icon: "cart", label: t("customerLayout.navCart"), to: { name: "cart" }, badge: cart.count ? String(cart.count) : "" },
   // Reservations are a restaurant-only capability — hide the tab for shops/pharmacies.
   ...(tenant.capabilities.reservations !== false
+      || (tenant.isMenuOnlyMode && ["restaurant", "cafe"].includes(tenant.businessType))
     ? [{ key: "reserve", icon: "calendar", label: t("customerLayout.navReserve"), to: { name: "reserve" }, badge: "" }]
     : []),
   // Menu-only product: no account/wallet surface — menu, cart, WhatsApp.

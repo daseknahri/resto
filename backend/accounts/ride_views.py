@@ -1336,7 +1336,7 @@ class DriverDocUploadView(APIView):
             )
 
         kind = (request.data.get("kind") or "").strip().lower()
-        if kind not in ("licence", "insurance"):
+        if kind not in ("licence", "insurance", "id", "registration"):
             return Response(
                 {"detail": "kind must be 'licence' or 'insurance'.", "code": "bad_kind"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1350,14 +1350,23 @@ class DriverDocUploadView(APIView):
         update_fields = ["driver_car_approved", "updated_at"]
         driver.driver_car_approved = False  # Reset on each new submission
 
+        from django.utils import timezone as _tz
+        driver.driver_papers_submitted_at = _tz.now()
+        update_fields.append("driver_papers_submitted_at")
         if kind == "licence":
             driver.driver_licence_url = url
-            driver.driver_licence_expiry = None  # Old doc's expiry no longer applies
+            driver.driver_licence_expiry = None
             update_fields.extend(["driver_licence_url", "driver_licence_expiry"])
-        else:
+        elif kind == "insurance":
             driver.driver_insurance_url = url
-            driver.driver_insurance_expiry = None  # Old doc's expiry no longer applies
+            driver.driver_insurance_expiry = None
             update_fields.extend(["driver_insurance_url", "driver_insurance_expiry"])
+        elif kind == "id":
+            driver.driver_id_doc_url = url
+            update_fields.append("driver_id_doc_url")
+        else:
+            driver.driver_registration_url = url
+            update_fields.append("driver_registration_url")
 
         driver.save(update_fields=update_fields)
 
@@ -1374,6 +1383,12 @@ class DriverDocUploadView(APIView):
             "driver_car_approved": False,
             "driver_licence_url": driver.driver_licence_url or "",
             "driver_insurance_url": driver.driver_insurance_url or "",
+            "papers": {
+                "id": bool(driver.driver_id_doc_url),
+                "licence": bool(driver.driver_licence_url),
+                "insurance": bool(driver.driver_insurance_url),
+                "registration": bool(driver.driver_registration_url),
+            },
         }, status=status.HTTP_200_OK)
 
 

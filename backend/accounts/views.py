@@ -9133,6 +9133,16 @@ def _driver_cash_payload(driver_id) -> dict:
         }
 
 
+def _driver_papers_state(customer):
+    """Papers checklist; URLs are private (owner/admin payloads only)."""
+    return {
+        "id": bool(customer.driver_id_doc_url),
+        "licence": bool(customer.driver_licence_url),
+        "insurance": bool(customer.driver_insurance_url),
+        "registration": bool(customer.driver_registration_url),
+    }
+
+
 class DriverRegisterView(APIView):
     """POST /api/driver/register/ — customer applies to become a delivery driver.
 
@@ -9150,16 +9160,45 @@ class DriverRegisterView(APIView):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer = request.user
 
-        fields = []
+        # Identity: platform driver needs a name + phone on the account.
+        name = str(request.data.get("name") or "").strip()[:80]
+        if name and name != (customer.name or ""):
+            customer.name = name
+        if not (customer.name or "").strip() or not (customer.phone or "").strip():
+            return Response(
+                {"detail": "Name and phone are required to apply as a driver.",
+                 "code": "driver_identity_required"}, status=400)
+        fields = ["name"] if name else []
         vehicle = str(request.data.get("vehicle") or "").strip()[:120]
         if vehicle and vehicle != (customer.driver_vehicle or ""):
             customer.driver_vehicle = vehicle
             fields.append("driver_vehicle")
+        vtype = str(request.data.get("vehicle_type") or "motorbike").strip().lower()
+        if vtype not in {v for v, _ in Customer.VEHICLE_TYPE_CHOICES}:
+            return Response({"detail": "vehicle_type must be motorbike, car or bicycle."}, status=400)
+        if vtype != (customer.driver_vehicle_type or ""):
+            customer.driver_vehicle_type = vtype
+            fields.append("driver_vehicle_type")
+        for field, key, limit in (("driver_plate", "plate", 30),
+                                  ("driver_zone_name", "zone", 80)):
+            val = str(request.data.get(key) or "").strip()[:limit]
+            if val:
+                setattr(customer, field, val)
+                fields.append(field)
         newly_applied = False
         if not customer.is_driver:
             customer.is_driver = True
             fields.append("is_driver")
             newly_applied = True
+        if customer.driver_approved and customer.driver_verification_status == "none":
+            customer.driver_verification_status = "approved"
+            fields.append("driver_verification_status")
+        if not customer.driver_approved and customer.driver_verification_status in ("none", "rejected"):
+            customer.driver_verification_status = "pending"
+            customer.driver_rejected_at = None
+            customer.driver_rejection_reason = ""
+            fields += ["driver_verification_status", "driver_rejected_at",
+                       "driver_rejection_reason"]
         if fields:
             fields.append("updated_at")
             customer.save(update_fields=fields)
@@ -9171,8 +9210,11 @@ class DriverRegisterView(APIView):
         return Response({
             "is_driver": True,
             "driver_approved": bool(customer.driver_approved),
-            "driver_status": "approved" if customer.driver_approved else "pending",
+            "driver_status": customer.driver_verification_status,
             "is_driver_online": customer.is_driver_online,
+            "vehicle_type": customer.driver_vehicle_type,
+            "plate": customer.driver_plate, "zone": customer.driver_zone_name,
+            "papers": _driver_papers_state(customer),
             "message": "Approved." if customer.driver_approved else "Application received — pending approval.",
         })
 
@@ -9242,7 +9284,13 @@ class DriverStatusView(APIView):
         return Response({
             "is_driver": bool(customer.is_driver),
             "driver_approved": bool(customer.driver_approved),
-            "driver_status": ("approved" if customer.driver_approved else "pending") if customer.is_driver else "none",
+            "driver_status": (customer.driver_verification_status
+                              if customer.driver_verification_status != "none"
+                              else ("approved" if customer.driver_approved else "pending")
+                              ) if customer.is_driver or customer.driver_verification_status != "none" else "none",
+            "driver_plate": customer.driver_plate or "",
+            "driver_zone_name": customer.driver_zone_name or "",
+            "papers": _driver_papers_state(customer),
             "driver_rejected": _driver_rejected,
             "driver_rejection_reason": customer.driver_rejection_reason or "",
             "driver_vehicle": customer.driver_vehicle or "",
@@ -9280,6 +9328,11 @@ class DriverStatusView(APIView):
 
         online = bool(request.data.get("online", False))
         # Only vetted drivers may go online (and therefore receive/accept jobs).
+        if online and customer.driver_verification_status == "suspended":
+            return Response(
+                {"detail": "Your driver account is suspended.", "code": "driver_suspended"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if online and not customer.driver_approved:
             return Response(
                 {"detail": "Your driver application is pending approval.", "code": "pending_approval"},
@@ -9318,10 +9371,15 @@ class DriverStatusView(APIView):
             customer.driver_vehicle_type = raw_vtype
             update_fields.append("driver_vehicle_type")
 
+        zone = request.data.get("zone")
+        if zone is not None:
+            customer.driver_zone_name = str(zone).strip()[:80]
+            update_fields.append("driver_zone_name")
         customer.save(update_fields=update_fields)
 
         return Response({
             "is_driver_online": customer.is_driver_online,
+            "driver_zone_name": customer.driver_zone_name,
             "driver_vehicle_type": customer.driver_vehicle_type,
             **_driver_scale_payload(customer),
         })
@@ -12677,8 +12735,13 @@ class AdminDriverListView(APIView):
                 "approved": bool(d.driver_approved),
                 "vehicle": d.driver_vehicle or "",
                 "driver_vehicle_type": d.driver_vehicle_type or "",
+                "driver_status": d.driver_verification_status,
+                "plate": d.driver_plate or "", "zone": d.driver_zone_name or "",
+                "papers": _driver_papers_state(d),
                 "driver_licence_url": d.driver_licence_url or "",
                 "driver_insurance_url": d.driver_insurance_url or "",
+                "driver_id_doc_url": d.driver_id_doc_url or "",
+                "driver_registration_url": d.driver_registration_url or "",
                 "driver_car_approved": bool(d.driver_car_approved),
                 "driver_licence_expiry": (
                     d.driver_licence_expiry.isoformat()
@@ -12905,7 +12968,9 @@ class AdminDriverApprovalView(APIView):
     def post(self, request, driver_id, *args, **kwargs):
         from django.utils import timezone as _tz
         from .models import Customer
-        approve = request.path.rstrip("/").endswith("approve")
+        _action = request.path.rstrip("/").rsplit("/", 1)[-1]
+        approve = _action == "approve"
+        suspend = _action == "suspend"
         try:
             driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
@@ -12923,25 +12988,44 @@ class AdminDriverApprovalView(APIView):
         reopened_ids = []  # OWNER-8: DeliveryJobs re-opened by a revoke (see else branch)
         frozen_ids = []  # Wave D-A: picked-up jobs frozen by a revoke
         if approve:
+            from django.conf import settings as _cfg
+            if getattr(_cfg, "DRIVER_PAPERS_REQUIRED", False):
+                papers = _driver_papers_state(driver)
+                missing = [k for k, v in papers.items() if not v]
+                if missing:
+                    return Response(
+                        {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
+                         "missing": missing}, status=400)
             driver.is_driver = True
             driver.driver_approved = True
+            driver.driver_verification_status = "approved"
+            driver.driver_reviewed_at = _tz.now()
+            driver.driver_reviewed_by_user_id = getattr(request.user, "id", None)
             # A re-approval supersedes any earlier rejection — clear its trace.
             driver.driver_rejection_reason = ""
             driver.driver_rejected_at = None
             driver.save(update_fields=[
                 "is_driver", "driver_approved", "driver_rejection_reason",
-                "driver_rejected_at", "updated_at",
+                "driver_rejected_at", "driver_verification_status",
+                "driver_reviewed_at", "driver_reviewed_by_user_id", "updated_at",
             ])
         else:
-            # Decline: revoke the application, force offline, and record why.
+            # Decline/suspend: revoke approval, force offline, record why.
+            # Suspend keeps is_driver (account exists, can be re-approved);
+            # reject revokes the application itself.
             driver.driver_approved = False
-            driver.is_driver = False
+            driver.driver_verification_status = "suspended" if suspend else "rejected"
+            driver.driver_reviewed_at = _tz.now()
+            driver.driver_reviewed_by_user_id = getattr(request.user, "id", None)
+            driver.is_driver = True if suspend else False
             driver.is_driver_online = False
             driver.driver_rejection_reason = str(request.data.get("reason") or "")[:300]
             driver.driver_rejected_at = _tz.now()
             driver.save(update_fields=[
                 "driver_approved", "is_driver", "is_driver_online",
-                "driver_rejection_reason", "driver_rejected_at", "updated_at",
+                "driver_rejection_reason", "driver_rejected_at",
+                "driver_verification_status", "driver_reviewed_at",
+                "driver_reviewed_by_user_id", "updated_at",
             ])
 
             # OWNER-8: cascade the revocation to the driver's in-flight DELIVERY
@@ -12960,6 +13044,8 @@ class AdminDriverApprovalView(APIView):
             "id": driver.id,
             "is_driver": bool(driver.is_driver),
             "approved": bool(driver.driver_approved),
+            "driver_status": driver.driver_verification_status,
+            "papers": _driver_papers_state(driver),
             "reopened_deliveries": len(reopened_ids),
             "frozen_deliveries": len(frozen_ids),
             "frozen_job_ids": frozen_ids,
@@ -16147,3 +16233,33 @@ class EmailSuppressionWebhookView(APIView):
 
         logger.info("email_suppression: suppressed %s (reason=%s)", email, reason)
         return Response({"ok": True, "email": email, "reason": reason})
+
+
+class AdminSharedWalletSettlementView(APIView):
+    """Admin: owner settlement balances + record payout (license-gated)."""
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request, *args, **kwargs):
+        from accounts import shared_wallet as sw
+        return Response({"enabled": sw.enabled(),
+                         "owners": sw.settlement_summary(),
+                         "integrity": sw.ledger_integrity()})
+
+    def post(self, request, *args, **kwargs):
+        from accounts import shared_wallet as sw
+        from accounts.wallet_service import WalletError
+        if not sw.enabled():
+            return Response({"detail": "Shared wallet is disabled (license gate).",
+                             "code": "shared_wallet_disabled"}, status=403)
+        try:
+            payout, balance = sw.record_owner_payout(
+                tenant_id=int(request.data.get("tenant_id")),
+                amount=request.data.get("amount"),
+                actor_user_id=getattr(request.user, "id", None),
+                idempotency_key=str(request.data.get("idempotency_key") or "")[:160],
+                method=str(request.data.get("method") or "cash"),
+                reference=str(request.data.get("reference") or "")[:160])
+        except (TypeError, ValueError, WalletError) as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"payout_id": payout.id, "amount": str(payout.amount),
+                         "settlement_balance_owed_to_owner": str(balance)}, status=201)

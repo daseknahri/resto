@@ -90,18 +90,6 @@
                 <AppIcon name="calendar" class="owner-nav-icon" />
                 <span>{{ t("ownerLayout.reservations") }}</span>
               </RouterLink>
-              <RouterLink
-                v-if="isMenuOnly && showReservations"
-                :to="{ name: 'owner-reservations' }"
-                class="owner-main-nav-item"
-                :data-active="$route.path.startsWith('/owner/reservations')"
-                :aria-current="$route.path.startsWith('/owner/reservations') ? 'page' : undefined"
-                active-class=""
-                exact-active-class=""
-              >
-                <AppIcon name="calendar" class="owner-nav-icon" />
-                <span>{{ t("ownerLayout.reservations") }}</span>
-              </RouterLink>
               <!-- Menu-only: renewal-proof analytics + help basics -->
               <RouterLink
                 v-if="isMenuOnly"
@@ -216,7 +204,7 @@
                         <AppIcon name="chart" class="owner-settings-item-icon" />
                         <span>{{ t("ownerAnalytics.title") }}</span>
                       </RouterLink>
-                      <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-z-report' }" @click="closeSettingsMenu">
+                      <RouterLink v-if="!tenant.isOnlineOrdering" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-z-report' }" @click="closeSettingsMenu">
                         <AppIcon name="receipt" class="owner-settings-item-icon" />
                         <span>{{ t("zReport.navLabel") }}</span>
                       </RouterLink>
@@ -461,7 +449,7 @@
     </nav>
 
     <!-- Internal staff chat (floating, real-time) -->
-    <OwnerStaffChat v-if="!isMenuOnly" />
+    <OwnerStaffChat v-if="!isMenuOnly && !tenant.isOnlineOrdering" />
   </div>
 </template>
 
@@ -517,10 +505,10 @@ const tenantLogo = computed(() => String(tenant.meta?.profile?.logo_url || "").t
 // Restaurant-only features are gated by the tenant's business_type capabilities
 // (served in the profile meta). Non-restaurant verticals (retail, grocery) hide
 // table/dine-in service navigation. Restaurants keep everything (defaults all true).
-const showTables = computed(() => tenant.capabilities.tables !== false);
+const showTables = computed(() => tenant.capabilities.tables !== false && !tenant.isOnlineOrdering);
 const showReservations = computed(() => tenant.capabilities.reservations !== false);
-const showWaiter = computed(() => tenant.capabilities.waiter !== false);
-const showKitchen = computed(() => tenant.capabilities.kitchen !== false);
+const showWaiter = computed(() => tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
+const showKitchen = computed(() => tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
 // Menu-only product: owner surface is menu builder + profile/billing only.
 // POS nav (dashboard/orders/analytics/reports/marketing/operations/staff)
 // is hidden here and route-guarded in the router; backend guard is real.

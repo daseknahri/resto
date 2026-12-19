@@ -33,7 +33,7 @@ export const useTenantStore = defineStore("tenant", {
           can_checkout: false,
           can_whatsapp_order: true,
           can_in_app_order: false,
-          menu_only_mode: true,
+          menu_only_mode: true, product_code: "menu_whatsapp",
           max_languages: plan.max_languages || 1,
           is_active: plan.is_active !== false,
         };
@@ -67,6 +67,16 @@ export const useTenantStore = defineStore("tenant", {
      * full product. NOTE: distinct from isBrowseOnlyPlan (a plan with NO
      * ordering channel) — menu-only tenants DO take orders, on WhatsApp.
      */
+    productCode() {
+      if (this.isMenuOnlyMode) return "menu_whatsapp";
+      return this.entitlements?.product_code
+        || (this.entitlements?.tier_code === "growth" ? "online_ordering"
+          : this.entitlements?.tier_code === "basic" ? "menu_whatsapp" : "full_pos");
+    },
+    isOnlineOrdering() { return this.productCode === "online_ordering"; },
+    productCapabilities() {
+      return this.entitlements?.product_capabilities || {};
+    },
     isMenuOnlyMode() {
       if (this.resolvedMeta?.profile?.menu_only_mode === true) return true;
       return this.entitlements?.menu_only_mode === true

@@ -70,11 +70,15 @@
           </label>
         </div>
 
-        <fieldset class="grid gap-3 sm:grid-cols-2">
+        <fieldset class="grid gap-3 sm:grid-cols-3">
           <legend class="mb-2 text-sm text-slate-200">{{ t("common.plan") }}</legend>
           <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" @click="form.plan_code = 'basic'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("basic", t("leadCapture.planNameBasic")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planBasic") }}</p>
+          </button>
+          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'growth'" :aria-pressed="form.plan_code === 'growth'" @click="form.plan_code = 'growth'">
+            <p class="text-sm font-semibold text-white">{{ planOptionLabel("growth", t("leadCapture.planNameGrowth")) }}</p>
+            <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planGrowth") }}</p>
           </button>
           <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" @click="form.plan_code = 'pro'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("pro", t("leadCapture.planNamePro")) }}</p>
@@ -134,10 +138,14 @@ const planOptionLabel = (code, label) => {
   return `${label} - ${price} ${resolved.currency}/${t("pricing.period." + resolved.period)}`;
 };
 const selectedPlanLabel = computed(() =>
-  form.plan_code === "pro" ? t("leadCapture.planNamePro") : t("leadCapture.planNameBasic"),
+  form.plan_code === "pro" ? t("leadCapture.planNamePro")
+    : form.plan_code === "growth" ? t("leadCapture.planNameGrowth")
+    : t("leadCapture.planNameBasic"),
 );
 const selectedPlanDescription = computed(() =>
-  form.plan_code === "pro" ? t("leadCapture.planPro") : t("leadCapture.planBasic"),
+  form.plan_code === "pro" ? t("leadCapture.planPro")
+    : form.plan_code === "growth" ? t("leadCapture.planGrowth")
+    : t("leadCapture.planBasic"),
 );
 const signinUrl = computed(() => {
   if (!created.value) return "/signin";
@@ -155,7 +163,8 @@ const clearError = (field) => {
 const applyPlanFromQuery = () => {
   const requested = String(route.query.plan || "").toLowerCase();
   if (requested === "starter" || requested === "basic") form.plan_code = "basic";
-  if (requested === "pro") form.plan_code = "pro";
+  if (requested === "growth" || requested === "online_ordering") form.plan_code = "growth";
+  if (requested === "pro" || requested === "full_pos") form.plan_code = "pro";
 };
 const validate = () => {
   Object.keys(errors).forEach((k) => { errors[k] = ""; });

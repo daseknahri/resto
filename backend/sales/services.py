@@ -998,7 +998,9 @@ def create_tier_upgrade_request(
             except Plan.DoesNotExist as exc:
                 raise ValueError("Target plan does not exist.") from exc
 
-            if not is_plan_upgrade(getattr(current_plan, "code", ""), getattr(target_plan, "code", "")):
+            from tenancy.menu_only import tenant_menu_only_mode
+            _current_code = "starter" if tenant_menu_only_mode(tenant_obj) else getattr(current_plan, "code", "")
+            if not is_plan_upgrade(_current_code, getattr(target_plan, "code", "")):
                 raise ValueError("Target plan must be higher than current plan.")
 
             if TierUpgradeRequest.objects.filter(

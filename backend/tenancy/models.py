@@ -539,15 +539,23 @@ class Profile(models.Model):
         Always returns the full restaurant set for unknown/blank types so the
         default behaviour can never silently disable an existing restaurant.
         """
+        base = dict(self._CAPABILITIES_BY_TYPE.get(
+            self.business_type, self._FULL_CAPABILITIES))
         if getattr(self, "menu_only_mode", False):
-            # Menu-only tenants get no POS service capabilities, but simple
-            # reservations are part of Product1 (request + owner confirm).
+            # P1 (19 Dec): menu builder only; orders AND reservations go
+            # to the owner's WhatsApp, no dashboard surfaces.
+            return dict(self._SHOP_CAPABILITIES)
+        # P2 online ordering: no POS service capabilities, reservations
+        # dashboard stays for restaurant/cafe types.
+        try:
+            plan_code = getattr(getattr(self.tenant, "plan", None), "code", "")
+        except Exception:
+            plan_code = ""
+        if str(plan_code or "").lower() == "growth":
             caps = dict(self._SHOP_CAPABILITIES)
-            base = self._CAPABILITIES_BY_TYPE.get(
-                self.business_type, self._FULL_CAPABILITIES)
             caps["reservations"] = bool(base.get("reservations"))
             return caps
-        return dict(self._CAPABILITIES_BY_TYPE.get(self.business_type, self._FULL_CAPABILITIES))
+        return base
 
     # ── Delivery zone & radius ─────────────────────────────────────────────────
     delivery_zone_id = models.IntegerField(

@@ -36,7 +36,7 @@ from rest_framework.views import APIView
 
 from accounts.phone import normalize_e164
 from tenancy.models import Plan, Profile, Tenant
-from tenancy.tiering import external_plan_code
+from tenancy.tiering import external_plan_code, product_code_for_plan
 
 from .billing import (
     TRIAL_DAYS,
@@ -48,7 +48,9 @@ from .models import AdminAuditLog, Lead, Subscription, SubscriptionInvoice
 from .permissions import IsPlatformAdmin, IsTenantEditor
 from .services import is_reserved_slug, provision_lead
 
-SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "pro": "pro"}
+SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "menu_whatsapp": "starter",
+                "growth": "growth", "online_ordering": "growth",
+                "pro": "pro", "full_pos": "pro"}
 
 logger = logging.getLogger(__name__)
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])?$")
@@ -235,6 +237,9 @@ class PublicSignupView(APIView):
         password = str(data.get("password") or "")
         plan_code_raw = str(data.get("plan_code") or "basic").strip().lower()
         requested_slug = slugify(str(data.get("slug") or ""))[:50]
+        business_type = str(data.get("business_type") or "restaurant").strip().lower()
+        if business_type not in {c for c, _ in Profile.BusinessType.choices}:
+            business_type = "restaurant"
 
         errors = {}
         if len(restaurant_name) < 2:
@@ -245,7 +250,7 @@ class PublicSignupView(APIView):
         if not phone_e164:
             errors["phone"] = "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...)."
         if plan_code_raw not in SIGNUP_PLANS:
-            errors["plan_code"] = "Choose menu-only (basic) or full POS (pro)."
+            errors["plan_code"] = "Choose menu+WhatsApp (basic), online ordering (growth, price TBD placeholder) or full POS (pro)."
         if requested_slug:
             if not _SLUG_RE.match(requested_slug) or is_reserved_slug(requested_slug):
                 errors["slug"] = "This address is invalid or reserved."
@@ -345,7 +350,9 @@ class PublicSignupView(APIView):
             # pickup/delivery, delivery OFF until a carrier is declared.
             profile.account_required_pickup_delivery = True
             profile.delivery_enabled = False
+            profile.business_type = business_type
             profile.save(update_fields=["menu_only_mode", "whatsapp", "phone", "language",
+                                        "business_type",
                                         "account_required_pickup_delivery", "delivery_enabled"])
 
             trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
@@ -384,6 +391,7 @@ class PublicSignupView(APIView):
                 "name": tenant.name,
                 "domain": domain,
                 "plan_code": external_plan_code(getattr(tenant.plan, "code", "")),
+                "product_code": product_code_for_plan(getattr(tenant.plan, "code", "")),
             },
             "owner_email": getattr(owner, "email", ""),
             "trial_days": TRIAL_DAYS,

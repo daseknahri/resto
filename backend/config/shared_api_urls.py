@@ -140,6 +140,7 @@ from sales.billing_views import (
     PublicSignupView,
 )
 from menu.views import AdminWalletListView, AnalyticsEventIngestView
+from accounts.views import AdminSharedWalletSettlementView
 from sales.views import (
     AdminReservationAlertsView,
     AdminPlanFeatureFlagListView,
@@ -239,6 +240,7 @@ shared_api_urlpatterns = [
     path("api/admin/tenants/<int:tenant_id>/unlink-customer/", AdminTenantCustomerUnlinkView.as_view(), name="admin-tenant-unlink-customer"),
     path("api/admin/settings/", AdminPlatformSettingsView.as_view(), name="admin-platform-settings"),
     path("api/admin/wallets/", AdminWalletListView.as_view(), name="admin-wallets"),
+    path("api/admin/wallet/settlement/", AdminSharedWalletSettlementView.as_view(), name="admin-shared-wallet-settlement"),
     path("api/admin/wallet/vouchers/", AdminWalletVoucherView.as_view(), name="admin-wallet-vouchers"),
     path("api/admin/wallet/vouchers/<int:voucher_id>/revoke/", AdminWalletVoucherRevokeView.as_view(), name="admin-wallet-voucher-revoke"),
     path("api/customer/wallet/pay-token/", CustomerWalletPayTokenView.as_view(), name="customer-wallet-pay-token"),
@@ -261,6 +263,7 @@ shared_api_urlpatterns = [
     path("api/admin/drivers/<int:driver_id>/payout/", AdminDriverEarningsView.as_view(), name="admin-driver-payout"),
     path("api/admin/drivers/<int:driver_id>/approve/", AdminDriverApprovalView.as_view(), name="admin-driver-approve"),
     path("api/admin/drivers/<int:driver_id>/reject/", AdminDriverApprovalView.as_view(), name="admin-driver-reject"),
+    path("api/admin/drivers/<int:driver_id>/suspend/", AdminDriverApprovalView.as_view(), name="admin-driver-suspend"),
     path("api/admin/drivers/<int:driver_id>/car-approve/", AdminCarApprovalView.as_view(), name="admin-driver-car-approve"),
     path("api/admin/drivers/<int:driver_id>/car-reject/", AdminCarApprovalView.as_view(), name="admin-driver-car-reject"),
     path("api/admin/platform-analytics/", AdminPlatformAnalyticsView.as_view(), name="admin-platform-analytics"),

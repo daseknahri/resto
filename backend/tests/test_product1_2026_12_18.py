@@ -1,5 +1,5 @@
 """Product1 (18 Dec 2026): delivery carrier gate, account rule defaults,
-own-rider stamp fields, simple reservations for menu-only tenants.
+own-rider stamp fields, reservations reconciled to WhatsApp-only for P1 (19 Dec).
 Mock/unsaved-instance style, matching suite convention (no DB)."""
 from types import SimpleNamespace
 
@@ -97,18 +97,20 @@ class SerializerActivationGateTests(SimpleTestCase):
 
 
 class MenuOnlyReservationTests(SimpleTestCase):
-    def test_owner_reservations_not_blocked(self):
-        self.assertFalse(menu_only_blocked("/api/owner/reservations/", "GET"))
-        self.assertFalse(menu_only_blocked("/api/owner/reservations/7/", "PUT"))
+    def test_owner_reservations_blocked_p1_whatsapp_only(self):
+        # 19 Dec three-products ruling supersedes 18 Dec: P1 reservations
+        # go to the owner's WhatsApp; dashboard is P2+.
+        self.assertTrue(menu_only_blocked("/api/owner/reservations/", "GET"))
+        self.assertTrue(menu_only_blocked("/api/owner/reservations/7/", "PUT"))
 
     def test_pos_still_blocked(self):
         self.assertTrue(menu_only_blocked("/api/place-order/", "POST"))
         self.assertTrue(menu_only_blocked("/api/owner/kitchen/", "GET")
                         or menu_only_blocked("/api/staff/orders/", "GET"))
 
-    def test_capabilities_menu_only_keeps_reservations_only(self):
+    def test_capabilities_menu_only_no_reservations_dashboard(self):
         caps = Profile(menu_only_mode=True, business_type="restaurant").capabilities
-        self.assertTrue(caps["reservations"])
+        self.assertFalse(caps["reservations"])
         self.assertFalse(caps["tables"])
         self.assertFalse(caps["waiter"])
         self.assertFalse(caps["kitchen"])

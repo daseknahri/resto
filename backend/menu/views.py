@@ -21437,3 +21437,58 @@ class OwnerMenuPhotoConfirmView(APIView):
             "errors": errors[:20],
             "drafts": True,
         })
+
+
+class OwnerSharedWalletView(APIView):
+    """Shared wallet (19 Dec, license-gated OFF by default).
+    GET settlement balance owed to this owner; POST counter top-up:
+    client pays cash at this counter, wallet credited, this owner's
+    settlement debited. P1 blocked by product middleware + service."""
+    permission_classes = [IsTenantOwnerAccessDenied]
+    throttle_classes = [OwnerMoneyThrottle]
+
+    def get(self, request, *args, **kwargs):
+        from accounts import shared_wallet as sw
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant context missing."}, status=400)
+        return Response({
+            "enabled": sw.enabled(),
+            "settlement_balance_owed_to_owner": str(sw.owner_settlement_balance(tenant.id)),
+        })
+
+    def post(self, request, *args, **kwargs):
+        from accounts import shared_wallet as sw
+        from accounts.wallet_service import WalletError, server_idempotency_fingerprint
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant context missing."}, status=400)
+        if not sw.enabled():
+            return Response({"detail": "Shared wallet is disabled (license gate).",
+                             "code": "shared_wallet_disabled"}, status=403)
+        try:
+            customer_id = int(request.data.get("customer_id"))
+            amount = request.data.get("amount")
+        except (TypeError, ValueError):
+            return Response({"detail": "customer_id and amount are required."}, status=400)
+        raw = str(request.data.get("idempotency_key") or "").strip()[:100]
+        key = (f"countertopup:{tenant.schema_name}:{raw}" if raw else
+               server_idempotency_fingerprint(
+                   f"countertopup:{tenant.schema_name}",
+                   getattr(request.user, "id", None), customer_id, amount))
+        try:
+            tx, _entries = sw.counter_topup(
+                tenant_id=tenant.id, customer_id=customer_id, amount=amount,
+                actor_user_id=getattr(request.user, "id", None),
+                idempotency_key=key,
+                reference=str(request.data.get("reference") or "")[:160],
+                note=str(request.data.get("note") or "Counter top-up")[:200])
+        except WalletError as exc:
+            return Response({"detail": str(exc), "code": "shared_wallet_error"}, status=400)
+        except Exception:
+            return Response({"detail": "Customer not found."}, status=404)
+        return Response({
+            "customer_id": customer_id, "amount": str(tx.amount),
+            "new_balance": str(tx.balance_after),
+            "settlement_balance_owed_to_owner": str(sw.owner_settlement_balance(tenant.id)),
+        }, status=201)

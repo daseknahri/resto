@@ -251,7 +251,19 @@
           </div>
 
           <div v-if="!lead.fullyBooked" class="mt-4 flex flex-wrap items-center gap-3">
+            <a
+              v-if="tenant.isMenuOnlyMode && whatsappHref"
+              :href="whatsappHref"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="ui-btn-primary ui-touch-target inline-flex items-center gap-2"
+              @click="trackContactClick('whatsapp_reservation')"
+            >
+              <AppIcon name="chat" class="h-4 w-4 shrink-0" aria-hidden="true" />
+              {{ t("reservationPage.whatsappMessage") }}
+            </a>
             <button
+              v-if="!tenant.isMenuOnlyMode"
               type="button"
               class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-65"
               :disabled="lead.submitting || submitted || submitBlocked"
@@ -388,7 +400,7 @@ const capacityEnabled = computed(() => {
 });
 
 const fetchAvailability = async (date) => {
-  if (!date || !capacityEnabled.value) {
+  if (tenant.isMenuOnlyMode || !date || !capacityEnabled.value) {
     availabilitySlots.value = [];
     availabilityError.value = false;
     return;
@@ -531,11 +543,14 @@ const phoneHref = computed(() => {
 const whatsappHref = computed(() => {
   const normalized = toWaPhone(profile.value?.whatsapp || "") || toWaPhone(profile.value?.phone || "");
   if (!normalized) return "";
-  const text = encodeURIComponent(
-    t("reservationPage.whatsappTemplate", {
-      tenant: meta.value?.name || t("customerLayout.fallbackTenantName"),
-    })
-  );
+  const base = t("reservationPage.whatsappTemplate", {
+    tenant: meta.value?.name || t("customerLayout.fallbackTenantName"),
+  });
+  const details = tenant.isMenuOnlyMode
+    ? [form.name, form.party_size ? `${form.party_size}` : "", form.date, form.time, form.note]
+        .filter(Boolean).join(" · ")
+    : "";
+  const text = encodeURIComponent(details ? `${base} ${details}` : base);
   return `https://wa.me/${normalized}?text=${text}`;
 });
 

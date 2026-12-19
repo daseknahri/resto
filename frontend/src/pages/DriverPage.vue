@@ -132,6 +132,14 @@
           :placeholder="t('driver.vehiclePlaceholder')"
         />
       </div>
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-400">{{ t('driver.plateLabel') }}</label>
+        <input v-model.trim="driverPlate" type="text" class="ui-input" />
+      </div>
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-400">{{ t('driver.zoneLabel') }}</label>
+        <input v-model.trim="driverZone" type="text" class="ui-input" />
+      </div>
       <div v-if="errorMsg" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ errorMsg }}</p>
@@ -182,6 +190,14 @@
             :placeholder="t('driver.vehiclePlaceholder')"
           />
         </div>
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-400">{{ t('driver.plateLabel') }}</label>
+        <input v-model.trim="driverPlate" type="text" class="ui-input" />
+      </div>
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-400">{{ t('driver.zoneLabel') }}</label>
+        <input v-model.trim="driverZone" type="text" class="ui-input" />
+      </div>
         <div v-if="errorMsg" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
           <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
           <p class="flex-1 text-sm text-red-300">{{ errorMsg }}</p>
@@ -1412,6 +1428,8 @@ const dismissDriverWelcome = () => {
   try { localStorage.setItem(DRIVER_WELCOMED_KEY, '1'); } catch (e) { void e; }
 };
 const vehicle = ref('');
+const driverPlate = ref('');
+const driverZone = ref('');
 const online = ref(false);
 const activeJob = ref(null);
 // Wave D-D: all held jobs (stack) + scale payload (destination/shift/
@@ -2286,7 +2304,7 @@ const becomeDriver = async () => {
   errorMsg.value = '';
   busy.value = true;
   try {
-    const { data } = await api.post('/driver/register/', { vehicle: vehicle.value });
+    const { data } = await api.post('/driver/register/', { vehicle: vehicle.value, vehicle_type: 'motorbike', plate: driverPlate.value, zone: driverZone.value });
     isDriver.value = Boolean(data.is_driver);
     approved.value = Boolean(data.driver_approved);
     online.value = Boolean(data.is_driver_online);

@@ -41,12 +41,15 @@ class Command(BaseCommand):
         growth, _ = Plan.objects.get_or_create(
             code="growth",
             defaults={
-                "name": "Growth",
-                "description": "WhatsApp ordering workflow",
-                "can_checkout": False,
+                "name": "Online ordering",
+                "description": "Online orders dashboard + pickup/delivery, no POS",
+                "can_checkout": True,
                 "can_whatsapp_order": True,
-                "max_languages": 2,
-                "is_active": False,
+                "max_languages": 3,
+                "is_active": True,
+                # PLACEHOLDER TBD (19 Dec): 149 MAD/mo suggested, not decided.
+                "price_monthly": "149.00",
+                "currency": "MAD",
             },
         )
         pro, _ = Plan.objects.get_or_create(

@@ -143,8 +143,8 @@ class SignupGuardTests(TransactionTestCase):
     def setUp(self):
         from tenancy.models import Plan
 
-        Plan.objects.create(name="Basic", code="starter", price_monthly=Decimal("99.00"))
-        Plan.objects.create(name="Pro", code="pro", price_monthly=Decimal("249.00"), is_active=True)
+        Plan.objects.get_or_create(code="starter", defaults={"name": "Basic", "price_monthly": Decimal("99.00")})
+        Plan.objects.get_or_create(code="pro", defaults={"name": "Pro", "price_monthly": Decimal("249.00"), "is_active": True})
 
     def _post(self, payload):
         from rest_framework.test import APIRequestFactory
@@ -158,7 +158,7 @@ class SignupGuardTests(TransactionTestCase):
         resp = self._post(
             {
                 "restaurant_name": "X", "email": "bad", "phone": "123",
-                "password": "short", "plan_code": "growth", "slug": "admin",
+                "password": "short", "plan_code": "enterprise", "slug": "admin",
             }
         )
         self.assertEqual(resp.status_code, 400)

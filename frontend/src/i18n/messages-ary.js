@@ -151,6 +151,8 @@ driver: {
   failConfirm: "تعلّم هاد التوصيلة كفاشلة؟",
   registered: "ولّيتي ليفرور دابا!",
   applied: "وصلنا الطلب — غادي نراجعوه قريباً.",
+  plateLabel: "بلاكة الموطور",
+  zoneLabel: "المنطقة / المدينة ديال التوصيل",
   vehicleLabel: "الوسيلة ديالك (اختياري)",
   vehiclePlaceholder: "مثلاً موطور — 1234-AB",
   pendingTitle2: "الطلب قيد المراجعة",

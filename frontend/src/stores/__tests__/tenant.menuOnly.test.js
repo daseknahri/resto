@@ -57,6 +57,21 @@ describe("useTenantStore menu-only mode", () => {
     expect(store.isMenuOnlyMode).toBe(false);
   });
 
+  it("three products: productCode by tier", () => {
+    const store = useTenantStore();
+    store.meta = { entitlements: { product_code: "online_ordering", tier_code: "growth",
+      product_capabilities: { wallet: true, pos: false } }, profile: {} };
+    expect(store.productCode).toBe("online_ordering");
+    expect(store.isOnlineOrdering).toBe(true);
+    expect(store.productCapabilities.wallet).toBe(true);
+    store.meta = { plan: { can_checkout: true }, profile: { menu_only_mode: true } };
+    expect(store.productCode).toBe("menu_whatsapp");
+    store.meta = { entitlements: { tier_code: "growth" }, profile: {} };
+    expect(store.productCode).toBe("online_ordering");
+    store.meta = { entitlements: { tier_code: "pro" }, profile: {} };
+    expect(store.productCode).toBe("full_pos");
+  });
+
   it("browse-only plan is not menu-only mode", () => {
     const store = useTenantStore();
     store.meta = { plan: {}, profile: {} };

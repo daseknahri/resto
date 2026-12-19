@@ -187,6 +187,34 @@ def _require_active_tenant(tenant):
         raise InactiveTenant("restaurant is not active")
 
 
+def _shared_wallet_hook(tx, *, refund):
+    """Post owner-settlement legs for wallet order pay/refund when the
+    shared wallet is enabled (license gate). No-op otherwise, and for
+    non-order movements (topup/bonus/earning/...). P1 tenants refused
+    upstream by checkout gating; journal never posts for them."""
+    try:
+        from django.conf import settings as _s
+        if not getattr(_s, "SHARED_WALLET_ENABLED", False):
+            return
+        if not tx.tenant_id:
+            return
+        from . import shared_wallet as _sw
+        key = f"sw:{tx.idempotency_key or tx.id}"
+        if refund and tx.type == WalletTransaction.Type.REFUND:
+            _sw.post_refund(tenant_id=tx.tenant_id, customer_id=tx.customer_id,
+                            amount=tx.amount, group_key=key, reference=tx.reference)
+        elif not refund and tx.type == WalletTransaction.Type.PAYMENT:
+            _sw.post_order_payment(tenant_id=tx.tenant_id, customer_id=tx.customer_id,
+                                   amount=tx.amount, group_key=key, reference=tx.reference)
+    except Exception:
+        # Money already moved in the wallet ledger; a journal failure must
+        # surface in payments log for reconciliation, not roll back orders
+        # silently... it DOES roll back (same atomic tx) if raised; log+raise
+        # only for programming errors is wrong for money: raise.
+        payments_logger.exception("shared wallet journal hook failed tx_id=%s", tx.id)
+        raise
+
+
 @transaction.atomic
 def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
                   idempotency_key=None, reference="", tenant_id=None, note="", currency="MAD",
@@ -244,7 +272,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     cust.wallet_balance = new_balance
     cust.save(update_fields=["wallet_balance", "updated_at"])
 
-    return WalletTransaction.objects.create(
+    tx = WalletTransaction.objects.create(
         customer=cust,
         type=tx_type,
         amount=amount,
@@ -256,6 +284,8 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         currency=currency,
         vertical=vertical,
     )
+    _shared_wallet_hook(tx, refund=True)
+    return tx
 
 
 @transaction.atomic
@@ -326,7 +356,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     cust.wallet_balance = new_balance
     cust.save(update_fields=["wallet_balance", "updated_at"])
 
-    return WalletTransaction.objects.create(
+    tx = WalletTransaction.objects.create(
         customer=cust,
         type=tx_type,
         amount=charge,
@@ -338,6 +368,8 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         currency=currency,
         vertical=vertical,
     )
+    _shared_wallet_hook(tx, refund=False)
+    return tx
 
 
 # ── Restaurant float (closed-loop money distribution) ───────────────────────────

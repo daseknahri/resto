@@ -73,6 +73,7 @@ def pick_nearest_driver(job, exclude_ids):
             is_driver=True,
             driver_approved=True,
             is_suspended=False,
+            driver_verification_status__in=("approved", "none"),
             is_driver_online=True,
             driver_position_updated_at__gte=fresh_since,
             driver_lat__isnull=False,
@@ -396,6 +397,16 @@ def offer_to_next_driver(job_id):
         job = DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
         if job is None or job.status != DeliveryJob.Status.SEARCHING:
             return None
+        # Three products: P1 has no delivery dispatch; platform-carrier
+        # dispatch is P2/P3 only. Fail-open on unreadable tenant.
+        try:
+            from tenancy.menu_only import tenant_product_code
+            from tenancy.models import Tenant as _Tenant
+            _t = _Tenant.objects.filter(pk=job.tenant_id).first()
+            if _t is not None and tenant_product_code(_t) == "menu_whatsapp":
+                return None
+        except Exception:
+            pass
         # R8-24: never offer a job whose order is still SCHEDULED — the
         # cascade must not put a driver on an advance order the kitchen has
         # not seen. Returns None WITHOUT opening the pool (no offer, no

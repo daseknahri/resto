@@ -645,6 +645,17 @@ SERVE_MEDIA_FROM_DJANGO = parse_bool_env("SERVE_MEDIA_FROM_DJANGO", False)
 # markets and must not go live without a license + KYC/AML controls. The transfer
 # engine and endpoint exist but stay inert until this flag is explicitly enabled.
 WALLET_P2P_ENABLED = parse_bool_env("WALLET_P2P_ENABLED", False)
+# Shared wallet (19 Dec ruling): one client wallet across all P2/P3
+# businesses + owner settlement ledger. HARD LICENSE GATE: OFF by
+# default everywhere; never enable for real money / market it until
+# the e-money license is obtained and the user gives explicit go.
+SHARED_WALLET_ENABLED = parse_bool_env("SHARED_WALLET_ENABLED", False)
+SHARED_WALLET_MAX_BALANCE_MAD = os.getenv("SHARED_WALLET_MAX_BALANCE_MAD", "5000").strip() or "5000"
+SHARED_WALLET_TOPUP_MIN_MAD = os.getenv("SHARED_WALLET_TOPUP_MIN_MAD", "10").strip() or "10"
+SHARED_WALLET_TOPUP_MAX_MAD = os.getenv("SHARED_WALLET_TOPUP_MAX_MAD", "2000").strip() or "2000"
+# Platform driver papers gate: when on, admin approval requires
+# id+licence+insurance+registration docs. Default off (legacy drivers).
+DRIVER_PAPERS_REQUIRED = parse_bool_env("DRIVER_PAPERS_REQUIRED", False)
 # Partner-to-partner wallet transfers (settlement, 8 Dec 2026): a linked
 # partner may top up another wallet when this flag is on, while consumer
 # gifting stays gated by WALLET_P2P_ENABLED. OFF by default: legal sign-off
@@ -738,9 +749,10 @@ GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 # Rostoy = restaurant vertical under Kepoli.
 PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Kepoli").strip() or "Kepoli"
 VERTICAL_NAME = os.getenv("VERTICAL_NAME", "Rostoy").strip() or "Rostoy"
-# Cash subscription collection contact (WhatsApp). PLACEHOLDER until the
-# owner sets the real collection number — never invent one in code.
-KEPOLI_CASH_WHATSAPP = os.getenv("KEPOLI_CASH_WHATSAPP", "").strip()
+# Cash subscription collection contact (WhatsApp). User ruling 19 Dec 2026:
+# same personal number for GA + Rostoy cash/support call-confirm payments,
+# 0618201196 (+212618201196). Code default only; host env may override.
+KEPOLI_CASH_WHATSAPP = os.getenv("KEPOLI_CASH_WHATSAPP", "+212618201196").strip()
 # MFA_REQUIRED_ROLES: CSV of role strings for which MFA is MANDATORY at login,
 # regardless of whether the user has enrolled a device.
 # Example:  DJANGO_MFA_REQUIRED_ROLES=platform_superadmin,tenant_owner

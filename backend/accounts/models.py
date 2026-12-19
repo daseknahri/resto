@@ -89,6 +89,20 @@ class Customer(models.Model):
         ),
     )
     is_driver_online = models.BooleanField(default=False)
+    # Platform-driver verification (19 Dec): explicit state machine;
+    # driver_approved/is_suspended remain the dispatch mirrors.
+    driver_verification_status = models.CharField(
+        max_length=16, default="none", db_index=True,
+        choices=[("none", "None"), ("pending", "Pending"),
+                 ("approved", "Approved"), ("rejected", "Rejected"),
+                 ("suspended", "Suspended")])
+    driver_plate = models.CharField(max_length=30, blank=True, default="")
+    driver_zone_name = models.CharField(max_length=80, blank=True, default="")
+    driver_id_doc_url = models.URLField(blank=True, default="")
+    driver_registration_url = models.URLField(blank=True, default="")
+    driver_papers_submitted_at = models.DateTimeField(null=True, blank=True)
+    driver_reviewed_at = models.DateTimeField(null=True, blank=True)
+    driver_reviewed_by_user_id = models.IntegerField(null=True, blank=True)
     # Run 8 G3b A2-31: admin suspension flag. No active/suspended flag existed
     # on Customer before this — the admin panel had no way to suspend a customer.
     # H-6 (7 Dec 2026): enforced at login, ordering, driver status and wallet
@@ -2612,3 +2626,65 @@ class OutboxMessage(models.Model):
             f"OutboxMessage(id={self.pk}, {self.task_name}, "
             f"{self.status}, attempts={self.attempts})"
         )
+
+
+class SharedWalletEntry(models.Model):
+    """Double-entry journal for the shared wallet (19 Dec ruling).
+
+    Every money event posts a group (group_key) of signed entries that
+    sums to zero: customer_wallet / owner_settlement / platform_clearing.
+    Owner settlement positive = platform owes the owner; negative =
+    owner holds client cash (counter top-ups) and owes the platform.
+    Append-only; corrections are reversal groups, never edits.
+    LICENSE GATE: only written when SHARED_WALLET_ENABLED is on.
+    """
+
+    class Account(models.TextChoices):
+        CUSTOMER = "customer_wallet", "Customer wallet"
+        OWNER = "owner_settlement", "Owner settlement"
+        PLATFORM = "platform_clearing", "Platform clearing"
+
+    class Kind(models.TextChoices):
+        COUNTER_TOPUP = "counter_topup", "Counter top-up"
+        ORDER_PAYMENT = "order_payment", "Order payment"
+        REFUND = "refund", "Refund"
+        REVERSAL = "reversal", "Reversal"
+        OWNER_PAYOUT = "owner_payout", "Owner payout"
+
+    group_key = models.CharField(max_length=160, db_index=True)
+    kind = models.CharField(max_length=24, choices=Kind.choices)
+    account = models.CharField(max_length=24, choices=Account.choices)
+    signed_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    customer = models.ForeignKey(Customer, null=True, blank=True,
+                                 on_delete=models.SET_NULL,
+                                 related_name="shared_wallet_entries")
+    tenant_id = models.IntegerField(null=True, blank=True, db_index=True)
+    actor_user_id = models.IntegerField(null=True, blank=True)
+    reference = models.CharField(max_length=160, blank=True, default="")
+    note = models.CharField(max_length=200, blank=True, default="")
+    currency = models.CharField(max_length=8, default="MAD")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("id",)
+        indexes = [models.Index(fields=("tenant_id", "account", "created_at"),
+                                name="sharedwal_tid_acct_idx")]
+        constraints = [models.UniqueConstraint(
+            fields=("group_key", "account"), name="sharedwal_group_acct_uniq")]
+
+
+class OwnerSettlementPayout(models.Model):
+    """Record of cash/transfer paid out to an owner against settlement."""
+
+    tenant_id = models.IntegerField(db_index=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    method = models.CharField(max_length=16, default="cash",
+                              choices=[("cash", "Cash"), ("bank_transfer", "Bank transfer")])
+    reference = models.CharField(max_length=160, blank=True, default="")
+    idempotency_key = models.CharField(max_length=160, unique=True)
+    actor_user_id = models.IntegerField(null=True, blank=True)
+    currency = models.CharField(max_length=8, default="MAD")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)

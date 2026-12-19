@@ -32,7 +32,8 @@ repeat customers) stay blocked below.
 
 What is blocked: in-system order creation (place-order, checkout-intent,
 guest-COD eligibility, promo check), staff/kitchen/waiter surfaces,
-waiter calls + staff chat, tables management, reservations/waitlist,
+waiter calls + staff chat, tables management, reservations dashboard/waitlist
+(P1 reservations go to the owner's WhatsApp, 19 Dec ruling),
 owner order mutations, driver cash-out/hand-in + driver list, delivery
 zone/radius admin, cash drawer + Z report, owner wallet/loyalty/
 customers/promotions/ingredients/recipes/branches/flash-sales/campaigns,
@@ -63,6 +64,7 @@ _BLOCKED_EXACT = {
     "/api/owner/z-report.csv",
     "/api/owner/orders/bulk-status/",
     "/api/owner/orders/export/",
+    "/api/owner/kitchen/",
     # NOTE: /api/analytics/summary/ is deliberately NOT blocked — it is the
     # menu-only renewal proof (aggregate counts only, owner-gated in view).
 }
@@ -94,10 +96,19 @@ _BLOCKED_PREFIXES = (
     "/api/owner/best-sellers/",
     "/api/owner/commission-statement/",
     "/api/tables/",
+    "/api/owner/reservations/",
+    "/api/owner/tables/",
 )
 
 # Staff (kitchen/waiter POS) surface: everything under /api/staff/ except
 # the password change a staff account needs to stay safe.
+# P2 (online_ordering): POS/table/waiter/kitchen/cashier only. Online
+# orders, checkout, delivery, reservations dashboard, wallet stay open.
+_POS_EXACT = {"/api/waiter-call/", "/api/owner/chat/", "/api/owner/z-report/",
+              "/api/owner/z-report.csv", "/api/owner/kitchen/"}
+_POS_PREFIXES = ("/api/owner/waiter-calls/", "/api/owner/drawer/",
+                 "/api/owner/ingredients/", "/api/owner/recipe-lines/",
+                 "/api/tables/", "/api/owner/tables/")
 _STAFF_ALLOWED = {"/api/staff/change-password/"}
 
 # Owner order mutations: /api/owner/orders/<id>/<action>/ — GET list/detail
@@ -137,6 +148,40 @@ def menu_only_blocked(path: str, method: str = "GET") -> bool:
     return False
 
 
+_PAY_WALLET_RE = re.compile(r"^/api/orders/[^/]+/pay-wallet/$")
+
+
+def product_blocked(path: str, product_code: str, method: str = "GET") -> bool:
+    normalized = normalize_api_path(path)
+    if product_code == "menu_whatsapp":
+        return menu_only_blocked(path, method) or bool(_PAY_WALLET_RE.match(normalized))
+    if product_code == "online_ordering":
+        if normalized in _POS_EXACT or normalized.startswith(_POS_PREFIXES):
+            return True
+        if normalized.startswith("/api/staff/"):
+            return normalized not in _STAFF_ALLOWED
+        return bool(_DISH_RECIPE_RE.match(normalized))
+    return False
+
+
+def tenant_product_code(tenant) -> str:
+    """Effective product; fail-open full_pos for unknown tenant/profile."""
+    if tenant is None:
+        return "full_pos"
+    try:
+        from .models import Profile, Tenant
+        from .tiering import product_code_for_plan
+        menu_only = Profile.objects.filter(tenant=tenant).values_list(
+            "menu_only_mode", flat=True).first()
+        plan_code = getattr(getattr(tenant, "plan", None), "code", None)
+        if plan_code is None and getattr(tenant, "id", None):
+            plan_code = Tenant.objects.filter(pk=tenant.id).values_list(
+                "plan__code", flat=True).first()
+        return product_code_for_plan(plan_code, bool(menu_only))
+    except Exception:
+        return "full_pos"
+
+
 def profile_menu_only_mode(profile) -> bool:
     return bool(getattr(profile, "menu_only_mode", False))
 
@@ -165,18 +210,17 @@ class MenuOnlyModeMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.method != "OPTIONS" and menu_only_blocked(request.path, request.method):
+        if request.method != "OPTIONS" and (menu_only_blocked(request.path, request.method) or _PAY_WALLET_RE.match(normalize_api_path(request.path))):
             tenant = getattr(request, "tenant", None)
-            if tenant is not None and tenant_menu_only_mode(tenant):
-                return JsonResponse(
-                    {
-                        "detail": (
-                            "This restaurant uses the menu-only product "
-                            "(online menu + WhatsApp ordering). This surface "
-                            "is part of the full POS product."
-                        ),
-                        "code": "menu_only_mode",
-                    },
-                    status=403,
-                )
+            if tenant is not None:
+                product = tenant_product_code(tenant)
+                if product_blocked(request.path, product, request.method):
+                    code = "menu_only_mode" if product == "menu_whatsapp" else "product_tier_blocked"
+                    return JsonResponse(
+                        {"detail": (
+                            "This surface is not included in your product "
+                            f"({product}). Upgrade to unlock it."),
+                         "code": code, "product_code": product},
+                        status=403,
+                    )
         return self.get_response(request)

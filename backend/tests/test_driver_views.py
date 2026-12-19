@@ -52,7 +52,8 @@ def _make_customer(pk=1, is_driver=True, is_driver_online=True, driver_approved=
     """A real (unsaved) Customer so it passes IsCustomer's principal check
     (is_authenticated + class name). No DB is touched — save is monkeypatched."""
     c = Customer(
-        id=pk,
+        id=pk, name="Rider", phone="+212600000009",
+        driver_vehicle_type="motorbike", driver_verification_status="approved",
         is_driver=is_driver,
         driver_approved=driver_approved,
         is_driver_online=is_driver_online,
@@ -151,12 +152,17 @@ class DriverRegisterViewTests(SimpleTestCase):
 
     @patch("accounts.views._notify_admins_new_driver")
     def test_register_activates_driver(self, _notify):
-        customer = _make_customer(is_driver=False)
+        customer = _make_customer(is_driver=False, driver_approved=False)
+        customer.driver_verification_status = "none"
         resp = self.view(self._post(customer=customer))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(resp.data["is_driver"])
         self.assertTrue(customer.is_driver)
-        customer.save.assert_called_once_with(update_fields=["is_driver", "updated_at"])
+        # 19 Dec: register also stamps vehicle_type + pending verification.
+        fields = customer.save.call_args.kwargs["update_fields"]
+        self.assertIn("is_driver", fields)
+        self.assertIn("driver_verification_status", fields)
+        self.assertEqual(resp.data["driver_status"], "pending")
 
     def test_already_driver_no_save_called(self):
         customer = _make_customer(is_driver=True)

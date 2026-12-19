@@ -36,6 +36,7 @@ from tenancy.tiering import (
     plan_display_name,
     plan_feature_flag_catalog,
     plan_tier_order,
+    product_code_for_plan,
     is_plan_upgrade,
 )
 from accounts.phone import normalize_e164
@@ -729,9 +730,9 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         # Menu-only product has no reservations surface (owner route/API are
         # blocked): refuse the booking instead of storing it, emailing the
         # customer a confirmation, and pushing the owner to a blocked page.
-        # Product1: simple reservations (request + owner confirm) are
-        # available to menu-only tenants too; capability gate below still
-        # excludes non-restaurant types.
+        # Three products (19 Dec): P1 reservations go to owner WhatsApp
+        # (capability reservations=False, refused here with that code);
+        # P2/P3 keep the in-dashboard reservation flow.
 
         incoming_booked_for = serializer.validated_data.get("booked_for")
         incoming_party_size = int(serializer.validated_data.get("party_size") or 0)
@@ -748,9 +749,13 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         if _is_reservation:
             from tenancy.capabilities import tenant_capability_enabled
             if not tenant_capability_enabled(tenant_for_lead, "reservations"):
+                from tenancy.menu_only import tenant_product_code
+                _p1 = tenant_product_code(tenant_for_lead) == "menu_whatsapp"
                 return Response(
-                    {"detail": "Reservations are not available for this business.",
-                     "code": "reservations_unavailable"},
+                    {"detail": ("Reservations for this business are taken on "
+                                "WhatsApp." if _p1 else
+                                "Reservations are not available for this business."),
+                     "code": "reservation_whatsapp_only" if _p1 else "reservations_unavailable"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
@@ -2790,10 +2795,13 @@ class TierUpgradeTargetsView(APIView):
                 status=TierUpgradeRequest.Status.PENDING,
             ).exists()
 
+            from tenancy.menu_only import tenant_menu_only_mode
+            _menu_only = tenant_menu_only_mode(tenant_obj)
+            _current_code = "starter" if _menu_only else getattr(current_plan, "code", "")
             plans = list(Plan.objects.all())
             targets = []
             for plan in plans:
-                if not is_plan_upgrade(getattr(current_plan, "code", ""), getattr(plan, "code", "")):
+                if not is_plan_upgrade(_current_code, getattr(plan, "code", "")):
                     continue
                 targets.append(
                     TierUpgradeTargetSerializer.from_plan(
@@ -2806,7 +2814,9 @@ class TierUpgradeTargetsView(APIView):
 
         return Response(
             {
-                "current_tier_code": external_plan_code(getattr(current_plan, "code", "")),
+                "current_tier_code": external_plan_code(_current_code),
+                "current_product_code": product_code_for_plan(_current_code),
+                "approvals_held_proration": True,
                 "current_tier_name": plan_display_name(
                     getattr(current_plan, "code", ""),
                     fallback=getattr(current_plan, "name", ""),
@@ -2940,9 +2950,11 @@ class OwnerDashboardView(APIView):
                 status=TierUpgradeRequest.Status.PENDING,
             ).exists()
 
+            from tenancy.menu_only import tenant_menu_only_mode as _tmm
+            _current_code = "starter" if _tmm(tenant_obj) else getattr(current_plan, "code", "")
             upgrade_targets = []
             for plan in Plan.objects.all():
-                if not is_plan_upgrade(getattr(current_plan, "code", ""), getattr(plan, "code", "")):
+                if not is_plan_upgrade(_current_code, getattr(plan, "code", "")):
                     continue
                 upgrade_targets.append(
                     TierUpgradeTargetSerializer.from_plan(
@@ -3469,7 +3481,9 @@ class OwnerDashboardView(APIView):
                     },
                 },
                 "upgrade_meta": {
-                    "current_tier_code": external_plan_code(getattr(current_plan, "code", "")),
+                    "current_tier_code": external_plan_code(_current_code),
+                    "current_product_code": product_code_for_plan(_current_code),
+                    "approvals_held_proration": True,
                     "current_tier_name": plan_display_name(
                         getattr(current_plan, "code", ""),
                         fallback=getattr(current_plan, "name", ""),
@@ -3822,6 +3836,8 @@ class PublicPlanPricingView(APIView):
                 "currency": p["currency"] or "MAD",
                 "billing_period": p["billing_period"] or "monthly",
                 "is_active": bool(p["is_active"]),
+                "product_code": product_code_for_plan(p["code"]),
+                "price_status": ("tbd_placeholder" if p["code"] == "growth" else "decided"),
             }
             for p in plans
         ])

@@ -104,7 +104,8 @@ class MiddlewareTests(SimpleTestCase):
         sentinel = JsonResponse({"ok": True})
         middleware = MenuOnlyModeMiddleware(lambda req: sentinel)
         with patch(
-            "tenancy.menu_only.tenant_menu_only_mode", return_value=menu_only
+            "tenancy.menu_only.tenant_product_code",
+            return_value="menu_whatsapp" if menu_only else "full_pos",
         ) as check:
             response = middleware(request)
         return response, sentinel, check
@@ -169,7 +170,7 @@ class CapabilityTests(SimpleTestCase):
         self.assertEqual(
             profile.capabilities,
             {"tables": False, "dine_in": False, "waiter": False,
-             "kitchen": False, "reservations": True},
+             "kitchen": False, "reservations": False},
         )
 
     def test_default_restaurant_unchanged(self):

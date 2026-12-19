@@ -52,7 +52,8 @@ def _trial_days_from_env(value) -> int:
 
 
 TRIAL_DAYS = _trial_days_from_env(os.getenv("ROSTOY_TRIAL_DAYS", "14"))
-FOUNDING_PRICES = {"starter": Decimal("99.00"), "basic": Decimal("99.00"), "pro": Decimal("249.00")}
+# growth 149 = TBD placeholder (19 Dec), not a decided price.
+FOUNDING_PRICES = {"starter": Decimal("99.00"), "basic": Decimal("99.00"), "growth": Decimal("149.00"), "pro": Decimal("249.00")}
 
 
 def grace_days() -> int:
@@ -297,12 +298,12 @@ def cash_instructions(tenant, invoice) -> dict:
     """Honest cash instructions — no invented number/address.
 
     The collection WhatsApp number comes from env
-    ``KEPOLI_CASH_WHATSAPP`` (fallback ``DELIVERY_SUPPORT_WHATSAPP``);
-    until the owner sets it, the UI shows a placeholder note instead of
-    a fake number.
+    ``KEPOLI_CASH_WHATSAPP`` (settings default is the user-ruled personal
+    number, 19 Dec 2026; fallback ``DELIVERY_SUPPORT_WHATSAPP``).
     """
     number = (
         os.getenv("KEPOLI_CASH_WHATSAPP", "").strip()
+        or getattr(settings, "KEPOLI_CASH_WHATSAPP", "")
         or getattr(settings, "DELIVERY_SUPPORT_WHATSAPP", "")
         or ""
     )

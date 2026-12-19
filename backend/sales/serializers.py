@@ -664,7 +664,14 @@ class TierUpgradeRequestCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"target_plan_code": "Target plan is required."})
         if current_plan is None:
             raise serializers.ValidationError("Current tenant plan is missing.")
-        if not is_plan_upgrade(getattr(current_plan, "code", ""), getattr(target_plan, "code", "")):
+        _menu_only = False
+        try:
+            from tenancy.menu_only import tenant_menu_only_mode
+            _menu_only = tenant_menu_only_mode(tenant)
+        except Exception:
+            pass
+        _current_code = "starter" if _menu_only else getattr(current_plan, "code", "")
+        if not is_plan_upgrade(_current_code, getattr(target_plan, "code", "")):
             raise serializers.ValidationError(
                 {"target_plan_code": "Target plan must be a higher tier than your current plan."}
             )
@@ -702,6 +709,8 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
     max_dishes = serializers.IntegerField()
     max_staff_accounts = serializers.IntegerField()
     can_request = serializers.BooleanField()
+    product_code = serializers.CharField(required=False)
+    price_status = serializers.CharField(required=False)
 
     @staticmethod
     def from_plan(plan: Plan, *, can_request: bool = True):
@@ -725,4 +734,6 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
             "max_dishes": entitlements.get("max_dishes", 0),
             "max_staff_accounts": entitlements.get("max_staff_accounts", 0),
             "can_request": bool(can_request),
+            "product_code": entitlements["product_code"],
+            "price_status": entitlements["product_price_status"],
         }
