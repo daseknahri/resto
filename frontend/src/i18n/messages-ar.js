@@ -3243,6 +3243,8 @@ const arabicMessages = {
     "cancelReason_item_unavailable": "الصنف غير متوفر",
     "cancelReason_address_issue": "مشكلة في العنوان",
     "cancelReason_customer_request": "بطلب من العميل",
+    "cancelReason_confirmation_failed": "تعذر الاتصال للتأكيد",
+    "cancelReason_no_response": "لم يتم التأكيد في الوقت (إلغاء تلقائي)",
     "cancelReason_other": "أخرى",
     "djRefundCancel": "استرداد وإلغاء",
     "djRefundCancelConfirm": "استرداد وإلغاء هذا الطلب؟",

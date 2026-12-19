@@ -45,7 +45,7 @@ from tenancy.models import Tenant
 logger = logging.getLogger(__name__)
 
 # Platform default used when a tenant has not set Profile.pending_sla_minutes.
-DEFAULT_PENDING_SLA_MINUTES = 10
+DEFAULT_PENDING_SLA_MINUTES = 5
 
 # Hard lower bound so a misconfigured 0 can't escalate orders the instant they
 # land (which would fire on every fresh order). Clamp the effective SLA to this.
@@ -170,7 +170,9 @@ class Command(BaseCommand):
                         for order in to_cancel:
                             try:
                                 from menu.views import refund_and_cancel_delivery_order
-                                if refund_and_cancel_delivery_order(order, tenant.id):
+                                if refund_and_cancel_delivery_order(
+                                    order, tenant.id, cancel_reason="no_response"
+                                ):
                                     total_cancelled += 1
                                     self.stdout.write(
                                         f"  ✕ {tenant.slug} | {order.order_number} "
