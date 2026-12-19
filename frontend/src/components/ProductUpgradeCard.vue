@@ -46,7 +46,9 @@
 // Product 1 -> Product 2 upgrade prompt (19 Dec 2026 ruling). P1 is
 // menu-only: orders + reservations land on the owner's WhatsApp and the
 // dashboard is the menu builder. P2 adds in-dashboard order management,
-// delivery with platform drivers and the shared wallet. The upgrade is
+// delivery with platform drivers. (Shared wallet is NOT marketed here:
+// SHARED_WALLET_ENABLED stays OFF until the e-money license + user go.)
+// The upgrade is
 // assisted (cash/virement subscription, same support WhatsApp), so the
 // CTA opens WhatsApp to support with the restaurant named; the billing
 // tab stays the self-serve request path. Menu, QR and account carry
@@ -63,7 +65,6 @@ const tenant = useTenantStore();
 const benefits = [
   "ownerMenuBuilder.upgradeBenefitOrders",
   "ownerMenuBuilder.upgradeBenefitDelivery",
-  "ownerMenuBuilder.upgradeBenefitWallet",
   "ownerMenuBuilder.upgradeBenefitDrivers",
 ];
 const whatsappHref = computed(() => {
