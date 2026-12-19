@@ -130,3 +130,49 @@ describe("waiter offline queue hardening (P3)", () => {
     expect(waiter.offlineQueue).toHaveLength(0);
   });
 });
+
+describe("waiter offline queue survival (P3 harden)", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    localStorageMock.clear();
+  });
+  it("queued session cash op survives reload (no newStatus filter drop)", () => {
+    localStorageMock.setItem("kepoli.waiterQueue.v1", JSON.stringify([
+      { kind: "session", action: "pay", sessionId: 9, orderId: null,
+        body: { method: "cash" }, queuedAt: Date.now() - 9 * 3600 * 1000,
+        idempotency_key: "cash-1", staffId: 7 },
+    ]));
+    const waiter = useWaiterStore();
+    expect(waiter.offlineQueue).toHaveLength(1);
+    expect(waiter.offlineQueue[0].action).toBe("pay");
+  });
+  it("dedups double-tap clean and wallet-in-body never queues", () => {
+    const waiter = useWaiterStore();
+    waiter.staffId = 7;
+    expect(waiter.enqueueSessionOp({ action: "clean", sessionId: 5 })).toBe(true);
+    expect(waiter.enqueueSessionOp({ action: "clean", sessionId: 5 })).toBe(true);
+    expect(waiter.offlineQueue).toHaveLength(1);
+    expect(waiter.enqueueSessionOp({
+      action: "pay", sessionId: 5, body: { method: "wallet" },
+    })).toBe(false);
+  });
+  it("offline cash pay queues with idempotency key", async () => {
+    const waiter = useWaiterStore();
+    waiter.staffId = 7;
+    const store = useTableSessionStore();
+    const orig = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { onLine: false }, configurable: true,
+    });
+    try {
+      const out = await store.pay(5, { method: "cash", amount: "30.00" });
+      expect(out.queued).toBe(true);
+      expect(waiter.offlineQueue[0]).toMatchObject({
+        kind: "session", action: "pay", sessionId: 5,
+      });
+    } finally {
+      if (orig) Object.defineProperty(globalThis, "navigator", orig);
+    }
+  });
+});

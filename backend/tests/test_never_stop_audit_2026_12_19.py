@@ -42,12 +42,24 @@ class ProductLeakTests(SimpleTestCase):
         self.assertEqual(tenant_product_code(None), "full_pos")
 
 
-def _fake_session(paid_equal=0):
+def _fake_session(paid=()):
+    # Integration2 reconciliation (19 Dec): unified split basis =
+    # balance + collected-by-same-mode (967a), which equals the original
+    # total when the split is the only payer (c292 intent). The fake must
+    # therefore carry the actual payment rows, not just a paid count --
+    # the old fixture (balance shrunk, payments empty) described a state
+    # no real session can be in.
+    rows = [SimpleNamespace(split_mode=m, amount=Decimal(a), split_key=k,
+                            paid_item_ids=[])
+            for m, a, k in paid]
     payments = SimpleNamespace(
-        all=lambda: [],
+        all=lambda: list(rows),
         filter=lambda **kw: SimpleNamespace(
-            count=lambda: paid_equal,
-            values_list=lambda *a, **k: []),
+            count=lambda: sum(1 for r in rows
+                              if r.split_mode == kw.get("split_mode")),
+            values_list=lambda *a, **k: [
+                r.split_key for r in rows
+                if r.split_mode == kw.get("split_mode")]),
     )
     return SimpleNamespace(payments=payments)
 
@@ -55,9 +67,10 @@ def _fake_session(paid_equal=0):
 class SplitMathTests(SimpleTestCase):
     def test_equal_shares_from_total_not_shrinking_balance(self):
         bill = {"total": Decimal("100.00"), "balance": Decimal("75.00"),
-                "rounds": []}
+                "rounds": [], "billable_rounds": []}
+        fake = _fake_session(paid=[("equal", "25.00", "equal:1/4")])
         with mock.patch.object(svc, "bill", return_value=bill):
-            out = svc.split_preview(_fake_session(paid_equal=1), "equal", shares=4)
+            out = svc.split_preview(fake, "equal", shares=4)
         self.assertEqual([s["amount"] for s in out["shares"]],
                          ["25.00", "25.00", "25.00", "25.00"])
         self.assertTrue(out["shares"][0]["paid"])
@@ -69,15 +82,17 @@ class SplitMathTests(SimpleTestCase):
                                 subtotal=Decimal("50.00"), id=2)
         rnd = SimpleNamespace(items=SimpleNamespace(all=lambda: [item, item2]))
         bill = {"total": Decimal("100.00"), "balance": Decimal("50.00"),
-                "rounds": [rnd]}
+                "rounds": [rnd], "billable_rounds": [rnd]}
+        fake = _fake_session(paid=[("seat", "50.00", "seat:1")])
         with mock.patch.object(svc, "bill", return_value=bill):
-            out = svc.split_preview(_fake_session(), "seat")
+            out = svc.split_preview(fake, "seat")
         self.assertEqual([s["amount"] for s in out["seats"]],
                          ["50.00", "50.00"])
+        self.assertTrue(out["seats"][0]["paid"])
 
     def test_duplicate_item_split_refused(self):
         bill = {"total": Decimal("100.00"), "balance": Decimal("100.00"),
-                "rounds": []}
+                "rounds": [], "billable_rounds": []}
         with mock.patch.object(svc, "bill", return_value=bill):
             with self.assertRaises(svc.SessionError):
                 svc.split_preview(_fake_session(), "item", item_ids=[5, 5])

@@ -25,6 +25,8 @@ CENT = Decimal("0.01")
 MAX_UNPAID_BALANCE = Decimal("1000.00")  # per-session unsigned exposure cap (MAD)
 MAX_ROUNDS_PER_HOUR = 20
 CONFIRM_EVERY_UNSIGNED_ROUND = True
+MAX_PARTICIPANTS = 50  # phones at one table; caps token-spam participant rows
+MAX_COVERS = 500
 
 
 class SessionError(Exception):
@@ -37,6 +39,30 @@ class SessionError(Exception):
 
 def _money(v) -> Decimal:
     return Decimal(str(v or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _finite_money(v):
+    """Decimal or None: NaN/Infinity/bool/garbage must 400, never 500 in
+    quantize (Decimal('NaN') parses fine, then explodes downstream)."""
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        d = Decimal(str(v))
+    except Exception:
+        return None
+    return d if d.is_finite() else None
+
+
+def _valid_int(v, lo, hi):
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(v, float) and not v.is_integer():
+        return None
+    return n if lo <= n <= hi else None
 
 
 def hash_participant_token(token: str) -> str:
@@ -127,11 +153,14 @@ def open_session(table, *, covers=0, opened_by_user_id=None, opened_via="waiter"
         return existing, False
     if not locked.is_active:
         raise SessionError("table_unavailable", "Table is not active.", 404)
+    covers_n = _valid_int(covers if covers not in (None, "") else 0, 0, MAX_COVERS)
+    if covers_n is None:
+        raise SessionError("bad_covers", f"covers must be 0..{MAX_COVERS}.", 400)
     session = TableSession.objects.create(
         table=locked,
         display_name=locked.label,
         status=TableSession.Status.OPEN,
-        covers=max(0, int(covers or 0)),
+        covers=covers_n,
         opened_by_user_id=opened_by_user_id,
         assigned_waiter_user_id=assigned_waiter_user_id or opened_by_user_id,
         opened_via=opened_via,
@@ -166,11 +195,26 @@ def round_collected(order) -> Decimal:
 
 
 def bill(session) -> dict:
+    """Billable = confirmed rounds only. A pending_confirm unsigned round
+    has not fired to kitchen and must not be charged, split, or settled
+    (cashier collecting for unverified food; session flipping PAID with a
+    stranded pending round). Pending total is reported separately; it
+    still counts toward the unsigned exposure cap in attach_round."""
+    from .models import Order
+
     rounds = session_rounds(session)
-    total = sum((_money(r.total) for r in rounds), Decimal("0"))
-    paid = sum((round_collected(r) for r in rounds), Decimal("0"))
+    billable = [r for r in rounds
+                if r.confirm_state != Order.ConfirmState.PENDING_CONFIRM]
+    pending = [r for r in rounds
+               if r.confirm_state == Order.ConfirmState.PENDING_CONFIRM]
+    total = sum((_money(r.total) for r in billable), Decimal("0"))
+    paid = sum((round_collected(r) for r in billable), Decimal("0"))
     return {
         "rounds": rounds,
+        "billable_rounds": billable,
+        "pending_rounds": pending,
+        "pending_total": _money(
+            sum((_money(r.total) for r in pending), Decimal("0"))),
         "total": _money(total),
         "paid": _money(paid),
         "balance": _money(max(Decimal("0"), total - paid)),
@@ -192,6 +236,10 @@ def _participant(session, *, token="", customer_id=None):
         p = SessionParticipant.objects.filter(session=session, token_hash=th).first()
         if p is None:
             n = SessionParticipant.objects.filter(session=session).count() + 1
+            if n > MAX_PARTICIPANTS:
+                raise SessionError(
+                    "too_many_participants",
+                    "Too many phones on this table; ask the waiter.")
             p = SessionParticipant.objects.create(
                 session=session, token_hash=th, guest_label=f"Guest {n}"
             )
@@ -220,22 +268,28 @@ def attach_round(order, *, participant_token="", staff_created=False):
     )
     session = TableSession.objects.select_for_update().get(pk=session.pk)
 
-    recent = Order.objects.filter(
-        session_id=session.pk, created_at__gte=timezone.now() - timedelta(hours=1)
-    ).count()
-    if recent >= MAX_ROUNDS_PER_HOUR:
-        raise SessionError("round_cap", "Too many rounds this hour; ask the waiter.")
-    current = bill(session)
-    if current["balance"] + _money(order.total) > MAX_UNPAID_BALANCE:
-        raise SessionError(
-            "balance_cap",
-            "Table balance cap reached; please settle part of the bill first.",
-        )
-
     signed = bool(order.customer_id)
+    unsigned = not signed and not staff_created
+    if unsigned:
+        # Exposure caps bind the unverified lane only: a signed guest or a
+        # waiter-entered round at a large table must not hit the snack
+        # anti-prank ceiling (hotel/large-table bills exceed it legitimately).
+        recent = Order.objects.filter(
+            session_id=session.pk,
+            created_at__gte=timezone.now() - timedelta(hours=1),
+        ).count()
+        if recent >= MAX_ROUNDS_PER_HOUR:
+            raise SessionError("round_cap", "Too many rounds this hour; ask the waiter.")
+        current = bill(session)
+        exposure = current["balance"] + current["pending_total"]
+        if exposure + _money(order.total) > MAX_UNPAID_BALANCE:
+            raise SessionError(
+                "balance_cap",
+                "Table balance cap reached; please settle part of the bill first.",
+            )
     participant = _participant(
         session, token=participant_token, customer_id=order.customer_id
-    )
+    )  # signed computed above
     round_number = (
         Order.objects.filter(session_id=session.pk).count() + 1
     )
@@ -244,7 +298,11 @@ def attach_round(order, *, participant_token="", staff_created=False):
     order.participant_label = (
         participant.guest_label if participant and not signed else ""
     )
-    if staff_created or signed or not CONFIRM_EVERY_UNSIGNED_ROUND:
+    if staff_created or signed or (
+        not CONFIRM_EVERY_UNSIGNED_ROUND and session.waiter_verified_at is not None
+    ):
+        # First-only policy (flag off): the FIRST unsigned round still needs
+        # the waiter; only a physically verified session auto-confirms.
         order.confirm_state = Order.ConfirmState.CONFIRMED
     else:
         order.confirm_state = Order.ConfirmState.PENDING_CONFIRM
@@ -253,6 +311,10 @@ def attach_round(order, *, participant_token="", staff_created=False):
     ])
     if session.status == TableSession.Status.OPEN:
         _transition(session, TableSession.Status.DINING)
+    elif session.status == TableSession.Status.BILLING:
+        # New round after ask-bill reopens the check (POS reopen rule):
+        # never silently add food to a bill already presented.
+        _transition(session, TableSession.Status.DINING, bill_requested_at=None)
     return session
 
 
@@ -297,6 +359,14 @@ def reject_round(order, *, waiter_user_id, reason=""):
         "confirm_state", "status", "cancel_reason", "cancel_note",
         "handled_by_user_id", "updated_at",
     ])
+    # Placement already decremented stock/ingredients: a rejected prank
+    # round must give them back, like every other cancel path.
+    try:
+        from .views import _restock_cancelled_order
+
+        _restock_cancelled_order(order)
+    except Exception:
+        pass  # helper is best-effort/logging internally
     return order
 
 
@@ -318,25 +388,40 @@ def _billable_items(rounds):
     return items
 
 
+def _split_basis(session, mode, balance):
+    """Stable split basis. Recomputing shares from the REMAINING balance
+    shrinks every later share (90/3: pay 30, next share becomes 20) and
+    the table under-collects. Basis adds back what this split mode has
+    already collected, so share amounts never move as shares are paid.
+    Other-mode tenders stay excluded: they reduced the balance before
+    this split plan started. Integration2 reconciliation (19 Dec): this
+    is the ONE split-basis rule for equal/seat -- it equals the original
+    bill total (c292) when this split mode is the only payer, and avoids
+    double-counting other-mode tenders, which slicing the original total
+    would re-charge."""
+    already = sum(
+        (_money(p.amount) for p in session.payments.all()
+         if p.split_mode == mode),
+        Decimal("0"),
+    )
+    return _money(balance + already)
+
+
 def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     """Server-computed split shares. Amounts are never trusted from client."""
     b = bill(session)
     balance = b["balance"]
-    items = _billable_items(b["rounds"])
+    items = _billable_items(b["billable_rounds"])
     paid_items = _paid_item_ids(session)
 
     if mode == "equal":
-        n = int(shares or 0)
-        if n < 1 or n > 50:
+        n = _valid_int(shares, 1, 50)
+        if n is None:
             raise SessionError("bad_shares", "shares must be 1..50.", 400)
-        # Shares are slices of the ORIGINAL bill total, never of the
-        # shrinking balance: recomputing from balance after each payment
-        # made every later share smaller and the bill never settled
-        # (100/4 collected 25+18.75+...; never-stop audit 19 Dec).
-        total = b["total"]
-        base = (total / n).quantize(CENT, rounding=ROUND_HALF_UP)
+        basis = _split_basis(session, "equal", balance)
+        base = (basis / n).quantize(CENT, rounding=ROUND_HALF_UP)
         amounts = [base] * n
-        amounts[0] = _money(total - base * (n - 1))
+        amounts[0] = _money(basis - base * (n - 1))
         already = session.payments.filter(split_mode="equal").count()
         return {
             "mode": mode, "balance": str(balance),
@@ -355,35 +440,55 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         shared = seat_totals.pop(0, Decimal("0"))
         if numbered and shared:
             each = (shared / len(numbered)).quantize(CENT, rounding=ROUND_HALF_UP)
-            for s in numbered:
-                seat_totals[s] += each
+            for s_ in numbered:
+                seat_totals[s_] += each
             seat_totals[numbered[0]] += shared - each * len(numbered)
         elif shared:
             seat_totals[0] = shared
-        # Scale food subtotals to the original bill total (promo/tip), not
-        # the shrinking balance -- same defect as equal split above.
+        # Scale food subtotals to the split basis (promo/tip), stable as
+        # seats pay. Rounding drift lands on the last seat deterministically
+        # so the seats always sum to the basis (no stranded cent).
         food_total = sum(seat_totals.values(), Decimal("0"))
+        basis = _split_basis(session, "seat", balance)
         paid_keys = set(session.payments.filter(split_mode="seat")
                         .values_list("split_key", flat=True))
-        out = []
+        amounts = {}
         for seat in sorted(seat_totals):
             amount = seat_totals[seat]
-            if food_total > 0 and b["total"] != food_total:
-                amount = (amount * b["total"] / food_total).quantize(
+            if food_total > 0:
+                amount = (amount * basis / food_total).quantize(
                     CENT, rounding=ROUND_HALF_UP)
-            out.append({
-                "seat": seat, "amount": str(_money(amount)),
-                "paid": f"seat:{seat}" in paid_keys,
-                "split_key": f"seat:{seat}",
-            })
+            amounts[seat] = _money(amount)
+        if amounts and food_total > 0:
+            drift = _money(basis - sum(amounts.values(), Decimal("0")))
+            last = sorted(amounts)[-1]
+            amounts[last] = _money(amounts[last] + drift)
+        out = [{
+            "seat": seat, "amount": str(amounts[seat]),
+            "paid": f"seat:{seat}" in paid_keys,
+            "split_key": f"seat:{seat}",
+        } for seat in sorted(amounts)]
         return {"mode": mode, "balance": str(balance), "seats": out}
 
     if mode == "item":
-        wanted = [int(i) for i in (item_ids or [])]
-        if len(set(wanted)) != len(wanted):
-            raise SessionError("duplicate_item", "An item can be paid once.", 400)
+        if item_ids is not None and not isinstance(item_ids, (list, tuple)):
+            raise SessionError("bad_item_ids", "item_ids must be a list.", 400)
+        wanted = []
+        for raw in (item_ids or []):
+            iid = _valid_int(raw, 1, 2**31 - 1)
+            if iid is None:
+                raise SessionError("bad_item_ids", "item_ids must be integers.", 400)
+            if iid in wanted:
+                # Integration2 reconciliation (19 Dec): duplicate item ids
+                # are refused fail-closed (c292 duplicate_item), not
+                # silently deduped (967a) -- a duplicated id means a buggy
+                # or hostile client; no money moves on a malformed pick.
+                raise SessionError("duplicate_item", "An item can be paid once.", 400)
+            wanted.append(iid)
+        if not wanted:
+            raise SessionError("bad_item_ids", "Pick at least one item.", 400)
         by_id = {it.id: it for it in items}
-        rows, total = [], Decimal("0")
+        rows, raw_total = [], Decimal("0")
         for iid in wanted:
             it = by_id.get(iid)
             if it is None:
@@ -392,9 +497,16 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
                 raise SessionError("item_already_paid", f"Item {iid} is already paid.")
             rows.append({"id": it.id, "dish_name": it.dish_name,
                          "qty": it.qty, "amount": str(_money(it.subtotal))})
-            total += _money(it.subtotal)
+            raw_total += _money(it.subtotal)
+        # Item subtotals are pre-promo/tip: scale by bill-total/food-total
+        # so item picks sum to what the table actually owes.
+        food_total = sum((_money(it.subtotal) for it in items), Decimal("0"))
+        amount = raw_total
+        if food_total > 0 and b["total"] != food_total:
+            amount = (raw_total * b["total"] / food_total).quantize(
+                CENT, rounding=ROUND_HALF_UP)
         return {"mode": mode, "balance": str(balance),
-                "items": rows, "amount": str(_money(min(total, balance)))}
+                "items": rows, "amount": str(_money(min(amount, balance)))}
 
     raise SessionError("bad_split_mode", "mode must be seat, item or equal.", 400)
 
@@ -410,6 +522,16 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     debit_wallet with a schema-namespaced idempotency key."""
     from .models import OrderPayment, SessionPayment, TableSession
 
+    if method not in ("cash", "card", "wallet"):
+        raise SessionError("bad_method", "method must be cash, card or wallet.", 400)
+    if split_mode not in ("full", "seat", "item", "equal"):
+        raise SessionError("bad_split_mode", "Unknown split mode.", 400)
+    if amount is not None and _finite_money(amount) is None:
+        raise SessionError("bad_amount", "amount must be a finite decimal.", 400)
+    if customer_id is not None:
+        customer_id = _valid_int(customer_id, 1, 2**31 - 1)
+        if customer_id is None:
+            raise SessionError("bad_customer", "customer_id must be an integer.", 400)
     if idempotency_key:
         existing = SessionPayment.objects.filter(
             idempotency_key=idempotency_key).first()
@@ -417,6 +539,16 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
             if existing.session_id != session.pk:
                 raise SessionError("idempotency_collision",
                                    "Idempotency key belongs to another session.")
+            # Replay must be the SAME tender: a reused key with a different
+            # method/amount is a client bug, not a silent success (offline
+            # queue would otherwise drop a real cash record).
+            if existing.method != method or (
+                split_mode == "full" and amount is not None
+                and _money(amount) != _money(existing.amount)
+            ):
+                raise SessionError(
+                    "idempotency_mismatch",
+                    "Idempotency key was used for a different payment.")
             return existing, bill(session)
 
     session = TableSession.objects.select_for_update().get(pk=session.pk)
@@ -427,6 +559,11 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         raise SessionError("session_not_payable",
                            f"Session is {session.status}; payment refused.")
     b = bill(session)
+    if b["pending_rounds"]:
+        raise SessionError(
+            "round_pending_confirm",
+            "A round is still awaiting waiter confirmation; confirm or "
+            "reject it before taking payment.")
     if b["balance"] <= 0:
         raise SessionError("already_paid", "Bill is already settled.")
 
@@ -447,6 +584,9 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         amount = Decimal(preview["amount"])
         paid_item_ids = [r["id"] for r in preview["items"]]
         split_key = "item:" + ",".join(str(i) for i in paid_item_ids)
+        if len(split_key) > 80:  # column cap: hash, paid_item_ids is truth
+            split_key = "item:#" + hashlib.sha256(
+                split_key.encode()).hexdigest()[:40]
     elif split_mode == "equal":
         preview = split_preview(session, "equal", shares=shares)
         row = next((s for s in preview["shares"]
@@ -466,8 +606,6 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         raise SessionError("bad_amount", "amount must be positive.", 400)
     if amount > b["balance"]:
         raise SessionError("overpay", "amount exceeds the bill balance.")
-    if method not in ("cash", "card", "wallet"):
-        raise SessionError("bad_method", "method must be cash, card or wallet.", 400)
     if method == "wallet" and not customer_id:
         raise SessionError("no_customer", "Wallet payment needs a signed customer.")
 
@@ -496,8 +634,8 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     # Allocate oldest round first. Track collected locally: the prefetched
     # payments cache on b["rounds"] goes stale as allocation rows land.
     remaining = amount
-    collected = {r.pk: round_collected(r) for r in b["rounds"]}
-    for rnd in b["rounds"]:
+    collected = {r.pk: round_collected(r) for r in b["billable_rounds"]}
+    for rnd in b["billable_rounds"]:
         if remaining <= 0:
             break
         outstanding = _money(rnd.total) - collected[rnd.pk]
@@ -549,9 +687,19 @@ def ask_bill(session):
 
 @transaction.atomic
 def leave_table(session):
+    """Guests left. Only a settled bill may leave this way: an unpaid
+    leave is a walkout and must go through manager force-close (reason +
+    shrinkage), never leave->clean with the money silently vanishing."""
     from .models import TableSession
 
     session = TableSession.objects.select_for_update().get(pk=session.pk)
+    if session.status != TableSession.Status.PAID:
+        b = bill(session)
+        if b["balance"] > 0 or b["pending_rounds"]:
+            raise SessionError(
+                "balance_due",
+                "Bill is not settled; take payment or manager force-close "
+                "as walkout.")
     _transition(session, TableSession.Status.DIRTY, dirty_at=timezone.now())
     return session
 
@@ -570,6 +718,13 @@ def clean_table(session, *, waiter_user_id=None):
                                "Cannot clean: bill balance is still due.")
         raise SessionError("bad_transition",
                            f"Session is {session.status}; cannot clean yet.")
+    if session.status == TableSession.Status.DIRTY:
+        b = bill(session)
+        if b["balance"] > 0 and session.close_reason not in ("walkout", "void"):
+            raise SessionError(
+                "balance_due",
+                "Unpaid bill with no walkout/void record; manager "
+                "force-close first.")
     pending = Order.objects.filter(
         session_id=session.pk, confirm_state=Order.ConfirmState.PENDING_CONFIRM
     ).exists()
@@ -609,8 +764,10 @@ def force_close(session, *, manager_user_id, reason, note=""):
     ).update(status=Order.Status.CANCELLED,
              confirm_state=Order.ConfirmState.REJECTED, status_updated_at=now)
     if session.status == TableSession.Status.PAID:
+        # Settled bill: leaving is not shrinkage; keep close_reason=paid
+        # so Z walkout counts/amounts stay honest.
         _transition(session, TableSession.Status.DIRTY, dirty_at=now,
-                    close_reason=reason, close_note=note[:300])
+                    close_note=note[:300])
     else:
         # dining/billing/open -> dirty directly (TRANSITIONS allows it)
         _transition(session, TableSession.Status.DIRTY, dirty_at=now,
@@ -642,6 +799,24 @@ def merge_sessions(source, target):
         rnd.table_label = dst.display_name or rnd.table_label
         rnd.table_slug = dst.table.slug
         rnd.save(update_fields=["session", "round_number", "table_label", "table_slug"])
+    # Split audit + participants move too, or the target re-charges seats/
+    # items already paid on the source and guest labels duplicate.
+    from .models import SessionParticipant, SessionPayment
+
+    SessionPayment.objects.filter(session_id=src.pk).update(session_id=dst.pk)
+    dst_tokens = set(SessionParticipant.objects.filter(session_id=dst.pk)
+                     .exclude(token_hash="").values_list("token_hash", flat=True))
+    dst_customers = set(SessionParticipant.objects.filter(session_id=dst.pk)
+                        .exclude(customer_id__isnull=True)
+                        .values_list("customer_id", flat=True))
+    for part in SessionParticipant.objects.filter(session_id=src.pk):
+        if (part.token_hash and part.token_hash in dst_tokens) or (
+            part.customer_id and part.customer_id in dst_customers
+        ):
+            part.delete()
+        else:
+            part.session_id = dst.pk
+            part.save(update_fields=["session"])
     dst.display_name = f"{dst.display_name}+{src.display_name}"[:80]
     dst.covers = (dst.covers or 0) + (src.covers or 0)
     if dst.status == TableSession.Status.OPEN:
@@ -667,6 +842,12 @@ def move_session(session, new_table):
     if session.status not in (TableSession.Status.OPEN, TableSession.Status.DINING,
                               TableSession.Status.BILLING):
         raise SessionError("session_not_movable", f"Session is {session.status}.")
+    if new_table.pk == session.table_id:
+        raise SessionError("same_table", "Session is already on that table.", 400)
+    # Lock destination row so two moves cannot both pass the occupant check.
+    new_table = TableLink.objects.select_for_update().get(pk=new_table.pk)
+    if not new_table.is_active:
+        raise SessionError("table_unavailable", "Table is not active.", 404)
     occupant = live_session_for_table(new_table.pk)
     if occupant is not None and occupant.pk != session.pk:
         raise SessionError("table_occupied", "Destination table has a live session.")
@@ -699,6 +880,8 @@ def session_payload(session, *, include_rounds=True):
         "bill": {
             "total": str(b["total"]), "paid": str(b["paid"]),
             "balance": str(b["balance"]),
+            "pending_total": str(b["pending_total"]),
+            "pending_rounds": len(b["pending_rounds"]),
         },
         "participants": [
             {"label": p.guest_label, "signed": bool(p.customer_id), "seat": p.seat}

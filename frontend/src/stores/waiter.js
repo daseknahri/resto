@@ -54,14 +54,21 @@ function _loadQueue() {
     if (!Array.isArray(parsed)) return [];
     const MAX_AGE_MS = 8 * 60 * 60 * 1000;
     const now = Date.now();
-    return parsed.filter(
-      (e) =>
-        e &&
+    return parsed.filter((e) => {
+      if (!e || typeof e.idempotency_key !== "string") return false;
+      // Session ops (cash pay / confirm / clean) carry action, not
+      // newStatus: the old filter silently deleted queued cash payments
+      // on refresh. Money ops never expire silently either -- a stale
+      // cash record must surface on sync, not vanish after 8h.
+      if (e.kind === "session") {
+        return typeof e.action === "string" && e.action.length > 0;
+      }
+      return (
         typeof e.orderId !== "undefined" &&
         typeof e.newStatus === "string" &&
-        typeof e.idempotency_key === "string" &&
         (typeof e.queuedAt !== "number" || now - e.queuedAt < MAX_AGE_MS)
-    );
+      );
+    });
   } catch (err) {
     console.warn("[waiterQueue] Failed to load queue from localStorage:", err);
     return [];
@@ -73,14 +80,9 @@ function _saveQueue(queue) {
   try {
     localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
   } catch (err) {
-    // QuotaExceededError — trim queue and retry once
-    console.warn("[waiterQueue] localStorage quota exceeded; trimming queue.", err);
-    try {
-      const trimmed = queue.slice(-Math.floor(QUEUE_MAX_SIZE / 2));
-      localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(trimmed));
-    } catch {
-      /* give up gracefully */
-    }
+    // QuotaExceededError: NEVER trim queued money ops silently. Keep the
+    // in-memory queue whole; caller surfaces queueFull / sync warning.
+    console.warn("[waiterQueue] localStorage quota exceeded; queue kept in memory.", err);
   }
 }
 
@@ -385,7 +387,17 @@ export const useWaiterStore = defineStore("waiter", {
     // the same staff-identity binding. Wallet is NEVER queued (server
     // ledger; double-spend risk) -- caller must refuse it offline.
     enqueueSessionOp(op) {
-      if (!op || op.method === "wallet") return false;
+      if (!op || op.method === "wallet" || op.body?.method === "wallet") return false;
+      // Dedup: same intent key, or same non-pay action on same target
+      // (double-tap confirm/clean must not queue a second 409).
+      const dup = this.offlineQueue.some((e) =>
+        e.kind === "session" && _isOwnEntry(e, this.staffId) && (
+          (op.idempotency_key && e.idempotency_key === op.idempotency_key) ||
+          (op.action !== "pay" && e.action === op.action &&
+            String(e.sessionId ?? "") === String(op.sessionId ?? "") &&
+            String(e.orderId ?? "") === String(op.orderId ?? ""))
+        ));
+      if (dup) return true;
       if (this.offlineQueue.length >= QUEUE_MAX_SIZE) {
         this.queueFull = true;
         return false;

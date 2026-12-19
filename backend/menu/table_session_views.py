@@ -16,7 +16,7 @@ from accounts.permissions import customer_or_none
 
 from . import table_session_service as svc
 from .models import Order, TableLink, TableSession
-from .views import _can_edit_tenant_order, _staff_clocked_in
+from .views import _can_edit_tenant_order, _can_view_revenue, _is_tenant_owner, _staff_clocked_in
 
 
 def _err(exc: svc.SessionError):
@@ -37,6 +37,23 @@ def _staff_gate(request, *, clock_in=True):
 
 def _get_session(session_id):
     return TableSession.objects.select_related("table").filter(pk=session_id).first()
+
+
+def _section_denied(request, table_slug):
+    """Same floor division as staff orders: a waiter whose section does
+    not claim this table may not confirm/pay/clean it (cashier money must
+    not cross sections). Owners and undivided floors pass."""
+    if _is_tenant_owner(request) or not table_slug:
+        return None
+    from .waiter_views import _section_slugs_for
+
+    my_slugs, claimed_slugs = _section_slugs_for(request.user)
+    if claimed_slugs and table_slug in claimed_slugs and table_slug not in my_slugs:
+        return Response(
+            {"detail": "Access denied — not your section.",
+             "code": "section_denied"},
+            status=status.HTTP_403_FORBIDDEN)
+    return None
 
 
 def _not_found():
@@ -62,6 +79,8 @@ class StaffTableSessionFloorView(APIView):
         rows = []
         for t in TableLink.objects.filter(is_active=True).select_related("section"):
             session = live.get(t.pk)
+            if session is not None and _section_denied(request, t.slug):
+                session = None  # occupied state only, no other-section bill
             rows.append({
                 "table_id": t.pk, "slug": t.slug, "label": t.label,
                 "capacity": t.capacity,
@@ -84,6 +103,9 @@ class StaffTableSessionOpenView(APIView):
         if denied:
             return denied
         table = TableLink.objects.filter(pk=table_id, is_active=True).first()
+        denied = _section_denied(request, table.slug) if table else None
+        if denied:
+            return denied
         if table is None:
             return Response({"detail": "Table not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
@@ -106,6 +128,10 @@ class StaffTableSessionDetailView(APIView):
         if denied:
             return denied
         session = _get_session(session_id)
+        if session is not None:
+            denied = _section_denied(request, session.table.slug)
+            if denied:
+                return denied
         return Response(svc.session_payload(session)) if session else _not_found()
 
 
@@ -120,6 +146,9 @@ class StaffRoundConfirmView(APIView):
         if denied:
             return denied
         order = Order.objects.filter(pk=order_id).first()
+        denied = _section_denied(request, order.table_slug) if order else None
+        if denied:
+            return denied
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
@@ -151,8 +180,17 @@ class StaffTableSessionActionView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
+        denied = _section_denied(request, session.table.slug)
+        if denied:
+            return denied
         try:
             if action == "ask-bill":
+                if not _guest_on_session(request, session):
+                    return Response(
+                        {"detail": "Order from this table first, or ask "
+                                   "the waiter for the bill.",
+                         "code": "not_on_session"},
+                        status=status.HTTP_403_FORBIDDEN)
                 session = svc.ask_bill(session)
             elif action == "leave":
                 session = svc.leave_table(session)
@@ -209,6 +247,9 @@ class StaffTableSessionSplitView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
+        denied = _section_denied(request, session.table.slug)
+        if denied:
+            return denied
         try:
             return Response(svc.split_preview(
                 session, str(data.get("mode") or "seat"),
@@ -238,11 +279,25 @@ class StaffTableSessionPayView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
+        denied = _section_denied(request, session.table.slug)
+        if denied:
+            return denied
+        if str(request.data.get("method") or "").lower() == "wallet":
+            # Staff must never debit a wallet by customer_id alone (no
+            # customer consent proof). Signed guest pays from their phone;
+            # waiter takes cash/card.
+            return Response(
+                {"detail": "Wallet is guest self-pay only; take cash/card "
+                           "or ask the guest to pay from their phone.",
+                 "code": "wallet_self_pay_only"},
+                status=status.HTTP_403_FORBIDDEN)
         raw_amount = request.data.get("amount")
         amount = None
         if raw_amount is not None:
             try:
                 amount = Decimal(str(raw_amount))
+                if not amount.is_finite() or isinstance(raw_amount, bool):
+                    raise InvalidOperation
             except InvalidOperation:
                 return Response({"detail": "amount must be a decimal.",
                                  "code": "bad_amount"},
@@ -256,7 +311,7 @@ class StaffTableSessionPayView(APIView):
                 split_key=str(request.data.get("split_key") or ""),
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
-                customer_id=request.data.get("customer_id"),
+                customer_id=None,
                 recorded_by_user_id=request.user.id,
                 recorded_by_name=getattr(request.user, "name", "") or "",
                 idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
@@ -282,6 +337,9 @@ class StaffTableSessionZSummaryView(APIView):
         denied = _staff_gate(request, clock_in=False)
         if denied:
             return denied
+        if not _can_view_revenue(request):
+            return Response({"detail": "Access denied."},
+                            status=status.HTTP_403_FORBIDDEN)
         today = timezone.localdate()
         sessions = TableSession.objects.filter(created_at__date=today)
         from .models import SessionPayment
@@ -296,6 +354,10 @@ class StaffTableSessionZSummaryView(APIView):
             "sessions_paid": sessions.filter(status__in=["paid", "dirty", "closed"],
                                              close_reason="paid").count(),
             "walkouts": sessions.filter(close_reason="walkout").count(),
+            "walkout_amount": str(sum(
+                (svc.bill(s_)["balance"] for s_ in
+                 sessions.filter(close_reason="walkout")),
+                Decimal("0"))),
             "voids": sessions.filter(close_reason="void").count(),
             "live_now": TableSession.objects.filter(
                 status__in=TableSession.LIVE_STATUSES).count(),
@@ -303,6 +365,16 @@ class StaffTableSessionZSummaryView(APIView):
             "split_payments": payments.exclude(split_mode="full").count(),
             "covers": sessions.aggregate(n=Sum("covers"))["n"] or 0,
         })
+
+
+def _guest_on_session(request, session, customer=None):
+    token = str(request.headers.get("X-Participant-Token") or "")[:128]
+    if token and session.participants.filter(
+            token_hash=svc.hash_participant_token(token)).exists():
+        return True
+    customer = customer if customer is not None else customer_or_none(request)
+    return bool(customer and session.participants.filter(
+        customer_id=customer.pk).exists())
 
 
 # ------------------------------------------------------------------- guests
@@ -319,14 +391,21 @@ class GuestTableSessionView(APIView):
         if table is None:
             return Response({"detail": "Table not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
+        # GET never mutates: a photographed QR must not occupy a table.
+        # Session auto-opens on the first round (attach_round) or waiter
+        # seating. Full bill only for a participant phone / signed guest
+        # on this session; anyone else with the slug sees state only.
         session = svc.live_session_for_table(table.pk)
-        if session is None:
-            try:
-                session, _ = svc.open_session(table, opened_via="qr_scan")
-            except svc.SessionError as exc:
-                return _err(exc)
-        payload = svc.session_payload(session)
-        payload["signed"] = customer_or_none(request) is not None
+        customer = customer_or_none(request)
+        payload = {
+            "table_label": table.label, "table_slug": table.slug,
+            "floor_state": session.status if session else "empty",
+            "signed": customer is not None,
+        }
+        if session is not None and _guest_on_session(request, session, customer):
+            full = svc.session_payload(session)
+            full.pop("payments", None)  # recorded-by names stay staff-side
+            payload.update(full)
         return Response(payload)
 
 
@@ -359,6 +438,9 @@ class GuestTableSessionActionView(APIView):
                         status=status.HTTP_403_FORBIDDEN)
                 raw_amount = request.data.get("amount")
                 amount = Decimal(str(raw_amount)) if raw_amount is not None else None
+                if amount is not None and (not amount.is_finite()
+                                           or isinstance(raw_amount, bool)):
+                    raise InvalidOperation
                 payment, _ = svc.pay_session(
                     session, method="wallet", amount=amount,
                     split_mode=str(request.data.get("split_mode") or "full"),
