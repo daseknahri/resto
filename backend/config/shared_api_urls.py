@@ -183,7 +183,7 @@ shared_api_urlpatterns = [
     path("api/password-reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
     path("api/analytics/events/", AnalyticsEventIngestView.as_view(), name="analytics-events"),
     path("api/public/plans/", PublicPlanPricingView.as_view(), name="public-plan-pricing"),
-    # Kepoli/Rostoy self-signup auto-provision + cash billing (16 Dec 2026).
+    # Kepoli self-signup auto-provision + cash billing (16 Dec 2026).
     path("api/public/signup/", PublicSignupView.as_view(), name="public-signup"),
     path("api/owner/billing/", OwnerBillingView.as_view(), name="owner-billing"),
     path("api/admin/billing/invoices/", AdminBillingInvoicesView.as_view(), name="admin-billing-invoices"),

@@ -67,7 +67,7 @@ driver: {
   kicker: "التوصيل",
   title: "ليفرور",
   switchToOrdering: "بدّل للطلبات",
-  earnTitle: "ربح مع Kepoli",
+  earnTitle: "ربح مع Rihla by Kepoli",
   earnSubtitle: "وصّل الطلبات من المطاعم والحوانت في مدينتك — خدم فوقت ما بغيتي، وتخلّص على كل توصيلة.",
   benefit1: "أوقات مرنة — اتصل فوقت ما بغيتي",
   benefit2: "ربح على كل توصيلة، مع سحب أسبوعي",

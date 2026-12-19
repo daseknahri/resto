@@ -11,7 +11,7 @@ cleanupOutdatedCaches();
 // precached (owner/admin/customer pages, Sentry, Leaflet, locales).
 // Hashed filenames are immutable, so cache-first is safe; a new deploy
 // uses new hashes and cleanupOutdatedCaches drops the old precache.
-const RUNTIME_CACHE = 'rostoy-assets-v1';
+const RUNTIME_CACHE = 'kepoli-assets-v1';
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;

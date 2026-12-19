@@ -47,7 +47,7 @@ export const BLOG_ARTICLES = [
         heading: "Les erreurs a eviter",
         paragraphs: [
           "La premiere erreur est de mettre un PDF du menu papier derriere le QR : illisible sur telephone, impossible a mettre a jour proprement. La deuxieme est d'oublier les plats en rupture : un plat affiche mais indisponible cree plus de frustration qu'un plat absent. La troisieme est de ne jamais regarder les chiffres : combien de scans, quels plats sont les plus consultes, a quelles heures.",
-          "Avec Rostoy, la verticale restaurant de Kepoli, le menu QR, les prix et la disponibilite se gerent depuis le telephone du gerant, et les commandes peuvent arriver sur WhatsApp si vous gardez votre caisse actuelle.",
+          "Avec Kepoli, le menu QR, les prix et la disponibilite se gerent depuis le telephone du gerant, et les commandes peuvent arriver sur WhatsApp si vous gardez votre caisse actuelle.",
         ],
       },
     ],
@@ -73,7 +73,7 @@ export const BLOG_ARTICLES = [
         heading: "Une methode en quatre regles",
         paragraphs: [
           "Premiere regle : un seul numero dedie aux commandes, affiche partout au meme endroit. Deuxieme : repondre vite avec une confirmation courte qui repete la commande et le total, pour que le client valide avant preparation. Troisieme : demander l'adresse complete et un point de repere des le premier message pour la livraison. Quatrieme : annoncer un delai realiste, meme s'il est long, plutot qu'un delai optimiste qu'on ne tient pas.",
-          "Quand la commande est composee depuis le menu digital, le message WhatsApp arrive deja structure : le gerant n'a plus qu'a confirmer. C'est exactement le fonctionnement du mode menu seul de Rostoy, pense pour les restaurants qui ont deja leur caisse.",
+          "Quand la commande est composee depuis le menu digital, le message WhatsApp arrive deja structure : le gerant n'a plus qu'a confirmer. C'est exactement le fonctionnement du mode menu seul de Kepoli, pense pour les restaurants qui ont deja leur caisse.",
         ],
       },
       {
@@ -111,7 +111,7 @@ export const BLOG_ARTICLES = [
       {
         heading: "Commencer petit, evoluer ensuite",
         paragraphs: [
-          "L'avantage d'une plateforme comme Kepoli est de pouvoir commencer par la verticale restaurant Rostoy en mode menu seul, puis passer a la caisse complete quand le besoin est prouve, sans changer d'outil ni perdre son menu. Le bon choix est celui qui correspond a votre semaine reelle, pas a une brochure.",
+          "L'avantage d'une plateforme comme Kepoli est de pouvoir commencer par Kepoli en mode menu seul, puis passer a la caisse complete quand le besoin est prouve, sans changer d'outil ni perdre son menu. Le bon choix est celui qui correspond a votre semaine reelle, pas a une brochure.",
         ],
       },
     ],

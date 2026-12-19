@@ -12,7 +12,7 @@
           {{ t("blog.aboutContact") }}
         </RouterLink>
         <RouterLink to="/business" class="ui-btn-outline inline-flex px-5 py-2 text-sm">
-          Rostoy
+          Kepoli for restaurants
         </RouterLink>
       </div>
     </section>

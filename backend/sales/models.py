@@ -478,7 +478,7 @@ class AdminAuditLog(models.Model):
         COMMISSION_SETTLEMENT_REVERSED = "commission_settlement_reversed", "Commission settlement reversed"
         TENANT_CUSTOMER_LINKED = "tenant_customer_linked", "Tenant customer linked"
         TENANT_CUSTOMER_UNLINKED = "tenant_customer_unlinked", "Tenant customer unlinked"
-        # Kepoli/Rostoy cash subscription collection (16 Dec 2026 decisions).
+        # Kepoli cash subscription collection (16 Dec 2026 decisions).
         SUBSCRIPTION_CASH_RECORDED = "subscription_cash_recorded", "Subscription cash recorded"
         SELF_SIGNUP_PROVISIONED = "self_signup_provisioned", "Self-signup provisioned"
 

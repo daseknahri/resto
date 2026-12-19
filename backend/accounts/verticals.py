@@ -1,5 +1,5 @@
 """
-Canonical vertical taxonomy — the single source of truth for Rostoy's super-app
+Canonical vertical taxonomy — the single source of truth for Kepoli's super-app
 verticals. See KEPOLI_ACCOUNT_ARCHITECTURE.md §3.
 
 A "vertical" is a consumer-facing service line. It is derived from the tenant's

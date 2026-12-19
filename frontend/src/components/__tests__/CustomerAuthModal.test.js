@@ -40,7 +40,7 @@ vi.mock("../../stores/customer", () => ({
 }));
 
 vi.mock("../../lib/brand", () => ({
-  PLATFORM_NAME: "Rostoy",
+  PLATFORM_NAME: "Kepoli",
 }));
 
 import api from "../../lib/api";

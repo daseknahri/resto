@@ -291,7 +291,7 @@
           <p class="max-w-2xl text-sm leading-relaxed text-slate-300 md:text-base">{{ t("home.heroSubtitle") }}</p>
         </div>
       </div>
-      <div class="grid gap-5 md:mx-auto md:max-w-3xl md:grid-cols-2">
+      <div class="grid gap-5 md:mx-auto md:max-w-5xl md:grid-cols-3">
         <article
           v-for="(plan, planIndex) in plans"
           :key="plan.code"
@@ -402,7 +402,7 @@ const brandDomain = BRAND_DOMAIN;
 const demoUrl = DEMO_MENU_URL;
 
 // Live pricing fetched from /api/public/plans/ — populated on mount.
-// Founding fallback (99 menu-only / 249 full POS, lib/pricing) covers an
+// Founding fallback (99 / 149 / 249, lib/pricing) covers an
 // unreachable API or unseeded tier, so a card never shows "Price TBD".
 const livePricing = ref({});
 onMounted(async () => {
@@ -410,10 +410,10 @@ onMounted(async () => {
 });
 
 /**
- * The two founding tiers: menu-only (basic, 99 MAD/mo) and full POS
- * (pro, 249 MAD/mo). Growth is not a founding tier and no longer gets a
- * landing card. Price resolution (live API > founding fallback) lives in
- * lib/pricing so landing, lead form and billing agree.
+ * The three products (19 Dec 2026): menu + WhatsApp (basic, 99 MAD/mo),
+ * online ordering (growth, 149 MAD/mo decided-for-start) and full POS
+ * (pro, 249 MAD/mo). Price resolution (live API > founding fallback)
+ * lives in lib/pricing so landing, lead form and billing agree.
  */
 const planCard = (code, recommended) => {
   const resolved = resolvePlanPricing(livePricing.value, code);
@@ -435,7 +435,7 @@ const planCard = (code, recommended) => {
   };
 };
 
-const plans = computed(() => [planCard("basic", true), planCard("pro", false)]);
+const plans = computed(() => [planCard("basic", true), planCard("growth", false), planCard("pro", false)]);
 const journeySteps = computed(() => [
   { title: t("home.journeyStep1Title"), text: t("home.journeyStep1Text") },
   { title: t("home.journeyStep2Title"), text: t("home.journeyStep2Text") },

@@ -2,7 +2,7 @@
 
 Decisions implemented here:
 * Auto-provision self-signup starts a 14-day trial (``TRIAL_DAYS``,
-  env ``ROSTOY_TRIAL_DAYS``).
+  env ``KEPOLI_TRIAL_DAYS``; legacy ``ROSTOY_TRIAL_DAYS`` still read).
 * Collection is CASH or BANK TRANSFER (virement): an invoice is
   generated for the first paid period (due at trial end) and for each
   renewal (due at subscription end). The owner sees the amount due +
@@ -42,7 +42,7 @@ from tenancy.tiering import external_plan_code
 from .models import AdminAuditLog, Subscription, SubscriptionInvoice
 
 def _trial_days_from_env(value) -> int:
-    """Parse ROSTOY_TRIAL_DAYS fail-safe: a typo must never crash import
+    """Parse KEPOLI_TRIAL_DAYS fail-safe: a typo must never crash import
     (whole API down) or grant a zero/absurd trial. Default 14, clamp 1..90."""
     try:
         days = int(str(value or "").strip() or 14)
@@ -51,8 +51,12 @@ def _trial_days_from_env(value) -> int:
     return max(1, min(days, 90))
 
 
-TRIAL_DAYS = _trial_days_from_env(os.getenv("ROSTOY_TRIAL_DAYS", "14"))
-# growth 149 = TBD placeholder (19 Dec), not a decided price.
+# Renamed 19 Dec 2026 with the brand; the legacy env name stays honoured
+# so a host env set before the rename keeps working until it is updated.
+TRIAL_DAYS = _trial_days_from_env(
+    os.getenv("KEPOLI_TRIAL_DAYS") or os.getenv("ROSTOY_TRIAL_DAYS", "14")
+)
+# growth 149 MAD/mo decided-for-start (user ruling 19 Dec 2026).
 FOUNDING_PRICES = {"starter": Decimal("99.00"), "basic": Decimal("99.00"), "growth": Decimal("149.00"), "pro": Decimal("249.00")}
 
 
@@ -374,7 +378,7 @@ def whatsapp_reminder(tenant, invoice) -> dict | None:
         return None
     message = (
         f"Bonjour, je suis {getattr(tenant, 'name', '')} ({getattr(tenant, 'slug', '')}). "
-        f"Je veux payer mon abonnement Kepoli (Rostoy) en especes ou par virement: "
+        f"Je veux payer mon abonnement Kepoli en especes ou par virement: "
         f"{invoice.amount} {invoice.currency} "
         f"pour la periode {invoice.period_start.isoformat()} au {invoice.period_end.isoformat()} "
         f"(reference {info['reference']}). Merci de me confirmer comment payer "

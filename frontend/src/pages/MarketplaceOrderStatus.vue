@@ -121,7 +121,7 @@
           </div>
         </Transition>
 
-        <!-- Soft-capture: save this guest order to a Rostoy account (one-tap phone verify) -->
+        <!-- Soft-capture: save this guest order to a Kepoli account (one-tap phone verify) -->
         <div
           v-if="showClaimCta"
           class="ui-reveal flex flex-col gap-3 rounded-2xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-4 py-3.5 sm:flex-row sm:items-center"
@@ -622,7 +622,7 @@ let _justPlacedTimer = null;
 
 // ── Soft-capture: claim this guest order into a platform account ───────────────
 // A guest who just placed this order can one-tap verify their phone to save it to their
-// Rostoy account, which links the order server-side (POST /customer/orders/claim/) so it
+// Kepoli account, which links the order server-side (POST /customer/orders/claim/) so it
 // becomes reorderable — the acquisition-flywheel keystone. Shown only to a not-signed-in
 // viewer of their just-placed order; the backend enforces the phone-digits match, so the
 // CTA is optimistic (a mismatch surfaces as a clear message rather than being pre-hidden).

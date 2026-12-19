@@ -749,7 +749,7 @@ class PublishAccessMixin:
                     f"Hi,\n\nYour storefront menu for {tenant_name} was automatically "
                     "unpublished because it no longer has any published categories or "
                     "dishes. Add at least one published category and dish, then "
-                    "republish from your dashboard.\n\n— Rostoy"
+                    "republish from your dashboard.\n\n— Kepoli"
                 ),
                 settings.DEFAULT_FROM_EMAIL,
                 [owner_email],
@@ -13454,7 +13454,7 @@ class OwnerOrderMarkPaidView(APIView):
             # recording a wallet row here would claim money that never
             # moved. Card (TPE) recording added daily-readiness round:
             # payment_method="card" attests a TPE collection (no gateway
-            # charge is made by Rostoy).
+            # charge is made by Kepoli).
             if not _has_tracked_payment:
                 _recorder_id, _recorder_name = _recorder_pair()
                 _is_card = _attest_method == "card"

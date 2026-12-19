@@ -1,6 +1,6 @@
 /**
  * Mount tests for onboarding/StepCategories.vue + StepSuperCategories.vue —
- * Rostoy Run 8, G4b cluster H (gaps A3-10 cats, A3-22…A3-27).
+ * Run 8, G4b cluster H (gaps A3-10 cats, A3-22…A3-27).
  *
  * WHY: every gap here is a silent-loss or invisible-error path in the wizard's
  * category/group steps — dangling aria-describedby targets, a dead removedIds

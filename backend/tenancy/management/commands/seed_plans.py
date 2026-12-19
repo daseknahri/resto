@@ -47,7 +47,7 @@ class Command(BaseCommand):
                 "can_whatsapp_order": True,
                 "max_languages": 3,
                 "is_active": True,
-                # PLACEHOLDER TBD (19 Dec): 149 MAD/mo suggested, not decided.
+                # 149 MAD/mo decided-for-start (user ruling 19 Dec 2026).
                 "price_monthly": "149.00",
                 "currency": "MAD",
             },
@@ -64,7 +64,7 @@ class Command(BaseCommand):
                 # (user decision 16 Dec 2026): menu-only 99 / full 249.
                 "is_active": True,
                 # Founding price (user decision 14 Dec 2026, reversible
-                # config only — no billing launch): full Rostoy 249 MAD/mo.
+                # config only — no billing launch): full POS 249 MAD/mo.
                 "price_monthly": "249.00",
                 "currency": "MAD",
             },

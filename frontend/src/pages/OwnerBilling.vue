@@ -831,7 +831,7 @@ const priceLabel = (code, priceMonthly, currency, period, priceStatus) => {
   const price = formatPlanPrice(resolved.price)
   if (!price) return ''
   const base = `${price} ${resolved.currency}/${t('pricing.period.' + resolved.period)}`
-  // Unruled P2 placeholder price must read as TBD, never decided.
+  // Only a tbd_placeholder tier reads as TBD; P2 149 is decided-for-start.
   return resolved.priceStatus === 'tbd_placeholder' ? `${base} (${t('pricing.priceTodo')})` : base
 }
 const currentPlanPrice = computed(() =>

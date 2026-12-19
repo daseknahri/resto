@@ -153,16 +153,18 @@ describe("Home — mount smoke", () => {
   // ── (3) founding prices: API returns [] (unseeded/offline) ────────────────
   // Regression guard for the plan-code mismatch that showed "Price TBD" on
   // every card: with no live pricing, the founding fallback (99 menu-only /
-  // 249 full POS) must render and the TBD badge must not.
-  it("shows founding 99/249 prices with no live pricing, never Price TBD", async () => {
+  // 149 online ordering decided-for-start / 249 full POS) must render and
+  // the TBD badge must not.
+  it("shows founding 99/149/249 prices with no live pricing, never Price TBD", async () => {
     const wrapper = mountHome();
     await flushPromises();
     const text = wrapper.text();
     expect(text).toContain("99");
+    expect(text).toContain("149");
     expect(text).toContain("249");
     expect(text).not.toContain("pricing.priceTodo");
     expect(text).toContain("home.plans.basic.name");
     expect(text).toContain("home.plans.pro.name");
-    expect(text).not.toContain("home.plans.growth.name");
+    expect(text).toContain("home.plans.growth.name");
   });
 });

@@ -342,7 +342,7 @@ class Profile(models.Model):
     # POS/staff/dispatch API surfaces are backend-guarded (tenancy.menu_only).
     # Set by the platform (admin / seed / provisioning), read-only for the
     # owner — flipping it is a product/billing change, not a preference.
-    # Price is NOT encoded here (owner ruling pending; full Rostoy was
+    # Price is NOT encoded here (see tenancy.tiering PRODUCTS; full POS was
     # recommended at 249 MAD/mo, menu-only price undecided).
     menu_only_mode = models.BooleanField(
         default=False,
@@ -491,7 +491,7 @@ class Profile(models.Model):
         ),
     )
 
-    # ── Business type & capabilities (Rostoy super-app generalization seam) ─────
+    # ── Business type & capabilities (Kepoli super-app generalization seam) ─────
     # The platform began restaurant-only; business_type lets the same tenant
     # infrastructure serve other verticals (retail shops, bakeries, groceries) by
     # gating restaurant-specific features. Defaults to 'restaurant' so every

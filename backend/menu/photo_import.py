@@ -185,7 +185,7 @@ def extract_menu_from_photo(upload):
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "HTTP-Referer": site_url,
-            "X-Title": "Rostoy",
+            "X-Title": "Kepoli",
         },
         method="POST",
     )

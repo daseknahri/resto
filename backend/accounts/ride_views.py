@@ -1416,7 +1416,7 @@ def _notify_admins_car_docs(driver):
             # recipients unchanged (a platform-level mail, so no tenant scoping).
             enqueue(
                 send_transactional_email,
-                "Driver car documents ready for review — Rostoy",
+                "Driver car documents ready for review — Rihla by Kepoli",
                 (
                     f"Driver {name} has uploaded both licence and insurance documents.\n\n"
                     "Please review and approve or reject their car verification in the admin console."

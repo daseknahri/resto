@@ -147,7 +147,7 @@ class MarketingEmailHeaderTests(SimpleTestCase):
             send_marketing_email("x@y.com", "S", "B", "Acme")
         headers = mock_cls.call_args[1]["headers"]
         self.assertNotIn("List-Unsubscribe", headers)
-        self.assertIn("Rostoy account", mock_cls.call_args[1]["body"])
+        self.assertIn("Kepoli account", mock_cls.call_args[1]["body"])
 
     @override_settings(BRAND_DOMAIN="", PUBLIC_MENU_BASE_URL="https://menu.kepoli.com", TENANT_DOMAIN_SUFFIX="")
     def test_host_falls_back_to_public_menu_base_url(self):

@@ -31,6 +31,7 @@ from menu.models import AnalyticsEvent, Category, ComboComponent, Dish, DishOpti
 from tenancy.models import Domain, FeatureFlag, Plan, Profile, Tenant
 from tenancy.serializers import ProfileSerializer
 from tenancy.tiering import (
+    PRODUCTS,
     canonical_plan_code,
     external_plan_code,
     plan_display_name,
@@ -3808,13 +3809,14 @@ class PublicPlanPricingView(APIView):
     Used by the marketing page (Home.vue) to show live prices set by the owner
     in the Django admin.
 
-    Displayable = active OR carrying a price. The founding tiers are
-    menu-only 99 MAD/mo (internal code "starter") and full POS 249 MAD/mo
-    ("pro", still is_active=False until sales open): a priced-but-inactive
-    tier must still show its decided price on the landing instead of
-    "Price TBD", with is_active telling the UI to badge it honestly.
-    An unpriced inactive tier (growth) stays hidden. To hide a tier
-    entirely, clear its price AND deactivate it.
+    Displayable = active OR carrying a price. The three products are
+    menu + WhatsApp 99 MAD/mo (internal code "starter"), online ordering
+    149 MAD/mo ("growth", decided-for-start 19 Dec 2026) and full POS
+    249 MAD/mo ("pro"): a priced-but-inactive tier must still show its
+    price on the landing instead of "Price TBD", with is_active telling
+    the UI to badge it honestly. To hide a tier entirely, clear its
+    price AND deactivate it. price_status comes from tenancy.tiering
+    PRODUCTS (single source of truth), never hardcoded here.
 
     Codes are EXTERNAL (starter -> basic, tenancy.tiering): returning the
     raw internal code was the plan-code mismatch that made every landing
@@ -3837,7 +3839,9 @@ class PublicPlanPricingView(APIView):
                 "billing_period": p["billing_period"] or "monthly",
                 "is_active": bool(p["is_active"]),
                 "product_code": product_code_for_plan(p["code"]),
-                "price_status": ("tbd_placeholder" if p["code"] == "growth" else "decided"),
+                "price_status": PRODUCTS.get(
+                    product_code_for_plan(p["code"]), {}
+                ).get("price_status", "decided"),
             }
             for p in plans
         ])

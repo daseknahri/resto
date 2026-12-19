@@ -281,9 +281,9 @@ export const useSeoMeta = () => {
       const tenantMeta = tenant.resolvedMeta || null;
       const profile = tenantMeta?.profile || {};
       // On the platform public host (marketplace / hub / directory) there is no
-      // tenant — brand the title with the platform name (Rostoy), not the neutral
+      // tenant - brand the title with the platform name (Kepoli), not the neutral
       // tenant fallback. On a tenant subdomain whose meta merely failed to load we
-      // keep the neutral fallback so a tenant page is never rebranded as Rostoy.
+      // keep the neutral fallback so a tenant page is never rebranded as Kepoli.
       const tenantNameFallback = isPlatformPublicHost()
         ? PLATFORM_NAME
         : t("customerLayout.fallbackTenantName");

@@ -1,8 +1,11 @@
 /**
- * Brand architecture (user decision, 16 Dec 2026):
- *   Kepoli = super app / platform (hub, blog, platform legal/manifests)
- *   Rostoy = restaurant vertical under Kepoli (restaurant landing,
- *            owner workspace, POS, public menu)
+ * Brand architecture (user rulings 16 + 19 Dec 2026):
+ *   Kepoli = the brand for everything (super app, restaurant product,
+ *            owner workspace, POS, public menu). The old restaurant-
+ *            vertical name was deleted 19 Dec 2026; do not reintroduce it.
+ *   Rihla by Kepoli = driver-facing sub-brand, always qualified
+ *            (never the bare driver name alone, never with "Express":
+ *            crowded-name evidence in the 19 Dec name check).
  * Per-tenant restaurant names are NOT controlled here (tenant.meta.name).
  *
  * Domain / contact read from VITE_* env vars. PLACEHOLDER: fallback
@@ -22,11 +25,17 @@ export const BRAND = {
   },
   verticals: {
     restaurant: {
-      name: "Rostoy",
-      nameLower: "rostoy",
-      monogram: "R",
-      description: "Rostoy by Kepoli — QR menu, WhatsApp ordering and POS for restaurants.",
+      name: "Kepoli",
+      nameLower: "kepoli",
+      monogram: "K",
+      description: "Kepoli — QR menu, WhatsApp ordering and POS for restaurants.",
     },
+  },
+  driver: {
+    name: "Rihla by Kepoli",
+    nameLower: "rihla-by-kepoli",
+    description:
+      "Rihla by Kepoli — accept deliveries, navigate, and track your earnings.",
   },
 };
 
@@ -38,6 +47,9 @@ export const PLATFORM_MONOGRAM = BRAND.platform.monogram;
 export const VERTICAL_NAME = BRAND.verticals.restaurant.name;
 export const VERTICAL_NAME_LOWER = BRAND.verticals.restaurant.nameLower;
 export const VERTICAL_MONOGRAM = BRAND.verticals.restaurant.monogram;
+export const DRIVER_BRAND_NAME = BRAND.driver.name;
+export const DRIVER_BRAND_NAME_LOWER = BRAND.driver.nameLower;
+export const DRIVER_BRAND_DESCRIPTION = BRAND.driver.description;
 
 export const BRAND_DOMAIN =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_BRAND_DOMAIN) ||
@@ -59,6 +71,9 @@ export default {
   PLATFORM_DESCRIPTION,
   PLATFORM_MONOGRAM,
   VERTICAL_NAME,
+  DRIVER_BRAND_NAME,
+  DRIVER_BRAND_NAME_LOWER,
+  DRIVER_BRAND_DESCRIPTION,
   BRAND_DOMAIN,
   SUPPORT_EMAIL,
   DEMO_MENU_URL,

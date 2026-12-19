@@ -1,6 +1,7 @@
 /**
- * Platform pricing — founding tiers (user decision 14 Dec 2026, config only,
- * no billing launch): menu-only 99 MAD/mo, full POS 249 MAD/mo.
+ * Platform pricing — founding tiers (user decisions 14 + 19 Dec 2026,
+ * config only, no billing launch): menu + WhatsApp 99 MAD/mo, online
+ * ordering 149 MAD/mo (decided-for-start), full POS 249 MAD/mo.
  *
  * Prices come from the backend (GET /api/public/plans/, owner-editable in
  * the Django admin) keyed by EXTERNAL plan code: "basic" = menu-only
@@ -11,14 +12,15 @@
  * key so an older API can never blank the prices again.
  *
  * FOUNDING_PRICES is the decided-price fallback: if the API is unreachable
- * or a tier is unseeded, the landing / lead form still show 99 / 249
+ * or a tier is unseeded, the landing / lead form still show 99 / 149 / 249
  * instead of "Price TBD". A live API price always wins over the fallback,
  * so changing the price in the admin changes every surface.
  */
 
 export const FOUNDING_PRICES = {
-  basic: { price_monthly: "99", currency: "MAD", billing_period: "monthly" },
-  pro: { price_monthly: "249", currency: "MAD", billing_period: "monthly" },
+  basic: { price_monthly: "99", currency: "MAD", billing_period: "monthly", price_status: "decided" },
+  growth: { price_monthly: "149", currency: "MAD", billing_period: "monthly", price_status: "decided_for_start" },
+  pro: { price_monthly: "249", currency: "MAD", billing_period: "monthly", price_status: "decided" },
 };
 
 export const PRICING_PLANS = [
@@ -26,6 +28,11 @@ export const PRICING_PLANS = [
     code: "basic",
     period: "monthly",
     recommended: true,
+  },
+  {
+    code: "growth",
+    period: "monthly",
+    recommended: false,
   },
   {
     code: "pro",
@@ -44,7 +51,7 @@ export function normalizePlanCode(code) {
 
 /**
  * Resolve display pricing for one tier: live API price first, founding
- * fallback second, null only for a tier with neither (e.g. growth).
+ * fallback second, null only for a tier with neither.
  */
 export function resolvePlanPricing(livePricing, code) {
   const key = normalizePlanCode(code);
@@ -59,8 +66,9 @@ export function resolvePlanPricing(livePricing, code) {
       currency: live.currency || "MAD",
       period: live.billing_period || "monthly",
       isActive: live.is_active !== false,
-      // P2 price is an unruled placeholder (149 vs 179): surfaces must label
-      // it TBD, never present it as decided (UI audit 19 Dec).
+      // price_status from the API (tenancy.tiering): P2 149 is
+      // decided_for_start (19 Dec 2026) and shows with no TBD label;
+      // only a future tbd_placeholder tier gets the "(Price TBD)" suffix.
       priceStatus: live.price_status || "decided",
       source: "live",
     };
@@ -72,7 +80,7 @@ export function resolvePlanPricing(livePricing, code) {
       currency: founding.currency,
       period: founding.billing_period,
       isActive: live ? live.is_active !== false : true,
-      priceStatus: "decided",
+      priceStatus: founding.price_status || "decided",
       source: "founding",
     };
   }

@@ -22,10 +22,10 @@ PRODUCTS = {
     "online_ordering": {
         "plan_code": "growth", "external_code": "growth", "order": 2,
         "name": "Online ordering",
-        # PLACEHOLDER ONLY (TBD, user to decide): 149 MAD/mo suggested.
-        # Market anchor 19 Dec: Amplify Commandes 100 DH/mo + 500 once,
+        # 149 MAD/mo decided-for-start (user ruling 19 Dec 2026: keep 149
+        # first). Market anchor: Amplify Commandes 100 DH/mo + 500 once,
         # Amplify POS 199 HT / Restaurant 349 HT, inyad Food Lite 199 HT.
-        "price_monthly_mad": "149.00", "price_status": "tbd_placeholder",
+        "price_monthly_mad": "149.00", "price_status": "decided_for_start",
         "capabilities": {
             "online_menu": True, "menu_builder": True,
             "whatsapp_orders": True, "whatsapp_reservations": True,

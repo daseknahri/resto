@@ -103,4 +103,4 @@ class FoundingPricesTests(SimpleTestCase):
 
         src = inspect.getsource(seed_plans)
         self.assertIn('"price_monthly": "99.00"', src)   # menu-only
-        self.assertIn('"price_monthly": "249.00"', src)  # full Rostoy
+        self.assertIn('"price_monthly": "249.00"', src)  # full POS

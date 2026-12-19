@@ -1,4 +1,4 @@
-"""Kepoli/Rostoy decisions 16 Dec 2026: auto-provision trial + cash billing.
+"""Kepoli decisions 16 Dec 2026: auto-provision trial + cash billing.
 
 Covers: invoice generation idempotency, due->overdue(grace)->suspended,
 cash recording reactivates + audit, guard classifier (owner billing/export
@@ -130,13 +130,14 @@ class GuardClassifierTests(SimpleTestCase):
 
 
 class BrandSplitTests(SimpleTestCase):
-    def test_kepoli_platform_rostoy_vertical(self):
-        from config.brand import BRAND, PLATFORM_NAME, VERTICAL_NAME
+    def test_kepoli_brand_and_rihla_driver(self):
+        from config.brand import BRAND, DRIVER_BRAND_NAME, PLATFORM_NAME, VERTICAL_NAME
 
         self.assertEqual(PLATFORM_NAME, "Kepoli")
-        self.assertEqual(VERTICAL_NAME, "Rostoy")
+        self.assertEqual(VERTICAL_NAME, "Kepoli")
         self.assertEqual(BRAND["platform"]["name"], "Kepoli")
-        self.assertEqual(BRAND["verticals"]["restaurant"]["name"], "Rostoy")
+        self.assertEqual(BRAND["verticals"]["restaurant"]["name"], "Kepoli")
+        self.assertEqual(DRIVER_BRAND_NAME, "Rihla by Kepoli")
 
 
 class SignupGuardTests(TransactionTestCase):

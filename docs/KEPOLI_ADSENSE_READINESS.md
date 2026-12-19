@@ -11,7 +11,7 @@ Never reuse a shared/other project's AdSense account.**
   6 original FR articles (QR menu, WhatsApp ordering, POS choice,
   cash-on-delivery, menu photos, loyalty) — no copied text, no fake
   testimonials/results.
-- [x] `/about` (Kepoli super app, Rostoy vertical), `/contact`,
+- [x] `/about` (Kepoli super app), `/contact`,
   `/privacy`, `/terms` reachable from the footer. Legal pages carry an
   honest placeholder note: legal entity is "nothing for now"
   (16 Dec 2026) — no invented entity/ICE/RC/address.
@@ -19,8 +19,8 @@ Never reuse a shared/other project's AdSense account.**
   `/business`; `robots.txt` allows them.
 - [x] Article meta/OG + schema.org `Article` JSON-LD per article;
   blog routes are indexable in `useSeoMeta`.
-- [x] Brand split: Kepoli = platform/blog, Rostoy = restaurant
-  vertical (`frontend/src/lib/brand.js`, `backend/config/brand.py`).
+- [x] Brand (19 Dec 2026): Kepoli = everything; driver sub-brand
+  "Rihla by Kepoli" (`frontend/src/lib/brand.js`, `backend/config/brand.py`).
 
 ## Owner actions before applying
 
@@ -46,7 +46,7 @@ Never reuse a shared/other project's AdSense account.**
 - `KEPOLI_CAPTCHA_SECRET`: optional Turnstile secret; when set, public
   signup requires a captcha token (fail-closed seam in
   `sales/billing_views.py`).
-- Trial 14 days (`ROSTOY_TRIAL_DAYS`), grace 7 days
-  (`Tenant.GRACE_PERIOD_DAYS`), prices menu-only 99 / full 249 MAD.
+- Trial 14 days (`KEPOLI_TRIAL_DAYS`, legacy name still read), grace
+  7 days (`Tenant.GRACE_PERIOD_DAYS`), prices 99 / 149 / 249 MAD.
 - Daily cron: `python manage.py enforce_subscriptions --apply`
   (generates cash invoices, applies grace/suspend transitions).

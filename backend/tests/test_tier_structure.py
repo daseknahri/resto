@@ -41,7 +41,7 @@ class TieringUtilsTests(SimpleTestCase):
         # a stale Plan flag says otherwise.
         self.assertEqual(entitlements["ordering_mode"], "checkout")
         self.assertEqual(entitlements["product_code"], "online_ordering")
-        self.assertEqual(entitlements["product_price_status"], "tbd_placeholder")
+        self.assertEqual(entitlements["product_price_status"], "decided_for_start")
         self.assertTrue(entitlements["can_order"])
         self.assertTrue(entitlements["can_whatsapp_order"])
         self.assertFalse(entitlements["is_active"])

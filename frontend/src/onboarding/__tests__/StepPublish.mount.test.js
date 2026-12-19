@@ -1,5 +1,5 @@
 /**
- * Mount tests for onboarding/StepPublish.vue — Rostoy Run 8, Surface 1,
+ * Mount tests for onboarding/StepPublish.vue — Run 8, Surface 1,
  * cluster G4b-K1 (gaps A3-12, A3-31, A3-32, A3-33, A3-45, A3-46).
  *
  * WHY: all six gaps are silent-failure / wrong-value paths in the publish

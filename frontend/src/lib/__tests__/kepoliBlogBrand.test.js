@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { BLOG_ARTICLES, BLOG_CATEGORIES, blogArticleBySlug } from "../blogContent";
-import { BRAND, PLATFORM_NAME, VERTICAL_NAME } from "../brand";
+import { BRAND, DRIVER_BRAND_NAME, PLATFORM_NAME, VERTICAL_NAME } from "../brand";
 
 describe("Kepoli brand architecture", () => {
-  it("platform is Kepoli, restaurant vertical is Rostoy", () => {
+  it("Kepoli is the only brand; driver is Rihla by Kepoli (19 Dec 2026)", () => {
     expect(PLATFORM_NAME).toBe("Kepoli");
-    expect(VERTICAL_NAME).toBe("Rostoy");
+    expect(VERTICAL_NAME).toBe("Kepoli");
     expect(BRAND.platform.name).toBe("Kepoli");
-    expect(BRAND.verticals.restaurant.name).toBe("Rostoy");
+    expect(BRAND.verticals.restaurant.name).toBe("Kepoli");
+    expect(DRIVER_BRAND_NAME).toBe("Rihla by Kepoli");
+    expect(BRAND.driver.name).toBe("Rihla by Kepoli");
   });
 });
 

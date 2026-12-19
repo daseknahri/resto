@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Local dev-DB backup for Rostoy (laptop only — never production).
+  Local dev-DB backup for Kepoli (laptop only — never production).
 
 .DESCRIPTION
   Dumps the local development Postgres database (docker container

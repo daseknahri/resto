@@ -74,7 +74,7 @@ $requiredKeys = @(
     "KEPOLI_BANK_NAME",
     "KEPOLI_BANK_RIB",
     "KEPOLI_CAPTCHA_SECRET",
-    "ROSTOY_TRIAL_DAYS",
+    "KEPOLI_TRIAL_DAYS",
     "OPENROUTER_API_KEY",
     "OPENROUTER_VISION_MODEL",
     "VITE_BRAND_DOMAIN",
@@ -249,8 +249,10 @@ if ($ExpectProductionValues) {
         $warnings += "OPENROUTER_API_KEY is empty: menu-photo import will return not_configured."
     }
     [int]$trialDays = 0
-    if (-not [int]::TryParse([string]$envMap["ROSTOY_TRIAL_DAYS"], [ref]$trialDays) -or $trialDays -lt 1 -or $trialDays -gt 90) {
-        $warnings += "ROSTOY_TRIAL_DAYS should be an integer in 1..90 (code defaults to 14 on invalid values)."
+    $trialDaysRaw = [string]$envMap["KEPOLI_TRIAL_DAYS"]
+    if (-not $trialDaysRaw) { $trialDaysRaw = [string]$envMap["ROSTOY_TRIAL_DAYS"] }
+    if (-not [int]::TryParse($trialDaysRaw, [ref]$trialDays) -or $trialDays -lt 1 -or $trialDays -gt 90) {
+        $warnings += "KEPOLI_TRIAL_DAYS should be an integer in 1..90 (code defaults to 14 on invalid values)."
     }
     if (-not ([string]$envMap["PUBLIC_MENU_BASE_URL"]).StartsWith("https://")) {
         $warnings += "PUBLIC_MENU_BASE_URL should use https:// in production."

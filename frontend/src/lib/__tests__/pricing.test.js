@@ -8,12 +8,13 @@ import {
   resolvePlanPricing,
 } from "../pricing";
 
-describe("pricing — founding tiers 99/249", () => {
+describe("pricing — founding tiers 99/149/249", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("defines exactly the two founding tiers", () => {
-    expect(PRICING_PLANS.map((p) => p.code)).toEqual(["basic", "pro"]);
+  it("defines exactly the three founding tiers", () => {
+    expect(PRICING_PLANS.map((p) => p.code)).toEqual(["basic", "growth", "pro"]);
     expect(FOUNDING_PRICES.basic.price_monthly).toBe("99");
+    expect(FOUNDING_PRICES.growth.price_monthly).toBe("149");
     expect(FOUNDING_PRICES.pro.price_monthly).toBe("249");
   });
 
@@ -46,15 +47,16 @@ describe("pricing — founding tiers 99/249", () => {
     expect(resolved.isActive).toBe(false);
   });
 
-  it("carries the unruled P2 placeholder status through (never decided)", () => {
-    const live = { growth: { price_monthly: "149.00", currency: "MAD", billing_period: "monthly", price_status: "tbd_placeholder" } };
-    expect(resolvePlanPricing(live, "growth")).toMatchObject({ price: "149.00", priceStatus: "tbd_placeholder" });
+  it("P2 149 is decided-for-start, never TBD (19 Dec 2026)", () => {
+    const live = { growth: { price_monthly: "149.00", currency: "MAD", billing_period: "monthly", price_status: "decided_for_start" } };
+    expect(resolvePlanPricing(live, "growth")).toMatchObject({ price: "149.00", priceStatus: "decided_for_start" });
     expect(resolvePlanPricing({}, "basic").priceStatus).toBe("decided");
-    expect(resolvePlanPricing({}, "growth").priceStatus).toBe("tbd_placeholder");
+    expect(resolvePlanPricing({}, "growth")).toMatchObject({ price: "149", priceStatus: "decided_for_start", source: "founding" });
   });
 
   it("unpriced non-founding tier resolves to null (TBD only there)", () => {
-    expect(resolvePlanPricing({}, "growth").price).toBeNull();
+    expect(resolvePlanPricing({}, "unknown-tier").price).toBeNull();
+    expect(resolvePlanPricing({}, "unknown-tier").priceStatus).toBe("tbd_placeholder");
   });
 
   it("formats whole MAD without decimals", () => {

@@ -745,12 +745,14 @@ GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 # ── R7b: TOTP MFA ─────────────────────────────────────────────────────────────
 # PLATFORM_NAME is used as the issuer in the TOTP provisioning URI (shows in
 # authenticator apps next to the account).
-# Brand architecture (16 Dec 2026): Kepoli = super app / platform,
-# Rostoy = restaurant vertical under Kepoli.
+# Brand architecture (16 + 19 Dec 2026): Kepoli = the brand for
+# everything; driver sub-brand = "Rihla by Kepoli" (config/brand.py).
+# NOTE: a host env VERTICAL_NAME set to the deleted old name would
+# resurrect it in TOTP issuer strings; unset it at deploy.
 PLATFORM_NAME = os.getenv("PLATFORM_NAME", "Kepoli").strip() or "Kepoli"
-VERTICAL_NAME = os.getenv("VERTICAL_NAME", "Rostoy").strip() or "Rostoy"
+VERTICAL_NAME = os.getenv("VERTICAL_NAME", "Kepoli").strip() or "Kepoli"
 # Cash subscription collection contact (WhatsApp). User ruling 19 Dec 2026:
-# same personal number for GA + Rostoy cash/support call-confirm payments,
+# same personal number for GA + Kepoli cash/support call-confirm payments,
 # 0618201196 (+212618201196). Code default only; host env may override.
 KEPOLI_CASH_WHATSAPP = os.getenv("KEPOLI_CASH_WHATSAPP", "+212618201196").strip()
 # MFA_REQUIRED_ROLES: CSV of role strings for which MFA is MANDATORY at login,
@@ -872,7 +874,7 @@ EMAIL_BACKEND = os.getenv(
     "DJANGO_EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend",
 )
-DEFAULT_FROM_EMAIL = os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "Rostoy <noreply@kepoli.app>")
+DEFAULT_FROM_EMAIL = os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "Kepoli <noreply@kepoli.app>")
 SERVER_EMAIL = os.getenv("DJANGO_SERVER_EMAIL", DEFAULT_FROM_EMAIL)
 # OPS-5f: server-authoritative canonical host for tenant-less links (e.g. the
 # password-reset link for an owner with no tenant). Used by build_frontend_base_url

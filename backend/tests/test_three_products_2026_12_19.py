@@ -1,6 +1,6 @@
 """Three products + shared wallet + platform drivers (19 Dec 2026 rulings).
 
-P1 menu_whatsapp 99 / P2 online_ordering 149 TBD placeholder / P3 full_pos 249.
+P1 menu_whatsapp 99 / P2 online_ordering 149 decided-for-start / P3 full_pos 249.
 Shared wallet license-gated OFF by default. Driver signup motorcycle+papers.
 """
 from decimal import Decimal
@@ -25,9 +25,9 @@ class TierMatrixTests(SimpleTestCase):
 
         self.assertEqual(PRODUCTS["menu_whatsapp"]["price_monthly_mad"], "99.00")
         self.assertEqual(PRODUCTS["menu_whatsapp"]["price_status"], "decided")
-        # P2 price is a TBD placeholder, never decided.
+        # P2 price 149 decided-for-start (user ruling 19 Dec 2026).
         self.assertEqual(PRODUCTS["online_ordering"]["price_monthly_mad"], "149.00")
-        self.assertEqual(PRODUCTS["online_ordering"]["price_status"], "tbd_placeholder")
+        self.assertEqual(PRODUCTS["online_ordering"]["price_status"], "decided_for_start")
         self.assertEqual(PRODUCTS["full_pos"]["price_monthly_mad"], "249.00")
         self.assertEqual(canonical_plan_code("online_ordering"), "growth")
         self.assertEqual(canonical_plan_code("menu_whatsapp"), "starter")

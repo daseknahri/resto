@@ -250,7 +250,7 @@ class PublicSignupView(APIView):
         if not phone_e164:
             errors["phone"] = "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...)."
         if plan_code_raw not in SIGNUP_PLANS:
-            errors["plan_code"] = "Choose menu+WhatsApp (basic), online ordering (growth, price TBD placeholder) or full POS (pro)."
+            errors["plan_code"] = "Choose menu+WhatsApp (basic), online ordering (growth) or full POS (pro)."
         if requested_slug:
             if not _SLUG_RE.match(requested_slug) or is_reserved_slug(requested_slug):
                 errors["slug"] = "This address is invalid or reserved."

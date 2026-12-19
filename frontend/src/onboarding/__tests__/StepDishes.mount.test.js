@@ -1,5 +1,5 @@
 /**
- * Mount tests for onboarding/StepDishes.vue — Rostoy Run 8, Surface 1, cluster
+ * Mount tests for onboarding/StepDishes.vue — Run 8, Surface 1, cluster
  * S1-G (gaps A3-02, A3-03, A3-06).
  *
  * WHY: these three P1s are all silent-failure paths in the dishes step — a
@@ -647,7 +647,7 @@ describe("StepDishes (owner onboarding) - G4b-I: A3-13 / A3-14 / A3-15 / A3-16 /
 });
 
 // ── G4b-J: A3-10 / A3-18 / A3-19 / A3-20 / A3-38 / A3-39 ────────────────────
-// Appended by cluster G4b-J (Rostoy Run 8). Base file above is untouched; these
+// Appended by cluster G4b-J (Run 8). Base file above is untouched; these
 // tests target the J patches (applied after cluster I's commit) and are run by
 // the coordinator after staging. Same harness + mocks as the S1-G block above.
 describe("StepDishes (owner onboarding) — G4b-J: A3-10 / A3-18 / A3-19 / A3-20 / A3-38 / A3-39", () => {

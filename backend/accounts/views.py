@@ -9061,9 +9061,9 @@ def _notify_admins_new_driver(customer):
             # recipients unchanged (a platform-level mail, so no tenant scoping).
             enqueue(
                 send_transactional_email,
-                "New rider application on Rostoy",
+                "New rider application on Rihla by Kepoli",
                 (
-                    "A new rider has applied to join the Rostoy delivery network.\n\n"
+                    "A new rider has applied to join the Rihla by Kepoli delivery network.\n\n"
                     f"Name: {name}\n"
                     f"Vehicle: {vehicle}\n\n"
                     "Review and approve them in the admin console under Drivers "
@@ -15409,7 +15409,7 @@ class EmailUnsubscribeView(APIView):
         "<body style=\"font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;"
         "padding:0 1rem;text-align:center\">"
         "<h1>You've been unsubscribed</h1>"
-        "<p>You will no longer receive promotional emails from Rostoy. "
+        "<p>You will no longer receive promotional emails from Kepoli. "
         "Order updates are unaffected.</p>"
         "</body></html>"
     )
@@ -16115,7 +16115,7 @@ class CustomerDataExportView(APIView):
         }
 
         response = Response(payload)
-        response["Content-Disposition"] = 'attachment; filename="rostoy-data-export.json"'
+        response["Content-Disposition"] = 'attachment; filename="kepoli-data-export.json"'
         return response
 
 
