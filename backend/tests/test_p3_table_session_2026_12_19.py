@@ -6,7 +6,7 @@ test_r10_table_floor_pg): full sitting -- auto-open, unsigned round pending
 waiter confirm, signed round auto-confirm, rounds accumulate on one bill,
 split seat/item/equal, cash + wallet pay, ask-bill -> paid -> dirty ->
 clean -> empty, walkout force-close, merge/move, caps, idempotent pay.
-Phone base 600950010 reserved for this file.
+Phone base 601200010 reserved for this file.
 """
 import itertools
 import uuid
@@ -26,7 +26,7 @@ from menu.models import Order, TableSession
 
 _DB_AVAILABLE = _dbprobe.db_available()
 SCHEMA = "p3_table_session"
-_phone_seq = itertools.count(600950010)
+_phone_seq = itertools.count(601200010)
 
 
 class LifecycleUnitTests(SimpleTestCase):
