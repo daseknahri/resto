@@ -329,9 +329,14 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         n = int(shares or 0)
         if n < 1 or n > 50:
             raise SessionError("bad_shares", "shares must be 1..50.", 400)
-        base = (balance / n).quantize(CENT, rounding=ROUND_HALF_UP)
+        # Shares are slices of the ORIGINAL bill total, never of the
+        # shrinking balance: recomputing from balance after each payment
+        # made every later share smaller and the bill never settled
+        # (100/4 collected 25+18.75+...; never-stop audit 19 Dec).
+        total = b["total"]
+        base = (total / n).quantize(CENT, rounding=ROUND_HALF_UP)
         amounts = [base] * n
-        amounts[0] = _money(balance - base * (n - 1))
+        amounts[0] = _money(total - base * (n - 1))
         already = session.payments.filter(split_mode="equal").count()
         return {
             "mode": mode, "balance": str(balance),
@@ -355,15 +360,16 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
             seat_totals[numbered[0]] += shared - each * len(numbered)
         elif shared:
             seat_totals[0] = shared
-        # Scale food subtotals to the real balance (promo/tip/partial pays).
+        # Scale food subtotals to the original bill total (promo/tip), not
+        # the shrinking balance -- same defect as equal split above.
         food_total = sum(seat_totals.values(), Decimal("0"))
         paid_keys = set(session.payments.filter(split_mode="seat")
                         .values_list("split_key", flat=True))
         out = []
         for seat in sorted(seat_totals):
             amount = seat_totals[seat]
-            if food_total > 0 and balance != food_total:
-                amount = (amount * balance / food_total).quantize(
+            if food_total > 0 and b["total"] != food_total:
+                amount = (amount * b["total"] / food_total).quantize(
                     CENT, rounding=ROUND_HALF_UP)
             out.append({
                 "seat": seat, "amount": str(_money(amount)),
@@ -374,6 +380,8 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
 
     if mode == "item":
         wanted = [int(i) for i in (item_ids or [])]
+        if len(set(wanted)) != len(wanted):
+            raise SessionError("duplicate_item", "An item can be paid once.", 400)
         by_id = {it.id: it for it in items}
         rows, total = [], Decimal("0")
         for iid in wanted:

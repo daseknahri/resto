@@ -98,6 +98,14 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     _require_enabled()
     _require_p2_tenant(tenant_id)
     amount = _amount(amount)
+    _existing = SharedWalletEntry.objects.filter(
+        group_key=idempotency_key,
+        account=SharedWalletEntry.Account.CUSTOMER).first()
+    if _existing is not None and (
+            _existing.customer_id != int(customer_id)
+            or _existing.tenant_id != int(tenant_id)
+            or _existing.signed_amount != amount):
+        raise WalletError("idempotency key collision: different top-up")
     if amount < _cfg("SHARED_WALLET_TOPUP_MIN_MAD", "10"):
         raise WalletError("top-up below minimum")
     if amount > _cfg("SHARED_WALLET_TOPUP_MAX_MAD", "2000"):
@@ -129,7 +137,10 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
 
 def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference=""):
     """Journal legs for a wallet order payment (called by debit hook)."""
-    amount = Decimal(str(amount)).quantize(CENT)
+    _require_enabled()
+    amount = _amount(amount)
+    if amount <= 0:
+        raise WalletError("order payment amount must be positive")
     return _post(group_key, SharedWalletEntry.Kind.ORDER_PAYMENT, [
         (SharedWalletEntry.Account.CUSTOMER, -amount),
         (SharedWalletEntry.Account.OWNER, amount),
@@ -137,7 +148,10 @@ def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference="
 
 
 def post_refund(*, tenant_id, customer_id, amount, group_key, reference=""):
-    amount = Decimal(str(amount)).quantize(CENT)
+    _require_enabled()
+    amount = _amount(amount)
+    if amount <= 0:
+        raise WalletError("refund amount must be positive")
     return _post(group_key, SharedWalletEntry.Kind.REFUND, [
         (SharedWalletEntry.Account.CUSTOMER, amount),
         (SharedWalletEntry.Account.OWNER, -amount),
@@ -223,6 +237,8 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
     existing = OwnerSettlementPayout.objects.filter(
         idempotency_key=idempotency_key).first()
     if existing:
+        if existing.tenant_id != int(tenant_id) or existing.amount != amount:
+            raise WalletError("idempotency key collision: different payout")
         return existing, owner_settlement_balance(tenant_id)
     balance = owner_settlement_balance(tenant_id)
     if amount > balance:
@@ -253,4 +269,10 @@ def settlement_summary():
 
 def ledger_integrity():
     total = SharedWalletEntry.objects.aggregate(s=Sum("signed_amount"))["s"] or Decimal("0")
-    return {"total_signed": str(total.quantize(CENT)), "balanced": total == 0}
+    # Per-group check: a global zero can hide two broken groups cancelling
+    # out. Every group must sum to zero on its own.
+    broken = (SharedWalletEntry.objects.values("group_key")
+              .annotate(s=Sum("signed_amount")).exclude(s=0).count())
+    return {"total_signed": str(total.quantize(CENT)),
+            "balanced": total == 0 and broken == 0,
+            "broken_groups": broken}

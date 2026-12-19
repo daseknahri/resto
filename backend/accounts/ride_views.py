@@ -1349,6 +1349,10 @@ class DriverDocUploadView(APIView):
 
         update_fields = ["driver_car_approved", "updated_at"]
         driver.driver_car_approved = False  # Reset on each new submission
+        if driver.driver_verification_status == "approved":
+            driver.driver_verification_status = "pending"
+            driver.is_driver_online = False
+            update_fields += ["driver_verification_status", "is_driver_online"]
 
         from django.utils import timezone as _tz
         driver.driver_papers_submitted_at = _tz.now()

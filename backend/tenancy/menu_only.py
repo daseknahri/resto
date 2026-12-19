@@ -103,6 +103,13 @@ _BLOCKED_PREFIXES = (
     "/api/tables/",
     "/api/owner/reservations/",
     "/api/owner/tables/",
+    # P3 table sessions are POS-only: guest QR session + table context must
+    # not leak to P1 (menu+WhatsApp) or P2 (online ordering). The guest
+    # pay-wallet action lives under this prefix and bypassed the
+    # /api/orders/<n>/pay-wallet/ guard (never-stop audit 19 Dec).
+    "/api/table-session/",
+    "/api/happy-hours/",
+    "/api/owner/ratings/",
 )
 
 # Staff (kitchen/waiter POS) surface: everything under /api/staff/ except
@@ -113,13 +120,20 @@ _POS_EXACT = {"/api/waiter-call/", "/api/owner/chat/", "/api/owner/z-report/",
               "/api/owner/z-report.csv", "/api/owner/kitchen/"}
 _POS_PREFIXES = ("/api/owner/waiter-calls/", "/api/owner/drawer/",
                  "/api/owner/ingredients/", "/api/owner/recipe-lines/",
-                 "/api/tables/", "/api/owner/tables/")
+                 "/api/tables/", "/api/owner/tables/",
+                 "/api/table-session/")
 _STAFF_ALLOWED = {"/api/staff/change-password/"}
 
 # Owner order mutations: /api/owner/orders/<id>/<action>/ — GET list/detail
 # stay readable (historical orders after a downgrade), actions do not.
 _OWNER_ORDER_ACTION_RE = re.compile(
-    r"^/api/owner/orders/\d+/(status|delivery-action|delivery-track|mark-paid|customer-rating)/$"
+    r"^/api/owner/orders/\d+/(status|delivery-action|delivery-track|mark-paid|customer-rating|fiscal-receipt)/?$"
+    r"|^/api/owner/orders/\d+/fiscal-receipt\.pdf$"
+)
+# P1 has no in-system orders: guest rate/cancel mutations on an order are
+# P2/P3 surfaces (order-status read stays for historical orders).
+_GUEST_ORDER_ACTION_RE = re.compile(
+    r"^/api/(orders/[^/]+/rate|order-status/[^/]+/cancel)/$"
 )
 # Dish recipe management is POS/inventory, not menu management.
 _DISH_RECIPE_RE = re.compile(r"^/api/owner/dishes/\d+/recipe/$")
@@ -148,6 +162,8 @@ def menu_only_blocked(path: str, method: str = "GET") -> bool:
         return True
     if _OWNER_ORDER_ACTION_RE.match(normalized):
         return True
+    if _GUEST_ORDER_ACTION_RE.match(normalized):
+        return True
     if _DISH_RECIPE_RE.match(normalized):
         return True
     return False
@@ -170,7 +186,10 @@ def product_blocked(path: str, product_code: str, method: str = "GET") -> bool:
 
 
 def tenant_product_code(tenant) -> str:
-    """Effective product; fail-open full_pos for unknown tenant/profile."""
+    """Effective product. Unknown tenant = full_pos (public host, no tenant
+    context to gate); a resolved tenant whose lookup fails FAILS CLOSED to
+    the most restricted product -- a DB hiccup must never unlock POS/wallet
+    surfaces a tenant did not buy (never-stop audit 19 Dec)."""
     if tenant is None:
         return "full_pos"
     try:
@@ -184,7 +203,7 @@ def tenant_product_code(tenant) -> str:
                 "plan__code", flat=True).first()
         return product_code_for_plan(plan_code, bool(menu_only))
     except Exception:
-        return "full_pos"
+        return "menu_whatsapp"
 
 
 def profile_menu_only_mode(profile) -> bool:

@@ -782,16 +782,18 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
             if _is_reservation:
                 # Serialize concurrent bookings for this tenant on the public Tenant row,
                 # so the capacity check + insert below are effectively atomic.
-                try:
-                    from tenancy.models import Tenant as _T
-                    list(_T.objects.select_for_update().filter(pk=tenant_for_lead.id))
-                except Exception:  # noqa: BLE001
-                    pass
+                # Lock failure must not silently drop serialisation: two
+                # concurrent bookings could both pass capacity (19 Dec).
+                from tenancy.models import Tenant as _T
+                list(_T.objects.select_for_update().filter(pk=tenant_for_lead.id))
                 _oversell = self._slot_would_oversell(
                     tenant_for_lead, incoming_booked_for, incoming_party_size
                 )
                 if _oversell is not None:
-                    return Response(_oversell, status=status.HTTP_409_CONFLICT)
+                    _st = (status.HTTP_503_SERVICE_UNAVAILABLE
+                           if _oversell.get("detail") == "capacity_check_failed"
+                           else status.HTTP_409_CONFLICT)
+                    return Response(_oversell, status=_st)
             lead = serializer.save(status=Lead.Status.NEW, tenant=tenant_for_lead)
             if _table is not None:
                 lead.table_slug = _table.slug
@@ -885,7 +887,7 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
 
     def _slot_would_oversell(self, tenant_for_lead, booked_for, party_size):
         """Return a 409 payload dict if this booking would exceed the slot's capacity,
-        else None. Best-effort: any error → None (allow the reservation through). The slot
+        else None. FAIL CLOSED on error (capacity_check_failed -> 503). The slot
         boundary is floored in the RESTAURANT's local timezone to match SlotAvailabilityView.
         """
         try:
@@ -929,7 +931,8 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
                 }
             return None
         except Exception:  # noqa: BLE001
-            return None  # never block a booking on a capacity-check error
+            # Fail closed: overselling a capped slot breaks trust at the door.
+            return {"detail": "capacity_check_failed"}
 
 
 class ProvisionLeadViewSet(mixins.UpdateModelMixin, viewsets.GenericViewSet):

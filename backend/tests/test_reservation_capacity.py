@@ -51,7 +51,9 @@ class SlotOversellTests(SimpleTestCase):
         self.assertEqual(out["used"], 8)
         self.assertEqual(out["max"], 10)
 
-    def test_errors_are_swallowed_and_allow(self):
-        # A capacity-check error must never block a booking.
+    def test_errors_fail_closed(self):
+        # Never-stop audit 19 Dec: fail closed (503 upstream), never
+        # silently oversell a capped slot.
         with patch("tenancy.models.Profile", side_effect=Exception("boom")):
-            self.assertIsNone(self.view._slot_would_oversell(_tenant(), self.when, 4))
+            out = self.view._slot_would_oversell(_tenant(), self.when, 4)
+            self.assertEqual(out, {"detail": "capacity_check_failed"})

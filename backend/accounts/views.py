@@ -9185,6 +9185,16 @@ class DriverRegisterView(APIView):
             if val:
                 setattr(customer, field, val)
                 fields.append(field)
+        # Identity-bearing change after approval (plate / vehicle type)
+        # must be re-vetted: dispatch excludes pending, and the driver is
+        # forced offline until an admin re-approves (never-stop 19 Dec).
+        _identity_changed = any(
+            f in fields for f in ("driver_plate", "driver_vehicle_type"))
+        if (_identity_changed and customer.driver_approved
+                and customer.driver_verification_status == "approved"):
+            customer.driver_verification_status = "pending"
+            customer.is_driver_online = False
+            fields += ["driver_verification_status", "is_driver_online"]
         newly_applied = False
         if not customer.is_driver:
             customer.is_driver = True
