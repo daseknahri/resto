@@ -2,9 +2,12 @@
 payments, merge/move/clean. All money math lives here; views stay thin.
 
 Research-decided defaults (github-pos research + table-session spec):
-- Snack auto-open: first QR round opens the session; waiter confirms every
-  UNSIGNED round before it fires to kitchen (anti-prank); signed rounds
-  auto-confirm. Unsigned = no personal data, token-hash participant only.
+- Snack auto-open: first QR round opens the session; waiter confirms
+  EVERY guest round before it fires to kitchen (user ruling 19 Dec 2026:
+  always confirm, mistakes happen -- signed guests included, no
+  first-round-only auto-confirm). Staff-entered rounds are confirmed by
+  definition (the waiter entered them). Unsigned = no personal data,
+  token-hash participant only.
 - Wallet is online-only (server ledger, idempotent debit); cash/card can be
   recorded by the waiter and queued offline by the client.
 - Split by seat / item / equal; paid items lock; part-pay-and-leave keeps
@@ -24,7 +27,7 @@ from django.utils import timezone
 CENT = Decimal("0.01")
 MAX_UNPAID_BALANCE = Decimal("1000.00")  # per-session unsigned exposure cap (MAD)
 MAX_ROUNDS_PER_HOUR = 20
-CONFIRM_EVERY_UNSIGNED_ROUND = True
+CONFIRM_EVERY_GUEST_ROUND = True  # 19 Dec 2026 ruling; never auto-confirm guest rounds
 MAX_PARTICIPANTS = 50  # phones at one table; caps token-spam participant rows
 MAX_COVERS = 500
 
@@ -251,8 +254,9 @@ def _participant(session, *, token="", customer_id=None):
 def attach_round(order, *, participant_token="", staff_created=False):
     """Hook from PlaceOrderView: a table order becomes a session round.
 
-    Unsigned guest round -> confirm_state=pending_confirm (kitchen-hidden
-    until waiter confirms). Signed or staff-created -> confirmed.
+    Guest round (signed or unsigned) -> confirm_state=pending_confirm
+    (kitchen-hidden until waiter confirms every round, 19 Dec 2026).
+    Staff-created -> confirmed.
     Raises SessionError (409) on dirty table / caps so placement rolls back.
     """
     from .models import Order, TableLink, TableSession
@@ -298,11 +302,7 @@ def attach_round(order, *, participant_token="", staff_created=False):
     order.participant_label = (
         participant.guest_label if participant and not signed else ""
     )
-    if staff_created or signed or (
-        not CONFIRM_EVERY_UNSIGNED_ROUND and session.waiter_verified_at is not None
-    ):
-        # First-only policy (flag off): the FIRST unsigned round still needs
-        # the waiter; only a physically verified session auto-confirms.
+    if staff_created:
         order.confirm_state = Order.ConfirmState.CONFIRMED
     else:
         order.confirm_state = Order.ConfirmState.PENDING_CONFIRM

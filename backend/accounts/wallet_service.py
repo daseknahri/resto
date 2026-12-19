@@ -96,6 +96,29 @@ class UnverifiedWallet(WalletError):
     """
 
 
+class WalletRealMoneyDisabled(WalletError):
+    """Real wallet money is licence-gated off (19 Dec 2026 ruling).
+
+    Raised for money-in credits (top-up/bonus/transfer-in) and wallet
+    spend (payment debits) while WALLET_REAL_MONEY_ENABLED is off.
+    Refunds/reversals/cash-out/corrections are NOT gated: money already
+    held must always be able to exit or be corrected.
+    """
+
+    code = "wallet_real_money_disabled"
+
+
+def wallet_real_money_enabled() -> bool:
+    from django.conf import settings as _s
+    return bool(getattr(_s, "WALLET_REAL_MONEY_ENABLED", False))
+
+
+def require_wallet_real_money():
+    if not wallet_real_money_enabled():
+        raise WalletRealMoneyDisabled(
+            "Wallet real money is disabled until the licence is obtained.")
+
+
 class InactiveTenant(WalletError):
     """Raised when float is funded into / distributed from a non-active restaurant.
 
@@ -218,7 +241,8 @@ def _shared_wallet_hook(tx, *, refund):
 @transaction.atomic
 def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
                   idempotency_key=None, reference="", tenant_id=None, note="", currency="MAD",
-                  vertical=None, require_verified=True):
+                  vertical=None, require_verified=True,
+                  already_paid=False):
     """Add funds to a wallet. Returns the WalletTransaction (existing one on retry).
 
     ``require_verified`` enforces the no-verified-phone-no-wallet rule (default). Pass
@@ -244,6 +268,13 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
             raise WalletError("idempotency key collision: belongs to another customer")
         _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
         return existing
+
+    # Licence gate (19 Dec 2026): money-IN off until licensed.
+    # already_paid only for money a PSP already took (webhook/reconciler).
+    if not already_paid and tx_type in (
+            WalletTransaction.Type.TOPUP, WalletTransaction.Type.BONUS,
+            WalletTransaction.Type.TRANSFER_IN):
+        require_wallet_real_money()
 
     # P1b: tag the row's consumer vertical for per-service spend views. An explicit
     # `vertical` (driver earnings/cashout, rides/courier) wins; otherwise derive it
@@ -319,6 +350,12 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
             raise WalletError("idempotency key collision: belongs to another customer")
         _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
         return existing
+
+    # Licence gate (19 Dec 2026): wallet SPEND is off until licensed.
+    # Cash-out/adjustment/commission debits still move (money exit /
+    # correction); only payment debits are gated.
+    if tx_type == WalletTransaction.Type.PAYMENT:
+        require_wallet_real_money()
 
     # P1b: derive vertical from tenant_id (explicit wins) before the row lock.
     # Reporting metadata only — never affects the charge/balance.

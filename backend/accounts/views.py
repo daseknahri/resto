@@ -9149,6 +9149,17 @@ def _driver_papers_state(customer):
     }
 
 
+def _driver_papers_missing(customer):
+    """Missing papers under the 19 Dec 2026 ruling (required before rides).
+
+    Returns [] when the gate is explicitly disabled in settings.
+    """
+    from django.conf import settings as _cfg
+    if not getattr(_cfg, "DRIVER_PAPERS_REQUIRED", True):
+        return []
+    return [k for k, v in _driver_papers_state(customer).items() if not v]
+
+
 class DriverRegisterView(APIView):
     """POST /api/driver/register/ — customer applies to become a delivery driver.
 
@@ -9354,6 +9365,14 @@ class DriverStatusView(APIView):
                 {"detail": "Your driver application is pending approval.", "code": "pending_approval"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if online:
+            _missing_papers = _driver_papers_missing(customer)
+            if _missing_papers:
+                return Response(
+                    {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
+                     "missing": _missing_papers},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         if online:
             from django.utils import timezone as _tz2
             _today = _tz2.localdate()
@@ -9932,6 +9951,14 @@ class DriverJobAcceptView(APIView):
         customer = request.user
         if not (customer.is_driver and customer.driver_approved and customer.is_driver_online):
             return Response({"detail": "Driver must be approved and online to accept jobs."}, status=status.HTTP_403_FORBIDDEN)
+        # Papers before rides (19 Dec 2026): re-check at accept, not only
+        # at approval/online -- papers can be removed/expire after approval.
+        _missing_papers = _driver_papers_missing(customer)
+        if _missing_papers:
+            return Response(
+                {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
+                 "missing": _missing_papers},
+                status=status.HTTP_403_FORBIDDEN)
 
         # Wave D-A offline-queue replay: the FE queue sends a stable
         # idempotency_key and replays after a lost response. If this job is
@@ -15523,6 +15550,11 @@ class CustomerTopUpIntentView(APIView):
     def post(self, request):
         if not settings.PSP_TOPUP_ENABLED:
             return Response({"enabled": False})
+        # Licence gate (19 Dec 2026): never mint a checkout session for
+        # money we may not yet hold. Already-paid sessions still credit
+        # via the webhook (already_paid) so paid money is never stranded.
+        if not getattr(settings, "WALLET_REAL_MONEY_ENABLED", False):
+            return Response({"enabled": False, "code": "wallet_real_money_disabled"})
 
         # A stale/forged session now 401s here rather than the old 404 "Customer not
         # found." — the sanctioned 404-to-401 carve-out used across the sweep.
@@ -15837,6 +15869,7 @@ class CustomerTopUpWebhookView(APIView):
                 reference=f"stripe:{cs.get('id', '')}",
                 note="PSP top-up via Stripe Checkout",
                 require_verified=False,
+                already_paid=True,
             )
         except WalletError:
             payments_logger.error(

@@ -178,6 +178,7 @@ class Command(BaseCommand):
             reference=f"stripe:{session_id}",
             note="PSP top-up reconciled from Stripe session",
             require_verified=False,
+            already_paid=True,
         )
         try:
             CustomerTopUpAttempt.objects.filter(session_id=session_id).update(

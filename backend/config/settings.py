@@ -645,6 +645,13 @@ SERVE_MEDIA_FROM_DJANGO = parse_bool_env("SERVE_MEDIA_FROM_DJANGO", False)
 # markets and must not go live without a license + KYC/AML controls. The transfer
 # engine and endpoint exist but stay inert until this flag is explicitly enabled.
 WALLET_P2P_ENABLED = parse_bool_env("WALLET_P2P_ENABLED", False)
+# Master real-money licence gate (user ruling 19 Dec 2026): ALL wallet
+# real money is OFF until the e-money licence is obtained + explicit go.
+# While off: no money-in (top-up/bonus/transfer-in) and no wallet spend
+# (payment debits) in the legacy wallet either -- not only the shared
+# wallet. Refunds, reversals, cash-out and corrections still move so
+# money already held can exit / be fixed. Never enable on deploy alone.
+WALLET_REAL_MONEY_ENABLED = parse_bool_env("WALLET_REAL_MONEY_ENABLED", False)
 # Shared wallet (19 Dec ruling): one client wallet across all P2/P3
 # businesses + owner settlement ledger. HARD LICENSE GATE: OFF by
 # default everywhere; never enable for real money / market it until
@@ -653,9 +660,11 @@ SHARED_WALLET_ENABLED = parse_bool_env("SHARED_WALLET_ENABLED", False)
 SHARED_WALLET_MAX_BALANCE_MAD = os.getenv("SHARED_WALLET_MAX_BALANCE_MAD", "5000").strip() or "5000"
 SHARED_WALLET_TOPUP_MIN_MAD = os.getenv("SHARED_WALLET_TOPUP_MIN_MAD", "10").strip() or "10"
 SHARED_WALLET_TOPUP_MAX_MAD = os.getenv("SHARED_WALLET_TOPUP_MAX_MAD", "2000").strip() or "2000"
-# Platform driver papers gate: when on, admin approval requires
-# id+licence+insurance+registration docs. Default off (legacy drivers).
-DRIVER_PAPERS_REQUIRED = parse_bool_env("DRIVER_PAPERS_REQUIRED", False)
+# Platform driver papers gate (user ruling 19 Dec 2026): papers are
+# required BEFORE starting/accepting rides. Default ON: admin approval,
+# going online, dispatch offers and job accept all require
+# id+licence+insurance+registration docs on file.
+DRIVER_PAPERS_REQUIRED = parse_bool_env("DRIVER_PAPERS_REQUIRED", True)
 # Partner-to-partner wallet transfers (settlement, 8 Dec 2026): a linked
 # partner may top up another wallet when this flag is on, while consumer
 # gifting stays gated by WALLET_P2P_ENABLED. OFF by default: legal sign-off

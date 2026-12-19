@@ -3,7 +3,7 @@
 Units (no DB): lifecycle transitions, participant token hashing, collected
 math, model defaults. PG (skipif no Postgres, pattern from
 test_r10_table_floor_pg): full sitting -- auto-open, unsigned round pending
-waiter confirm, signed round auto-confirm, rounds accumulate on one bill,
+waiter confirms every guest round (signed too), rounds accumulate,
 split seat/item/equal, cash + wallet pay, ask-bill -> paid -> dirty ->
 clean -> empty, walkout force-close, merge/move, caps, idempotent pay.
 Phone base 601200010 reserved for this file.
@@ -193,10 +193,14 @@ class TableSessionPgTests(TransactionTestCase):
             self.assertEqual(r1.confirm_state, "confirmed")
             self.assertIsNotNone(session.waiter_verified_at)
 
-            # Signed round auto-confirms and accumulates on the same bill.
+            # Signed round also waits for the waiter (19 Dec 2026 ruling:
+            # confirm every round always), then accumulates on the bill.
             r2 = self._round(table, "40.00", customer=self.customer,
                              items=[("Coffee", "40.00", 1)])
             svc.attach_round(r2)
+            r2.refresh_from_db()
+            self.assertEqual(r2.confirm_state, "pending_confirm")
+            svc.confirm_round(r2, waiter_user_id=1)
             r2.refresh_from_db()
             self.assertEqual(r2.confirm_state, "confirmed")
             self.assertEqual(r2.round_number, 2)

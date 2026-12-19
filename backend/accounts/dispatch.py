@@ -68,17 +68,22 @@ def pick_nearest_driver(job, exclude_ids):
         return None
 
     fresh_since = timezone.now() - timedelta(seconds=POSITION_FRESH_SECONDS)
+    _cand_qs = Customer.objects.filter(
+        is_driver=True,
+        driver_approved=True,
+        is_suspended=False,
+        driver_verification_status__in=("approved", "none"),
+        is_driver_online=True,
+        driver_position_updated_at__gte=fresh_since,
+        driver_lat__isnull=False,
+        driver_lng__isnull=False,
+    )
+    # Papers before rides (19 Dec 2026): no offers without all papers.
+    from django.conf import settings as _cfg
+    if getattr(_cfg, 'DRIVER_PAPERS_REQUIRED', True):
+        _cand_qs = _cand_qs.exclude(driver_id_doc_url='').exclude(driver_licence_url='').exclude(driver_insurance_url='').exclude(driver_registration_url='')
     candidates = list(
-        Customer.objects.filter(
-            is_driver=True,
-            driver_approved=True,
-            is_suspended=False,
-            driver_verification_status__in=("approved", "none"),
-            is_driver_online=True,
-            driver_position_updated_at__gte=fresh_since,
-            driver_lat__isnull=False,
-            driver_lng__isnull=False,
-        ).exclude(
+        _cand_qs.exclude(
             # Expired licence/insurance papers never receive offers
             # (null expiry = not recorded, grandfathered).
             driver_licence_expiry__lt=timezone.localdate(),

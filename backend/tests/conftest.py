@@ -25,6 +25,17 @@ import pytest
 import _dbprobe
 
 
+@pytest.fixture(autouse=True)
+def _licence_gates_legacy_suite(settings):
+    """19 Dec 2026 rulings: production defaults are wallet real money
+    OFF (until licence) and driver papers REQUIRED. The legacy suite
+    exercises wallet/driver mechanics with test money and paper-less
+    fixtures, so it opts in explicitly here; ruling tests override
+    these back to the production defaults and assert the gates."""
+    settings.WALLET_REAL_MONEY_ENABLED = True
+    settings.DRIVER_PAPERS_REQUIRED = False
+
+
 def pytest_sessionstart(session):
     if not _dbprobe.db_required():
         return

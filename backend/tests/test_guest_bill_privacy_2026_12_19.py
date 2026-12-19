@@ -241,7 +241,8 @@ class GuestBillPrivacyPgTests(TransactionTestCase):
         with schema_context(SCHEMA):
             r = self._round(table, "10.00", customer=self.customer,
                             items=(("TeaC", "10.00", 1),))
-            svc.attach_round(r)  # signed: auto-confirmed, participant row
+            svc.attach_round(r)  # signed: still waiter-confirmed (19 Dec)
+            svc.confirm_round(r, waiter_user_id=1)
         resp = self._action("t7", "pay-wallet", customer=self.customer,
                             data={"amount": "10.00",
                                   "idempotency_key": "gp-pay-1"})
