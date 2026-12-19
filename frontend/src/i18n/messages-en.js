@@ -1790,6 +1790,7 @@ driver: {
   applied: "Application received — we'll review it shortly.",
   plateLabel: "Motorcycle plate",
   zoneLabel: "Delivery zone / city",
+  papersHint: "Have your ID, motorcycle licence, insurance and registration ready — they are checked before you can go online.",
   vehicleLabel: "Your vehicle (optional)",
   vehiclePlaceholder: "e.g. Motorbike — 1234-AB",
   pendingTitle2: "Application under review",

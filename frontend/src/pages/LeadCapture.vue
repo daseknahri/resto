@@ -135,7 +135,8 @@ const planOptionLabel = (code, label) => {
   const resolved = resolvePlanPricing(livePricing.value, code);
   const price = formatPlanPrice(resolved.price);
   if (!price) return label;
-  return `${label} - ${price} ${resolved.currency}/${t("pricing.period." + resolved.period)}`;
+  const base = `${label} - ${price} ${resolved.currency}/${t("pricing.period." + resolved.period)}`;
+  return resolved.priceStatus === "tbd_placeholder" ? `${base} (${t("pricing.priceTodo")})` : base;
 };
 const selectedPlanLabel = computed(() =>
   form.plan_code === "pro" ? t("leadCapture.planNamePro")

@@ -452,7 +452,7 @@ router.beforeEach(async (to) => {
 
   // P2 online ordering: no POS/table/waiter/kitchen/cashier routes.
   const ONLINE_ORDERING_BLOCKED_ROUTES = new Set([
-    "owner-tables", "owner-kitchen", "owner-z-report", "waiter", "waiter-join",
+    "owner-tables", "owner-kitchen", "owner-z-report", "waiter", "waiter-join", "owner-staff",
   ]);
   if (ONLINE_ORDERING_BLOCKED_ROUTES.has(to.name)) {
     const tenant = useTenantStore();

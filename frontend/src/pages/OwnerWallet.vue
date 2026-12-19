@@ -28,7 +28,7 @@
           <span v-else>{{ fmtBalance(floatBalance) }}</span>
         </p>
         <p class="mt-1 text-xs text-slate-400">{{ t('ownerWallet.floatSubtitle') }}</p>
-        <RouterLink :to="{ name: 'owner-z-report' }" class="mt-1.5 inline-block text-xs font-semibold text-slate-300 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('ownerWallet.takingsLink') }}</RouterLink>
+        <RouterLink v-if="!tenant.isOnlineOrdering" :to="{ name: 'owner-z-report' }" class="ui-touch-target mt-1.5 inline-flex items-center text-xs font-semibold text-slate-300 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 rounded">{{ t('ownerWallet.takingsLink') }}</RouterLink>
       </div>
       <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/10">
         <AppIcon name="wallet" class="h-6 w-6 text-emerald-400" aria-hidden="true" />
@@ -37,7 +37,7 @@
 
     <section v-if="sharedEnabled" class="ui-panel ui-reveal space-y-1 p-4 md:p-5">
       <p class="ui-kicker">{{ t('ownerWallet.sharedTitle') }}</p>
-      <p class="text-2xl font-bold tabular-nums text-emerald-400">{{ fmtBalance(sharedSettlement) }}</p>
+      <p class="text-2xl font-bold tabular-nums" :class="Number(sharedSettlement) < 0 ? 'text-amber-300' : 'text-emerald-400'">{{ fmtBalance(sharedSettlement) }}</p>
       <p class="text-xs text-slate-500">{{ t('ownerWallet.sharedHint') }}</p>
     </section>
 
@@ -377,6 +377,7 @@ import { zReportExtras } from '../lib/dailyReadiness';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useToastStore } from '../stores/toast';
+import { useTenantStore } from '../stores/tenant';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
@@ -384,6 +385,7 @@ import { newIdempotencyKey } from '../lib/idempotency';
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 const toast = useToastStore();
+const tenant = useTenantStore();
 const route = useRoute();
 
 const searchQuery = ref('');

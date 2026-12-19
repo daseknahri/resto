@@ -59,6 +59,9 @@ export function resolvePlanPricing(livePricing, code) {
       currency: live.currency || "MAD",
       period: live.billing_period || "monthly",
       isActive: live.is_active !== false,
+      // P2 price is an unruled placeholder (149 vs 179): surfaces must label
+      // it TBD, never present it as decided (UI audit 19 Dec).
+      priceStatus: live.price_status || "decided",
       source: "live",
     };
   }
@@ -69,10 +72,11 @@ export function resolvePlanPricing(livePricing, code) {
       currency: founding.currency,
       period: founding.billing_period,
       isActive: live ? live.is_active !== false : true,
+      priceStatus: "decided",
       source: "founding",
     };
   }
-  return { price: null, currency: "MAD", period: "monthly", isActive: false, source: "none" };
+  return { price: null, currency: "MAD", period: "monthly", isActive: false, priceStatus: "tbd_placeholder", source: "none" };
 }
 
 /** "99.00" -> "99", "99.50" -> "99.50" (founding prices read as whole MAD). */

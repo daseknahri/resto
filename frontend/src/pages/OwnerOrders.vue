@@ -40,7 +40,7 @@
           </button>
           <p v-else-if="notificationPermission === 'denied'" class="max-w-56 text-[11px] leading-snug text-slate-500">{{ t('ownerOrders.notificationsDeniedHint') }}</p>
           <button
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
             :disabled="exporting || !order.orders.length"
             :aria-label="exporting ? t('ownerOrders.exporting') : t('ownerOrders.exportCsv')"
             @click="exportCsv"
@@ -49,7 +49,7 @@
             <span class="hidden sm:inline">{{ exporting ? t("ownerOrders.exporting") : t("ownerOrders.exportCsv") }}</span>
           </button>
           <button
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
             :disabled="order.ordersLoading"
             :aria-label="t('ownerOrders.refreshOrders')"
             @click="refresh"
@@ -130,7 +130,7 @@
         <!-- Filter sheet trigger -->
         <button
           type="button"
-          class="ui-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors"
+          class="ui-touch-target inline-flex items-center justify-center ui-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors"
           :class="activeFilterCount > 0
             ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]'
             : 'border-slate-700 text-slate-400 hover:text-slate-200'"
@@ -149,7 +149,7 @@
         <!-- Clear all filters -->
         <button
           v-if="searchQuery || activeDateFilter !== 'all' || activeFulfillmentType || customDateFrom || customDateTo || activePaymentStatus"
-          class="ui-press rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
+          class="ui-touch-target inline-flex items-center justify-center ui-press rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
           :aria-label="t('ownerOrders.clearFilters')"
           @click="searchQuery = ''; activeDateFilter = 'all'; activeFulfillmentType = ''; customDateFrom = ''; customDateTo = ''; activePaymentStatus = ''"
         >✕</button>
@@ -216,7 +216,7 @@
           <button
             v-if="notificationPermission === 'default'"
             type="button"
-            class="ui-press shrink-0 rounded-full border border-amber-500/50 px-2.5 py-1 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/10"
+            class="ui-touch-target inline-flex items-center justify-center ui-press shrink-0 rounded-full border border-amber-500/50 px-2.5 py-1 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/10"
             @click="requestNotificationPermission"
           >{{ t('ownerOrders.enableNotifications') }}</button>
         </div>
@@ -233,7 +233,7 @@
         <span class="ui-live-dot shrink-0" aria-hidden="true"></span>
         <span class="min-w-0 flex-1 text-xs text-amber-200 tabular-nums">{{ pendingOrdersList.length }} {{ t("ownerOrders.statusPending").toLowerCase() }}</span>
         <button
-          class="ui-press shrink-0 rounded-full border border-amber-500/50 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
+          class="ui-touch-target inline-flex items-center justify-center ui-press shrink-0 rounded-full border border-amber-500/50 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
           :disabled="confirmingAll"
           :aria-busy="confirmingAll"
           :aria-label="confirmingAll ? t('common.loading') : undefined"
@@ -282,7 +282,7 @@
         <button
           v-if="o.status === 'scheduled'"
           type="button"
-          class="ui-press shrink-0 rounded-full border border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/20 disabled:opacity-50"
+          class="ui-touch-target inline-flex items-center justify-center ui-press shrink-0 rounded-full border border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/20 disabled:opacity-50"
           :disabled="order.updatingOrderId === o.id"
           @click="releaseNow(o)"
         >
@@ -340,7 +340,7 @@
       </div>
       <p class="text-sm font-semibold text-slate-200">{{ t("ownerOrders.noOrders") }}</p>
       <button
-        class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+        class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
         @click="searchQuery = ''; activeStatus = ''; activeDateFilter = 'all'; activeFulfillmentType = ''; customDateFrom = ''; customDateTo = ''; activePaymentStatus = ''"
       >
         <AppIcon name="close" class="h-3 w-3" aria-hidden="true" />
@@ -405,7 +405,7 @@
         />
         <button
           v-if="historyFrom || historyTo"
-          class="ui-press rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
+          class="ui-touch-target inline-flex items-center justify-center ui-press rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
           @click="historyFrom = ''; historyTo = ''; reloadHistory()"
         >✕</button>
       </div>
@@ -521,12 +521,12 @@
 
           <!-- Print buttons for historical orders -->
           <div class="flex flex-wrap gap-2">
-            <button class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" @click="printTicket(o)">
+            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" @click="printTicket(o)">
               <span aria-hidden="true">🖨</span> {{ t("ownerOrders.printTicket") }}
             </button>
             <button
               v-if="o.status !== 'cancelled'"
-              class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
               @click="fiscalOrder = o"
             >
               <span aria-hidden="true">🧾</span> {{ t("thermal.invoice") }}
@@ -559,7 +559,7 @@
       class="flex justify-end"
     >
       <button
-        class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+        class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
         @click="printBulkTickets(filteredOrders)"
       >
         <span aria-hidden="true">🖨</span> {{ t('ownerOrders.printAllTickets', { count: filteredOrders.length }) }}
@@ -731,10 +731,10 @@
           </p>
           <div class="flex flex-wrap gap-2">
             <a v-if="o.customer_phone" :href="`tel:${o.customer_phone}`" class="ui-btn-primary px-3 py-1.5 text-xs font-semibold">{{ o.customer_phone }}</a>
-            <a v-if="o.customer_phone" :href="orderWhatsappUrl(o.customer_phone)" target="_blank" rel="noopener noreferrer" class="ui-btn-outline px-3 py-1.5 text-xs font-semibold text-emerald-300">{{ t('ownerOrders.whatsapp') }}</a>
+            <a v-if="o.customer_phone" :href="orderWhatsappUrl(o.customer_phone)" target="_blank" rel="noopener noreferrer" class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs font-semibold text-emerald-300">{{ t('ownerOrders.whatsapp') }}</a>
             <button class="ui-btn-primary px-3 py-1.5 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="confirmGuestCall(o)">{{ t('ownerOrders.confirmCall') }}</button>
-            <button class="ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'unreachable')">{{ t('ownerOrders.rejectNoAnswer') }}</button>
-            <button class="ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'declined')">{{ t('ownerOrders.rejectDeclined') }}</button>
+            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'unreachable')">{{ t('ownerOrders.rejectNoAnswer') }}</button>
+            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline border-red-500/30 px-3 py-1.5 text-xs text-red-300" :disabled="order.updatingOrderId === o.id" @click="rejectGuestCall(o, 'declined')">{{ t('ownerOrders.rejectDeclined') }}</button>
           </div>
         </div>
 
@@ -1119,7 +1119,7 @@
             </button>
             <button
               type="button"
-              class="ui-btn-outline px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs"
               @click="correctMethodPanel = null"
             >{{ t("common.cancel") }}</button>
           </div>
@@ -1168,7 +1168,7 @@
             <button class="ui-btn-primary px-3 py-1.5 text-xs" :disabled="order.updatingOrderId === o.id" @click="saveNote(o)">
               {{ order.updatingOrderId === o.id ? t("common.saving") : t("ownerOrders.saveNote") }}
             </button>
-            <button class="ui-btn-outline px-3 py-1.5 text-xs" @click="editingId = null">{{ t("common.close") }}</button>
+            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs" @click="editingId = null">{{ t("common.close") }}</button>
           </div>
           <p v-if="noteError" id="owner-orders-note-error" class="text-xs text-red-400">{{ noteError }}</p>
         </div>
@@ -1228,7 +1228,7 @@
             </button>
             <button
               v-if="o.fulfillment_type === 'delivery'"
-              class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
               @click="openTrack(o)"
             >
               <span aria-hidden="true">📍</span> {{ t("ownerOrders.trackDelivery") }}
@@ -1237,7 +1237,7 @@
 
           <button
             v-if="['pending','confirmed','preparing','ready','out_for_delivery'].includes(o.status)"
-            class="ui-btn-outline ui-press px-3 py-1.5 text-xs"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press px-3 py-1.5 text-xs"
             @click="openEdit(o)"
           >
             {{ t("ownerOrders.noteEtaBtn") }}
@@ -1245,20 +1245,20 @@
 
           <!-- Print ticket -->
           <button
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="printTicket(o)"
           >
             <span aria-hidden="true">🖨</span> {{ t("ownerOrders.printTicket") }}
           </button>
           <button
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="printKitchenTicket(o)"
           >
             <span aria-hidden="true">👨‍🍳</span> {{ t("thermal.kitchenTicket") }}
           </button>
           <button
             v-if="o.status !== 'cancelled'"
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="fiscalOrder = o"
           >
             <span aria-hidden="true">🧾</span> {{ t("thermal.invoice") }}
@@ -1268,7 +1268,7 @@
                ready dine-in order this also closes the open tab. -->
           <button
             v-if="o.payment_status !== 'paid' && o.status !== 'cancelled' && o.confirmation_state !== 'awaiting_call'"
-            class="ui-btn-outline ui-press inline-flex items-center gap-1.5 border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-300 hover:border-emerald-400"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-300 hover:border-emerald-400"
             :disabled="settlingOrderId === o.id"
             :aria-busy="settlingOrderId === o.id"
             :aria-label="settlingOrderId === o.id ? t('common.loading') : undefined"
@@ -1286,7 +1286,7 @@
           class="flex items-center gap-2 border-t border-slate-700/40 pt-2 mt-1"
         >
           <button
-            class="ui-btn-outline ui-press border-red-500/30 px-3 py-1.5 text-xs text-red-400 hover:border-red-500/60 hover:text-red-300"
+            class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press border-red-500/30 px-3 py-1.5 text-xs text-red-400 hover:border-red-500/60 hover:text-red-300"
             :disabled="order.updatingOrderId === o.id"
             @click="updateStatus(o, 'cancelled')"
           >
@@ -1336,7 +1336,7 @@
             </button>
             <button
               type="button"
-              class="ui-btn-outline px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs"
               @click="cancelReasonPanel = null"
             >{{ t("common.cancel") }}</button>
           </div>

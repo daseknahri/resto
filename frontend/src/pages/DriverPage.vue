@@ -133,12 +133,12 @@
         />
       </div>
       <div class="space-y-1.5">
-        <label class="text-xs font-medium text-slate-400">{{ t('driver.plateLabel') }}</label>
-        <input v-model.trim="driverPlate" type="text" class="ui-input" />
+        <label class="text-xs font-medium text-slate-400" for="driver-plate-reapply">{{ t('driver.plateLabel') }}</label>
+        <input id="driver-plate-reapply" v-model.trim="driverPlate" type="text" class="ui-input" autocomplete="off" />
       </div>
       <div class="space-y-1.5">
-        <label class="text-xs font-medium text-slate-400">{{ t('driver.zoneLabel') }}</label>
-        <input v-model.trim="driverZone" type="text" class="ui-input" />
+        <label class="text-xs font-medium text-slate-400" for="driver-zone-reapply">{{ t('driver.zoneLabel') }}</label>
+        <input id="driver-zone-reapply" v-model.trim="driverZone" type="text" class="ui-input" autocomplete="address-level2" />
       </div>
       <div v-if="errorMsg" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
@@ -164,6 +164,7 @@
         <p class="text-base font-semibold text-slate-100">{{ t('driver.becomeTitle') }}</p>
       </div>
       <p class="ui-subtle">{{ t('driver.becomeDesc') }}</p>
+      <p class="text-xs leading-relaxed text-slate-400">{{ t('driver.papersHint') }}</p>
 
       <!-- Install the app first (drivers work from the installed app) -->
       <div v-if="!isStandalone && !continueInBrowser" class="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-4 space-y-3">
@@ -191,12 +192,12 @@
           />
         </div>
       <div class="space-y-1.5">
-        <label class="text-xs font-medium text-slate-400">{{ t('driver.plateLabel') }}</label>
-        <input v-model.trim="driverPlate" type="text" class="ui-input" />
+        <label class="text-xs font-medium text-slate-400" for="driver-plate">{{ t('driver.plateLabel') }}</label>
+        <input id="driver-plate" v-model.trim="driverPlate" type="text" class="ui-input" autocomplete="off" />
       </div>
       <div class="space-y-1.5">
-        <label class="text-xs font-medium text-slate-400">{{ t('driver.zoneLabel') }}</label>
-        <input v-model.trim="driverZone" type="text" class="ui-input" />
+        <label class="text-xs font-medium text-slate-400" for="driver-zone">{{ t('driver.zoneLabel') }}</label>
+        <input id="driver-zone" v-model.trim="driverZone" type="text" class="ui-input" autocomplete="address-level2" />
       </div>
         <div v-if="errorMsg" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
           <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />

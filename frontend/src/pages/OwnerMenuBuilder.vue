@@ -10,28 +10,28 @@
             href="/browse"
             target="_blank"
             rel="noopener noreferrer"
-            class="ui-btn-outline ui-press inline-flex gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             :aria-label="t('ownerLayout.publicPreview')"
           >
             <AppIcon name="eye" class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{{ t("ownerLayout.publicPreview") }}</span>
           </a>
           <button
-            class="ui-btn-outline ui-press gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="showTemplates = true"
           >
             <AppIcon name="sparkles" class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{{ t("ownerTemplates.button") }}</span>
           </button>
           <button
-            class="ui-btn-outline ui-press gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="showPhotoImport = true"
           >
             <AppIcon name="sparkles" class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{{ t("photoImport.button") }}</span>
           </button>
           <button
-            class="ui-btn-outline ui-press gap-1.5 px-3 py-1.5 text-xs"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="showImport = true"
           >
             <AppIcon name="upload" class="h-3.5 w-3.5" aria-hidden="true" />

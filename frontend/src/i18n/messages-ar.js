@@ -4402,6 +4402,7 @@ Object.assign(arabicMessages, {
     applied: "تم استلام طلبك — سنراجعه قريبًا.",
     plateLabel: "لوحة الدراجة",
     zoneLabel: "منطقة / مدينة التوصيل",
+    papersHint: "جهّز بطاقة الهوية ورخصة الدراجة والتأمين وشهادة التسجيل — يتم التحقق منها قبل أن تتمكن من الاتصال.",
     vehicleLabel: "مركبتك (اختياري)",
     vehiclePlaceholder: "مثال: دراجة نارية — 1234-AB",
     pendingTitle2: "طلبك قيد المراجعة",

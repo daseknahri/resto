@@ -821,16 +821,18 @@ const selectedPlanName = computed(
 // Founding price display (99 menu-only / 249 full POS, config only):
 // API price wins; lib/pricing founding fallback covers an unseeded tier so
 // billing never shows a plan without its decided price.
-const priceLabel = (code, priceMonthly, currency, period) => {
+const priceLabel = (code, priceMonthly, currency, period, priceStatus) => {
   const resolved = resolvePlanPricing(
     priceMonthly !== null && priceMonthly !== undefined && priceMonthly !== ''
-      ? { [code]: { price_monthly: priceMonthly, currency, billing_period: period } }
+      ? { [code]: { price_monthly: priceMonthly, currency, billing_period: period, price_status: priceStatus } }
       : {},
     code
   )
   const price = formatPlanPrice(resolved.price)
   if (!price) return ''
-  return `${price} ${resolved.currency}/${t('pricing.period.' + resolved.period)}`
+  const base = `${price} ${resolved.currency}/${t('pricing.period.' + resolved.period)}`
+  // Unruled P2 placeholder price must read as TBD, never decided.
+  return resolved.priceStatus === 'tbd_placeholder' ? `${base} (${t('pricing.priceTodo')})` : base
 }
 const currentPlanPrice = computed(() =>
   priceLabel(
@@ -841,7 +843,7 @@ const currentPlanPrice = computed(() =>
   )
 )
 const targetPriceLabel = (target) =>
-  priceLabel(target.code, target.price_monthly, target.currency, target.billing_period)
+  priceLabel(target.code, target.price_monthly, target.currency, target.billing_period, target.price_status)
 
 // ── Feature helpers ─────────────────────────────────────────────────────────
 

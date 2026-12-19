@@ -1789,6 +1789,7 @@ driver: {
   applied: "Demande recue — nous l'examinerons sous peu.",
   plateLabel: "Plaque moto",
   zoneLabel: "Zone / ville de livraison",
+  papersHint: "Preparez votre piece d'identite, permis moto, assurance et carte grise : ils sont verifies avant de pouvoir passer en ligne.",
   vehicleLabel: "Votre véhicule (facultatif)",
   vehiclePlaceholder: "ex. Moto — 1234-AB",
   pendingTitle2: "Demande en cours d'examen",

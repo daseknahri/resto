@@ -46,6 +46,13 @@ describe("pricing — founding tiers 99/249", () => {
     expect(resolved.isActive).toBe(false);
   });
 
+  it("carries the unruled P2 placeholder status through (never decided)", () => {
+    const live = { growth: { price_monthly: "149.00", currency: "MAD", billing_period: "monthly", price_status: "tbd_placeholder" } };
+    expect(resolvePlanPricing(live, "growth")).toMatchObject({ price: "149.00", priceStatus: "tbd_placeholder" });
+    expect(resolvePlanPricing({}, "basic").priceStatus).toBe("decided");
+    expect(resolvePlanPricing({}, "growth").priceStatus).toBe("tbd_placeholder");
+  });
+
   it("unpriced non-founding tier resolves to null (TBD only there)", () => {
     expect(resolvePlanPricing({}, "growth").price).toBeNull();
   });

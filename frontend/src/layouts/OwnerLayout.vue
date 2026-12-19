@@ -248,7 +248,7 @@
 
                     <div role="group" :aria-label="t('ownerLayout.groupAccount')">
                       <p class="owner-settings-section" aria-hidden="true">{{ t("ownerLayout.groupAccount") }}</p>
-                      <RouterLink v-if="!isMenuOnly" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
+                      <RouterLink v-if="!isMenuOnly && !tenant.isOnlineOrdering" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
                         <AppIcon name="user" class="owner-settings-item-icon" />
                         <span>{{ t("ownerLayout.staff") }}</span>
                       </RouterLink>
@@ -344,7 +344,7 @@
     </main>
 
     <nav v-if="!session.isTenantStaff" class="ui-bottom-dock owner-bottom-dock md:hidden" :aria-label="t('ownerLayout.navMobile')">
-      <div class="ui-bottom-dock-grid" :class="`grid-cols-${isMenuOnly ? 3 : 3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}`">
+      <div class="ui-bottom-dock-grid" :style="{ gridTemplateColumns: `repeat(${isMenuOnly ? 3 : 3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}, minmax(0, 1fr))` }">
         <RouterLink
           v-if="!isMenuOnly"
           to="/owner"
@@ -505,14 +505,17 @@ const tenantLogo = computed(() => String(tenant.meta?.profile?.logo_url || "").t
 // Restaurant-only features are gated by the tenant's business_type capabilities
 // (served in the profile meta). Non-restaurant verticals (retail, grocery) hide
 // table/dine-in service navigation. Restaurants keep everything (defaults all true).
-const showTables = computed(() => tenant.capabilities.tables !== false && !tenant.isOnlineOrdering);
-const showReservations = computed(() => tenant.capabilities.reservations !== false);
-const showWaiter = computed(() => tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
-const showKitchen = computed(() => tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
 // Menu-only product: owner surface is menu builder + profile/billing only.
 // POS nav (dashboard/orders/analytics/reports/marketing/operations/staff)
 // is hidden here and route-guarded in the router; backend guard is real.
 const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true);
+// Tier gates are explicit here, not only via capabilities: a P1 tenant whose
+// capability map is stale/default must still never see tables/waiter/
+// reservations/kitchen nav (UI audit 19 Dec).
+const showTables = computed(() => !isMenuOnly.value && tenant.capabilities.tables !== false && !tenant.isOnlineOrdering);
+const showReservations = computed(() => !isMenuOnly.value && tenant.capabilities.reservations !== false);
+const showWaiter = computed(() => !isMenuOnly.value && tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
+const showKitchen = computed(() => !isMenuOnly.value && tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
 const pendingOrdersCount = computed(() => order.orders.filter((o) => o.status === "pending").length);
 const activeWorkspaceLabel = computed(() => {
   const path = router.currentRoute.value.path || "";

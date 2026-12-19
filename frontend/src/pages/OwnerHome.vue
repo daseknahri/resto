@@ -154,7 +154,7 @@
       <!-- Cash drawer card — only rendered once drawer data has loaded; tenants
            who never open a drawer see nothing (default-preserving). -->
       <div
-        v-if="drawerLoaded"
+        v-if="drawerLoaded && !tenant.isOnlineOrdering"
         class="space-y-3 rounded-2xl border px-4 py-3 transition-colors"
         :class="drawerOpen
           ? 'border-emerald-500/30 bg-emerald-500/5'
@@ -502,15 +502,15 @@
           <AppIcon name="eye" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerHome.dishAvailability") }}
         </button>
-        <RouterLink :to="{ name: 'owner-kitchen' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+        <RouterLink v-if="!tenant.isOnlineOrdering" :to="{ name: 'owner-kitchen' }" class="ui-btn-outline ui-press ui-touch-target w-full gap-2 px-4 py-2 text-xs sm:w-auto">
           <AppIcon name="food" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerLayout.kitchen") }}
         </RouterLink>
-        <RouterLink :to="{ name: 'owner-tables' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+        <RouterLink v-if="!tenant.isOnlineOrdering" :to="{ name: 'owner-tables' }" class="ui-btn-outline ui-press ui-touch-target w-full gap-2 px-4 py-2 text-xs sm:w-auto">
           <AppIcon name="table" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("ownerLayout.tablesQr") }}
         </RouterLink>
-        <RouterLink :to="{ name: 'owner-z-report' }" class="ui-btn-outline ui-press w-full gap-2 px-4 py-2 text-xs sm:w-auto">
+        <RouterLink v-if="!tenant.isOnlineOrdering" :to="{ name: 'owner-z-report' }" class="ui-btn-outline ui-press ui-touch-target w-full gap-2 px-4 py-2 text-xs sm:w-auto">
           <AppIcon name="chart" class="owner-home-btn-icon" aria-hidden="true" />
           {{ t("zReport.navLabel") }}
         </RouterLink>

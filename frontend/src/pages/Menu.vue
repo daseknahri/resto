@@ -424,7 +424,7 @@
         >
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" class="h-10 w-10 text-slate-700" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M13 13 17 17"/></svg>
           <p class="text-sm font-medium text-slate-400">{{ t('menu.noMatchDish') }}</p>
-          <button type="button" class="text-xs text-slate-500 underline transition-colors hover:text-slate-300" @click="menuSearchQuery = ''">{{ t('menu.searchClear') }}</button>
+          <button type="button" class="ui-touch-target inline-flex items-center px-2 text-xs text-slate-500 underline transition-colors hover:text-slate-300" @click="menuSearchQuery = ''">{{ t('menu.searchClear') }}</button>
         </div>
       </template>
 
