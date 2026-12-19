@@ -178,15 +178,26 @@ class FiscalIdentityValidationTests(SimpleTestCase):
 
 
 class MenuOnlyFiscalSurfaceTests(SimpleTestCase):
-    def test_fiscal_and_photo_import_allowed_in_menu_only(self):
+    def test_photo_import_allowed_fiscal_blocked_in_menu_only(self):
+        # Superseded 19 Dec (never-stop audit c292): fiscal receipt is
+        # an in-system-order surface -- blocked for P1 menu+WhatsApp,
+        # kept for P2 online ordering. Photo-import is menu builder
+        # and stays open in menu-only mode.
+        from tenancy.menu_only import product_blocked
+
         for path, method in [
-            ("/api/owner/orders/9/fiscal-receipt/", "POST"),
-            ("/api/owner/orders/9/fiscal-receipt/", "GET"),
-            ("/api/owner/orders/9/fiscal-receipt.pdf", "GET"),
             ("/api/owner/menu/photo-import/extract/", "POST"),
             ("/api/owner/menu/photo-import/confirm/", "POST"),
         ]:
             self.assertFalse(menu_only_blocked(path, method), path)
+        for path, method in [
+            ("/api/owner/orders/9/fiscal-receipt/", "POST"),
+            ("/api/owner/orders/9/fiscal-receipt/", "GET"),
+            ("/api/owner/orders/9/fiscal-receipt.pdf", "GET"),
+        ]:
+            self.assertTrue(menu_only_blocked(path, method), path)
+            self.assertFalse(
+                product_blocked(path, "online_ordering", method), path)
 
 
 class FiscalReceiptViewAuthTests(SimpleTestCase):
