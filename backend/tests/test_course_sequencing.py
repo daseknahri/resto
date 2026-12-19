@@ -446,6 +446,7 @@ class PlacementCourseSnapshotTests(SimpleTestCase):
         req.session = {}
         return req
 
+    @patch("menu.table_session_service.attach_round")
     @patch("menu.models.RecipeLine")
     @patch("menu.views.OrderItem.objects")
     @patch("menu.views.Dish.objects")
@@ -460,7 +461,7 @@ class PlacementCourseSnapshotTests(SimpleTestCase):
     def test_place_order_snapshots_category_course(
         self, mock_gen, mock_hh, mock_lc, mock_promo,
         mock_profile_om, mock_order_om, mock_tx,
-        mock_dish_opt, mock_dish_om, mock_item_om, mock_rl,
+        mock_dish_opt, mock_dish_om, mock_item_om, mock_rl, mock_attach,
     ):
         # Category with course=2
         dish = _make_dish(slug="steak", name="Steak", price=Decimal("50.00"),
@@ -729,6 +730,7 @@ class PlacementCourseOverrideTests(SimpleTestCase):
              patch("menu.views.LoyaltyConfig.objects") as lc_om, \
              patch("menu.views.get_active_happy_hours", return_value=[]), \
              patch("menu.views._generate_order_number", return_value="ORD-TEST"), \
+             patch("menu.table_session_service.attach_round"), \
              patch("menu.views.TableLink.objects") as tl_om:
 
             profile = MagicMock()

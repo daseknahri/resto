@@ -171,6 +171,7 @@ class PlacementStationSnapshotTests(SimpleTestCase):
              patch("menu.views.get_active_happy_hours", return_value=[]), \
              patch("menu.views._generate_order_number", return_value="ORD-TEST"), \
              patch("menu.views.TableLink.objects") as tl_om, \
+             patch("menu.table_session_service.attach_round"), \
              patch("menu.models.RecipeLine"):
 
             prof_om.filter.return_value.first.return_value = profile

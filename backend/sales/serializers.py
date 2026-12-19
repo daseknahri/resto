@@ -734,6 +734,6 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
             "max_dishes": entitlements.get("max_dishes", 0),
             "max_staff_accounts": entitlements.get("max_staff_accounts", 0),
             "can_request": bool(can_request),
-            "product_code": entitlements["product_code"],
-            "price_status": entitlements["product_price_status"],
+            "product_code": entitlements.get("product_code", ""),
+            "price_status": entitlements.get("product_price_status", ""),
         }

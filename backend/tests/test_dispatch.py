@@ -206,7 +206,7 @@ class PickNearestDriverReservationTests(SimpleTestCase):
         mock_dj.Status.SEARCHING = "searching"
         mock_dj.ACTIVE_STATUSES = ("assigned", "at_restaurant", "picked_up")
         driver = SimpleNamespace(id=7, driver_lat=35.70, driver_lng=-5.81)
-        mock_cust.objects.filter.return_value.exclude.return_value.only.return_value = [driver]
+        mock_cust.objects.filter.return_value.exclude.return_value.exclude.return_value.exclude.return_value.only.return_value = [driver]
         mock_dj.objects.filter.return_value.values_list.side_effect = [busy_ids, offered_ids]
         return driver
 

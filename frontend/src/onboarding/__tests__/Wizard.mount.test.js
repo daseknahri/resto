@@ -742,7 +742,7 @@ describe("S1-H A3-09 — publish gate requires the brand check", () => {
     profileApi.get.mockRestore();
     // Delivery fee set: since 15 Dec the publish gate also requires delivery
     // pricing configured (or delivery off) — this block tests the brand gate.
-    profileData = { is_menu_published: false, tagline: "", phone: "", whatsapp: "", is_open: true, delivery_enabled: true, delivery_fee: 10 };
+    profileData = { is_menu_published: false, tagline: "", phone: "", whatsapp: "", is_open: true, delivery_enabled: true, delivery_fee: 10, delivery_provider: "own", own_rider_name: "Rider", own_rider_phone: "0612345678" };
     api.get = vi.fn((url) => {
       if (url.includes("/profile/")) return Promise.resolve({ data: profileData });
       if (url.includes("/super-categories/")) return Promise.resolve({ data: [] });

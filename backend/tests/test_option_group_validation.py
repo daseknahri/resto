@@ -129,6 +129,10 @@ def _profile(
         is_menu_temporarily_disabled=is_menu_temporarily_disabled,
         is_open=is_open,
         delivery_fee=delivery_fee,
+        delivery_provider="own",
+        own_rider_name="Rider",
+        own_rider_phone="0612345678",
+        platform_delivery_enabled=False,
     )
 
 

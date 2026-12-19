@@ -141,10 +141,10 @@ class HandoffGapATests(SimpleTestCase):
 
 class MenuOnlyReservationLeadTests(SimpleTestCase):
     def test_reservations_open_to_menu_only_product1(self):
-        # Product1 18 Dec: simple reservations are part of the online
-        # product -- owner surface unblocked, capability kept.
+        # Superseded 19 Dec 2026 (three-products ruling): P1 reservations
+        # land on the owner's WhatsApp; the board is Product 2/3.
         from tenancy.menu_only import menu_only_blocked
         from tenancy.models import Profile
-        self.assertFalse(menu_only_blocked("/api/owner/reservations/", "GET"))
+        self.assertTrue(menu_only_blocked("/api/owner/reservations/", "GET"))
         caps = Profile(menu_only_mode=True, business_type="restaurant").capabilities
-        self.assertTrue(caps["reservations"])
+        self.assertFalse(caps["reservations"])
