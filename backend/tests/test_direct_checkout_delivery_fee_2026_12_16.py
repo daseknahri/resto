@@ -268,6 +268,11 @@ class MarketplaceDeliveryFeeGuardTests(SimpleTestCase):
         profile.delivery_free_over = Decimal("0")
         profile.delivery_minimum_order = Decimal("0")
         profile.guest_cod_enabled = True
+        profile.delivery_provider = "own"
+        profile.own_rider_name = "Rider"
+        profile.own_rider_phone = "0612345678"
+        profile.platform_delivery_enabled = False
+        profile.account_required_pickup_delivery = False
         profile.lat = None
         profile.lng = None
 

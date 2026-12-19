@@ -365,9 +365,9 @@ class PlaceOrderIdempotencyTests(SimpleTestCase):
     @patch("menu.table_session_service.attach_round")
     @patch("menu.views.effective_unit_price", return_value=(Decimal("10.00"), None))
     def test_different_keys_create_two_orders(
-        self, mock_eup, mock_hh, mock_ser, mock_open, mock_sched,
+        self, mock_eup, mock_attach, mock_hh, mock_ser, mock_open, mock_sched,
         mock_loyalty, mock_promo, mock_tablelink, mock_dish_opt, mock_dish,
-        mock_oi, mock_order_qs, mock_profile_qs, mock_tx, mock_attach
+        mock_oi, mock_order_qs, mock_profile_qs, mock_tx
     ):
         """LOG-01: two requests with DIFFERENT idempotency_key values are two
         genuinely distinct orders — dedup must never merge unrelated checkouts."""

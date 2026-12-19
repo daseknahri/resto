@@ -131,6 +131,7 @@ class MarketplaceOptionBindingTests(SimpleTestCase):
         profile.delivery_provider = "own"  # carrier gate (18 Dec)
         profile.own_rider_name = "Rider"
         profile.own_rider_phone = "0612345678"
+        profile.account_required_pickup_delivery = False
         prof_qs = MagicMock()
         prof_qs.first.return_value = profile
 
