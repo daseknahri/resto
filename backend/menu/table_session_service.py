@@ -919,3 +919,129 @@ def session_payload(session, *, include_rounds=True):
             for p in session.payments.all()
         ]
     return data
+
+
+# ---------------------------------------------------------- guest privacy
+def find_participant(session, *, token="", customer_id=None):
+    """Participant row for a guest proof, or None.
+
+    A participant token is bound to ONE session (the row's FK): the
+    same token on another table/session/tenant finds nothing, and
+    once the session is cleaned/closed it is no longer live, so the
+    token dies with it. Token comparison is constant-time over the
+    session's stored hashes (bounded by MAX_PARTICIPANTS) instead of
+    a DB equality probe on the hash. Signed guests match by
+    customer_id. The raw token is never stored or logged -- only its
+    sha256 hash exists server-side, and it travels in the
+    X-Participant-Token header, never in a URL.
+    """
+    import hmac
+
+    if customer_id:
+        p = session.participants.filter(customer_id=customer_id).first()
+        if p is not None:
+            return p
+    if token:
+        wanted = hash_participant_token(token)
+        for p in session.participants.exclude(token_hash=""):
+            if hmac.compare_digest(p.token_hash, wanted):
+                return p
+    return None
+
+
+def guest_session_payload(session, participant):
+    """Redacted bill for ONE participant phone (19 Dec guest privacy).
+
+    A participant token proves table membership, not seat ownership,
+    so a guest sees: their own rounds/items (own seat when a seat is
+    assigned, shared seat-0 items included), the table total and
+    balance (aggregates only), and their own share. Other seats'
+    items, other rounds' totals, participant labels/seats, payments
+    and recorded-by names never leave the staff payload. Pending
+    (unconfirmed) rounds stay out of the bill totals exactly as in
+    ``bill()``; a guest's own pending round is shown with its
+    confirm state and counted only in ``own_pending_total``.
+    """
+    from .models import Order
+
+    b = bill(session)
+    seat = participant.seat or 0
+    label = participant.guest_label or ""
+    customer_id = participant.customer_id
+
+    def _own_round(r):
+        if customer_id and r.customer_id == customer_id:
+            return True
+        return bool(label) and r.participant_label == label
+
+    def _own_items(r):
+        items = list(r.items.all())
+        if seat:
+            return [it for it in items if (it.seat or 0) in (0, seat)]
+        return items
+
+    rounds_out = []
+    own_billable_total = Decimal("0")
+    own_pending_total = Decimal("0")
+    for r in b["rounds"]:
+        own = _own_round(r)
+        items = _own_items(r) if (own or seat) else []
+        if not own and seat:
+            # Staff-entered round: surface only this seat's items,
+            # never the round total or other seats' items.
+            items = [it for it in items if (it.seat or 0) == seat]
+            if not items:
+                continue
+        elif not own:
+            continue
+        shown_total = sum((_money(it.subtotal) for it in items), Decimal("0"))
+        pending = r.confirm_state == Order.ConfirmState.PENDING_CONFIRM
+        if pending:
+            own_pending_total += shown_total
+        else:
+            own_billable_total += _money(r.total) if own and not seat else shown_total
+        rounds_out.append({
+            "order_id": r.pk, "order_number": r.order_number,
+            "round_number": r.round_number, "status": r.status,
+            "confirm_state": r.confirm_state,
+            "total": str(_money(shown_total)),
+            "items": [
+                {"id": it.id, "dish_name": it.dish_name, "qty": it.qty,
+                 "seat": it.seat, "station": it.station,
+                 "course": it.course, "is_ready": it.is_ready,
+                 "is_voided": it.is_voided, "is_comped": it.is_comped,
+                 "amount": str(_money(it.subtotal))}
+                for it in items
+            ],
+        })
+
+    own_share = own_billable_total
+    if seat:
+        try:
+            preview = split_preview(session, "seat")
+            for row in preview["seats"]:
+                if row["seat"] == seat:
+                    own_share = Decimal(row["amount"])
+                    break
+        except SessionError:
+            pass
+
+    return {
+        "id": session.pk,
+        "table_label": session.display_name,
+        "table_slug": session.table.slug if session.table_id else "",
+        "status": session.status,
+        "floor_state": session.status,
+        "participant_count": session.participants.count(),
+        "own": {
+            "label": label, "seat": seat,
+            "signed": bool(customer_id),
+        },
+        "bill": {
+            "total": str(b["total"]),
+            "balance": str(b["balance"]),
+            "own_share": str(_money(own_share)),
+            "own_pending_total": str(_money(own_pending_total)),
+        },
+        "rounds": rounds_out,
+    }

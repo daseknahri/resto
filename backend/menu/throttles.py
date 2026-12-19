@@ -197,3 +197,29 @@ class WaiterCallThrottle(SimpleRateThrottle):
             "scope": self.scope,
             "ident": _trusted_ident(self, request),
         }
+
+
+class GuestTableSessionActionThrottle(SimpleRateThrottle):
+    """Guest table-session actions (ask-bill / pay-wallet), 19 Dec.
+
+    AllowAny + slug-addressed, so key on (tenant-schema, table_slug,
+    trusted IP): one photographed QR flooding ask-bill/pay attempts
+    burns only its own bucket, and X-Forwarded-For rotation cannot
+    reset it (trusted-IP ident, 15 Dec pattern). Participant-token
+    minting itself happens in place-order (already throttled there,
+    plus the 50-participant and rounds-per-hour caps in the service).
+    """
+
+    scope = "guest_table_session_action"
+
+    def get_cache_key(self, request, view):
+        table_slug = str(getattr(view, "kwargs", {}).get("table_slug") or "")
+        schema = ""
+        try:
+            schema = getattr(getattr(connection, "tenant", None), "schema_name", "") or ""
+        except Exception:
+            pass
+        ident = _trusted_ident(self, request)
+        if table_slug:
+            ident = f"tbl:{schema}:{table_slug}:{ident}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}

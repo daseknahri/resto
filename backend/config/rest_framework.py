@@ -65,6 +65,9 @@ REST_FRAMEWORK = {
         "translate": "30/hour",
         "menu_photo_import": "20/hour",
         "waiter_call": "10/min",
+        # Guest table-session ask-bill/pay-wallet actions,
+        # keyed (schema, slug, trusted IP) -- see menu.throttles.
+        "guest_table_session_action": "60/hour",
         "wallet_transfer": "20/hour",
         # Settlement (8 Dec 2026): admin cash top-up / settle-commission
         # endpoints — per-admin-user money throttle (spec 3.1 rule 7, M-15).

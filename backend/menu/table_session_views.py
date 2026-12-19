@@ -17,6 +17,7 @@ from accounts.permissions import customer_or_none
 from . import table_session_service as svc
 from .models import Order, TableLink, TableSession
 from .views import _can_edit_tenant_order, _can_view_revenue, _is_tenant_owner, _staff_clocked_in
+from .throttles import GuestTableSessionActionThrottle
 
 
 def _err(exc: svc.SessionError):
@@ -367,21 +368,40 @@ class StaffTableSessionZSummaryView(APIView):
         })
 
 
-def _guest_on_session(request, session, customer=None):
+def _guest_participant(request, session, customer=None):
+    """Participant row proved by header token or signed customer, else None.
+
+    The token travels in the X-Participant-Token header only -- never
+    in a URL (URLs land in access logs and browser history)."""
     token = str(request.headers.get("X-Participant-Token") or "")[:128]
-    if token and session.participants.filter(
-            token_hash=svc.hash_participant_token(token)).exists():
-        return True
     customer = customer if customer is not None else customer_or_none(request)
-    return bool(customer and session.participants.filter(
-        customer_id=customer.pk).exists())
+    return svc.find_participant(
+        session, token=token,
+        customer_id=customer.pk if customer else None)
+
+
+def _guest_on_session(request, session, customer=None):
+    return _guest_participant(request, session, customer) is not None
+
+
+def _guest_not_found():
+    """One identical error shape for wrong slug, no live session, and
+    wrong/absent participant proof: guest actions must not be an
+    oracle for which tables/sessions exist (19 Dec guest privacy)."""
+    return Response({"detail": "Table not found.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND)
 
 
 # ------------------------------------------------------------------- guests
 class GuestTableSessionView(APIView):
-    """GET /api/table-session/<slug>/ -- QR scan context. Auto-opens the
-    session for snacks (waiter still confirms unsigned rounds). Returns the
-    running bill; unsigned guests see labels only, never personal data."""
+    """GET /api/table-session/<slug>/ -- QR scan context.
+
+    Slug alone yields only the table label + floor state + join
+    entry: a photographed QR can probe forever and learns nothing
+    bill-like. A participant phone (header token) or signed guest on
+    this session gets the REDACTED guest payload (own seat/items +
+    table total/balance + own share; see svc.guest_session_payload).
+    """
 
     authentication_classes = [SessionAuthentication, CustomerSessionAuthentication]
     permission_classes = [AllowAny]
@@ -389,12 +409,10 @@ class GuestTableSessionView(APIView):
     def get(self, request, table_slug):
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
         if table is None:
-            return Response({"detail": "Table not found.", "code": "not_found"},
-                            status=status.HTTP_404_NOT_FOUND)
+            return _guest_not_found()
         # GET never mutates: a photographed QR must not occupy a table.
         # Session auto-opens on the first round (attach_round) or waiter
-        # seating. Full bill only for a participant phone / signed guest
-        # on this session; anyone else with the slug sees state only.
+        # seating.
         session = svc.live_session_for_table(table.pk)
         customer = customer_or_none(request)
         payload = {
@@ -402,64 +420,74 @@ class GuestTableSessionView(APIView):
             "floor_state": session.status if session else "empty",
             "signed": customer is not None,
         }
-        if session is not None and _guest_on_session(request, session, customer):
-            full = svc.session_payload(session)
-            full.pop("payments", None)  # recorded-by names stay staff-side
-            payload.update(full)
+        if session is not None:
+            participant = _guest_participant(request, session, customer)
+            if participant is not None:
+                payload.update(svc.guest_session_payload(session, participant))
         return Response(payload)
 
 
 class GuestTableSessionActionView(APIView):
     """POST /api/table-session/<slug>/ask-bill/ | pay-wallet/
-    pay-wallet is signed-only (account + wallet); unsigned pays via waiter."""
+
+    Both actions require participant proof (header token or signed
+    guest on this session); slug alone can neither ask for the bill
+    nor pay, and failure is the identical not_found shape as a wrong
+    slug. pay-wallet additionally requires the signed account (the
+    wallet owner); an unsigned participant is told to sign in or pay
+    the waiter. Responses are the redacted guest payload -- payments
+    and recorded-by names stay staff-side.
+    """
 
     authentication_classes = [SessionAuthentication, CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [GuestTableSessionActionThrottle]
 
     def post(self, request, table_slug, action):
+        if action not in ("ask-bill", "pay-wallet"):
+            return Response({"detail": "Unknown action.", "code": "bad_action"},
+                            status=status.HTTP_400_BAD_REQUEST)
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
-        if table is None:
-            return Response({"detail": "Table not found.", "code": "not_found"},
-                            status=status.HTTP_404_NOT_FOUND)
-        session = svc.live_session_for_table(table.pk)
-        if session is None:
-            return Response({"detail": "No live session.", "code": "no_session"},
-                            status=status.HTTP_409_CONFLICT)
+        session = svc.live_session_for_table(table.pk) if table else None
+        customer = customer_or_none(request)
+        participant = (
+            _guest_participant(request, session, customer)
+            if session is not None else None
+        )
+        if participant is None:
+            return _guest_not_found()
         try:
             if action == "ask-bill":
                 session = svc.ask_bill(session)
-                return Response(svc.session_payload(session))
-            if action == "pay-wallet":
-                customer = customer_or_none(request)
-                if customer is None:
-                    return Response(
-                        {"detail": "Sign in to pay by wallet, or pay the waiter.",
-                         "code": "sign_in_required"},
-                        status=status.HTTP_403_FORBIDDEN)
-                raw_amount = request.data.get("amount")
-                amount = Decimal(str(raw_amount)) if raw_amount is not None else None
-                if amount is not None and (not amount.is_finite()
-                                           or isinstance(raw_amount, bool)):
-                    raise InvalidOperation
-                payment, _ = svc.pay_session(
-                    session, method="wallet", amount=amount,
-                    split_mode=str(request.data.get("split_mode") or "full"),
-                    split_key=str(request.data.get("split_key") or ""),
-                    item_ids=request.data.get("item_ids"),
-                    shares=request.data.get("shares"),
-                    customer_id=customer.pk,
-                    idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
-                    tenant_id=getattr(getattr(request, "tenant", None), "id", None),
-                )
-                session.refresh_from_db()
-                payload = svc.session_payload(session)
-                payload["payment_id"] = payment.pk
-                return Response(payload, status=status.HTTP_201_CREATED)
+                return Response(svc.guest_session_payload(session, participant))
+            # pay-wallet
+            if customer is None:
+                return Response(
+                    {"detail": "Sign in to pay by wallet, or pay the waiter.",
+                     "code": "sign_in_required"},
+                    status=status.HTTP_403_FORBIDDEN)
+            raw_amount = request.data.get("amount")
+            amount = Decimal(str(raw_amount)) if raw_amount is not None else None
+            if amount is not None and (not amount.is_finite()
+                                       or isinstance(raw_amount, bool)):
+                raise InvalidOperation
+            payment, _ = svc.pay_session(
+                session, method="wallet", amount=amount,
+                split_mode=str(request.data.get("split_mode") or "full"),
+                split_key=str(request.data.get("split_key") or ""),
+                item_ids=request.data.get("item_ids"),
+                shares=request.data.get("shares"),
+                customer_id=customer.pk,
+                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                tenant_id=getattr(getattr(request, "tenant", None), "id", None),
+            )
+            session.refresh_from_db()
+            payload = svc.guest_session_payload(session, participant)
+            payload["payment_id"] = payment.pk
+            return Response(payload, status=status.HTTP_201_CREATED)
         except svc.SessionError as exc:
             return _err(exc)
         except InvalidOperation:
             return Response({"detail": "amount must be a decimal.",
                              "code": "bad_amount"},
                             status=status.HTTP_400_BAD_REQUEST)
-        return Response({"detail": "Unknown action.", "code": "bad_action"},
-                        status=status.HTTP_400_BAD_REQUEST)
