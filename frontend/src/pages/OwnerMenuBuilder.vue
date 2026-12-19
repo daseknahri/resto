@@ -66,6 +66,9 @@
     <!-- Menu-only renewal proof: scans + WhatsApp orders started (30d). -->
     <MenuOnlyRenewalCard v-if="tenant.isMenuOnlyMode" />
 
+    <!-- P1 -> P2 upgrade prompt: orders in dashboard, delivery, wallet. -->
+    <ProductUpgradeCard v-if="tenant.isMenuOnlyMode" />
+
     <div
       :id="'owner-mb-panel-' + activeTab"
       ref="mbPanelRef"
@@ -252,6 +255,7 @@ import TemplatePickerModal from "../components/TemplatePickerModal.vue";
 import MenuPhotoImportDialog from "../components/MenuPhotoImportDialog.vue";
 import MenuQrCard from "../components/MenuQrCard.vue";
 import MenuOnlyRenewalCard from "../components/MenuOnlyRenewalCard.vue";
+import ProductUpgradeCard from "../components/ProductUpgradeCard.vue";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useToastStore } from "../stores/toast";

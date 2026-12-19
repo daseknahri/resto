@@ -55,6 +55,12 @@ export const BRAND_DOMAIN =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_BRAND_DOMAIN) ||
   "menu.kepoli.app";
 
+/** Cash/support WhatsApp (user ruling 19 Dec 2026: same number for
+ * Gestion Auto + Rostoy). Env override for a future dedicated line. */
+export const SUPPORT_WHATSAPP =
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPPORT_WHATSAPP) ||
+  "0618201196";
+
 export const SUPPORT_EMAIL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPPORT_EMAIL) ||
   "contact@kepoli.app";
@@ -76,5 +82,6 @@ export default {
   DRIVER_BRAND_DESCRIPTION,
   BRAND_DOMAIN,
   SUPPORT_EMAIL,
+  SUPPORT_WHATSAPP,
   DEMO_MENU_URL,
 };

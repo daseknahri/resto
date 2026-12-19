@@ -37,7 +37,8 @@ waiter calls + staff chat, tables management, reservations dashboard/waitlist
 owner order mutations, driver cash-out/hand-in + driver list, delivery
 zone/radius admin, cash drawer + Z report, owner wallet/loyalty/
 customers/promotions/ingredients/recipes/branches/flash-sales/campaigns,
-staff account management, and POS analytics exports. Marketplace
+staff account management, the owner reservations board (P1 reservations
+arrive on WhatsApp), and POS analytics exports. Marketplace
 in-system orders for a menu-only tenant are refused in the marketplace
 view itself (it runs on the public host, keyed by slug, so this
 tenant-host middleware cannot see it), and menu-only tenants are excluded
@@ -88,6 +89,10 @@ _BLOCKED_PREFIXES = (
     "/api/owner/flash-sales/",
     "/api/owner/campaigns/",
     "/api/owner/staff/",
+    # Product 1 ruling (19 Dec 2026): reservations land on the owner's
+    # WhatsApp; the reservations board is Product 2/3. (18 Dec briefly
+    # opened it for menu-only; superseded.)
+    "/api/owner/reservations/",
     # NOTE: /api/owner/analytics/export/ (aggregate CSV) and
     # /api/owner/data-export/ (owner's own data) are deliberately NOT
     # blocked — see module docstring. POS analytics stay blocked:

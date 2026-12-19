@@ -272,7 +272,7 @@
             >
               <svg v-if="lead.submitting" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-4 w-4 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
               <AppIcon v-else name="calendar" class="h-4 w-4 shrink-0" aria-hidden="true" />
-              {{ lead.submitting ? t("reservationPage.sending") : submitted ? t("reservationPage.requestSent") : t("reservationPage.submitReservation") }}
+              {{ lead.submitting ? t("reservationPage.sending") : submitted ? t("reservationPage.requestSent") : isMenuOnly ? t("reservationPage.whatsappSubmit") : t("reservationPage.submitReservation") }}
             </button>
             <div v-if="lead.error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
               <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
@@ -379,6 +379,7 @@ import { useCustomerStore } from "../stores/customer";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
 import { toWaPhone } from "../lib/phone";
+import { buildReservationWhatsappUrl } from "../lib/reservationWhatsapp";
 
 const tenant = useTenantStore();
 const lead = useLeadStore();
@@ -394,7 +395,11 @@ const quickTimes = ["12:00", "13:00", "14:00", "19:00", "20:00", "21:00"];
 const availabilityLoading = ref(false);
 const availabilitySlots = ref([]); // [{ time, datetime, used, max, available, full }]
 const availabilityError = ref(false); // last /availability/ fetch failed (C-16)
+// Product 1 (menu-only): reservations go to the owner's WhatsApp; there
+// is no capacity board, waitlist or in-system lead (P2/P3 surfaces).
+const isMenuOnly = computed(() => tenant.isMenuOnlyMode === true);
 const capacityEnabled = computed(() => {
+  if (isMenuOnly.value) return false;
   const p = meta.value?.profile;
   return Boolean(p?.max_covers_per_slot && Number(p.max_covers_per_slot) > 0);
 });
@@ -597,6 +602,13 @@ const validate = () => {
     errors.date = t("reservationPage.pastDateError");
     valid = false;
   }
+  if (isMenuOnly.value) {
+    // WhatsApp message must be complete on its own: who, how to reply,
+    // when, how many. The owner confirms in the chat.
+    if (!form.phone) { errors.phone = t("reservationPage.contactRequired"); valid = false; }
+    if (!form.date) { errors.date = t("reservationPage.dateRequired"); valid = false; }
+    if (!form.time) { errors.time = t("reservationPage.timeRequired"); valid = false; }
+  }
   if (form.date && form.time) {
     let combined;
     try {
@@ -636,6 +648,32 @@ const submitReservation = async () => {
   if (submitted.value) return;
   lead.$patch({ error: null });
   if (!validate()) return;
+
+  if (isMenuOnly.value) {
+    const url = buildReservationWhatsappUrl({
+      ownerWhatsapp: profile.value?.whatsapp || "",
+      ownerPhone: profile.value?.phone || "",
+      template: t("reservationPage.whatsappReservationMessage"),
+      fields: {
+        tenant: meta.value?.name || t("customerLayout.fallbackTenantName"),
+        name: form.name,
+        phone: form.phone,
+        party: form.party_size,
+        date: form.date,
+        time: form.time,
+        note: form.note,
+      },
+    });
+    if (!url) {
+      toast.show(t("reservationPage.whatsappMissingNumber"), "error");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    submitted.value = true;
+    trackEvent("reservation_whatsapp_handoff", { source: "customer_reservation_page" });
+    toast.show(t("reservationPage.whatsappOpened"), "success");
+    return;
+  }
 
   // Combine date + time into an ISO datetime string for booked_for field
   let bookedFor = null;
