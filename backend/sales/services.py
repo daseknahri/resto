@@ -131,6 +131,8 @@ class TierUpgradeDecisionResult:
     tenant: Tenant
     previous_plan: Plan
     new_plan: Plan
+    prorated_amount: object = None
+    period_end: object = None
 
 
 class OwnerAlreadyActivatedError(ValueError):
@@ -1072,47 +1074,104 @@ def decide_tier_upgrade_request(
                     new_plan=previous_plan,
                 )
 
-            # HARD HOLD (18 Dec 2026): tier-upgrade proration is unruled.
-            # Approving here used to end the current subscription today and
-            # create an OPEN-ENDED (end_date=None) subscription on the target
-            # plan with no invoice and no payment required -- i.e. the full
-            # 249 MAD plan free forever, remaining paid/trial time erased,
-            # and Profile.menu_only_mode never cleared so a 99->249 owner
-            # stayed POS-blocked anyway. Until the owner rules on proration
-            # (credit for remaining period? full price? switch at renewal?)
-            # approvals are refused in code, not just SOP. Rejection stays
-            # available; requests still record demand. Removing this guard
-            # must ship WITH the ruled billing policy + menu_only clearing.
-            raise ValueError(
-                "Tier-upgrade approvals are on hold until the proration "
-                "policy is decided. This request stays pending; it can be "
-                "rejected, but not approved yet."
-            )
-
+            # Proration ruling (20 Dec 2026): upgrade is effective
+            # immediately on payment of the prorated difference for the
+            # remaining days of the current period (whole MAD, minimum
+            # 10 MAD, period end unchanged; downgrade is scheduled at
+            # renewal in sales.billing.schedule_tier_downgrade). Approval
+            # IS the payment record (cash/wire collected offline), so it
+            # is refused unless the exact prorated amount is recorded --
+            # never the old open-ended, never-billed subscription, and
+            # Profile.menu_only_mode is cleared so a 99 -> 149/249 owner
+            # is not left product-blocked on the plan they just bought.
             if not getattr(target_plan, "is_active", True):
                 raise ValueError(
                     f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. Activate this plan before approval."
                 )
 
-            if previous_plan and not is_plan_upgrade(getattr(previous_plan, "code", ""), getattr(target_plan, "code", "")):
+            from tenancy.menu_only import tenant_menu_only_mode
+            _menu_only = tenant_menu_only_mode(tenant_obj)
+            _effective_code = "starter" if _menu_only else getattr(previous_plan, "code", "")
+            if not is_plan_upgrade(_effective_code, getattr(target_plan, "code", "")):
                 raise ValueError("Tenant plan already matches or exceeds this target tier.")
+            # A menu-only tenant may sit on a higher Plan row while
+            # paying the 99 MAD product; prorate from what they pay.
+            effective_current_plan = previous_plan
+            if _menu_only and getattr(previous_plan, "code", "") != "starter":
+                effective_current_plan = (
+                    Plan.objects.filter(code="starter").first() or previous_plan
+                )
 
-            tenant_obj.plan = target_plan
-            tenant_obj.save(update_fields=["plan"])
-
-            today = timezone.now().date()
-            Subscription.objects.filter(tenant=tenant_obj, status="active").exclude(plan=target_plan).update(
-                status="ended",
-                end_date=today,
+            from .billing import _reprice_unpaid_invoices, _set_menu_only_mode, upgrade_proration_quote
+            today = timezone.localdate()
+            quote = upgrade_proration_quote(
+                tenant_obj, effective_current_plan, target_plan, today=today
             )
-            Subscription.objects.update_or_create(
-                tenant=tenant_obj,
-                plan=target_plan,
-                defaults={
-                    "status": "active",
-                    "start_date": today,
-                    "end_date": None,
-                },
+            due = quote["amount"]
+            if invoice_amount is None or str(invoice_amount).strip() == "":
+                if due > 0:
+                    raise ValueError(
+                        f"Prorated upgrade payment of {due} {quote['currency']} is required "
+                        f"before approval ({quote['remaining_days']} of {quote['period_days']} "
+                        f"days remaining in the current period). Record the exact amount "
+                        f"collected; the request stays pending until then."
+                    )
+                paid = due
+            else:
+                from decimal import Decimal as _Dec, InvalidOperation
+                try:
+                    paid = _Dec(str(invoice_amount)).quantize(_Dec("0.01"))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ValueError("Invoice amount must be a number.") from None
+                if paid != due:
+                    raise ValueError(
+                        f"Prorated upgrade payment must equal {due} {quote['currency']} "
+                        f"({quote['remaining_days']} of {quote['period_days']} days remaining "
+                        f"in the current period); got {paid}. The request stays pending."
+                    )
+            if invoice_currency and str(invoice_currency).strip().upper()[:8] != quote["currency"]:
+                raise ValueError(
+                    f"Prorated upgrade payment currency must be {quote['currency']}."
+                )
+
+            # QuerySet update, not tenant_obj.save(): a freshly fetched
+            # Tenant has auto_create_schema=True, so save() would try to
+            # (re)build the tenant schema inside this transaction --
+            # AddIndexConcurrently migrations cannot run there.
+            Tenant.objects.filter(pk=tenant_obj.pk).update(plan=target_plan)
+            tenant_obj.plan = target_plan
+            _set_menu_only_mode(tenant_obj.id, target_plan)
+
+            sub = quote["subscription"]
+            if sub is None:
+                sub = Subscription.objects.create(
+                    tenant=tenant_obj, plan=target_plan, status="active",
+                    start_date=today, end_date=quote["period_end"],
+                )
+            else:
+                sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+                sub.plan = target_plan
+                # An approved upgrade supersedes any scheduled downgrade.
+                sub.pending_plan = None
+                sub.pending_plan_effective_date = None
+                if quote["basis"] == "open_ended":
+                    # Bound the previously open-ended subscription so
+                    # renewal bills the full target price.
+                    sub.end_date = quote["period_end"]
+                if quote["basis"] != "trial" and sub.status in ("ended", "canceled"):
+                    sub.status = "active"
+                sub.save(update_fields=[
+                    "plan", "pending_plan", "pending_plan_effective_date",
+                    "end_date", "status",
+                ])
+            # Future-period invoices (trial-end / renewal already
+            # generated) bill the full target price; the running
+            # period keeps its old amount (old price + prorated
+            # difference collected here = correct total), and every
+            # unpaid invoice points at the target plan so recording a
+            # payment can never revert this upgrade.
+            _reprice_unpaid_invoices(
+                tenant_obj.id, target_plan, amount_from=None, today=today
             )
 
             upgrade_request.status = TierUpgradeRequest.Status.APPROVED
@@ -1121,31 +1180,18 @@ def decide_tier_upgrade_request(
                 upgrade_request.payment_reference = payment_reference.strip()
             upgrade_request.approved_by = actor if getattr(actor, "is_authenticated", False) else None
             upgrade_request.decided_at = timezone.now()
-            # Persist invoice_amount so the owner can download a receipt without a manual
-            # Django-admin edit. None leaves it unchanged (no amount provided yet).
-            _save_fields = [
-                "status",
-                "admin_note",
-                "payment_reference",
-                "approved_by",
-                "decided_at",
-                "updated_at",
-            ]
-            if invoice_amount is not None:
-                from decimal import Decimal as _Dec, InvalidOperation
-                try:
-                    upgrade_request.invoice_amount = _Dec(str(invoice_amount)).quantize(_Dec("0.01"))
-                    _save_fields.append("invoice_amount")
-                except (InvalidOperation, TypeError, ValueError):
-                    pass  # ignore malformed amounts — do not crash the approval
-            if invoice_currency:
-                upgrade_request.invoice_currency = str(invoice_currency).strip().upper()[:8]
-                _save_fields.append("invoice_currency")
-            upgrade_request.save(update_fields=_save_fields)
+            upgrade_request.invoice_amount = paid
+            upgrade_request.invoice_currency = quote["currency"]
+            upgrade_request.save(update_fields=[
+                "status", "admin_note", "payment_reference", "approved_by",
+                "decided_at", "invoice_amount", "invoice_currency", "updated_at",
+            ])
 
             return TierUpgradeDecisionResult(
                 upgrade_request=upgrade_request,
                 tenant=tenant_obj,
                 previous_plan=previous_plan,
                 new_plan=target_plan,
+                prorated_amount=paid,
+                period_end=quote["period_end"],
             )

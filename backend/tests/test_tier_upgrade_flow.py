@@ -98,7 +98,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
     @patch("sales.services.schema_context")
     @patch("sales.services.Subscription.objects")
     @patch("sales.services.TierUpgradeRequest.objects")
-    def test_decide_upgrade_approve_is_held_until_proration_ruled(
+    def test_decide_upgrade_approve_requires_exact_prorated_payment(
         self,
         upgrade_objects,
         subscription_objects,
@@ -122,18 +122,29 @@ class TierUpgradeServiceTests(SimpleTestCase):
         upgrade_objects.select_for_update.return_value.select_related.return_value.get.return_value = request_obj
 
         actor = Mock(is_authenticated=True)
-        # 18 Dec 2026 hard hold: approval used to create an open-ended,
-        # never-billed subscription (full plan free forever). Until the
-        # proration policy is ruled, approve must refuse BEFORE any
-        # mutation: request stays pending, tenant/subscription untouched.
-        with self.assertRaisesMessage(ValueError, "on hold until the proration"):
-            decide_tier_upgrade_request(
-                request_id=3,
-                decision="approve",
-                actor=actor,
-                admin_note="cash confirmed",
-                payment_reference="cash-2026-03-06",
-            )
+        # Proration ruling (20 Dec 2026): approval is the payment
+        # record, so approving without the exact prorated amount must
+        # refuse BEFORE any mutation: request stays pending,
+        # tenant/subscription untouched.
+        from datetime import date
+        from decimal import Decimal
+
+        quote = {
+            "amount": Decimal("25.00"), "currency": "MAD",
+            "remaining_days": 15, "period_days": 30,
+            "period_start": date(2026, 12, 1), "period_end": date(2026, 12, 31),
+            "basis": "invoice_period", "subscription": None,
+        }
+        with patch("tenancy.menu_only.tenant_menu_only_mode", return_value=False), \
+                patch("sales.billing.upgrade_proration_quote", return_value=quote):
+            with self.assertRaisesMessage(ValueError, "25.00 MAD"):
+                decide_tier_upgrade_request(
+                    request_id=3,
+                    decision="approve",
+                    actor=actor,
+                    admin_note="cash confirmed",
+                    payment_reference="cash-2026-03-06",
+                )
 
         self.assertEqual(request_obj.status, TierUpgradeRequest.Status.PENDING)
         tenant_obj.save.assert_not_called()
@@ -253,6 +264,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["current_tier_code"], "basic")
+        self.assertFalse(response.data["approvals_held_proration"])
         self.assertEqual([row["code"] for row in response.data["targets"]], ["growth", "pro"])
         self.assertTrue(response.data["targets"][0]["can_request"])
         self.assertFalse(response.data["targets"][1]["is_active"])

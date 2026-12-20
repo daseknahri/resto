@@ -185,16 +185,25 @@ class UpgradePathDbTests(TransactionTestCase):
         self.tenant = _tenant("upgrade-shop", self.starter)
         Profile.objects.create(tenant=self.tenant, business_type="retail", menu_only_mode=True)
 
-    def test_p1_to_p2_request_then_approval_held_proration(self):
+    def test_p1_to_p2_request_then_prorated_approval(self):
         from sales.services import create_tier_upgrade_request, decide_tier_upgrade_request
+        from tenancy.models import Profile, Tenant
 
         req = create_tier_upgrade_request(
             tenant=self.tenant, requester=None, target_plan_code="online_ordering")
         self.assertEqual(req.target_plan.code, "growth")
-        with self.assertRaisesMessage(ValueError, "proration"):
+        # No subscription period on record: full monthly difference
+        # (149 - 99 = 50 MAD) must be recorded before approval.
+        with self.assertRaisesMessage(ValueError, "50.00 MAD"):
             decide_tier_upgrade_request(request_id=req.id, decision="approve", actor=None)
         req.refresh_from_db()
         self.assertEqual(req.status, "pending")
+        decide_tier_upgrade_request(
+            request_id=req.id, decision="approve", actor=None, invoice_amount="50.00")
+        req.refresh_from_db()
+        self.assertEqual(req.status, "approved")
+        self.assertEqual(Tenant.objects.get(pk=self.tenant.pk).plan.code, "growth")
+        self.assertFalse(Profile.objects.get(tenant=self.tenant).menu_only_mode)
 
     def test_downgrade_refused(self):
         from sales.services import create_tier_upgrade_request

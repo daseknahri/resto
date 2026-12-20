@@ -505,22 +505,28 @@ class Hardening18bTests(TransactionTestCase):
         self.assertFalse(SubscriptionInvoice.objects.filter(tenant=tenant).exists())
         self.assertFalse(Profile.objects.filter(tenant=tenant).exists())
 
-    def test_tier_upgrade_approve_refused_and_nothing_mutates(self):
+    def test_tier_upgrade_approve_requires_exact_prorated_amount(self):
+        from sales.billing import upgrade_proration_quote
         from sales.models import Subscription, TierUpgradeRequest
         from sales.services import decide_tier_upgrade_request
 
         tenant = _tenant("upgrade-resto", self.starter)
         actor = self._owner(tenant, "upgrade@example.com")
+        end_date = timezone.localdate() + timedelta(days=20)
         sub = Subscription.objects.create(
             tenant=tenant, plan=self.starter, status="active",
-            end_date=timezone.localdate() + timedelta(days=20),
+            end_date=end_date,
         )
         req = TierUpgradeRequest.objects.create(
             tenant=tenant, requester=actor,
             current_plan=self.starter, target_plan=self.pro,
             payment_method="cash", payment_reference="cash-1",
         )
-        with self.assertRaisesMessage(ValueError, "on hold until the proration"):
+        quote = upgrade_proration_quote(tenant, self.starter, self.pro)
+        self.assertGreater(quote["amount"], 0)
+        # Full target price is NOT the prorated amount; approval refuses
+        # and nothing mutates.
+        with self.assertRaisesMessage(ValueError, "must equal"):
             decide_tier_upgrade_request(
                 request_id=req.id, decision="approve", actor=actor,
                 payment_reference="cash-1", invoice_amount="249.00",
@@ -531,11 +537,17 @@ class Hardening18bTests(TransactionTestCase):
         self.assertEqual(req.status, TierUpgradeRequest.Status.PENDING)
         self.assertEqual(tenant.plan_id, self.starter.id)
         self.assertEqual(sub.status, "active")
-        self.assertIsNotNone(sub.end_date)
-        self.assertEqual(Subscription.objects.filter(tenant=tenant).count(), 1)
-        # Rejection still works under the hold.
+        self.assertEqual(sub.end_date, end_date)
+        # Exact prorated amount approves immediately, period end unchanged.
         result = decide_tier_upgrade_request(
-            request_id=req.id, decision="reject", actor=actor,
-            admin_note="approvals on hold",
+            request_id=req.id, decision="approve", actor=actor,
+            payment_reference="cash-1", invoice_amount=str(quote["amount"]),
         )
-        self.assertEqual(result.upgrade_request.status, TierUpgradeRequest.Status.REJECTED)
+        self.assertEqual(result.upgrade_request.status, TierUpgradeRequest.Status.APPROVED)
+        self.assertEqual(result.prorated_amount, quote["amount"])
+        tenant.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertEqual(tenant.plan_id, self.pro.id)
+        self.assertEqual(sub.plan_id, self.pro.id)
+        self.assertEqual(sub.end_date, end_date)
+        self.assertEqual(Subscription.objects.filter(tenant=tenant).count(), 1)

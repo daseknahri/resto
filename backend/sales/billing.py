@@ -27,7 +27,7 @@ from __future__ import annotations
 import calendar
 import os
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import quote_plus
 
 from django.conf import settings
@@ -36,10 +36,10 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
 
-from tenancy.models import Tenant
-from tenancy.tiering import external_plan_code
+from tenancy.models import Profile, Tenant
+from tenancy.tiering import external_plan_code, plan_tier_order
 
-from .models import AdminAuditLog, Subscription, SubscriptionInvoice
+from .models import AdminAuditLog, Subscription, SubscriptionInvoice, TierUpgradeRequest
 
 def _trial_days_from_env(value) -> int:
     """Parse KEPOLI_TRIAL_DAYS fail-safe: a typo must never crash import
@@ -119,6 +119,233 @@ def ensure_invoice_for_period(tenant, plan, period_start: date) -> SubscriptionI
     return invoice
 
 
+
+# -- Proration ruling (20 Dec 2026) --------------------------------------
+# Upgrade: effective immediately on payment of the prorated difference
+# (new - old) x remaining days / period days, rounded to whole MAD,
+# minimum 10 MAD; the current period end does not move, so renewal
+# bills the full new price. Downgrade: scheduled at renewal, no refund,
+# no immediate change. This is the ONLY tier-change money path: admin
+# approval without the exact prorated amount is refused in
+# sales.services.decide_tier_upgrade_request.
+MIN_PRORATED_UPGRADE_MAD = Decimal("10")
+
+
+def subtract_one_month(d: date) -> date:
+    month = d.month - 1
+    year = d.year + (month - 1) // 12
+    month = (month - 1) % 12 + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today) -> Decimal:
+    """Prorated difference for the remaining days of a paid period.
+
+    Whole-MAD, ROUND_HALF_UP, minimum 10 MAD while any paid day
+    remains. Zero remaining days (upgrade on/after period end) charges
+    nothing -- renewal then bills the full target price, and the 10 MAD
+    floor must not invent a charge for a period that is already over.
+    """
+    diff = Decimal(str(target_amount)) - Decimal(str(current_amount))
+    period_days = (period_end - period_start).days
+    remaining_days = max(0, min((period_end - today).days, period_days))
+    if diff <= 0 or period_days <= 0 or remaining_days <= 0:
+        return Decimal("0.00")
+    raw = diff * Decimal(remaining_days) / Decimal(period_days)
+    rounded = raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return max(MIN_PRORATED_UPGRADE_MAD, rounded).quantize(Decimal("0.01"))
+
+
+def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | None = None) -> dict:
+    """What an upgrade approval must collect today, and the period it covers.
+
+    Basis, in order: in-trial (free -- the first paid invoice is
+    repriced to the target, charging for free trial days would punish
+    upgrading early); the invoice period covering today; the bounded
+    subscription period ending at end_date (one calendar month); an
+    expired subscription (nothing left to prorate, renewal bills the
+    target); open-ended / missing subscription (no paid period on
+    record, so the full monthly difference and a new bounded period
+    ending one month from today -- never the old open-ended free
+    subscription). Caller holds the public schema.
+    """
+    today = today or timezone.localdate()
+    current_amount = plan_amount(current_plan)
+    target_amount = plan_amount(target_plan)
+    if target_amount <= 0:
+        raise ValueError("Target plan price is not configured; refusing to approve an unpriced upgrade.")
+    currency = getattr(target_plan, "currency", "") or "MAD"
+    sub = latest_subscription(tenant)
+    quote = {
+        "amount": Decimal("0.00"), "currency": currency,
+        "current_amount": current_amount, "target_amount": target_amount,
+        "period_start": today, "period_end": today,
+        "remaining_days": 0, "period_days": 0, "basis": "expired",
+        "subscription": sub,
+    }
+    if sub is not None and sub.trial_ends_at is not None:
+        trial_end = timezone.localtime(sub.trial_ends_at).date()
+        if trial_end > today:
+            quote.update(basis="trial", period_start=today, period_end=trial_end,
+                         remaining_days=(trial_end - today).days,
+                         period_days=max((trial_end - today).days, 0))
+            return quote
+    invoice = (
+        SubscriptionInvoice.objects.filter(
+            tenant_id=tenant.id, period_start__lte=today, period_end__gt=today,
+        ).exclude(status=SubscriptionInvoice.Status.VOID)
+        .order_by("-period_start", "-id").first()
+    )
+    if invoice is not None:
+        period_start, period_end = invoice.period_start, invoice.period_end
+        quote.update(
+            basis="invoice_period", period_start=period_start, period_end=period_end,
+            remaining_days=(period_end - today).days,
+            period_days=(period_end - period_start).days,
+            amount=prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today),
+        )
+        return quote
+    if sub is not None and sub.end_date is not None and sub.end_date > today:
+        period_end = sub.end_date
+        period_start = subtract_one_month(period_end)
+        quote.update(
+            basis="subscription_period", period_start=period_start, period_end=period_end,
+            remaining_days=(period_end - today).days,
+            period_days=(period_end - period_start).days,
+            amount=prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today),
+        )
+        return quote
+    if sub is not None and sub.end_date is not None:
+        quote.update(basis="expired", period_start=sub.end_date, period_end=sub.end_date)
+        return quote
+    period_end = add_one_month(today)
+    quote.update(
+        basis="open_ended", period_start=today, period_end=period_end,
+        remaining_days=(period_end - today).days,
+        period_days=(period_end - today).days,
+        amount=prorated_upgrade_amount(current_amount, target_amount, today, period_end, today),
+    )
+    return quote
+
+
+def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today: date, plan_from: date | None = None) -> None:
+    """Point unpaid invoices at ``plan`` so recording a payment can never
+    revert a tier change (record_payment sets sub.plan = invoice.plan).
+
+    Amounts only change for periods that have not started yet (or, when
+    ``amount_from`` is given, periods starting on/after it): a period
+    already running was priced at the old tier plus, for an upgrade,
+    the prorated difference collected separately.
+    """
+    unpaid = SubscriptionInvoice.objects.filter(tenant_id=tenant_id).exclude(
+        status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
+    )
+    for invoice in unpaid:
+        if plan_from is not None and invoice.period_start < plan_from:
+            continue
+        fields = []
+        if invoice.plan_id != plan.id:
+            invoice.plan = plan
+            fields.append("plan")
+        reprice = invoice.period_start > today or (
+            amount_from is not None and invoice.period_start >= amount_from
+        )
+        if reprice:
+            amount = plan_amount(plan)
+            if amount > 0 and invoice.amount != amount:
+                invoice.amount = amount
+                fields.append("amount")
+            currency = getattr(plan, "currency", "") or "MAD"
+            if invoice.currency != currency:
+                invoice.currency = currency
+                fields.append("currency")
+        if fields:
+            invoice.save(update_fields=fields + ["updated_at"])
+
+
+def _set_menu_only_mode(tenant_id, plan) -> None:
+    Profile.objects.filter(tenant_id=tenant_id).update(
+        menu_only_mode=(getattr(plan, "code", "") == "starter")
+    )
+
+
+def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> dict:
+    """Schedule a downgrade at renewal (20 Dec ruling): no refund, the
+    current tier keeps working until the current period ends, renewal
+    bills the lower price. Nothing is deleted; higher-tier data simply
+    becomes product-gated (read/export stay open) once applied.
+    """
+    today = today or timezone.localdate()
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+        from tenancy.menu_only import tenant_menu_only_mode
+        current_code = "starter" if tenant_menu_only_mode(tenant_obj) else getattr(tenant_obj.plan, "code", "")
+        if not getattr(target_plan, "is_active", True):
+            raise ValueError(
+                f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. "
+                "Activate this plan before scheduling a downgrade to it."
+            )
+        if plan_tier_order(getattr(target_plan, "code", "")) >= plan_tier_order(current_code):
+            raise ValueError("Target plan must be lower than the current plan to schedule a downgrade.")
+        sub = latest_subscription(tenant_obj)
+        if sub is None:
+            sub = Subscription.objects.create(tenant=tenant_obj, plan=tenant_obj.plan)
+        else:
+            sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+        if sub.trial_ends_at is not None and timezone.localtime(sub.trial_ends_at).date() > today:
+            effective = timezone.localtime(sub.trial_ends_at).date()
+        elif sub.end_date is not None and sub.end_date > today:
+            effective = sub.end_date
+        else:
+            # No paid period remains (expired / open-ended): renewal is now.
+            effective = today
+        sub.pending_plan = target_plan
+        sub.pending_plan_effective_date = effective
+        sub.save(update_fields=["pending_plan", "pending_plan_effective_date"])
+        # Latest owner intent wins: a scheduled downgrade cancels any
+        # still-pending upgrade request instead of trapping the owner
+        # behind a request there is no cancel endpoint for.
+        TierUpgradeRequest.objects.filter(
+            tenant=tenant_obj, status=TierUpgradeRequest.Status.PENDING
+        ).update(status=TierUpgradeRequest.Status.CANCELED, decided_at=timezone.now())
+        # A renewal/trial invoice already generated for the next period
+        # must bill the lower price, not the tier being left.
+        _reprice_unpaid_invoices(tenant_obj.id, target_plan, amount_from=effective, today=today, plan_from=effective)
+        return {
+            "tenant": tenant_obj, "subscription": sub,
+            "current_plan": tenant_obj.plan, "pending_plan": target_plan,
+            "effective_date": effective, "refund_amount": Decimal("0.00"),
+        }
+
+
+def apply_pending_plan_change(tenant, today: date | None = None) -> bool:
+    """Apply a scheduled downgrade whose renewal date has been reached.
+
+    Called at the top of sync_tenant_billing (owner billing reads +
+    enforce_subscriptions cron), before any renewal invoice is
+    generated, so the new period bills the lower tier. Caller holds
+    the public schema.
+    """
+    today = today or timezone.localdate()
+    sub = latest_subscription(tenant)
+    if sub is None or sub.pending_plan_id is None:
+        return False
+    effective = sub.pending_plan_effective_date
+    if effective is not None and effective > today:
+        return False
+    target_plan = sub.pending_plan
+    Tenant.objects.filter(pk=tenant.id).update(plan=target_plan)
+    tenant.plan = target_plan
+    _set_menu_only_mode(tenant.id, target_plan)
+    sub.plan = target_plan
+    sub.pending_plan = None
+    sub.pending_plan_effective_date = None
+    sub.save(update_fields=["plan", "pending_plan", "pending_plan_effective_date"])
+    _reprice_unpaid_invoices(tenant.id, target_plan, amount_from=effective, today=today)
+    return True
+
+
 def invoice_effective_status(invoice, today: date | None = None) -> str:
     today = today or timezone.localdate()
     if invoice.status in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID):
@@ -139,6 +366,9 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     """
     today = today or timezone.localdate()
     now = timezone.now()
+    # Scheduled downgrade lands at renewal, before the renewal invoice
+    # for the new period is generated below (20 Dec proration ruling).
+    apply_pending_plan_change(tenant, today=today)
     sub = latest_subscription(tenant)
     if sub is not None:
         plan = sub.plan
@@ -253,6 +483,14 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         ),
         "subscription_status": getattr(sub, "status", None) if sub else None,
         "subscription_end_date": sub.end_date.isoformat() if sub and sub.end_date else None,
+        "pending_plan_code": (
+            external_plan_code(sub.pending_plan.code)
+            if sub is not None and getattr(sub, "pending_plan_id", None) else None
+        ),
+        "pending_plan_effective_date": (
+            sub.pending_plan_effective_date.isoformat()
+            if sub is not None and getattr(sub, "pending_plan_effective_date", None) else None
+        ),
         "current_invoice": serialize_invoice(current) if current is not None else None,
         "invoices": [serialize_invoice(i) for i in invoices],
         "amount_due": (

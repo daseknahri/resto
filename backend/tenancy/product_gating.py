@@ -142,6 +142,7 @@ _SHARED_EXACT = {
     "/api/branches/",
     "/api/tier-upgrade-targets/",
     "/api/tier-upgrade-requests/",
+    "/api/tier-downgrade/",
     "/api/login/",
     "/api/logout/",
     "/api/session/",

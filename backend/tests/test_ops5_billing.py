@@ -27,7 +27,6 @@ Sentinel: max_dishes=0 / max_staff_accounts=0 → unlimited (falsy guard in both
 """
 from __future__ import annotations
 
-import unittest
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -520,16 +519,12 @@ class TestAdminLiveOrdersView(SimpleTestCase):
 # G — Billing: invoice_amount persisted on approve
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@unittest.skip(
-    "18 Dec 2026: tier-upgrade approvals hard-held until proration is ruled "
-    "(approve created an open-ended never-billed subscription). Re-enable "
-    "with the ruled billing policy; hold behaviour is covered in "
-    "test_tier_upgrade_flow + Hardening18bTests."
-)
 class TestInvoiceAmountOnApprove(SimpleTestCase):
-    """decide_tier_upgrade_request must set invoice_amount on the upgrade_request
-    when invoice_amount is provided, and must save it via update_fields.
-    When invoice_amount=None, the field must not be touched."""
+    """Proration ruling (20 Dec 2026): decide_tier_upgrade_request records
+    the exact prorated amount collected on the upgrade_request and saves
+    it via update_fields. The quote is mocked to the amount under test;
+    exact-amount enforcement itself is covered in
+    test_proration_2026_12_20."""
 
     def _run_decide(self, invoice_amount=None, invoice_currency="", decision="approve"):
         """Run decide_tier_upgrade_request with mocked DB and return (upgrade_request, saved_fields)."""
@@ -579,13 +574,25 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
         # Patch is_plan_upgrade to return True so we don't short-circuit.
         # transaction.atomic must also be patched because SimpleTestCase disallows DB access.
         # MagicMock supports __enter__/__exit__ so it works as a context manager directly.
+        from datetime import date as _date
+        quote_amount = Decimal(str(invoice_amount)) if invoice_amount is not None else Decimal("0.00")
+        quote = {
+            "amount": quote_amount, "currency": "MAD",
+            "remaining_days": 15, "period_days": 30,
+            "period_start": _date(2026, 12, 1), "period_end": _date(2026, 12, 31),
+            "basis": "open_ended", "subscription": None,
+        }
         with patch("django_tenants.utils.get_public_schema_name", return_value=public_schema), \
              patch("django_tenants.utils.schema_context", side_effect=fake_schema_context), \
              patch("sales.services.transaction.atomic", return_value=MagicMock(__enter__=MagicMock(return_value=None), __exit__=MagicMock(return_value=False))), \
              patch("sales.services.TierUpgradeRequest.objects") as mock_req_qs, \
              patch("sales.services.Tenant.objects") as mock_tenant_qs, \
              patch("sales.services.Subscription.objects") as mock_sub_qs, \
-             patch("sales.services.is_plan_upgrade", return_value=True):
+             patch("sales.services.is_plan_upgrade", return_value=True), \
+             patch("tenancy.menu_only.tenant_menu_only_mode", return_value=False), \
+             patch("sales.billing.upgrade_proration_quote", return_value=quote), \
+             patch("sales.billing._reprice_unpaid_invoices"), \
+             patch("sales.billing._set_menu_only_mode"):
 
             # Real chain is select_for_update().select_related(...).get() — the
             # .select_related hop must be in the mock or .get() returns a bare mock
@@ -625,10 +632,12 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
         self.assertEqual(upgrade_request.invoice_currency, "MAD")
         self.assertIn("invoice_currency", saved_fields)
 
-    def test_invoice_amount_none_not_in_save_fields(self):
-        """When invoice_amount=None (not provided), invoice_amount is NOT in update_fields."""
-        _, saved_fields = self._run_decide(invoice_amount=None)
-        self.assertNotIn("invoice_amount", saved_fields)
+    def test_invoice_amount_none_records_zero_due(self):
+        """Zero prorated amount due: approval records 0.00 explicitly."""
+        upgrade_request, saved_fields = self._run_decide(invoice_amount=None)
+        self.assertIn("invoice_amount", saved_fields)
+        self.assertEqual(upgrade_request.invoice_amount, Decimal("0.00"))
+        self.assertEqual(upgrade_request.invoice_currency, "MAD")
 
     def test_invoice_amount_string_decimal_accepted(self):
         """String representations of decimal amounts are coerced correctly."""

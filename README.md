@@ -63,7 +63,8 @@ Default local test logins (demo tenant):
   - `POST /api/order-handoff/`
   - `POST /api/checkout-intent/`
   - `GET /api/tier-upgrade-targets/` (owner upgrade options, backend-driven)
-  - `GET|POST /api/tier-upgrade-requests/` (owner request flow)
+  - `GET|POST /api/tier-upgrade-requests/` (owner request flow; approval requires the exact prorated difference for the remaining period, min 10 MAD)
+  - `POST /api/tier-downgrade/` (owner: schedule downgrade at renewal, no refund)
   - `GET /api/admin-tier-upgrade-requests/` (admin list)
   - `PUT /api/admin-tier-upgrade-requests/<id>/decision/` (admin approve/reject)
   - `GET|POST|PUT|DELETE /api/tables/` (owner table links + QR context management)

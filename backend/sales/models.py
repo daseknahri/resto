@@ -194,6 +194,16 @@ class Subscription(models.Model):
     end_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=20, default="active")
     trial_ends_at = models.DateTimeField(null=True, blank=True)
+    # Proration ruling (20 Dec 2026): a downgrade is SCHEDULED, never
+    # immediate and never refunded. pending_plan takes effect at renewal
+    # (pending_plan_effective_date = current period end / trial end);
+    # sales.billing.apply_pending_plan_change applies it in the billing
+    # sync once that date is reached. Null = no scheduled change.
+    pending_plan = models.ForeignKey(
+        Plan, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="pending_subscriptions",
+    )
+    pending_plan_effective_date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -427,6 +437,7 @@ class AdminAuditLog(models.Model):
         TIER_UPGRADE_REQUESTED = "tier_upgrade_requested", "Tier upgrade requested"
         TIER_UPGRADE_APPROVED = "tier_upgrade_approved", "Tier upgrade approved"
         TIER_UPGRADE_REJECTED = "tier_upgrade_rejected", "Tier upgrade rejected"
+        TIER_DOWNGRADE_SCHEDULED = "tier_downgrade_scheduled", "Tier downgrade scheduled"
         LEAD_ARCHIVED = "lead_archived", "Lead archived"
         USER_ROLE_CHANGED = "user_role_changed", "User role changed"
         TENANT_DEACTIVATED = "tenant_deactivated", "Tenant deactivated"

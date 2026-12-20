@@ -2820,7 +2820,7 @@ class TierUpgradeTargetsView(APIView):
             {
                 "current_tier_code": external_plan_code(_current_code),
                 "current_product_code": product_code_for_plan(_current_code),
-                "approvals_held_proration": True,
+                "approvals_held_proration": False,
                 "current_tier_name": plan_display_name(
                     getattr(current_plan, "code", ""),
                     fallback=getattr(current_plan, "name", ""),
@@ -2838,6 +2838,63 @@ class TierUpgradeTargetsView(APIView):
                 "has_pending_request": pending_exists,
                 "targets": targets,
             }
+        )
+
+
+
+class TierDowngradeView(APIView):
+    """POST /api/tier-downgrade/ -- schedule a downgrade at renewal.
+
+    Proration ruling (20 Dec 2026): downgrades are never immediate and
+    never refunded; the current tier runs to the end of the paid
+    period, then the lower tier applies and renewal bills its price.
+    """
+    permission_classes = [IsAuthenticated, IsTenantEditor]
+
+    def post(self, request):
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        target_code = str((request.data or {}).get("target_plan_code") or "").strip()
+        if not target_code:
+            return Response(
+                {"detail": "target_plan_code is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from .billing import schedule_tier_downgrade
+        with schema_context(get_public_schema_name()):
+            target_plan = Plan.objects.filter(code=canonical_plan_code(target_code)).first()
+            if target_plan is None:
+                return Response({"detail": "Target plan does not exist."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                result = schedule_tier_downgrade(tenant, target_plan)
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_admin_action(
+            action=AdminAuditLog.Actions.TIER_DOWNGRADE_SCHEDULED,
+            request=request,
+            actor=request.user,
+            tenant=result["tenant"],
+            target_repr=f"tier-downgrade:{result['tenant'].id}",
+            metadata={
+                "current_plan": getattr(result["current_plan"], "code", ""),
+                "pending_plan": getattr(result["pending_plan"], "code", ""),
+                "effective_date": result["effective_date"].isoformat(),
+                "refund_amount": str(result["refund_amount"]),
+            },
+        )
+        return Response(
+            {
+                "detail": (
+                    "Downgrade scheduled at renewal. Your current plan stays "
+                    "active until then; no refund is due for the current period."
+                ),
+                "current_plan_code": external_plan_code(getattr(result["current_plan"], "code", "")),
+                "pending_plan_code": external_plan_code(getattr(result["pending_plan"], "code", "")),
+                "effective_date": result["effective_date"].isoformat(),
+                "refund_amount": str(result["refund_amount"]),
+            },
+            status=status.HTTP_200_OK,
         )
 
 
@@ -3487,7 +3544,7 @@ class OwnerDashboardView(APIView):
                 "upgrade_meta": {
                     "current_tier_code": external_plan_code(_current_code),
                     "current_product_code": product_code_for_plan(_current_code),
-                    "approvals_held_proration": True,
+                    "approvals_held_proration": False,
                     "current_tier_name": plan_display_name(
                         getattr(current_plan, "code", ""),
                         fallback=getattr(current_plan, "name", ""),
@@ -3699,6 +3756,14 @@ class AdminTierUpgradeRequestDecisionView(APIView):
                 "previous_plan": getattr(result.previous_plan, "code", ""),
                 "new_plan": getattr(result.new_plan, "code", ""),
                 "payment_reference": (payment_reference or "").strip(),
+                "prorated_amount": (
+                    str(result.prorated_amount)
+                    if getattr(result, "prorated_amount", None) is not None else None
+                ),
+                "period_end": (
+                    result.period_end.isoformat()
+                    if getattr(result, "period_end", None) else None
+                ),
             },
         )
         return Response(

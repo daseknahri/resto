@@ -756,8 +756,7 @@
           <div class="grid grid-cols-2 gap-2">
             <button
               class="ui-btn-primary ui-press px-3 py-1.5 text-xs disabled:opacity-50"
-              :disabled="true"
-              :title="t('adminConsole.upgradeApprovalsHeld')"
+              :disabled="request.status !== 'pending' || !!decisionLoading[request.id]"
               @click="decideUpgradeRequest(request, 'approve')"
             >
               {{ t("adminConsole.approve") }}
@@ -804,8 +803,7 @@
                 <div class="flex items-center gap-2">
                   <button
                     class="ui-btn-primary ui-press px-3 py-1 text-xs disabled:opacity-50"
-                    :disabled="true"
-              :title="t('adminConsole.upgradeApprovalsHeld')"
+                    :disabled="request.status !== 'pending' || !!decisionLoading[request.id]"
                     @click="decideUpgradeRequest(request, 'approve')"
                   >
                     {{ t("adminConsole.approve") }}

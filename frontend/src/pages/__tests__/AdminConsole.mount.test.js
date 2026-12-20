@@ -438,7 +438,7 @@ describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
   // NOTE: assumes usePromptModal mirrors useConfirmModal's _settle(value)
   // resolver (both are module-level ref singletons per this file's header).
   // If the prompt API differs, this test fails loudly — fix the resolver here.
-  it("A2-40 approve is held until proration is ruled (18 Dec 2026)", async () => {
+  it("A2-40 approve is enabled under the proration ruling (20 Dec 2026)", async () => {
     _routes = {
       "/leads/": { data: [] },
       "/admin-tier-upgrade-requests/": {
@@ -463,14 +463,10 @@ describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
     const approveBtns = wrapper.findAll("button").filter((b) => b.text().trim() === "adminConsole.approve");
     expect(approveBtns.length).toBeGreaterThan(0);
     for (const btn of approveBtns) {
-      expect(btn.attributes("disabled")).toBeDefined();
-      await btn.trigger("click");
+      // Pending request: approve is enabled (exact prorated amount is
+      // collected in the prompt and enforced by the backend).
+      expect(btn.attributes("disabled")).toBeUndefined();
     }
-    await flushPromises();
-    const putCall = adminApi.put.mock.calls.find(([url]) =>
-      url.includes("/admin-tier-upgrade-requests/10/decision/")
-    );
-    expect(putCall).toBeFalsy();
   });
 
   // ── A2-41: alerts fetch 200, page at 30, and surface the cap ──
