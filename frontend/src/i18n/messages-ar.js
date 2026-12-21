@@ -7511,7 +7511,15 @@ photoImport: {
     "showSplit": "عرض التقسيم",
     "payCash": "الدفع نقدا",
     "walletOnlineOnly": "المحفظة تحتاج اتصالا؛ النقد يعمل دون اتصال.",
-    "queueFull": "قائمة الانتظار ممتلئة - أعد الاتصال قبل المتابعة."
+    "queueFull": "قائمة الانتظار ممتلئة - أعد الاتصال قبل المتابعة.",
+    "guestPendingTitle": "في انتظار تأكيد النادل",
+    "guestPendingBody": "طلبك عند النادل. يبدأ المطبخ فور تأكيده عند طاولتك.",
+    "guestPendingBadge": "للتأكيد",
+    "guestOwnShare": "حصتك",
+    "guestPendingTotal": "في انتظار التأكيد",
+    "guestPayWallet": "ادفع حصتي بالمحفظة ({amount})",
+    "guestPayWaiter": "يمكنك أيضا الدفع للنادل نقدا أو بالبطاقة عند الطاولة.",
+    "guestSignInToPay": "سجل الدخول للدفع بالمحفظة، أو ادفع للنادل عند الطاولة."
   },
 });
 export default arabicMessages;

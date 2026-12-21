@@ -176,6 +176,14 @@
       </button>
     </div>
 
+    <!-- Guest table bill: own rounds/share, pending state, ask-bill,
+         wallet split (participant-token proof; hidden slug-only) -->
+    <GuestTableBill
+      v-if="cart.tableSlug"
+      :table-slug="cart.tableSlug"
+      class="mx-3 mt-3 sm:mx-4"
+    />
+
     <!-- ══ QR-3: sign-in moment — link this order to the account now ══ -->
     <p
       v-if="tableContextBanner && !customerStore.isAuthenticated"
@@ -618,6 +626,7 @@ import { useRoute } from 'vue-router'
 import AppIcon   from '../components/AppIcon.vue'
 import DishCard  from '../components/DishCard.vue'
 import BranchPicker from '../components/BranchPicker.vue'
+import GuestTableBill from '../components/GuestTableBill.vue'
 import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
 import { useReorder } from '../composables/useReorder'

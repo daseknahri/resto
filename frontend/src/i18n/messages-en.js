@@ -7460,5 +7460,13 @@ photoImport: {
     payCash: "Pay cash",
     walletOnlineOnly: "Wallet needs connection; cash works offline.",
     queueFull: "Offline queue full - reconnect before more changes.",
+    guestPendingTitle: "Waiting for the waiter to confirm",
+    guestPendingBody: "Your order is with the waiter. The kitchen starts once they confirm it at your table.",
+    guestPendingBadge: "To confirm",
+    guestOwnShare: "Your share",
+    guestPendingTotal: "Waiting to confirm",
+    guestPayWallet: "Pay my share by wallet ({amount})",
+    guestPayWaiter: "You can also pay the waiter in cash or by card at the table.",
+    guestSignInToPay: "Sign in to pay by wallet, or pay the waiter at the table.",
   },
 };

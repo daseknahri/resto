@@ -7448,5 +7448,13 @@ photoImport: {
     payCash: "Payer en especes",
     walletOnlineOnly: "Le portefeuille exige une connexion; les especes marchent hors ligne.",
     queueFull: "File hors ligne pleine - reconnectez-vous avant de continuer.",
+    guestPendingTitle: "En attente de confirmation du serveur",
+    guestPendingBody: "Votre commande est chez le serveur. La cuisine commence des qu'il la confirme a votre table.",
+    guestPendingBadge: "A confirmer",
+    guestOwnShare: "Votre part",
+    guestPendingTotal: "En attente de confirmation",
+    guestPayWallet: "Payer ma part par portefeuille ({amount})",
+    guestPayWaiter: "Vous pouvez aussi payer le serveur en especes ou par carte a la table.",
+    guestSignInToPay: "Connectez-vous pour payer par portefeuille, ou payez le serveur a la table.",
   },
 };

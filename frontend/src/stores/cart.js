@@ -80,6 +80,41 @@ const writeStoredTimestamp = (keyFn, value) => {
   } catch { /* best-effort */ }
 };
 const recentOrdersStorageKey = () => (typeof window === "undefined" ? "cart:recent-orders" : `cart:recent-orders:${window.location.hostname}`);
+const participantStorageKey = () =>
+  typeof window === "undefined" ? "cart:participant" : `cart:participant:${window.location.hostname}`;
+
+// Guest table participant token (21 Dec 2026 P1): minted client-side
+// (>=128-bit), bound to ONE table slug, sent only as the
+// X-Participant-Token header -- never in a URL or request body. The
+// server stores only its sha256 hash on the session participant row,
+// so this token is the unsigned guest's proof for the redacted bill,
+// ask-bill and pay-wallet. It lives and dies with the table context
+// (same TTL; cleared on table change/expiry/clear).
+const mintParticipantToken = () => {
+  try {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    try { return `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, ""); }
+    catch { return ""; }
+  }
+};
+const loadStoredParticipant = () => {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") {
+    return { slug: "", token: "" };
+  }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(participantStorageKey()) || "null");
+    if (parsed && typeof parsed === "object") {
+      return {
+        slug: sanitizeTableSlug(parsed.slug),
+        token: typeof parsed.token === "string" ? parsed.token.slice(0, 128) : "",
+      };
+    }
+  } catch { /* best-effort */ }
+  return { slug: "", token: "" };
+};
 
 const loadRecentOrders = () => {
   if (typeof window === "undefined" || typeof localStorage === "undefined") return [];
@@ -208,10 +243,17 @@ const initialCartState = () => {
     cartSavedAt = now;
     writeStoredTimestamp(cartSavedAtStorageKey, now);
   }
+  let participant = loadStoredParticipant();
+  if (!tableSlug || participant.slug !== tableSlug) {
+    participant = { slug: "", token: "" };
+    try { localStorage.removeItem(participantStorageKey()); } catch { /* best-effort */ }
+  }
   return {
     items,
     tableLabel,
     tableSlug,
+    participantSlug: participant.slug,
+    participantToken: participant.token,
     tableContextAt,
     cartSavedAt,
     tableContextExpired,
@@ -286,13 +328,16 @@ export const useCartStore = defineStore("cart", {
     setTableLabel(value) {
       this.tableLabel = sanitizeTableLabel(value);
       this.tableSlug = "";
+      this.clearParticipantToken();
       this.tableContextAt = this.tableLabel ? Date.now() : null;
       writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
       this.persistTableLabel();
       this.persistTableSlug();
     },
     setTableSlug(value) {
-      this.tableSlug = sanitizeTableSlug(value);
+      const next = sanitizeTableSlug(value);
+      if (next !== this.tableSlug) this.clearParticipantToken();
+      this.tableSlug = next;
       if (this.tableSlug) {
         this.tableContextAt = Date.now();
         writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
@@ -301,7 +346,9 @@ export const useCartStore = defineStore("cart", {
     },
     setTableContext(label, slug = "") {
       this.tableLabel = sanitizeTableLabel(label);
-      this.tableSlug = sanitizeTableSlug(slug);
+      const nextSlug = sanitizeTableSlug(slug);
+      if (nextSlug !== this.tableSlug) this.clearParticipantToken();
+      this.tableSlug = nextSlug;
       this.tableContextAt = this.tableLabel || this.tableSlug ? Date.now() : null;
       this.tableContextExpired = false;
       writeStoredTimestamp(tableContextAtStorageKey, this.tableContextAt);
@@ -311,6 +358,7 @@ export const useCartStore = defineStore("cart", {
     clearTableLabel() {
       this.tableLabel = "";
       this.tableSlug = "";
+      this.clearParticipantToken();
       this.tableContextAt = null;
       writeStoredTimestamp(tableContextAtStorageKey, null);
       this.persistTableLabel();
@@ -319,10 +367,43 @@ export const useCartStore = defineStore("cart", {
     clearTableContext() {
       this.tableLabel = "";
       this.tableSlug = "";
+      this.clearParticipantToken();
       this.tableContextAt = null;
       writeStoredTimestamp(tableContextAtStorageKey, null);
       this.persistTableLabel();
       this.persistTableSlug();
+    },
+    // Participant token for `slug`: reuse the stored one for the same
+    // table, mint+persist a fresh one on table change. Returns "" when
+    // no slug / no crypto (signed guests still work via their account).
+    ensureParticipantToken(slug) {
+      const normalized = sanitizeTableSlug(slug || this.tableSlug);
+      if (!normalized) return "";
+      if (this.participantSlug === normalized && this.participantToken) {
+        return this.participantToken;
+      }
+      const token = mintParticipantToken();
+      if (!token) return "";
+      this.participantSlug = normalized;
+      this.participantToken = token;
+      try {
+        localStorage.setItem(
+          participantStorageKey(),
+          JSON.stringify({ slug: normalized, token }),
+        );
+      } catch { /* best-effort */ }
+      return token;
+    },
+    participantTokenFor(slug) {
+      const normalized = sanitizeTableSlug(slug || this.tableSlug);
+      return normalized && this.participantSlug === normalized
+        ? this.participantToken
+        : "";
+    },
+    clearParticipantToken() {
+      this.participantSlug = "";
+      this.participantToken = "";
+      try { localStorage.removeItem(participantStorageKey()); } catch { /* best-effort */ }
     },
     persistCustomer() {
       this.customerName = sanitizeCustomerName(this.customerName);

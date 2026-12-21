@@ -4211,6 +4211,15 @@ class PlaceOrderView(APIView):
             (validated.get("customer_phone") or "").strip()
             or (getattr(_linked_customer, "phone", "") or "")
         )
+        if _confirmation_cod:
+            # Stamp the guard phone/name on the order itself: a signed
+            # pickup payload may omit both, and the cap counters +
+            # no-show blocklist key on order.customer_phone_digits --
+            # a blank phone would make the order invisible to them
+            # (and staff could not phone the customer to confirm).
+            _customer_phone = _customer_phone or _cod_phone
+            _customer_name = _customer_name or (
+                getattr(_linked_customer, "name", "") or "")
         # Guest COD fraud guards (cap / rate / duplicate / blocklist) --
         # after the final total so the cap sees tip + delivery fee.
         _guest_ip = None
@@ -4530,7 +4539,8 @@ class PlaceOrderView(APIView):
                         else Order.ConfirmationState.NONE
                     ),
                     is_guest_cod=_guest_cod,
-                    guest_ip=_guest_ip if _guest_cod else None,
+                    is_confirmation_cod=bool(_guest_cod or _confirmation_cod),
+                    guest_ip=_guest_ip if (_guest_cod or _confirmation_cod) else None,
                 )
 
                 # Debit redeemed loyalty points atomically. The conditional UPDATE only
@@ -4972,6 +4982,8 @@ class PlaceOrderView(APIView):
             "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+            "confirm_state": getattr(order, "confirm_state", "none"),
+            "table_slug": getattr(order, "table_slug", "") or "",
             "tracking_path": (
                 f"/orders/{order.order_number}?t={_tracking_token}"
                 if _tracking_token else f"/orders/{order.order_number}"
@@ -5199,6 +5211,8 @@ class CustomerOrderStatusView(APIView):
             "status": order.status,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+            "confirm_state": getattr(order, "confirm_state", "none"),
+            "table_slug": getattr(order, "table_slug", "") or "",
             # The per-order WS only accepts the owner / a guest order;
             # telling the page up front stops a doomed socket attempt
             # (browser console error + reconnect loop) for shared links.
@@ -5294,7 +5308,8 @@ class CustomerOrderStatusView(APIView):
                 "estimated_ready_minutes", "estimated_ready_at",
                 "status_updated_at", "created_at",
                 "receipt_message", "tenant_phone",
-                "confirmation_state", "is_guest_cod", "realtime_allowed",
+                "confirmation_state", "is_guest_cod", "confirm_state",
+                "realtime_allowed",
             }
             resp = {k: v for k, v in resp.items() if k in _allowed}
         return Response(resp)
@@ -5717,6 +5732,27 @@ def _awaiting_call_response(order):
         return Response(
             {"detail": "Call the customer to confirm this guest cash order first.",
              "code": "awaiting_confirmation_call"},
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
+
+
+def _pending_confirm_response(order):
+    """409 while a table round awaits waiter confirmation (21 Dec P1).
+
+    The 19 Dec ruling -- waiter confirms EVERY guest round before the
+    kitchen fires or money moves -- was list-filter only: item-ready,
+    fire-course, append, void/comp, transfer/merge, staff payment and
+    owner status/bulk/mark-paid all mutated a pending_confirm round
+    by id. Every staff/owner mutation calls this (under its row lock
+    where it has one; confirm_state only moves pending -> confirmed/
+    rejected, never back, so the early checks are race-safe too).
+    Confirm-round / reject-round stay the only exits from pending.
+    """
+    if getattr(order, "confirm_state", "none") == Order.ConfirmState.PENDING_CONFIRM:
+        return Response(
+            {"detail": "Waiter must confirm this round at the table first.",
+             "code": "round_pending_confirm"},
             status=status.HTTP_409_CONFLICT,
         )
     return None
@@ -6475,6 +6511,9 @@ class StaffOrderItemReadyView(APIView):
             _awaiting = _awaiting_call_response(order)
             if _awaiting is not None:
                 return _awaiting
+            _pending = _pending_confirm_response(order)
+            if _pending is not None:
+                return _pending
 
             # Re-fetch the item under the lock so a concurrent void can't race us.
             item = OrderItem.objects.filter(id=item_id).first()
@@ -6814,6 +6853,9 @@ class StaffAppendOrderItemsView(APIView):
             return _denied
 
         # ── Guards ────────────────────────────────────────────────────────────
+        _pending = _pending_confirm_response(order)
+        if _pending is not None:
+            return _pending
         if order.fulfillment_type != Order.FulfillmentType.TABLE:
             return Response(
                 {"detail": "Items can only be appended to table orders.", "code": "not_table"},
@@ -7255,6 +7297,9 @@ class StaffVoidOrderItemView(APIView):
         if item is None:
             return Response({"detail": "Item not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
+        _pending = _pending_confirm_response(order)
+        if _pending is not None:
+            return _pending
         if item.is_voided:
             return Response({"detail": "Item is already voided.", "code": "already_voided"},
                             status=status.HTTP_409_CONFLICT)
@@ -7740,6 +7785,9 @@ class StaffCompOrderItemView(APIView):
         if item is None:
             return Response({"detail": "Item not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
+        _pending = _pending_confirm_response(order)
+        if _pending is not None:
+            return _pending
         if item.is_comped:
             return Response({"detail": "Item is already comped.", "code": "already_comped"},
                             status=status.HTTP_409_CONFLICT)
@@ -8088,6 +8136,9 @@ class StaffFireCourseView(APIView):
                     {"detail": "Order is already completed or cancelled.", "code": "bad_status"},
                     status=status.HTTP_409_CONFLICT,
                 )
+            _pending = _pending_confirm_response(order)
+            if _pending is not None:
+                return _pending
             if order.fulfillment_type != Order.FulfillmentType.TABLE:
                 return Response(
                     {"detail": "Course firing is only available for table orders.", "code": "not_table"},
@@ -8188,6 +8239,9 @@ class StaffBulkReadyView(APIView):
             _awaiting = _awaiting_call_response(order)
             if _awaiting is not None:
                 return _awaiting
+            _pending = _pending_confirm_response(order)
+            if _pending is not None:
+                return _pending
 
             # Mark every non-voided, not-yet-ready item ready in bulk.
             now = timezone.now()
@@ -8503,6 +8557,9 @@ class StaffTransferItemsView(APIView):
             src = _locked_orders.get(src_order_id)
             if src is None:
                 return Response({"detail": "Source order not found."}, status=status.HTTP_404_NOT_FOUND)
+            _pending = _pending_confirm_response(src)
+            if _pending is not None:
+                return _pending
 
             if src.fulfillment_type != Order.FulfillmentType.TABLE:
                 return Response({"detail": "Source order is not a table order.", "code": "not_table"}, status=status.HTTP_409_CONFLICT)
@@ -8528,6 +8585,9 @@ class StaffTransferItemsView(APIView):
             dest = _locked_orders.get(dest_order_id)
             if dest is None:
                 return Response({"detail": "Destination order not found."}, status=status.HTTP_404_NOT_FOUND)
+            _pending = _pending_confirm_response(dest)
+            if _pending is not None:
+                return _pending
 
             if dest.fulfillment_type != Order.FulfillmentType.TABLE:
                 return Response({"detail": "Destination order is not a table order.", "code": "not_table"}, status=status.HTTP_409_CONFLICT)
@@ -8713,6 +8773,9 @@ class StaffMergeOrdersView(APIView):
                 return Response({"detail": "Source and destination must be different orders.", "code": "same_order"}, status=status.HTTP_400_BAD_REQUEST)
 
             for order, label in [(src, "Source"), (dest, "Destination")]:
+                _pending = _pending_confirm_response(order)
+                if _pending is not None:
+                    return _pending
                 if order.fulfillment_type != Order.FulfillmentType.TABLE:
                     return Response({"detail": f"{label} order is not a table order.", "code": "not_table"}, status=status.HTTP_409_CONFLICT)
                 if order.status not in self._ACTIVE:
@@ -9065,6 +9128,9 @@ class StaffOrderPaymentView(APIView):
                 _awaiting = _awaiting_call_response(order)
                 if _awaiting is not None:
                     return _awaiting
+                _pending = _pending_confirm_response(order)
+                if _pending is not None:
+                    return _pending
 
                 # Compute outstanding under the lock — reconciled across BOTH
                 # payment signals (Wave M M-01): the OrderPayment ledger AND
@@ -10621,6 +10687,12 @@ class OwnerOrderListView(APIView):
         if _staff_branches is not None:
             qs = qs.filter(Q(branch_id__in=_staff_branches) | Q(branch_id__isnull=True))
 
+        # P3/21 Dec P1: pending rounds are waiter-only -- kitchen-only
+        # staff must not see them on the owner list either (the staff
+        # list already excludes them; FE filtering is not a guard).
+        if _is_kitchen_only(request):
+            qs = qs.exclude(confirm_state=Order.ConfirmState.PENDING_CONFIRM)
+
         # R11-14: the staff section filter, same predicate the staff list
         # (StaffOrderListView) uses — a waiter sees only their assigned
         # sections' table orders, plus every pickup/delivery order (shared),
@@ -10920,6 +10992,8 @@ class OwnerOrderListView(APIView):
                 "customer_note": order.customer_note,
                 "confirmation_state": getattr(order, "confirmation_state", "none"),
                 "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+                "is_confirmation_cod": bool(
+                    getattr(order, "is_confirmation_cod", False)),
                 "guest_risk": _guest_risk.get(order.id),
                 "delivery_address": order.delivery_address,
                 "delivery_location_url": order.delivery_location_url,
@@ -12370,6 +12444,9 @@ class OwnerOrderStatusUpdateView(APIView):
                     update_fields.append("estimated_ready_at")
 
             if new_status:
+                _pending = _pending_confirm_response(order)
+                if _pending is not None:
+                    return _pending
                 # Idempotent-by-target: already at the requested status → 200 no-op.
                 if order.status == new_status:
                     # M-14(a): the note/ETA write above already landed on the
@@ -12571,7 +12648,8 @@ class OwnerOrderStatusUpdateView(APIView):
                 # Guest COD no-show reputation: only an unreachable /
                 # no-show outcome counts against the phone (a customer who
                 # answered and declined does not).
-                if getattr(order, "is_guest_cod", False) and str(
+                if (getattr(order, "is_confirmation_cod", False)
+                        or getattr(order, "is_guest_cod", False)) and str(
                     request.data.get("confirmation_outcome") or ""
                 ).strip().lower() in ("unreachable", "no_show"):
                     try:
@@ -12927,6 +13005,11 @@ class OwnerOrderBulkStatusView(APIView):
                 # Guest COD: bulk confirm must never bypass the phone call.
                 if getattr(order, "confirmation_state", "none") == \
                         Order.ConfirmationState.AWAITING_CALL:
+                    continue
+                # Pending table round: bulk confirm must never bypass
+                # the waiter's at-table confirmation (21 Dec P1).
+                if getattr(order, "confirm_state", "none") == \
+                        Order.ConfirmState.PENDING_CONFIRM:
                     continue
                 order.status = Order.Status.CONFIRMED
                 order.status_updated_at = now
@@ -13361,6 +13444,9 @@ class OwnerOrderMarkPaidView(APIView):
             _awaiting = _awaiting_call_response(order)
             if _awaiting is not None:
                 return _awaiting
+            _pending = _pending_confirm_response(order)
+            if _pending is not None:
+                return _pending
 
             # R11-01: recorder identity for the cash legs this endpoint
             # writes (the mark-paid remainder leg below, the POS-UX-2
@@ -18656,7 +18742,9 @@ class CustomerOrderPayWalletView(APIView):
                     {"detail": "Order is cancelled.", "code": "order_cancelled"},
                     status=status.HTTP_409_CONFLICT,
                 )
-
+            _pending = _pending_confirm_response(locked)
+            if _pending is not None:
+                return _pending
 
             # LEDGER-AWARE outstanding: count cash/card OrderPayment rows already collected, not
             # just wallet_amount_paid. Before this, a tab with a 60 cash split-bill row
@@ -18785,7 +18873,7 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     if order is None:
         order = Order.objects.filter(order_number=order_number).only(
             "id", "total", "wallet_amount_paid", "payment_status", "status",
-            "confirmation_state",
+            "confirmation_state", "confirm_state",
         ).first()
     if order is None:
         return Response(
@@ -18813,6 +18901,9 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
     _awaiting = _awaiting_call_response(order)
     if _awaiting is not None:
         return _awaiting
+    _pending = _pending_confirm_response(order)
+    if _pending is not None:
+        return _pending
     try:
         # R8-03: net outstanding -- a void/comp wallet refund must not shrink
         # the room for a legitimate charge.
