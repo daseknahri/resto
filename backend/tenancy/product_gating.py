@@ -110,6 +110,10 @@ _PLATFORM_PREFIXES = (
     "/api/driver/",
     "/api/rides/",
     "/api/track/",
+    # Signed private-media serve (P0-4): the token is the authz and
+    # minting is bucketed at the mint endpoints (admin/driver/
+    # order-status); never product-gate the serve itself.
+    "/api/private-media/",
 )
 
 _SHARED_EXACT = {

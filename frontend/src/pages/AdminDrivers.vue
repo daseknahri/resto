@@ -385,10 +385,10 @@
                       <span v-if="selected.phone_verified" class="text-emerald-300">· {{ t('adminDrivers.phoneVerified') }}</span>
                     </p>
                     <div class="flex gap-3 flex-wrap">
-                      <button v-if="selected.papers?.id" type="button" @click="viewDoc('id')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.id') }}</button>
-                      <button v-if="selected.papers?.licence" type="button" @click="viewDoc('licence')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</button>
-                      <button v-if="selected.papers?.insurance" type="button" @click="viewDoc('insurance')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</button>
-                      <button v-if="selected.papers?.registration" type="button" @click="viewDoc('registration')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.registration') }}</button>
+                      <button v-if="selected.papers?.id" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('id')">{{ t('driverDocs.id') }}</button>
+                      <button v-if="selected.papers?.licence" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('licence')">{{ t('adminConsole.licenceLink') }}</button>
+                      <button v-if="selected.papers?.insurance" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('insurance')">{{ t('adminConsole.insuranceLink') }}</button>
+                      <button v-if="selected.papers?.registration" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('registration')">{{ t('driverDocs.registration') }}</button>
                     </div>
                     <p v-if="missingPapers(selected).length" class="text-amber-300">
                       {{ t('adminDrivers.papersMissing', { list: missingPapers(selected).join(', ') }) }}
@@ -445,8 +445,8 @@
                     </span>
                   </div>
                   <div v-if="selected.papers?.licence || selected.papers?.insurance" class="flex gap-3 flex-wrap text-xs">
-                    <button v-if="selected.papers?.licence" type="button" @click="viewDoc('licence')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</button>
-                    <button v-if="selected.papers?.insurance" type="button" @click="viewDoc('insurance')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</button>
+                    <button v-if="selected.papers?.licence" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('licence')">{{ t('adminConsole.licenceLink') }}</button>
+                    <button v-if="selected.papers?.insurance" type="button" class="text-sky-400 hover:text-sky-300 underline underline-offset-2" @click="viewDoc('insurance')">{{ t('adminConsole.insuranceLink') }}</button>
                   </div>
                   <!-- A2-10: show the stored expiries with expired/soon flags -->
                   <div v-if="selected.driver_licence_expiry || selected.driver_insurance_expiry" class="space-y-1 text-xs">
