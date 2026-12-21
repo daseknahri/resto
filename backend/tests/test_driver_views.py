@@ -58,6 +58,11 @@ def _make_customer(pk=1, is_driver=True, is_driver_online=True, driver_approved=
         driver_approved=driver_approved,
         is_driver_online=is_driver_online,
         driver_vehicle="",
+        # Vetted papers (21 Dec 2026 position gate = driver_can_work).
+        driver_id_doc_url="https://x/id.jpg",
+        driver_licence_url="https://x/lic.jpg",
+        driver_insurance_url="https://x/ins.jpg",
+        driver_registration_url="https://x/reg.jpg",
     )
     c.save = MagicMock()
     return c
@@ -1213,7 +1218,8 @@ class DriverJobStatusUpdateViewTests(SimpleTestCase):
             with patch("accounts.views._serialize_delivery_job", return_value={"id": 1, "status": "delivered"}):
                 with patch("accounts.views._batch_business_types", return_value={}):
                     with patch("django.utils.timezone.now", return_value=MagicMock()):
-                        resp = self._patch(1, {"status": "delivered", "cash_collected": 100}, customer=customer)
+                        resp = self._patch(1, {"status": "delivered", "cash_collected": 100,
+                                           "cash_short_reason": "partial at door"}, customer=customer)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         mock_complete.assert_called_once()
@@ -1622,6 +1628,8 @@ class DriverProofPhotoOutsideLockTests(SimpleTestCase):
         mock_dj.Status.DELIVERED = "delivered"
         mock_dj.Status.FAILED = "failed"
         mock_dj.Status.AT_RESTAURANT = "at_restaurant"
+        # Photo-hash dedupe (21 Dec 2026): no prior job used this image.
+        mock_dj.objects.filter.return_value.exclude.return_value.exists.return_value = False
 
     def _photo(self):
         from django.core.files.uploadedfile import SimpleUploadedFile

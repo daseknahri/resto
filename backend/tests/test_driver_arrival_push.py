@@ -16,6 +16,7 @@ RISK IDENTITY-1: DriverPositionUpdateView now authenticates via
 CustomerSessionAuthentication + IsCustomer, so the driver arrives as request.user
 (force-authenticated below) instead of being re-fetched from the session.
 """
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -34,8 +35,17 @@ from accounts.views import (
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_customer(pk=1, is_driver=True):
-    """A real (unsaved) Customer so it passes IsCustomer's principal check."""
-    c = Customer(id=pk, is_driver=is_driver)
+    """A real (unsaved) Customer so it passes IsCustomer's principal check.
+    Vetted + online with papers: the position endpoint gates on
+    driver_can_work(require_online=True) since 21 Dec 2026."""
+    c = Customer(
+        id=pk, is_driver=is_driver, driver_approved=True,
+        is_driver_online=True, driver_verification_status="approved",
+        driver_id_doc_url="https://x/id.jpg",
+        driver_licence_url="https://x/lic.jpg",
+        driver_insurance_url="https://x/ins.jpg",
+        driver_registration_url="https://x/reg.jpg",
+    )
     c.save = MagicMock()
     return c
 
@@ -155,6 +165,8 @@ class DriverArrivalPushTests(SimpleTestCase):
         # Second confirming fix -> exactly one push; the flag + AT_RESTAURANT
         # transition now live in the atomic claim UPDATE (R9-15), not in a
         # trailing in-memory save — so the in-memory job is untouched here.
+        if job.at_restaurant_at is not None:
+            job.at_restaurant_at -= timedelta(seconds=30)
         req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job) as mock_dj:
             resp2 = self.view(req2)
@@ -169,7 +181,7 @@ class DriverArrivalPushTests(SimpleTestCase):
         # not assignment — keeping the FIRST-sighting stamp (no re-stamp).
         # The move now happens inside the claim UPDATE, not on this object.
         _assert_claim_transition(self, mock_dj)
-        self.assertEqual(job.at_restaurant_at, _stamped)
+        self.assertEqual(job.at_restaurant_at, _stamped - timedelta(seconds=30))
         # Only the first fix's sighting save ever ran — no stale save after
         # the claim (R9-15).
         job.save.assert_called_once_with(update_fields=["at_restaurant_at"])
@@ -191,6 +203,8 @@ class DriverArrivalPushTests(SimpleTestCase):
         mock_enqueue.assert_not_called()
 
         # Second fix: confirming fix -> the one push.
+        if job.at_restaurant_at is not None:
+            job.at_restaurant_at -= timedelta(seconds=30)
         req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job):
             resp2 = self.view(req2)
@@ -266,6 +280,8 @@ class DriverArrivalPushTests(SimpleTestCase):
             self.assertEqual(resp1.status_code, status.HTTP_200_OK)
             # Second fix: confirming fix attempts the push, which raises — the
             # endpoint must still 200 with its normal body.
+            if job.at_restaurant_at is not None:
+                job.at_restaurant_at -= timedelta(seconds=30)
             req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
             with _DJPatch(job):
                 resp2 = self.view(req2)
@@ -324,6 +340,8 @@ class DriverArrivalPushTests(SimpleTestCase):
 
         # Second (concurrent) update: the claim finds the flag already taken
         # (update returns 0 rows) -> no second push.
+        if job.at_restaurant_at is not None:
+            job.at_restaurant_at -= timedelta(seconds=30)
         req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job, claim=0):
             resp2 = self.view(req2)
@@ -344,6 +362,8 @@ class DriverArrivalPushTests(SimpleTestCase):
         req1 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job):
             self.view(req1)
+        if job.at_restaurant_at is not None:
+            job.at_restaurant_at -= timedelta(seconds=30)
         req2 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job):
             self.view(req2)
@@ -359,6 +379,8 @@ class DriverArrivalPushTests(SimpleTestCase):
         with _DJPatch(job):
             self.view(req3)
         self.assertEqual(mock_enqueue.call_count, 1)
+        if job.at_restaurant_at is not None:
+            job.at_restaurant_at -= timedelta(seconds=30)
         req4 = self._post({"lat": 33.5731, "lng": -7.5898}, customer=customer)
         with _DJPatch(job):
             self.view(req4)
@@ -387,13 +409,17 @@ class DriverArrivalPushTests(SimpleTestCase):
         _stamped = job.at_restaurant_at
         self.assertIsNotNone(_stamped)
 
+        if job.at_restaurant_at is not None:
+
+            job.at_restaurant_at -= timedelta(seconds=30)
+
         req2 = self._post({"lat": 33.57355, "lng": -7.5898}, customer=customer)
         with _DJPatch(job) as mock_dj:
             resp2 = self.view(req2)
         self.assertEqual(resp2.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_enqueue.call_count, 1)
         _assert_claim_transition(self, mock_dj)
-        self.assertEqual(job.at_restaurant_at, _stamped)
+        self.assertEqual(job.at_restaurant_at, _stamped - timedelta(seconds=30))
 
     # ── R9-15: a transition landing between the claim and the (removed) save ──
 

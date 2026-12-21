@@ -19,6 +19,39 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from .groups import tenant_group
 
 
+# Product gate (21 Dec 2026 P1): the owner socket carries events from
+# different product buckets. Order pings are shared (read-only order list
+# exists on every product); staff chat + waiter calls are P3 (full_pos)
+# surfaces over HTTP (tenancy.product_gating), so their live bodies must
+# not reach a P1/P2 (or downgraded) tenant's staff over WS either.
+# Fail-closed: an event not in the shared allowlist is treated as P3, so a
+# future P3 event cannot leak below P3 by omission.
+SHARED_OWNER_EVENTS = frozenset({"order.new", "order.updated"})
+P3_OWNER_EVENTS = frozenset({"chat.message", "waiter.call", "waiter.call.ack"})
+
+
+def owner_event_allowed(event, product_code):
+    """True if an owner-channel event may be forwarded at this product."""
+    if event in SHARED_OWNER_EVENTS:
+        return True
+    return product_code == "full_pos"
+
+
+@database_sync_to_async
+def _tenant_product_code(tenant):
+    # Fail closed: no tenant / lookup error = most restricted product,
+    # never full_pos (tenant_product_code(None) is full_pos for the
+    # public-host HTTP case, which must not apply to a staff socket).
+    if tenant is None:
+        return "menu_whatsapp"
+    try:
+        from tenancy.menu_only import tenant_product_code
+
+        return tenant_product_code(tenant) or "menu_whatsapp"
+    except Exception:
+        return "menu_whatsapp"
+
+
 @database_sync_to_async
 def _is_tenant_staff(user, tenant):
     # Reuse the exact same rule as the HTTP edit permission — one source of truth,
@@ -35,6 +68,8 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
         if not await _is_tenant_staff(user, tenant):
             await self.close(code=4403)  # unauthorized / wrong tenant
             return
+        self.tenant = tenant
+        self.product_code = await _tenant_product_code(tenant)
         self.group = tenant_group(tenant.schema_name, "owner")
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
@@ -45,8 +80,17 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(group, self.channel_name)
 
     async def broadcast_message(self, message):
-        # Group → socket. Only forward the server-authored event + payload.
-        await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
+        # Group → socket. Only forward the server-authored event + payload,
+        # and only if this tenant's product includes the event's bucket.
+        # P3 events re-check the product live so a downgrade revokes an
+        # already-open socket instead of leaking until reconnect.
+        event = message.get("event")
+        if event not in SHARED_OWNER_EVENTS:
+            self.product_code = await _tenant_product_code(
+                getattr(self, "tenant", None))
+        if not owner_event_allowed(event, getattr(self, "product_code", "")):
+            return
+        await self.send_json({"event": event, "payload": message.get("payload", {})})
 
     async def receive_json(self, content, **kwargs):
         # Client → server is not trusted for fan-out; ignore (sockets are receive-only).
@@ -268,8 +312,8 @@ def _resolve_driver_id(session_customer_id):
     """Return the driver id for a customer session, or None.
 
     Wave D-A gate for ``ws/driver/``: the session must belong to a Customer who
-    is an APPROVED driver and not suspended — mirroring the HTTP accept gate
-    (``is_driver and driver_approved``, accounts.views.DriverJobAcceptView)
+    passes accounts.driver_gates.driver_can_work (approved, not pending
+    re-vet, papers complete, licence/insurance unexpired, not suspended)
     minus ``is_driver_online`` (the socket connects before the driver toggles
     online, and must survive the toggle). Suspended customers hold no session
     on HTTP either (CustomerSessionAuthentication), so they get no socket.
@@ -284,16 +328,16 @@ def _resolve_driver_id(session_customer_id):
         from accounts.models import Customer
 
         with schema_context("public"):
-            cust = (
-                Customer.objects.filter(pk=session_customer_id)
-                .only("id", "is_driver", "driver_approved", "is_suspended")
-                .first()
-            )
+            cust = Customer.objects.filter(pk=session_customer_id).first()
     except Exception:
         return None
-    if cust is None or not cust.is_driver or not cust.driver_approved:
-        return None
-    if getattr(cust, "is_suspended", False):
+    # Verification is authoritative (21 Dec 2026): a pending re-vet /
+    # papers-incomplete / expired driver gets no offer socket (incl. the
+    # open-pool group) even while driver_approved is still True.
+    from accounts.driver_gates import driver_can_work
+
+    ok, _code, _extra = driver_can_work(cust)
+    if not ok:
         return None
     return cust.id
 

@@ -8815,6 +8815,16 @@ def _serialize_delivery_job(
         # Wave D-A: COD cash recorded on this job + net delivery commission
         # captured + freeze state (admin/owner resolution UI reads these).
         "cash_collected": str(getattr(job, "cash_collected", 0) or 0),
+        # Photo-proof / short-COD review evidence (21 Dec 2026): owner +
+        # admin boards flag these jobs; pool payloads strip them below.
+        "cash_short_amount": str(getattr(job, "cash_short_amount", 0) or 0),
+        "cash_short_reason": getattr(job, "cash_short_reason", "") or "",
+        "delivery_review_flags": list(
+            getattr(job, "delivery_review_flags", None) or []),
+        "proof_photo_at": (
+            job.proof_photo_at.isoformat()
+            if getattr(job, "proof_photo_at", None) else None),
+        "proof_gps_distance_km": getattr(job, "proof_gps_distance_km", None),
         # Wave D-D: stack grouping + expected COD snapshot + zone.
         "batch_id": getattr(job, "batch_id", "") or "",
         "expected_cash_due": str(getattr(job, "expected_cash_due", 0) or 0),
@@ -9590,6 +9600,16 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
                 job.id, dist,
             )
             return
+        # Sustained proximity (21 Dec 2026): the confirming fix must be
+        # separated in time from the sighting — two instant (spoofed)
+        # fixes in the same second do not flip AT_RESTAURANT. A tap
+        # stamp is normally minutes old, so tap-confirmed jobs are
+        # unaffected in practice.
+        try:
+            if (_now - _sighting).total_seconds() < 8:
+                return
+        except Exception:
+            pass
         from tenancy.models import Tenant as _T
         tnt = _T.objects.filter(pk=job.tenant_id).first()
         if not tnt:
@@ -9635,11 +9655,59 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
 
+# GPS anti-spoof bounds (21 Dec 2026 P1). A fix worse than this accuracy
+# cannot prove proximity (dispatch ranking / arrival / proof), and a jump
+# faster than this between accepted fixes is a teleport, not a moto.
+GPS_MAX_ACCURACY_M = 500.0
+GPS_MAX_SPEED_KMH = 160.0
+# Below this elapsed time a "jump" is usually GPS jitter in a medina;
+# only judge speed once the fixes are far enough apart in time, and
+# always allow small repositioning regardless of the implied speed.
+GPS_TELEPORT_MIN_SECONDS = 20.0
+GPS_TELEPORT_MIN_KM = 1.0
+
+
+def _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now):
+    """Return (code, detail) if this fix must not be stored, else None.
+
+    Pure check against the last ACCEPTED fix on the customer row, so a
+    rejected teleport never becomes the new anchor a spoofer walks from.
+    """
+    if is_mock:
+        return ("gps_mock_location",
+                "Mock location is not accepted for driver positioning.")
+    if accuracy_m is not None and accuracy_m > GPS_MAX_ACCURACY_M:
+        return ("gps_accuracy_too_low",
+                "GPS accuracy is too low. Move to open sky and retry.")
+    prev_lat = getattr(customer, "driver_lat", None)
+    prev_lng = getattr(customer, "driver_lng", None)
+    prev_at = getattr(customer, "driver_position_updated_at", None)
+    if (isinstance(prev_lat, (int, float)) and isinstance(prev_lng, (int, float))
+            and prev_at is not None):
+        try:
+            elapsed = (now - prev_at).total_seconds()
+            dist_km = _haversine_km(prev_lat, prev_lng, lat, lng)
+        except Exception:
+            return None
+        if (elapsed >= GPS_TELEPORT_MIN_SECONDS
+                and dist_km >= GPS_TELEPORT_MIN_KM
+                and dist_km / (elapsed / 3600.0) > GPS_MAX_SPEED_KMH):
+            return ("gps_teleport",
+                    "Position jump is not plausible. Your last trusted "
+                    "position is kept.")
+    return None
+
+
 class DriverPositionUpdateView(APIView):
     """POST /api/driver/position/ — driver updates their current GPS position.
 
-    Body: { "lat": 48.85, "lng": 2.35 }
-    Also accepts optional job_id to update the specific job context.
+    Body: { "lat": 48.85, "lng": 2.35, "accuracy_m"?: float,
+            "is_mock"?: bool }
+    Only a vetted, ONLINE driver may write a position (21 Dec 2026):
+    the stored fix drives ranked dispatch, the open-pool fresh-GPS gate
+    and restaurant-arrival, so an unapproved/pending/offline account
+    must not be able to plant a fake nearest fix. Mock-location and
+    teleport-speed jumps are refused and never stored.
     """
 
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
@@ -9654,6 +9722,14 @@ class DriverPositionUpdateView(APIView):
         customer = request.user
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        from .driver_gates import driver_can_work as _can_work_pos
+        _ok, _code, _extra = _can_work_pos(customer, require_online=True)
+        if not _ok:
+            return Response(
+                {"detail": "Only an approved, online driver can share "
+                           "position.", "code": _code, **_extra},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         if request.data.get("lat") is None or request.data.get("lng") is None:
             return Response({"detail": "lat and lng are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -9663,18 +9739,34 @@ class DriverPositionUpdateView(APIView):
             return Response({"detail": "lat must be a finite number between -90 and 90."}, status=status.HTTP_400_BAD_REQUEST)
         if lng is None:
             return Response({"detail": "lng must be a finite number between -180 and 180."}, status=status.HTTP_400_BAD_REQUEST)
+        _acc_raw = request.data.get("accuracy_m", request.data.get("accuracy"))
+        accuracy_m = None
+        if _acc_raw is not None and str(_acc_raw).strip() != "":
+            accuracy_m = _parse_coord(_acc_raw, 0, 100000)
+            if accuracy_m is None:
+                return Response({"detail": "accuracy_m must be a finite number >= 0.", "code": "bad_accuracy"}, status=status.HTTP_400_BAD_REQUEST)
+        _mock_raw = request.data.get("is_mock", request.data.get("mock_location"))
+        is_mock = _mock_raw is True or str(_mock_raw or "").strip().lower() in ("1", "true", "yes")
 
         now = _tz.now()
+        _rej = _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now)
+        if _rej is not None:
+            logger.warning(
+                "gps fix rejected driver_id=%s code=%s", customer.id, _rej[0])
+            return Response({"detail": _rej[1], "code": _rej[0]},
+                            status=status.HTTP_409_CONFLICT)
         customer.driver_lat = lat
         customer.driver_lng = lng
         customer.driver_position_updated_at = now
-        customer.save(update_fields=["driver_lat", "driver_lng", "driver_position_updated_at", "updated_at"])
+        customer.driver_position_accuracy_m = accuracy_m
+        customer.save(update_fields=["driver_lat", "driver_lng", "driver_position_updated_at", "driver_position_accuracy_m", "updated_at"])
 
         # Best-effort one-time "driver arriving" ping to the restaurant. Fully guarded
         # inside the helper so it can never affect this endpoint's response.
         _maybe_notify_restaurant_arrival(customer, lat, lng)
 
-        return Response({"lat": lat, "lng": lng, "updated_at": now.isoformat()})
+        return Response({"lat": lat, "lng": lng, "accuracy_m": accuracy_m,
+                         "updated_at": now.isoformat()})
 
 
 # ── Delivery job management ────────────────────────────────────────────────────
@@ -9692,6 +9784,8 @@ _POOL_PII_KEYS = (
     "failure_note", "freeze_reason", "food_transfer_note",
     "pickup_override_reason", "manual_assign_override_reason",
     "release_reason", "return_reason", "items", "order_total",
+    "cash_short_amount", "cash_short_reason", "delivery_review_flags",
+    "proof_photo_at", "proof_gps_distance_km",
 )
 
 
@@ -11520,12 +11614,14 @@ class DriverJobStatusUpdateView(APIView):
             "failure_reason"?: str (failed), "failure_note"?: str,
             "release_reason"?: str, "return_reason"?: str }
 
-    Photo bypass (accepted residual risk, R13-G4 L-10): completing a delivery
-    with a photo instead of the 4-digit code skips the code check — the photo
-    is the leave-at-door proof, and the code already has a 5-attempt /
-    5-minute lockout. A 6-digit code was considered and deferred: the lockout
-    already bounds guessing, the photo path exists anyway, and changing the
-    length changes the driver/customer read-aloud UX (product call).
+    Photo proof (hardened 21 Dec 2026 P1): a photo instead of the code
+    completes a leave-at-door delivery ONLY with a fresh GPS fix inside
+    the dropoff radius (when dropoff coords exist) and a never-before-used
+    image (sha256 dedupe across jobs); it is server-timestamped and
+    flagged for owner/admin review, doubly so when COD cash is short.
+    A supplied code is always verified, photo or not. Short COD cash
+    (partial/refused) requires cash_short_reason. Return code shares the
+    pickup-code 5-attempt / 5-minute lockout.
     """
 
     VALID_TRANSITIONS = {
@@ -11558,6 +11654,13 @@ class DriverJobStatusUpdateView(APIView):
         now = _tz.now()
         _proof_photo_url = ""
         _proof_photo_error = None
+        _proof_photo_sha256 = ""
+        _photo_bypass = False
+        _proof_gps_km = None
+        _delivery_review_flags = []
+        _cash_short_amount = None
+        _cash_short_reason = str(
+            request.data.get("cash_short_reason") or "").strip()[:300]
 
         # R6-10: the cash the driver actually collected on handover (COD). Parsed
         # + validated BEFORE the lock so a bad amount 400s without flipping the
@@ -11609,6 +11712,18 @@ class DriverJobStatusUpdateView(APIView):
         if new_status == DeliveryJob.Status.DELIVERED:
             _upload = request.FILES.get("proof_photo")
             if _upload:
+                try:
+                    import hashlib as _hashlib
+                    _h = _hashlib.sha256()
+                    for _chunk in _upload.chunks():
+                        _h.update(_chunk)
+                    _proof_photo_sha256 = _h.hexdigest()
+                    try:
+                        _upload.seek(0)
+                    except Exception:
+                        pass
+                except Exception:
+                    _proof_photo_sha256 = ""
                 try:
                     from .ride_views import _save_driver_doc_image
                     _proof_photo_url = _save_driver_doc_image(_upload, request)
@@ -11853,7 +11968,27 @@ class DriverJobStatusUpdateView(APIView):
                     or request.data.get("pickup_code")
                     or request.data.get("handover_code") or "").strip()
                 _expected_rcode = getattr(job, "pickup_handover_code", "") or ""
+                # Return code = same staff handover code, so it shares
+                # the pickup lockout (21 Dec 2026): unlimited return-code
+                # guessing was a free oracle for the pickup code.
+                if (_rcode and _expected_rcode
+                        and isinstance(getattr(job, "pickup_code_locked_until", None), __import__("datetime").datetime)
+                        and isinstance(now, __import__("datetime").datetime)
+                        and job.pickup_code_locked_until > now):
+                    return Response(
+                        {"detail": "Too many incorrect codes — try again shortly.",
+                         "code": "pickup_code_locked"},
+                        status=status.HTTP_429_TOO_MANY_REQUESTS,
+                    )
                 if _rcode and _expected_rcode and _rcode != _expected_rcode:
+                    _attempts = job.pickup_code_attempts
+                    job.pickup_code_attempts = (
+                        _attempts if isinstance(_attempts, int) else 0) + 1
+                    _rf = ["pickup_code_attempts"]
+                    if job.pickup_code_attempts >= 5:
+                        job.pickup_code_locked_until = now + _td(minutes=5)
+                        _rf.append("pickup_code_locked_until")
+                    job.save(update_fields=_rf)
                     return Response(
                         {"detail": "Incorrect return code. Ask staff for the handover code.",
                          "code": "bad_return_code"},
@@ -11925,19 +12060,23 @@ class DriverJobStatusUpdateView(APIView):
                          "code": "driver_not_approved"},
                         status=status.HTTP_403_FORBIDDEN,
                     )
-                # Photo proof (Pillow-validated + saved BEFORE the lock — see the pre-lock
-                # block): a driver who can't get the customer code can leave-at-door with a
-                # photo, and its presence bypasses the code requirement.
-                # _has_photo is set SOLELY from a saved FILE (never a client-supplied URL).
-                # Wave M M-13: the bad-photo 400 moved AFTER the code check — a correct
-                # code completes the delivery despite an invalid photo upload; the photo
-                # error only blocks when no code verified the delivery.
+                # Photo proof (Pillow-validated + saved BEFORE the lock).
+                # _has_photo is set SOLELY from a saved FILE (never a
+                # client-supplied URL). Hardened 21 Dec 2026:
+                #  * a SUPPLIED code is always verified — a photo no
+                #    longer launders a wrong code;
+                #  * photo-as-proof (no code) needs a fresh GPS fix
+                #    inside the dropoff radius when dropoff coords exist
+                #    (no coords = allowed but review-flagged), and an
+                #    image never used as proof on another job (sha256);
+                #  * Wave M M-13 kept: a correct code completes despite
+                #    an invalid photo upload.
                 _has_photo = bool(_proof_photo_url)
                 _code_verified = False
+                _provided_code = str(request.data.get("code") or "").strip()
+                _photo_bypass = _has_photo and not _provided_code
 
-                # Proof-of-delivery code, with a brute-force lockout.
-                # Skip the code check when the driver provides a photo instead.
-                if not _has_photo:
+                if not _photo_bypass:
                     if job.code_locked_until and job.code_locked_until > now:
                         return Response(
                             {"detail": "Too many incorrect codes — try again shortly.", "code": "code_locked"},
@@ -11947,7 +12086,6 @@ class DriverJobStatusUpdateView(APIView):
                     if _code_status == "error":
                         # Fail CLOSED: the code could not be read (lookup error,
                         # missing order, or a post-feature order with no code).
-                        # Completing without a code would bypass the anti-fraud gate.
                         logger.error(
                             "delivery code unavailable job_id=%s order_number=%s",
                             job.id, job.order_number,
@@ -11958,14 +12096,10 @@ class DriverJobStatusUpdateView(APIView):
                             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         )
                     if _code_status == "code":
-                        _provided_code = str(request.data.get("code") or "").strip()
                         if _provided_code != _expected_code:
                             job.code_attempts = (job.code_attempts or 0) + 1
                             _f = ["code_attempts"]
                             if job.code_attempts >= 5:
-                                # Lock for 5 min but DON'T reset the counter — resetting lets an
-                                # attacker cycle 4-guesses-per-lock indefinitely. It's cleared
-                                # only on a correct code (the DELIVERED branch below).
                                 job.code_locked_until = now + _td(minutes=5)
                                 _f.append("code_locked_until")
                             job.save(update_fields=_f)
@@ -11975,13 +12109,79 @@ class DriverJobStatusUpdateView(APIView):
                                 status=status.HTTP_400_BAD_REQUEST,
                             )
                         _code_verified = True
-                    # ("legacy", None): no code was ever issued — skip the check.
+                    # ("legacy", None): no code was ever issued — skip.
+                    if _has_photo and not _code_verified:
+                        # Legacy order + photo: the photo is the proof.
+                        _photo_bypass = True
 
                 if _proof_photo_error is not None and not _code_verified:
                     return Response(
                         {"detail": _proof_photo_error, "code": "bad_proof_photo"},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+
+                if _photo_bypass:
+                    _delivery_review_flags.append("photo_proof")
+                    # Image reuse: the same bytes already proved another
+                    # delivery (old photo / screenshot replay).
+                    if _proof_photo_sha256:
+                        _reused = DeliveryJob.objects.filter(
+                            proof_photo_sha256=_proof_photo_sha256,
+                        ).exclude(pk=job.pk).exists()
+                        if _reused:
+                            return Response(
+                                {"detail": "This photo was already used as "
+                                           "delivery proof. Take a new photo "
+                                           "at the door.",
+                                 "code": "proof_photo_reused"},
+                                status=status.HTTP_409_CONFLICT,
+                            )
+                    # Fresh GPS inside the dropoff radius. Fix sources:
+                    # this request, else the stored position if <=5 min
+                    # old (same freshness rule as pickup).
+                    _dlat = _parse_coord(request.data.get("lat"), -90, 90)
+                    _dlng = _parse_coord(request.data.get("lng"), -180, 180)
+                    if _dlat is None or _dlng is None:
+                        from datetime import datetime as _dt_proof
+                        _pos_at = getattr(customer, "driver_position_updated_at", None)
+                        if (
+                            isinstance(getattr(customer, "driver_lat", None), (int, float))
+                            and isinstance(getattr(customer, "driver_lng", None), (int, float))
+                            and isinstance(_pos_at, _dt_proof)
+                            and isinstance(now, _dt_proof)
+                            and _pos_at >= now - _td(seconds=300)
+                        ):
+                            _dlat, _dlng = customer.driver_lat, customer.driver_lng
+                    if job.delivery_lat is not None and job.delivery_lng is not None:
+                        if _dlat is None or _dlng is None:
+                            return Response(
+                                {"detail": "Share your live position at the "
+                                           "door to complete with a photo, or "
+                                           "enter the customer code.",
+                                 "code": "proof_photo_gps_required"},
+                                status=status.HTTP_409_CONFLICT,
+                            )
+                        try:
+                            _proof_gps_km = round(_haversine_km(
+                                _dlat, _dlng,
+                                job.delivery_lat, job.delivery_lng), 3)
+                        except Exception:
+                            _proof_gps_km = None
+                        if _proof_gps_km is not None and _proof_gps_km > 0.5:
+                            return Response(
+                                {"detail": "You don't appear to be at the "
+                                           "customer. Photo proof needs your "
+                                           "live position at the door, or "
+                                           "enter the customer code.",
+                                 "code": "proof_photo_gps_too_far",
+                                 "distance_km": _proof_gps_km},
+                                status=status.HTTP_409_CONFLICT,
+                            )
+                    else:
+                        # No dropoff pin to check against: completion is
+                        # allowed (address-only orders exist) but the job
+                        # is review-flagged instead of silently trusted.
+                        _delivery_review_flags.append("photo_no_dropoff_coords")
 
                 # R7-15: a typo books phantom cash the driver never held — an
                 # entered amount above the outstanding (total − _order_collected_net
@@ -12060,6 +12260,32 @@ class DriverJobStatusUpdateView(APIView):
                             )
                         _cash_collected_input = _outstanding if _confirm_full else _D15("0")
 
+                # Short COD cash (21 Dec 2026 P1): partial/refused cash
+                # is a real door outcome, but it must be explained and
+                # flagged the same day — never a silent unpaid order
+                # with the driver holding the difference. Photo-proof
+                # COD is review-flagged even when cash is full.
+                if _outstanding is not None and _cash_collected_input is not None:
+                    if _photo_bypass and _outstanding > 0:
+                        _delivery_review_flags.append("photo_cod")
+                    if _cash_collected_input < _outstanding:
+                        _cash_short_amount = (
+                            _outstanding - _cash_collected_input)
+                        if len(_cash_short_reason) < 3:
+                            return Response(
+                                {"detail": "Cash collected is less than "
+                                           "the amount due. Give a reason "
+                                           "(customer refused / partial / "
+                                           "no change...).",
+                                 "code": "cash_short_reason_required",
+                                 "amount_due": str(_outstanding),
+                                 "cash_short_amount": str(_cash_short_amount)},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        _delivery_review_flags.append("short_cash")
+                elif _photo_bypass:
+                    _delivery_review_flags.append("photo_order_unreadable")
+
             if new_status == DeliveryJob.Status.FAILED:
                 _reason = str(request.data.get("failure_reason") or "").strip()
                 if _reason not in DeliveryJob.FailureReason.values:
@@ -12119,6 +12345,21 @@ class DriverJobStatusUpdateView(APIView):
                 job.code_attempts = 0
                 job.code_locked_until = None
                 update_fields += ["delivered_at", "code_attempts", "code_locked_until"]
+                if _photo_bypass:
+                    job.proof_photo_sha256 = _proof_photo_sha256
+                    job.proof_photo_at = now
+                    job.proof_gps_distance_km = _proof_gps_km
+                    update_fields += [
+                        "proof_photo_sha256", "proof_photo_at",
+                        "proof_gps_distance_km"]
+                if _cash_short_amount is not None:
+                    job.cash_short_amount = _cash_short_amount
+                    job.cash_short_reason = _cash_short_reason
+                    update_fields += ["cash_short_amount", "cash_short_reason"]
+                if _delivery_review_flags:
+                    job.delivery_review_flags = sorted(
+                        set(_delivery_review_flags))
+                    update_fields.append("delivery_review_flags")
             elif new_status == DeliveryJob.Status.FAILED:
                 update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
                 if job.failure_reason == DeliveryJob.FailureReason.CUSTOMER_NO_SHOW:
@@ -12142,6 +12383,29 @@ class DriverJobStatusUpdateView(APIView):
             _complete_delivered_order(job, proof_photo_url=_proof_photo_url,
                                       cash_collected=_cash_collected_input)
             _notify_customer_milestone(job, "delivered")
+            if _delivery_review_flags:
+                # Same-day owner alert: photo-proof and/or short COD
+                # cash needs a human look (admin board carries the flag).
+                try:
+                    from accounts.tasks import enqueue, web_push_tenant
+                    from tenancy.models import Tenant as _TenantRev
+                    _tenant_rev = _TenantRev.objects.filter(
+                        pk=job.tenant_id).first()
+                    if _tenant_rev:
+                        enqueue(
+                            web_push_tenant, _tenant_rev.schema_name,
+                            "Delivery needs review",
+                            f"Order #{job.order_number}: "
+                            f"{', '.join(sorted(set(_delivery_review_flags)))}"
+                            + (f" — cash short {_cash_short_amount} MAD "
+                               f"({_cash_short_reason})"
+                               if _cash_short_amount else "")
+                            + ". Check Orders.",
+                            "/owner/orders",
+                        )
+                except Exception:
+                    logger.warning(
+                        "delivery review owner alert failed job_id=%s", job.id)
         elif new_status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
             # Wave D-B customer ping seam (push + inbox milestone).
             _notify_customer_milestone(job, "arrived")

@@ -157,8 +157,17 @@ const rawDarija = flattenLocale(rawDarijaMessages);
 const ARY_COMMON = ["language", "loading", "cancel", "rateNStars", "skipToMain",
   "opensInNewTab", "retry", "close", "confirm", "call", "location", "refresh",
   "back", "save", "done", "dismiss"];
+// Driver-facing apiClient error codes must be Darija too (21 Dec 2026):
+// a Darija driver must never get French for papers/proof/GPS refusals.
+const ARY_API_CLIENT = ["papersIncomplete", "papersExpired",
+  "pendingApproval", "driverSuspended", "driverNotApproved",
+  "driverOffline", "proofPhotoGpsRequired", "proofPhotoGpsTooFar",
+  "proofPhotoReused", "cashShortReasonRequired", "gpsMockLocation",
+  "gpsAccuracyTooLow", "gpsTeleport", "badReturnCode", "pickupCodeLocked"]
+  .map((k) => `apiClient.${k}`);
 const missingDarija = Object.keys(rawEnglish).filter(
-  (key) => (isDriverKey(key) || ARY_COMMON.includes(key.replace("common.", "")) && key.startsWith("common."))
+  (key) => (isDriverKey(key) || ARY_API_CLIENT.includes(key)
+    || ARY_COMMON.includes(key.replace("common.", "")) && key.startsWith("common."))
     && !(key in rawDarija));
 console.log(`Darija (driver) missing keys: ${missingDarija.length}`);
 // Darija owner core (16 Dec 2026): nav/menu-builder/help/analytics/thermal/
