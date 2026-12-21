@@ -229,6 +229,25 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
     return quote
 
 
+def serialize_proration_quote(quote: dict) -> dict:
+    """JSON-safe owner-facing quote: exactly what approval will collect
+    today, the remaining-days basis, and the full price renewal bills.
+    The owner must see this BEFORE requesting (21 Dec P1 fix A) -- the
+    quote existed only inside the admin approval refusal before."""
+    return {
+        "amount": str(quote["amount"]),
+        "currency": quote["currency"],
+        "current_amount": str(quote["current_amount"]),
+        "target_amount": str(quote["target_amount"]),
+        "renewal_amount": str(quote["target_amount"]),
+        "basis": quote["basis"],
+        "remaining_days": quote["remaining_days"],
+        "period_days": quote["period_days"],
+        "period_start": quote["period_start"].isoformat(),
+        "period_end": quote["period_end"].isoformat(),
+    }
+
+
 def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today: date, plan_from: date | None = None) -> None:
     """Point unpaid invoices at ``plan`` so recording a payment can never
     revert a tier change (record_payment sets sub.plan = invoice.plan).
@@ -316,6 +335,50 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
             "tenant": tenant_obj, "subscription": sub,
             "current_plan": tenant_obj.plan, "pending_plan": target_plan,
             "effective_date": effective, "refund_amount": Decimal("0.00"),
+        }
+
+
+def cancel_scheduled_downgrade(tenant, today: date | None = None) -> dict:
+    """Owner cancels a scheduled downgrade before it takes effect.
+
+    The current tier simply continues: pending plan cleared and any
+    future-period invoice already repriced to the lower tier is priced
+    back to the current tier, so renewal bills the plan actually kept.
+    A downgrade whose effective date has already been reached is
+    applied first (it is no longer cancellable -- the owner schedules
+    an upgrade instead), never silently unwound after the fact.
+    """
+    today = today or timezone.localdate()
+    with schema_context(get_public_schema_name()):
+        # Apply first, OUTSIDE the cancel transaction: a downgrade due
+        # today must stay applied when the cancel is refused below --
+        # raising inside the same atomic would roll the apply back.
+        apply_pending_plan_change(tenant, today=today)
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+        sub = latest_subscription(tenant_obj)
+        if sub is None or sub.pending_plan_id is None:
+            raise ValueError("No scheduled downgrade to cancel.")
+        sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+        if sub.pending_plan_id is None:
+            raise ValueError("No scheduled downgrade to cancel.")
+        canceled_plan = sub.pending_plan
+        effective = sub.pending_plan_effective_date
+        sub.pending_plan = None
+        sub.pending_plan_effective_date = None
+        sub.save(update_fields=["pending_plan", "pending_plan_effective_date"])
+        # Invoices for periods from the (now cancelled) effective date
+        # were repriced to the lower tier at scheduling time; price
+        # them back to the tier the owner is keeping.
+        _reprice_unpaid_invoices(
+            tenant_obj.id, tenant_obj.plan,
+            amount_from=effective, today=today, plan_from=effective,
+        )
+        return {
+            "tenant": tenant_obj, "subscription": sub,
+            "current_plan": tenant_obj.plan,
+            "canceled_pending_plan": canceled_plan,
+            "effective_date": effective,
         }
 
 
@@ -437,6 +500,128 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     return billing_state(tenant, sub=sub, invoices=invoices, current=current, today=today)
 
 
+# -- Arrears + reminders (21 Dec 2026 P1 fix A) ---------------------------
+# amount_due alone (oldest unpaid invoice) hid stacked debt: two unpaid
+# months read as one. arrears_state totals every unpaid invoice, splits
+# the already-due (arrears) subset, and names the reminder stage the
+# daily enforce_subscriptions cron acts on. Reminder cadence: once when
+# due within 3 days, once entering grace, then weekly while suspended
+# (reminder_key buckets suspended repeats by week; the audit log is the
+# sent-ledger, so a daily cron never spams).
+REMINDER_DUE_SOON_DAYS = 3
+
+
+def arrears_state(invoices, today: date | None = None) -> dict:
+    today = today or timezone.localdate()
+    unpaid = sorted(
+        (i for i in invoices
+         if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)),
+        key=lambda i: (i.due_date, i.id),
+    )
+    arrears = [i for i in unpaid if i.due_date <= today]
+    total_unpaid = sum((i.amount for i in unpaid), Decimal("0.00"))
+    arrears_total = sum((i.amount for i in arrears), Decimal("0.00"))
+    oldest = arrears[0] if arrears else None
+    next_unpaid = unpaid[0] if unpaid else None
+    suspended = any(
+        invoice_effective_status(i, today) == SubscriptionInvoice.Status.SUSPENDED
+        for i in arrears
+    )
+    grace_ends = oldest.due_date + timedelta(days=grace_days()) if oldest else None
+    if suspended:
+        stage = "suspended"
+    elif arrears:
+        stage = "grace"
+    elif next_unpaid is not None and (next_unpaid.due_date - today).days <= REMINDER_DUE_SOON_DAYS:
+        stage = "due_soon"
+    elif next_unpaid is not None:
+        stage = "due"
+    else:
+        stage = "none"
+    anchor = oldest or next_unpaid
+    days_overdue = max(0, (today - oldest.due_date).days) if oldest else 0
+    reminder_key = None
+    if stage in ("due_soon", "grace", "suspended") and anchor is not None:
+        bucket = f":w{days_overdue // 7}" if stage == "suspended" else ""
+        reminder_key = f"{stage}:{anchor.id}:{anchor.due_date.isoformat()}{bucket}"
+    return {
+        "stage": stage,
+        "currency": (anchor.currency if anchor is not None else "MAD"),
+        "unpaid_count": len(unpaid),
+        "arrears_count": len(arrears),
+        "total_unpaid": str(total_unpaid),
+        "arrears_total": str(arrears_total),
+        "oldest_due_date": oldest.due_date.isoformat() if oldest else None,
+        "next_due_date": next_unpaid.due_date.isoformat() if next_unpaid else None,
+        "days_overdue": days_overdue,
+        "days_until_due": (
+            max(0, (next_unpaid.due_date - today).days)
+            if next_unpaid is not None and not arrears else None
+        ),
+        "grace_ends_at": grace_ends.isoformat() if grace_ends else None,
+        "grace_days_left": (
+            max(0, (grace_ends - today).days)
+            if grace_ends is not None and not suspended else None
+        ),
+        "reminder_due": reminder_key is not None,
+        "reminder_key": reminder_key,
+        "anchor_invoice_id": anchor.id if anchor is not None else None,
+    }
+
+
+def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) -> bool:
+    """Send at most one reminder per reminder_key (audit-log dedupe).
+
+    Best-effort: no owner email / mail failure returns False and records
+    nothing, so the next cron run retries instead of marking it sent.
+    Caller holds the public schema (enforce_subscriptions sync loop).
+    """
+    arrears = (state or {}).get("arrears") or {}
+    key = arrears.get("reminder_key")
+    if not arrears.get("reminder_due") or not key:
+        return False
+    owner = getattr(tenant, "owner", None)
+    email = getattr(owner, "email", "") if owner else ""
+    if not email:
+        return False
+    already = AdminAuditLog.objects.filter(
+        action=AdminAuditLog.Actions.BILLING_REMINDER_SENT,
+        tenant_id=tenant.id,
+        metadata__reminder_key=key,
+    ).exists()
+    if already:
+        return False
+    from accounts.messaging import send_renewal_reminder_email
+
+    sent = send_renewal_reminder_email(
+        email=email,
+        tenant_name=tenant.name,
+        grace_days=arrears.get("grace_days_left") or grace_days(),
+        subscription_end_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
+        stage=arrears.get("stage"),
+        amount_due=arrears.get("arrears_total") if arrears.get("arrears_count") else arrears.get("total_unpaid"),
+        currency=arrears.get("currency") or "MAD",
+        due_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
+        grace_ends_at=arrears.get("grace_ends_at"),
+    )
+    if not sent:
+        return False
+    AdminAuditLog.objects.create(
+        action=AdminAuditLog.Actions.BILLING_REMINDER_SENT,
+        tenant_id=tenant.id,
+        target_repr=f"billing-reminder:{tenant.slug}",
+        metadata={
+            "reminder_key": key,
+            "stage": arrears.get("stage"),
+            "invoice_id": arrears.get("anchor_invoice_id"),
+            "arrears_total": arrears.get("arrears_total"),
+            "arrears_count": arrears.get("arrears_count"),
+            "currency": arrears.get("currency"),
+        },
+    )
+    return True
+
+
 def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> dict:
     today = today or timezone.localdate()
     if sub is None:
@@ -467,6 +652,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
     elif current is not None and current.status == SubscriptionInvoice.Status.DUE:
         status = "due"
 
+    arrears = arrears_state(invoices, today=today)
     return {
         "status": status,
         "phase": status,
@@ -500,10 +686,15 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             else None
         ),
         "currency": current.currency if current is not None else "MAD",
+        # Stacked-debt truth (21 Dec): total across ALL unpaid invoices
+        # + the already-due arrears subset + reminder stage. amount_due
+        # above stays the oldest invoice (exact-amount payment target).
+        "total_amount_due": arrears["total_unpaid"] if arrears["unpaid_count"] else None,
+        "arrears": arrears,
         "cash_instructions": cash_instructions(tenant, current),
         "bank_instructions": bank_instructions(tenant, current),
         "payment_methods": ["cash", "bank_transfer"],
-        "whatsapp_reminder": whatsapp_reminder(tenant, current),
+        "whatsapp_reminder": whatsapp_reminder(tenant, current, arrears=arrears),
     }
 
 
@@ -608,16 +799,23 @@ def bank_instructions(tenant, invoice) -> dict:
     }
 
 
-def whatsapp_reminder(tenant, invoice) -> dict | None:
+def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | None:
     """wa.me link + message the owner (or admin) can send about cash due."""
     info = cash_instructions(tenant, invoice)
     number = "".join(ch for ch in (info["whatsapp_number"] or "") if ch.isdigit())
     if invoice is None:
         return None
+    arrears_note = ""
+    if arrears and arrears.get("arrears_count", 0) > 1:
+        arrears_note = (
+            f" (total en retard: {arrears['arrears_total']} {arrears['currency']} "
+            f"sur {arrears['arrears_count']} factures, la plus ancienne due le "
+            f"{arrears['oldest_due_date']})"
+        )
     message = (
         f"Bonjour, je suis {getattr(tenant, 'name', '')} ({getattr(tenant, 'slug', '')}). "
         f"Je veux payer mon abonnement Kepoli en especes ou par virement: "
-        f"{invoice.amount} {invoice.currency} "
+        f"{invoice.amount} {invoice.currency}{arrears_note} "
         f"pour la periode {invoice.period_start.isoformat()} au {invoice.period_end.isoformat()} "
         f"(reference {info['reference']}). Merci de me confirmer comment payer "
         f"et de valider mon paiement."

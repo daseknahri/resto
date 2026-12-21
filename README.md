@@ -62,9 +62,11 @@ Default local test logins (demo tenant):
 - Endpoints:
   - `POST /api/order-handoff/`
   - `POST /api/checkout-intent/`
-  - `GET /api/tier-upgrade-targets/` (owner upgrade options, backend-driven)
+  - `GET /api/tier-upgrade-targets/` (owner upgrade options with exact prorated quote per target, downgrade targets + pending downgrade, backend-driven)
   - `GET|POST /api/tier-upgrade-requests/` (owner request flow; approval requires the exact prorated difference for the remaining period, min 10 MAD)
-  - `POST /api/tier-downgrade/` (owner: schedule downgrade at renewal, no refund)
+  - `POST /api/tier-upgrade-requests/<id>/cancel/` (owner: cancel own pending upgrade request)
+  - `POST|DELETE /api/tier-downgrade/` (owner: schedule downgrade at renewal, no refund; DELETE cancels it before renewal)
+  - `GET /api/owner/billing/` includes stacked arrears total/stage; `enforce_subscriptions --apply` sends deduped due-soon/grace/weekly-suspended reminders
   - `GET /api/admin-tier-upgrade-requests/` (admin list)
   - `PUT /api/admin-tier-upgrade-requests/<id>/decision/` (admin approve/reject)
   - `GET|POST|PUT|DELETE /api/tables/` (owner table links + QR context management)

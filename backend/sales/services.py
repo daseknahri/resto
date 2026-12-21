@@ -1220,3 +1220,32 @@ def decide_tier_upgrade_request(
                 prorated_amount=paid,
                 period_end=quote["period_end"],
             )
+
+
+def cancel_tier_upgrade_request(*, tenant, request_id: int) -> TierUpgradeRequest:
+    """Owner cancels their own still-pending upgrade request (21 Dec).
+
+    Before this the only exits from pending were admin approve/reject
+    or scheduling a downgrade -- an owner who tapped upgrade by mistake
+    was trapped behind has_pending_request. Only pending requests of
+    this tenant cancel; an approved/rejected/canceled one is history
+    and stays untouched (ValueError, nothing mutated).
+    """
+    if tenant is None:
+        raise ValueError("Tenant not resolved.")
+    with schema_context(get_public_schema_name()):
+        with transaction.atomic():
+            upgrade_request = (
+                TierUpgradeRequest.objects.select_for_update()
+                .select_related("tenant", "current_plan", "target_plan")
+                .filter(pk=request_id, tenant_id=tenant.id)
+                .first()
+            )
+            if upgrade_request is None:
+                raise ValueError("Upgrade request not found for this restaurant.")
+            if upgrade_request.status != TierUpgradeRequest.Status.PENDING:
+                raise ValueError("Only a pending upgrade request can be canceled.")
+            upgrade_request.status = TierUpgradeRequest.Status.CANCELED
+            upgrade_request.decided_at = timezone.now()
+            upgrade_request.save(update_fields=["status", "decided_at", "updated_at"])
+            return upgrade_request
