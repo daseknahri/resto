@@ -16,7 +16,13 @@ from accounts.permissions import customer_or_none
 
 from . import table_session_service as svc
 from .models import Order, TableLink, TableSession
-from .views import _can_edit_tenant_order, _can_view_revenue, _is_tenant_owner, _staff_clocked_in
+from .views import (
+    _can_edit_tenant_order,
+    _can_view_revenue,
+    _is_tenant_owner,
+    _staff_branch_ids,
+    _staff_clocked_in,
+)
 from .throttles import GuestTableSessionActionThrottle
 
 
@@ -37,7 +43,8 @@ def _staff_gate(request, *, clock_in=True):
 
 
 def _get_session(session_id):
-    return TableSession.objects.select_related("table").filter(pk=session_id).first()
+    return (TableSession.objects.select_related("table", "table__section")
+            .filter(pk=session_id).first())
 
 
 def _section_denied(request, table_slug):
@@ -50,11 +57,40 @@ def _section_denied(request, table_slug):
 
     my_slugs, claimed_slugs = _section_slugs_for(request.user)
     if claimed_slugs and table_slug in claimed_slugs and table_slug not in my_slugs:
-        return Response(
-            {"detail": "Access denied — not your section.",
-             "code": "section_denied"},
-            status=status.HTTP_403_FORBIDDEN)
+        # P0-5: 404, not 403 — cross-section must not be an existence
+        # oracle for session ids / table slugs.
+        return _not_found()
     return None
+
+
+def _is_owner_safe(request):
+    try:
+        return _is_tenant_owner(request)
+    except Exception:
+        return False
+
+
+def _branch_denied(request, table):
+    """P0-5: session views carry the same branch guard staff-order views
+    have. A table whose section belongs to another branch is 404 for
+    branch-scoped staff (owners/unscoped pass; NULL branch is shared)."""
+    if table is None or _is_owner_safe(request):
+        return None
+    branch_ids = _staff_branch_ids(request)
+    if branch_ids is None:
+        return None
+    section = getattr(table, "section", None)
+    branch_id = getattr(section, "branch_id", None) if section else None
+    if branch_id is not None and branch_id not in branch_ids:
+        return _not_found()
+    return None
+
+
+def _table_denied(request, table):
+    """Section + branch guard for one table (404 either way)."""
+    if table is None:
+        return None
+    return _section_denied(request, table.slug) or _branch_denied(request, table)
 
 
 def _not_found():
@@ -79,6 +115,8 @@ class StaffTableSessionFloorView(APIView):
         }
         rows = []
         for t in TableLink.objects.filter(is_active=True).select_related("section"):
+            if _branch_denied(request, t):
+                continue  # other branch's floor is not this staff's floor
             session = live.get(t.pk)
             if session is not None and _section_denied(request, t.slug):
                 session = None  # occupied state only, no other-section bill
@@ -103,8 +141,9 @@ class StaffTableSessionOpenView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
-        table = TableLink.objects.filter(pk=table_id, is_active=True).first()
-        denied = _section_denied(request, table.slug) if table else None
+        table = (TableLink.objects.filter(pk=table_id, is_active=True)
+                 .select_related("section").first())
+        denied = _table_denied(request, table)
         if denied:
             return denied
         if table is None:
@@ -130,7 +169,7 @@ class StaffTableSessionDetailView(APIView):
             return denied
         session = _get_session(session_id)
         if session is not None:
-            denied = _section_denied(request, session.table.slug)
+            denied = _table_denied(request, session.table)
             if denied:
                 return denied
         return Response(svc.session_payload(session)) if session else _not_found()
@@ -150,6 +189,11 @@ class StaffRoundConfirmView(APIView):
         denied = _section_denied(request, order.table_slug) if order else None
         if denied:
             return denied
+        if order is not None and not _is_owner_safe(request):
+            _bids = _staff_branch_ids(request)
+            if (_bids is not None and order.branch_id is not None
+                    and order.branch_id not in _bids):
+                return _not_found()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
@@ -181,7 +225,7 @@ class StaffTableSessionActionView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
-        denied = _section_denied(request, session.table.slug)
+        denied = _table_denied(request, session.table)
         if denied:
             return denied
         try:
@@ -216,13 +260,24 @@ class StaffTableSessionActionView(APIView):
                 target = _get_session(request.data.get("target_session_id"))
                 if target is None:
                     return _not_found()
+                # P0-5: merge TARGET section+branch checked too — bills,
+                # participants and payments must not land in another
+                # section/branch. 404 kills the existence oracle.
+                denied = _table_denied(request, target.table)
+                if denied:
+                    return denied
                 session = svc.merge_sessions(session, target)
             elif action == "move":
-                table = TableLink.objects.filter(
-                    pk=request.data.get("table_id"), is_active=True).first()
+                table = (TableLink.objects.filter(
+                    pk=request.data.get("table_id"), is_active=True)
+                    .select_related("section").first())
                 if table is None:
                     return Response({"detail": "Table not found.", "code": "not_found"},
                                     status=status.HTTP_404_NOT_FOUND)
+                # P0-5: move DESTINATION section+branch checked too.
+                denied = _table_denied(request, table)
+                if denied:
+                    return denied
                 session = svc.move_session(session, table)
             else:
                 return Response({"detail": "Unknown action.", "code": "bad_action"},
@@ -246,7 +301,7 @@ class StaffTableSessionSplitView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
-        denied = _section_denied(request, session.table.slug)
+        denied = _table_denied(request, session.table)
         if denied:
             return denied
         try:
@@ -278,7 +333,7 @@ class StaffTableSessionPayView(APIView):
         session = _get_session(session_id)
         if session is None:
             return _not_found()
-        denied = _section_denied(request, session.table.slug)
+        denied = _table_denied(request, session.table)
         if denied:
             return denied
         if str(request.data.get("method") or "").lower() == "wallet":
@@ -343,6 +398,27 @@ class StaffTableSessionZSummaryView(APIView):
         sessions = TableSession.objects.filter(created_at__date=today)
         from .models import SessionPayment
         payments = SessionPayment.objects.filter(created_at__date=today)
+        # P0-5: branch-scoped staff see only their branch's aggregates.
+        if not _is_owner_safe(request):
+            _bids = _staff_branch_ids(request)
+            if _bids is not None:
+                from django.db.models import Q as _Q
+                _branch_q = (_Q(table__section__branch_id__in=_bids)
+                             | _Q(table__section__branch_id__isnull=True)
+                             | _Q(table__section__isnull=True))
+                sessions = sessions.filter(_branch_q)
+                payments = payments.filter(
+                    _Q(session__table__section__branch_id__in=_bids)
+                    | _Q(session__table__section__branch_id__isnull=True)
+                    | _Q(session__table__section__isnull=True))
+                live_qs = TableSession.objects.filter(
+                    status__in=TableSession.LIVE_STATUSES).filter(_branch_q)
+            else:
+                live_qs = TableSession.objects.filter(
+                    status__in=TableSession.LIVE_STATUSES)
+        else:
+            live_qs = TableSession.objects.filter(
+                status__in=TableSession.LIVE_STATUSES)
         by_method = {
             row["method"]: str(row["total"] or Decimal("0"))
             for row in payments.values("method").annotate(total=Sum("amount"))
@@ -358,8 +434,7 @@ class StaffTableSessionZSummaryView(APIView):
                  sessions.filter(close_reason="walkout")),
                 Decimal("0"))),
             "voids": sessions.filter(close_reason="void").count(),
-            "live_now": TableSession.objects.filter(
-                status__in=TableSession.LIVE_STATUSES).count(),
+            "live_now": live_qs.count(),
             "payments_by_method": by_method,
             "split_payments": payments.exclude(split_mode="full").count(),
             "covers": sessions.aggregate(n=Sum("covers"))["n"] or 0,

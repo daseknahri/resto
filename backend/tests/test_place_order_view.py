@@ -212,6 +212,12 @@ class PlaceOrderViewTests(SimpleTestCase):
         owner.is_staff = False
         owner.is_platform_admin = False
         owner.tenant_id = tenant.id
+        # P0-5 (21 Dec): can_preview ordering is owner/super/platform or
+        # perm_manage_orders + clocked-in staff. This principal is the
+        # tenant OWNER, so it carries the owner role (preview unchanged).
+        from accounts.models import User as _User
+        owner.role = _User.Roles.TENANT_OWNER
+        owner.effective_perm_manage_orders = lambda: True
         req = self._post(tenant=tenant, principal=owner)
         # Will fail at serializer/dish stage — not at the closed check
         with patch("menu.views.Dish.objects") as dish_mock:

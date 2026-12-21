@@ -9430,8 +9430,10 @@ class DriverStatusView(APIView):
             "driver_vehicle": customer.driver_vehicle or "",
             "is_driver_online": bool(customer.is_driver_online),
             "driver_car_approved": bool(customer.driver_car_approved),
-            "driver_licence_url": customer.driver_licence_url or "",
-            "driver_insurance_url": customer.driver_insurance_url or "",
+            # P0-4: no stored KYC URLs in payloads; "papers" booleans carry
+            # presence, viewing mints via /api/driver/docs/<kind>/view/.
+            "driver_licence_url": "",
+            "driver_insurance_url": "",
             "driver_licence_expiry": (
                 customer.driver_licence_expiry.isoformat()
                 if customer.driver_licence_expiry else None
@@ -13217,10 +13219,13 @@ class AdminDriverListView(APIView):
                 "plate": d.driver_plate or "", "zone": d.driver_zone_name or "",
                 "phone_verified": bool(d.phone_verified),
                 "papers": _driver_papers_state(d),
-                "driver_licence_url": d.driver_licence_url or "",
-                "driver_insurance_url": d.driver_insurance_url or "",
-                "driver_id_doc_url": d.driver_id_doc_url or "",
-                "driver_registration_url": d.driver_registration_url or "",
+                # P0-4: admin LIST carries no doc URLs (was: permanent
+                # bearer links for up to 200 drivers). Viewing one doc
+                # mints a 300s signed URL, audit-logged per mint.
+                "driver_licence_url": "",
+                "driver_insurance_url": "",
+                "driver_id_doc_url": "",
+                "driver_registration_url": "",
                 "driver_car_approved": bool(d.driver_car_approved),
                 "driver_licence_expiry": (
                     d.driver_licence_expiry.isoformat()

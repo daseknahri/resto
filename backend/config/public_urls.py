@@ -1,9 +1,8 @@
 from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import path, re_path
-from django.views.static import serve as static_serve
 
+from accounts.private_media import guarded_media_serve
 from accounts.views import EmailUnsubscribeView
 from config.shared_api_urls import build_v1_urlpatterns, shared_api_urlpatterns
 from config.sitemap import sitemap_view
@@ -35,9 +34,9 @@ urlpatterns += build_v1_urlpatterns(urlpatterns)
 # operator explicitly opts in via SERVE_MEDIA_FROM_DJANGO.  In a normal prod
 # deploy nginx (frontend/nginx.conf) owns /media end to end, so the insecure
 # django.views.static.serve route is never registered.
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-elif getattr(settings, "SERVE_MEDIA_FROM_DJANGO", False):
+# P0-4: guarded handler — private KYC/proof prefixes 404 here too.
+if settings.DEBUG or getattr(settings, "SERVE_MEDIA_FROM_DJANGO", False):
     urlpatterns += [
-        re_path(r"^media/(?P<path>.*)$", static_serve, {"document_root": settings.MEDIA_ROOT}),
+        re_path(r"^media/(?P<path>.*)$", guarded_media_serve,
+                {"document_root": settings.MEDIA_ROOT}),
     ]

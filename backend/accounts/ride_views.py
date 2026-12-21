@@ -1298,7 +1298,10 @@ def _save_driver_doc_image(upload, request) -> str:
         raise ValueError("Could not decode image. Upload a valid JPEG, PNG, WEBP, or GIF.")
 
     now = datetime.utcnow()
-    rel_path = f"uploads/driver-docs/{now:%Y/%m}/{uuid.uuid4().hex}.{ext}"
+    # P0-4 (21 Dec): KYC + proof files are private media. The prefix is
+    # 404ed by nginx / the DEBUG media handler; reads go through the
+    # signed-URL endpoint (accounts.private_media) only.
+    rel_path = f"uploads/private/driver-docs/{now:%Y/%m}/{uuid.uuid4().hex}.{ext}"
     saved = default_storage.save(rel_path, ContentFile(data))
     url = default_storage.url(saved)
     if url.startswith("/"):
@@ -1354,6 +1357,11 @@ class DriverDocUploadView(APIView):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        _doc_field = {"licence": "driver_licence_url",
+                      "insurance": "driver_insurance_url",
+                      "id": "driver_id_doc_url",
+                      "registration": "driver_registration_url"}[kind]
+        _replaced_url = getattr(driver, _doc_field) or ""
         update_fields = ["driver_car_approved", "updated_at"]
         driver.driver_car_approved = False  # Reset on each new submission
         if driver.driver_verification_status == "approved":
@@ -1380,6 +1388,12 @@ class DriverDocUploadView(APIView):
             update_fields.append("driver_registration_url")
 
         driver.save(update_fields=update_fields)
+        # P0-4: a replaced document's old file is deleted, not orphaned
+        # at a permanent URL; outstanding signed URLs for it also stop
+        # resolving (serve view checks the current stored path).
+        if _replaced_url and _replaced_url != url:
+            from .private_media import delete_stored_media
+            delete_stored_media(_replaced_url)
 
         # Notify admins when BOTH docs are now present (best-effort)
         if driver.driver_licence_url and driver.driver_insurance_url:
@@ -1388,12 +1402,14 @@ class DriverDocUploadView(APIView):
             except Exception:
                 pass
 
+        # P0-4: no stored doc URLs in payloads — presence booleans only;
+        # viewing mints a signed URL via /api/driver/docs/<kind>/view/.
         return Response({
             "kind": kind,
-            "url": url,
+            "url": "",
             "driver_car_approved": False,
-            "driver_licence_url": driver.driver_licence_url or "",
-            "driver_insurance_url": driver.driver_insurance_url or "",
+            "driver_licence_url": "",
+            "driver_insurance_url": "",
             "papers": {
                 "id": bool(driver.driver_id_doc_url),
                 "licence": bool(driver.driver_licence_url),
@@ -1838,8 +1854,9 @@ class AdminCarApprovalView(APIView):
         return Response({
             "id": driver.id,
             "driver_car_approved": bool(driver.driver_car_approved),
-            "driver_licence_url": driver.driver_licence_url or "",
-            "driver_insurance_url": driver.driver_insurance_url or "",
+            # P0-4: stored doc URLs never leave in payloads (signed mint only).
+            "driver_licence_url": "",
+            "driver_insurance_url": "",
             "driver_licence_expiry": (
                 driver.driver_licence_expiry.isoformat()
                 if driver.driver_licence_expiry else None
