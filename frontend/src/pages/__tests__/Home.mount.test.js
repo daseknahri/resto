@@ -150,21 +150,48 @@ describe("Home — mount smoke", () => {
     expect(text).toContain("home.verticalsTitle");
   });
 
-  // ── (3) founding prices: API returns [] (unseeded/offline) ────────────────
-  // Regression guard for the plan-code mismatch that showed "Price TBD" on
-  // every card: with no live pricing, the founding fallback (99 menu-only /
-  // 149 online ordering decided-for-start / 249 full POS) must render and
-  // the TBD badge must not.
-  it("shows founding 99/149/249 prices with no live pricing, never Price TBD", async () => {
+  // ── (3) no live pricing (API [] / unseeded / offline) ────────────────────
+  // P0-3 (21 Dec 2026): no founding fallback — a tier with no live
+  // active+priced row reads Soon / Price TBD with a disabled CTA,
+  // never a guessed 99/149/249 signup offer.
+  it("shows Soon + Price TBD and disabled CTAs with no live pricing", async () => {
+    const wrapper = mountHome();
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).not.toContain("99");
+    expect(text).not.toContain("149");
+    expect(text).not.toContain("249");
+    expect(text).toContain("pricing.priceTodo");
+    expect(text).toContain("common.soon");
+    expect(text).toContain("home.plans.basic.name");
+    expect(text).toContain("home.plans.pro.name");
+    expect(text).toContain("home.plans.growth.name");
+    const disabled = wrapper.findAll("button[disabled]");
+    expect(disabled.length).toBeGreaterThanOrEqual(3);
+  });
+
+  // ── (4) sellable vs paused/unpriced tiers ────────────────────────────────
+  it("sellable tier links to signup; inactive/unpriced tiers are Soon + disabled", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve([
+          { code: "basic", price_monthly: "99.00", currency: "MAD", billing_period: "monthly", is_active: true },
+          { code: "growth", price_monthly: "149.00", currency: "MAD", billing_period: "monthly", is_active: false },
+          { code: "pro", price_monthly: null, currency: "MAD", billing_period: "monthly", is_active: true },
+        ]),
+      }))
+    );
     const wrapper = mountHome();
     await flushPromises();
     const text = wrapper.text();
     expect(text).toContain("99");
-    expect(text).toContain("149");
-    expect(text).toContain("249");
-    expect(text).not.toContain("pricing.priceTodo");
-    expect(text).toContain("home.plans.basic.name");
-    expect(text).toContain("home.plans.pro.name");
-    expect(text).toContain("home.plans.growth.name");
+    expect(text).toContain("home.plans.basic.cta");
+    expect(text).toContain("common.soon");
+    expect(text).toContain("pricing.priceTodo");
+    expect(text).not.toContain("home.plans.growth.cta");
+    expect(text).not.toContain("home.plans.pro.cta");
+    expect(wrapper.findAll("button[disabled]").length).toBe(2);
   });
 });

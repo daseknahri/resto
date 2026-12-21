@@ -72,17 +72,20 @@
 
         <fieldset class="grid gap-3 sm:grid-cols-3">
           <legend class="mb-2 text-sm text-slate-200">{{ t("common.plan") }}</legend>
-          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" @click="form.plan_code = 'basic'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" :disabled="!planSellable('basic')" :aria-disabled="!planSellable('basic')" @click="form.plan_code = 'basic'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("basic", t("leadCapture.planNameBasic")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planBasic") }}</p>
+            <span v-if="planBadge('basic')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('basic') }}</span>
           </button>
-          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'growth'" :aria-pressed="form.plan_code === 'growth'" @click="form.plan_code = 'growth'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'growth'" :aria-pressed="form.plan_code === 'growth'" :disabled="!planSellable('growth')" :aria-disabled="!planSellable('growth')" @click="form.plan_code = 'growth'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("growth", t("leadCapture.planNameGrowth")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planGrowth") }}</p>
+            <span v-if="planBadge('growth')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('growth') }}</span>
           </button>
-          <button type="button" class="ui-selection-card p-4 text-start" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" @click="form.plan_code = 'pro'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" :disabled="!planSellable('pro')" :aria-disabled="!planSellable('pro')" @click="form.plan_code = 'pro'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("pro", t("leadCapture.planNamePro")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planPro") }}</p>
+            <span v-if="planBadge('pro')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('pro') }}</span>
           </button>
         </fieldset>
 
@@ -92,7 +95,7 @@
           <p v-if="errors.captcha" class="text-xs text-red-300" role="alert">{{ errors.captcha }}</p>
         </div>
         <p v-if="submitError" role="alert" class="text-sm text-red-300">{{ submitError }}</p>
-        <button type="submit" :disabled="submitting" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
+        <button type="submit" :disabled="submitting || !planSellable(form.plan_code)" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
           {{ submitting ? t("signup.creating") : t("signup.submit") }}
         </button>
       </form>
@@ -131,6 +134,24 @@ const submitError = ref("");
 const created = ref(null);
 const livePricing = ref({});
 
+// Sellability (P0-3): only a live active + priced tier can be picked.
+// Inactive/unpriced/unavailable cards are disabled and badged; there
+// is no founding-price fallback for a cleared price.
+const pricingLoaded = ref(false);
+const planSellable = (code) => resolvePlanPricing(livePricing.value, code).isSellable;
+const planBadge = (code) => {
+  if (!pricingLoaded.value) return "";
+  const resolved = resolvePlanPricing(livePricing.value, code);
+  if (resolved.isSellable) return "";
+  return resolved.notSellableReason === "plan_unpriced"
+    ? t("pricing.priceTodo")
+    : t("common.soon");
+};
+const ensureSellableSelection = () => {
+  if (!pricingLoaded.value || planSellable(form.plan_code)) return;
+  const firstSellable = ["basic", "growth", "pro"].find((code) => planSellable(code));
+  if (firstSellable) form.plan_code = firstSellable;
+};
 const planOptionLabel = (code, label) => {
   const resolved = resolvePlanPricing(livePricing.value, code);
   const price = formatPlanPrice(resolved.price);
@@ -166,10 +187,17 @@ const applyPlanFromQuery = () => {
   if (requested === "starter" || requested === "basic") form.plan_code = "basic";
   if (requested === "growth" || requested === "online_ordering") form.plan_code = "growth";
   if (requested === "pro" || requested === "full_pos") form.plan_code = "pro";
+  // A deep link to a paused/unpriced tier lands on the first sellable
+  // tier instead of a disabled selection (once pricing is known).
+  ensureSellableSelection();
 };
 const validate = () => {
   Object.keys(errors).forEach((k) => { errors[k] = ""; });
   let valid = true;
+  if (!planSellable(form.plan_code)) {
+    submitError.value = t("common.soon");
+    valid = false;
+  }
   if (form.restaurant_name.length < 2) { errors.restaurant_name = t("signup.nameError"); valid = false; }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) { errors.email = t("signup.emailError"); valid = false; }
   if (form.phone.replace(/\D/g, "").length < 9) { errors.phone = t("signup.phoneError"); valid = false; }
@@ -218,6 +246,8 @@ onMounted(async () => {
     }
   }
   livePricing.value = await fetchPlanPricing();
+  pricingLoaded.value = true;
+  ensureSellableSelection();
 });
 watch(() => route.query.plan, applyPlanFromQuery);
 </script>

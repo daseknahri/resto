@@ -58,6 +58,12 @@ class PublicPlanPricingViewTests(SimpleTestCase):
         self.assertEqual(resp.data[1]["code"], "pro")
         self.assertEqual(resp.data[1]["price_monthly"], "249.00")
         self.assertIs(resp.data[1]["is_active"], False)
+        # Sellability rule rides along (P0-3): active+priced sells,
+        # priced-but-inactive does not.
+        self.assertIs(resp.data[0]["is_sellable"], True)
+        self.assertIsNone(resp.data[0]["not_sellable_reason"])
+        self.assertIs(resp.data[1]["is_sellable"], False)
+        self.assertEqual(resp.data[1]["not_sellable_reason"], "plan_inactive")
         # Displayable = active OR priced (unpriced inactive growth hidden).
         filter_args = mock_plan_objs.filter.call_args
         self.assertEqual(len(filter_args.args), 1)
@@ -77,6 +83,9 @@ class PublicPlanPricingViewTests(SimpleTestCase):
         self.assertIsNone(row["price_monthly"])
         self.assertEqual(row["currency"], "MAD")
         self.assertEqual(row["billing_period"], "monthly")
+        # Null price = not sellable, no founding fallback (P0-3).
+        self.assertIs(row["is_sellable"], False)
+        self.assertEqual(row["not_sellable_reason"], "plan_unpriced")
 
     @patch("sales.views.Plan.objects")
     def test_cache_control_header_present(self, mock_plan_objs):

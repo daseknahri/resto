@@ -1,27 +1,26 @@
 /**
- * Platform pricing — founding tiers (user decisions 14 + 19 Dec 2026,
- * config only, no billing launch): menu + WhatsApp 99 MAD/mo, online
- * ordering 149 MAD/mo (decided-for-start), full POS 249 MAD/mo.
+ * Platform pricing — three tiers (user decisions 14 + 19 Dec 2026):
+ * menu + WhatsApp 99 MAD/mo, online ordering 149 MAD/mo
+ * (decided-for-start), full POS 249 MAD/mo. Those seed prices live on
+ * the backend Plan rows; this module never invents a price.
  *
- * Prices come from the backend (GET /api/public/plans/, owner-editable in
- * the Django admin) keyed by EXTERNAL plan code: "basic" = menu-only
+ * Prices come from the backend (GET /api/public/plans/, owner-editable
+ * in the Django admin) keyed by EXTERNAL plan code: "basic" = menu-only
  * (internal DB code "starter"), "pro" = full POS. The API returning the
  * raw internal code was the mismatch that showed "Price TBD" on every
  * landing card (16 Dec completeness hunt P0-2); the backend now
  * externalizes codes and this module also tolerates a legacy "starter"
  * key so an older API can never blank the prices again.
  *
- * FOUNDING_PRICES is the decided-price fallback: if the API is unreachable
- * or a tier is unseeded, the landing / lead form still show 99 / 149 / 249
- * instead of "Price TBD". A live API price always wins over the fallback,
- * so changing the price in the admin changes every surface.
+ * Sellability (21 Dec 2026 P0-3): a tier is sellable only when the live
+ * row is active AND carries a positive price. Pausing a tier
+ * (is_active=false) or clearing its price makes it not sellable on
+ * every surface — Soon badge + disabled CTA on Home, disabled card on
+ * LeadCapture, can_request=false in owner billing. There is NO
+ * founding-price fallback: a null price displays as Price TBD, never
+ * as the old 99/149/249 the operator just cleared, and a tier with no
+ * live row at all (unseeded / API unreachable) is not sellable either.
  */
-
-export const FOUNDING_PRICES = {
-  basic: { price_monthly: "99", currency: "MAD", billing_period: "monthly", price_status: "decided" },
-  growth: { price_monthly: "149", currency: "MAD", billing_period: "monthly", price_status: "decided_for_start" },
-  pro: { price_monthly: "249", currency: "MAD", billing_period: "monthly", price_status: "decided" },
-};
 
 export const PRICING_PLANS = [
   {
@@ -50,8 +49,10 @@ export function normalizePlanCode(code) {
 }
 
 /**
- * Resolve display pricing for one tier: live API price first, founding
- * fallback second, null only for a tier with neither.
+ * Resolve display pricing + sellability for one tier from the live API
+ * map. `isSellable` is the single rule every surface keys on;
+ * `notSellableReason` is "plan_inactive" | "plan_unpriced" |
+ * "plan_unavailable" | null, mirroring the backend reason codes.
  */
 export function resolvePlanPricing(livePricing, code) {
   const key = normalizePlanCode(code);
@@ -60,34 +61,48 @@ export function resolvePlanPricing(livePricing, code) {
     livePricing?.[code] ||
     (key === "basic" ? livePricing?.starter : null) ||
     null;
-  if (live && live.price_monthly !== null && live.price_monthly !== undefined && live.price_monthly !== "") {
+  if (!live) {
     return {
-      price: String(live.price_monthly),
-      currency: live.currency || "MAD",
-      period: live.billing_period || "monthly",
-      isActive: live.is_active !== false,
-      // price_status from the API (tenancy.tiering): P2 149 is
-      // decided_for_start (19 Dec 2026) and shows with no TBD label;
-      // only a future tbd_placeholder tier gets the "(Price TBD)" suffix.
-      priceStatus: live.price_status || "decided",
-      source: "live",
+      price: null,
+      currency: "MAD",
+      period: "monthly",
+      isActive: false,
+      isSellable: false,
+      notSellableReason: "plan_unavailable",
+      priceStatus: "tbd_placeholder",
+      source: "none",
     };
   }
-  const founding = FOUNDING_PRICES[key];
-  if (founding) {
-    return {
-      price: founding.price_monthly,
-      currency: founding.currency,
-      period: founding.billing_period,
-      isActive: live ? live.is_active !== false : true,
-      priceStatus: founding.price_status || "decided",
-      source: "founding",
-    };
-  }
-  return { price: null, currency: "MAD", period: "monthly", isActive: false, priceStatus: "tbd_placeholder", source: "none" };
+  const rawPrice = live.price_monthly;
+  const numericPrice =
+    rawPrice === null || rawPrice === undefined || rawPrice === ""
+      ? NaN
+      : Number(rawPrice);
+  const hasPrice = Number.isFinite(numericPrice) && numericPrice > 0;
+  const isActive = live.is_active !== false;
+  const notSellableReason = !isActive
+    ? "plan_inactive"
+    : !hasPrice
+      ? "plan_unpriced"
+      : null;
+  return {
+    // A priced-but-inactive tier still shows its price (badged Soon);
+    // an unpriced tier shows no price at all — never a fallback.
+    price: hasPrice ? String(rawPrice) : null,
+    currency: live.currency || "MAD",
+    period: live.billing_period || "monthly",
+    isActive,
+    isSellable: notSellableReason === null,
+    notSellableReason,
+    // price_status from the API (tenancy.tiering): P2 149 is
+    // decided_for_start (19 Dec 2026) and shows with no TBD label;
+    // only a future tbd_placeholder tier gets the "(Price TBD)" suffix.
+    priceStatus: live.price_status || "decided",
+    source: "live",
+  };
 }
 
-/** "99.00" -> "99", "99.50" -> "99.50" (founding prices read as whole MAD). */
+/** "99.00" -> "99", "99.50" -> "99.50" (seed prices read as whole MAD). */
 export function formatPlanPrice(price) {
   if (price === null || price === undefined || price === "") return null;
   const num = Number(price);
@@ -98,8 +113,9 @@ export function formatPlanPrice(price) {
 /**
  * Fetch live pricing from the backend.
  * Returns a map of { externalCode -> { price_monthly, currency,
- * billing_period, is_active } }. Falls back to an empty map on network
- * error (surfaces then use FOUNDING_PRICES via resolvePlanPricing).
+ * billing_period, is_active, is_sellable, not_sellable_reason } }.
+ * Falls back to an empty map on network error (surfaces then treat
+ * every tier as not sellable instead of selling at a guessed price).
  */
 export async function fetchPlanPricing() {
   try {

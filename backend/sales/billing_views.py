@@ -36,7 +36,7 @@ from rest_framework.views import APIView
 
 from accounts.phone import normalize_e164
 from tenancy.models import Plan, Profile, Tenant
-from tenancy.tiering import external_plan_code, product_code_for_plan
+from tenancy.tiering import external_plan_code, plan_not_sellable_reason, product_code_for_plan
 
 from .billing import (
     TRIAL_DAYS,
@@ -314,6 +314,24 @@ class PublicSignupView(APIView):
                     {"detail": "Plan is not available yet.", "code": "plan_unavailable"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # P0-3 (21 Dec 2026): refuse an inactive/unpriced tier
+            # BEFORE creating the lead -- previously the prospect filled
+            # the whole form, provision_lead refused, and the lead was
+            # marked LOST for a product Kepoli would not sell.
+            _sellable_reason = plan_not_sellable_reason(plan)
+            if _sellable_reason is not None:
+                return Response(
+                    {
+                        "detail": (
+                            "This plan is not available yet. Choose another plan."
+                            if _sellable_reason == "plan_inactive"
+                            else "This plan has no price set yet. Choose another plan."
+                        ),
+                        "code": "plan_unavailable",
+                        "reason": _sellable_reason,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             lead = Lead.objects.create(
                 name=restaurant_name[:150],
                 email=email,
@@ -329,6 +347,15 @@ class PublicSignupView(APIView):
                     requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
                 )
             except ValueError as exc:
+                # A tier paused/unpriced between the pre-check above and
+                # provisioning is a waitlist lead, never a LOST one.
+                plan.refresh_from_db(fields=["is_active", "price_monthly"])
+                if plan_not_sellable_reason(plan) is not None:
+                    return Response(
+                        {"detail": str(exc), "code": "plan_unavailable",
+                         "reason": plan_not_sellable_reason(plan)},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 lead.status = Lead.Status.LOST
                 lead.save(update_fields=["status", "updated_at"])
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

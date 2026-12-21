@@ -25,6 +25,7 @@ a trial end or an unpaid invoice past grace.
 from __future__ import annotations
 
 import calendar
+import logging
 import os
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -37,7 +38,9 @@ from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
 
 from tenancy.models import Profile, Tenant
-from tenancy.tiering import external_plan_code, plan_tier_order
+from tenancy.tiering import external_plan_code, plan_not_sellable_reason, plan_tier_order
+
+logger = logging.getLogger(__name__)
 
 from .models import AdminAuditLog, Subscription, SubscriptionInvoice, TierUpgradeRequest
 
@@ -56,8 +59,11 @@ def _trial_days_from_env(value) -> int:
 TRIAL_DAYS = _trial_days_from_env(
     os.getenv("KEPOLI_TRIAL_DAYS") or os.getenv("ROSTOY_TRIAL_DAYS", "14")
 )
-# growth 149 MAD/mo decided-for-start (user ruling 19 Dec 2026).
-FOUNDING_PRICES = {"starter": Decimal("99.00"), "basic": Decimal("99.00"), "growth": Decimal("149.00"), "pro": Decimal("249.00")}
+# Seed prices (99/149/249, growth decided-for-start 19 Dec 2026) live on
+# the Plan rows (seed_plans / migrations). There is deliberately NO
+# founding-price fallback here: clearing price_monthly makes the tier
+# not sellable (tenancy.tiering.plan_not_sellable_reason), never a
+# silent bill at the old founding price (21 Dec 2026 P0-3).
 
 
 def grace_days() -> int:
@@ -73,17 +79,19 @@ def add_one_month(d: date) -> date:
 
 
 def plan_amount(plan) -> Decimal:
+    """The price actually billed for a plan: its stored price_monthly,
+    or 0 when null/zero/negative/invalid. Callers that would issue an
+    invoice or quote an upgrade refuse a 0 amount, so an unpriced tier
+    is never billed -- and never silently billed at a founding price
+    the operator just cleared (21 Dec 2026 P0-3)."""
     price = getattr(plan, "price_monthly", None)
-    if price is not None:
-        try:
-            amount = Decimal(str(price))
-        except Exception:
-            amount = Decimal("0.00")
-        if amount > 0:
-            return amount
-    # A zero/negative/misconfigured plan price must never silently bill
-    # 0 MAD forever: fall back to the founding price for known plans.
-    return FOUNDING_PRICES.get((getattr(plan, "code", "") or "").lower(), Decimal("0.00"))
+    if price is None:
+        return Decimal("0.00")
+    try:
+        amount = Decimal(str(price))
+    except Exception:
+        return Decimal("0.00")
+    return amount if amount > 0 else Decimal("0.00")
 
 
 def latest_subscription(tenant):
@@ -300,10 +308,16 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
         tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
         from tenancy.menu_only import tenant_menu_only_mode
         current_code = "starter" if tenant_menu_only_mode(tenant_obj) else getattr(tenant_obj.plan, "code", "")
-        if not getattr(target_plan, "is_active", True):
+        _reason = plan_not_sellable_reason(target_plan)
+        if _reason == "plan_inactive":
             raise ValueError(
                 f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. "
                 "Activate this plan before scheduling a downgrade to it."
+            )
+        if _reason is not None:
+            raise ValueError(
+                f"Plan '{external_plan_code(target_plan.code)}' has no price set. "
+                "Set price_monthly before scheduling a downgrade to it."
             )
         if plan_tier_order(getattr(target_plan, "code", "")) >= plan_tier_order(current_code):
             raise ValueError("Target plan must be lower than the current plan to schedule a downgrade.")
@@ -435,7 +449,16 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     sub = latest_subscription(tenant)
     if sub is not None:
         plan = sub.plan
-        if sub.trial_ends_at is not None:
+        if plan_amount(plan) <= 0:
+            # Operator cleared the price on a plan existing tenants sit
+            # on: the tier is not sellable and must not be billed at a
+            # founding fallback, but a billing read/cron must not crash
+            # either -- skip invoice generation until a price is set.
+            logger.warning(
+                "billing sync skipped invoice generation: plan %s has no price",
+                getattr(plan, "code", ""),
+            )
+        elif sub.trial_ends_at is not None:
             # First paid period starts (and is due) at trial end.
             ensure_invoice_for_period(tenant, plan, timezone.localtime(sub.trial_ends_at).date())
         elif sub.end_date is not None:

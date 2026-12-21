@@ -10,6 +10,7 @@ from tenancy.tiering import (
     is_plan_upgrade,
     normalize_plan_feature_flag_key,
     plan_display_name,
+    plan_not_sellable_reason,
     plan_entitlements,
     plan_feature_flag_catalog,
 )
@@ -709,12 +710,24 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
     max_dishes = serializers.IntegerField()
     max_staff_accounts = serializers.IntegerField()
     can_request = serializers.BooleanField()
+    can_request_reason = serializers.CharField(allow_null=True, required=False)
+    is_sellable = serializers.BooleanField(required=False)
     product_code = serializers.CharField(required=False)
     price_status = serializers.CharField(required=False)
 
     @staticmethod
-    def from_plan(plan: Plan, *, can_request: bool = True):
+    def from_plan(plan: Plan, *, can_request: bool = True, can_request_reason: str | None = None):
         entitlements = plan_entitlements(plan)
+        # P0-3 (21 Dec 2026): an inactive or unpriced tier is never
+        # requestable, whatever the caller computed -- the reason code
+        # tells the UI to badge it Soon / Price TBD instead of letting
+        # the owner request a product Kepoli will not sell.
+        sellable_reason = plan_not_sellable_reason(plan)
+        if sellable_reason is not None:
+            can_request = False
+            can_request_reason = sellable_reason
+        elif not can_request and can_request_reason is None:
+            can_request_reason = "pending_request_exists"
         return {
             "code": entitlements["tier_code"],
             "name": entitlements["tier_name"],
@@ -734,6 +747,8 @@ class TierUpgradeTargetSerializer(serializers.Serializer):
             "max_dishes": entitlements.get("max_dishes", 0),
             "max_staff_accounts": entitlements.get("max_staff_accounts", 0),
             "can_request": bool(can_request),
+            "can_request_reason": can_request_reason,
+            "is_sellable": sellable_reason is None,
             "product_code": entitlements.get("product_code", ""),
             "price_status": entitlements.get("product_price_status", ""),
         }
