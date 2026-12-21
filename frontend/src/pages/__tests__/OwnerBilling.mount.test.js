@@ -568,3 +568,148 @@ describe("OwnerBilling — G4b-F (B-40 upgrade confirm / statement years)", () =
     expect(options).not.toContain(String(year - 11));
   });
 });
+
+// ── P1 fix A (21 Dec): proration quote, downgrade/cancel, arrears ──────────
+describe("OwnerBilling — P1 fix A quote/downgrade/cancel/arrears", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  const _routesP1 = (overrides = {}) => {
+    _routes = {
+      "tier-upgrade-targets": {
+        data: {
+          targets: [{
+            code: "growth", name: "Online ordering", can_request: true,
+            is_active: true, can_checkout: true, can_whatsapp_order: true,
+            max_languages: 3, price_monthly: "149.00", currency: "MAD",
+            proration_quote: {
+              amount: "25.00", currency: "MAD", basis: "invoice_period",
+              remaining_days: 15, period_days: 30,
+              period_start: "2026-12-06", period_end: "2027-01-05",
+              renewal_amount: "149.00",
+            },
+          }],
+          downgrade_targets: [],
+          current_tier_code: "basic", current_tier_name: "Basic",
+          has_pending_request: false,
+          pending_plan_code: null, pending_plan_effective_date: null,
+          ...overrides.targets,
+        },
+      },
+      "tier-upgrade-requests": { data: overrides.requests || [] },
+      "/owner/billing/": { data: overrides.cash || {} },
+    };
+  };
+
+  it("shows the prorated quote on the target card before requesting", async () => {
+    _routesP1();
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerBilling.quoteDueToday");
+    expect(wrapper.text()).toContain("25.00");
+    expect(wrapper.text()).toContain("ownerBilling.quoteBasis");
+  });
+
+  it("shows stacked arrears total, not just the oldest invoice", async () => {
+    _routesP1({
+      cash: {
+        status: "suspended", amount_due: "149.00", currency: "MAD",
+        arrears: {
+          stage: "suspended", arrears_count: 2, arrears_total: "298.00",
+          total_unpaid: "298.00", currency: "MAD",
+          oldest_due_date: "2026-11-01", days_overdue: 50,
+        },
+      },
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("cashBilling.arrearsTotal");
+    expect(wrapper.text()).toContain("298.00");
+  });
+
+  it("schedules a downgrade only after confirm", async () => {
+    _routesP1({
+      targets: {
+        targets: [],
+        downgrade_targets: [{
+          code: "basic", name: "Basic", can_request: true, is_active: true,
+          price_monthly: "99.00", currency: "MAD",
+        }],
+        current_tier_code: "pro", current_tier_name: "Pro",
+      },
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerBilling.downgradeTitle");
+    const btn = wrapper.findAll("button")
+      .find((b) => b.text() === "ownerBilling.downgradeSchedule");
+    expect(btn).toBeTruthy();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalledWith("/tier-downgrade/", expect.anything());
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/tier-downgrade/", { target_plan_code: "basic" });
+  });
+
+  it("cancels a pending upgrade request after confirm", async () => {
+    _routesP1({
+      targets: { has_pending_request: true },
+      requests: [{
+        id: 7, current_plan_name: "Basic", target_plan_name: "Online ordering",
+        requested_at: new Date().toISOString(), status: "pending",
+      }],
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    const btn = wrapper.findAll("button")
+      .find((b) => b.text() === "ownerBilling.cancelRequest");
+    expect(btn).toBeTruthy();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(api.post).not.toHaveBeenCalledWith(
+      "/tier-upgrade-requests/7/cancel/", expect.anything()
+    );
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith("/tier-upgrade-requests/7/cancel/");
+  });
+
+  it("shows pending downgrade with a cancel action", async () => {
+    _routesP1({
+      targets: {
+        targets: [],
+        downgrade_targets: [{
+          code: "basic", name: "Basic", can_request: false, is_active: true,
+          price_monthly: "99.00", currency: "MAD",
+        }],
+        pending_plan_code: "basic",
+        pending_plan_effective_date: "2027-01-05",
+      },
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerBilling.pendingDowngradeNote");
+    const btn = wrapper.findAll("button")
+      .find((b) => b.text() === "ownerBilling.cancelDowngrade");
+    expect(btn).toBeTruthy();
+    await btn.trigger("click");
+    await flushPromises();
+    useConfirmModal()._settle(true);
+    await flushPromises();
+    await flushPromises();
+    expect(api.delete).toHaveBeenCalledWith("/tier-downgrade/");
+  });
+});

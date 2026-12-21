@@ -153,22 +153,65 @@ def send_renewal_reminder_email(
     tenant_name: str,
     grace_days: int,
     subscription_end_date: str | None = None,
+    stage: str | None = None,
+    amount_due: str | None = None,
+    currency: str = "MAD",
+    due_date: str | None = None,
+    grace_ends_at: str | None = None,
 ) -> int:
-    """Pre-lapse renewal reminder to the restaurant owner.
+    """Billing reminder to the restaurant owner (21 Dec cadence).
 
-    Sent by enforce_subscriptions when payment_overdue_since is first set.
-    grace_days is the grace window remaining before suspension.
+    Stages: due_soon (invoice due within 3 days), grace (overdue,
+    grace_days left before suspension), suspended (weekly repeat).
+    Legacy callers pass only grace_days/subscription_end_date and get
+    the original lapsed wording. Amount is the arrears total when
+    stacked invoices exist -- never just the oldest month.
     """
     brand_base = _brand_https_base()
     end_note = (
         f"\nYour subscription ended on: {subscription_end_date}\n"
         if subscription_end_date else ""
     )
-    subject = f"Action required: renew your {tenant_name} subscription"
+    amount_note = (
+        f"\nAmount due: {amount_due} {currency}"
+        + (f" (due {due_date})" if due_date else "")
+        + "\n"
+        if amount_due else ""
+    )
+    if stage == "due_soon":
+        subject = f"Reminder: your {tenant_name} subscription payment is due soon"
+        lead = (
+            f"Your Kepoli subscription payment for {tenant_name} is due"
+            f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
+            "Pay in cash or by bank transfer from your billing page so "
+            "your menu and ordering keep running without interruption.\n\n"
+        )
+    elif stage == "suspended":
+        subject = f"Action required: {tenant_name} subscription suspended - payment overdue"
+        lead = (
+            f"Your Kepoli subscription for {tenant_name} is suspended "
+            f"because payment is overdue.{amount_note}"
+            "Your public menu and ordering are blocked until payment is "
+            "recorded. You can still sign in, open billing and export "
+            "your data.\n\n"
+        )
+    elif stage == "grace":
+        subject = f"Action required: renew your {tenant_name} subscription"
+        lead = (
+            f"Your Kepoli subscription payment for {tenant_name} is overdue.{amount_note}"
+            f"You have {grace_days} day(s) remaining"
+            f"{f' (grace ends {grace_ends_at})' if grace_ends_at else ''} "
+            "before your account is suspended.\n\n"
+        )
+    else:
+        subject = f"Action required: renew your {tenant_name} subscription"
+        lead = (
+            f"Your Kepoli subscription for {tenant_name} has lapsed.{end_note}\n"
+            f"You have {grace_days} day(s) remaining before your account is suspended.\n\n"
+        )
     body = (
         f"Hello,\n\n"
-        f"Your Kepoli subscription for {tenant_name} has lapsed.{end_note}\n"
-        f"You have {grace_days} day(s) remaining before your account is suspended.\n\n"
+        f"{lead}"
         f"To renew your subscription, please contact support or log in to your dashboard:\n"
         f"{brand_base}/admin\n\n"
         "If you have already renewed, please disregard this message.\n"
