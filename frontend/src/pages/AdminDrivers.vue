@@ -385,10 +385,10 @@
                       <span v-if="selected.phone_verified" class="text-emerald-300">· {{ t('adminDrivers.phoneVerified') }}</span>
                     </p>
                     <div class="flex gap-3 flex-wrap">
-                      <a v-if="selected.driver_id_doc_url" :href="selected.driver_id_doc_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.id') }}</a>
-                      <a v-if="selected.driver_licence_url" :href="selected.driver_licence_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</a>
-                      <a v-if="selected.driver_insurance_url" :href="selected.driver_insurance_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</a>
-                      <a v-if="selected.driver_registration_url" :href="selected.driver_registration_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.registration') }}</a>
+                      <button v-if="selected.papers?.id" type="button" @click="viewDoc('id')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.id') }}</button>
+                      <button v-if="selected.papers?.licence" type="button" @click="viewDoc('licence')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</button>
+                      <button v-if="selected.papers?.insurance" type="button" @click="viewDoc('insurance')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</button>
+                      <button v-if="selected.papers?.registration" type="button" @click="viewDoc('registration')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.registration') }}</button>
                     </div>
                     <p v-if="missingPapers(selected).length" class="text-amber-300">
                       {{ t('adminDrivers.papersMissing', { list: missingPapers(selected).join(', ') }) }}
@@ -423,7 +423,7 @@
                   class="rounded-xl border p-3 space-y-2.5"
                   :class="selected.driver_car_approved
                     ? 'border-emerald-500/30 bg-emerald-500/8'
-                    : (selected.driver_licence_url && selected.driver_insurance_url)
+                    : (selected.papers?.licence && selected.papers?.insurance)
                       ? 'border-amber-500/40 bg-amber-500/8'
                       : 'border-slate-700/60 bg-slate-800/30'"
                 >
@@ -433,32 +433,20 @@
                       class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                       :class="selected.driver_car_approved
                         ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
-                        : (selected.driver_licence_url && selected.driver_insurance_url)
+                        : (selected.papers?.licence && selected.papers?.insurance)
                           ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300'
                           : 'bg-slate-700/50 border border-slate-600 text-slate-400'"
                     >
                       {{ selected.driver_car_approved
                         ? t('adminConsole.carApproved')
-                        : (selected.driver_licence_url && selected.driver_insurance_url)
+                        : (selected.papers?.licence && selected.papers?.insurance)
                           ? t('adminConsole.carPending')
                           : t('adminConsole.carMissing') }}
                     </span>
                   </div>
-                  <div v-if="selected.driver_licence_url || selected.driver_insurance_url" class="flex gap-3 flex-wrap text-xs">
-                    <a
-                      v-if="selected.driver_licence_url"
-                      :href="selected.driver_licence_url"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="text-sky-400 hover:text-sky-300 underline underline-offset-2"
-                    >{{ t('adminConsole.licenceLink') }}</a>
-                    <a
-                      v-if="selected.driver_insurance_url"
-                      :href="selected.driver_insurance_url"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="text-sky-400 hover:text-sky-300 underline underline-offset-2"
-                    >{{ t('adminConsole.insuranceLink') }}</a>
+                  <div v-if="selected.papers?.licence || selected.papers?.insurance" class="flex gap-3 flex-wrap text-xs">
+                    <button v-if="selected.papers?.licence" type="button" @click="viewDoc('licence')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</button>
+                    <button v-if="selected.papers?.insurance" type="button" @click="viewDoc('insurance')" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</button>
                   </div>
                   <!-- A2-10: show the stored expiries with expired/soon flags -->
                   <div v-if="selected.driver_licence_expiry || selected.driver_insurance_expiry" class="space-y-1 text-xs">
@@ -474,7 +462,7 @@
                     </p>
                   </div>
                   <!-- A2-10: expiry date inputs on approve (prefilled from the stored values) -->
-                  <div v-if="!selected.driver_car_approved && selected.driver_licence_url && selected.driver_insurance_url" class="grid grid-cols-2 gap-2">
+                  <div v-if="!selected.driver_car_approved && selected.papers?.licence && selected.papers?.insurance" class="grid grid-cols-2 gap-2">
                     <label class="space-y-1 text-xs text-slate-400">{{ t('adminConsole.licenceExpiry') }}
                       <input v-model="licenceExpiryInput" type="date" class="ui-input w-full text-sm" :aria-label="t('adminConsole.licenceExpiry')" />
                     </label>
@@ -482,7 +470,7 @@
                       <input v-model="insuranceExpiryInput" type="date" class="ui-input w-full text-sm" :aria-label="t('adminConsole.insuranceExpiry')" />
                     </label>
                   </div>
-                  <div v-if="selected.driver_licence_url && selected.driver_insurance_url" class="flex gap-2">
+                  <div v-if="selected.papers?.licence && selected.papers?.insurance" class="flex gap-2">
                     <button
                       v-if="!selected.driver_car_approved"
                       class="flex-1 rounded-xl bg-emerald-600 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -734,6 +722,18 @@ const submitPayout = async () => {
 
 const PAPER_KINDS = ['id', 'licence', 'insurance', 'registration'];
 const missingPapers = (d) => PAPER_KINDS.filter((k) => !d?.papers?.[k]);
+
+// P0-4: doc URLs are never in list payloads — viewing mints a 300s
+// signed URL server-side (audit-logged per mint), then opens it.
+const viewDoc = async (kind) => {
+  if (!selected.value) return;
+  try {
+    const { data } = await api.get(`/admin/drivers/${selected.value.id}/docs/${kind}/view/`);
+    if (data?.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+  } catch {
+    toast.show(t('adminDrivers.actionFailed'), 'error');
+  }
+};
 
 const setApproval = async (approve) => {
   if (!selected.value || vetting.value) return;

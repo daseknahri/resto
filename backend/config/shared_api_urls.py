@@ -3,6 +3,11 @@ from django.urls.resolvers import URLResolver
 from rest_framework import routers
 
 from accounts.og_views import OGView
+from accounts.private_media import (
+    AdminDriverDocViewUrlView,
+    DriverOwnDocViewUrlView,
+    PrivateMediaServeView,
+)
 from accounts.ride_views import (
     RideEstimateView,
     RideCreateView,
@@ -259,6 +264,11 @@ shared_api_urlpatterns = [
     path("api/admin/delivery-zones/check/", AdminDeliveryZoneCheckView.as_view(), name="admin-delivery-zone-check"),
     path("api/admin/delivery-zones/<int:zone_id>/", AdminDeliveryZoneDetailView.as_view(), name="admin-delivery-zone-detail"),
     path("api/admin/drivers/", AdminDriverListView.as_view(), name="admin-drivers"),
+    # P0-4 private media: per-view signed-URL mints + the signed serve
+    # endpoint. Stored KYC/proof paths themselves are never servable.
+    path("api/admin/drivers/<int:driver_id>/docs/<str:kind>/view/", AdminDriverDocViewUrlView.as_view(), name="admin-driver-doc-view"),
+    path("api/driver/docs/<str:kind>/view/", DriverOwnDocViewUrlView.as_view(), name="driver-doc-view"),
+    path("api/private-media/<str:token>/", PrivateMediaServeView.as_view(), name="private-media-serve"),
     path("api/admin/drivers/<int:driver_id>/earnings/", AdminDriverEarningsView.as_view(), name="admin-driver-earnings"),
     path("api/admin/drivers/<int:driver_id>/payout/", AdminDriverEarningsView.as_view(), name="admin-driver-payout"),
     path("api/admin/drivers/<int:driver_id>/approve/", AdminDriverApprovalView.as_view(), name="admin-driver-approve"),

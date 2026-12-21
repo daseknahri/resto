@@ -222,6 +222,12 @@ class Command(BaseCommand):
         # ══════════════════════════════════════════════════════════════════════
 
         # ── Phase 1 — Public schema (one atomic transaction) ──────────────────
+        # P0-4: capture private-media URLs before scrubbing so the FILES
+        # are deleted too, not just the pointers.
+        _doc_urls = list(Customer.objects.filter(pk=customer_id).values_list(
+            "driver_licence_url", "driver_insurance_url",
+            "driver_id_doc_url", "driver_registration_url"))
+        _doc_urls = [u for row in _doc_urls for u in row if u]
         with transaction.atomic():
             # 1a. Scrub Customer PII fields in-place.
             Customer.objects.filter(pk=customer_id).update(
@@ -235,6 +241,8 @@ class Command(BaseCommand):
                 driver_vehicle_type="",
                 driver_licence_url="",
                 driver_insurance_url="",
+                driver_id_doc_url="",
+                driver_registration_url="",
                 phone_verified=False,
                 email_verified=False,
             )
@@ -301,6 +309,9 @@ class Command(BaseCommand):
             CustomerRating.objects.filter(customer_id=customer_id).delete()
             CustomerServiceProfile.objects.filter(customer_id=customer_id).delete()
 
+        from accounts.private_media import delete_stored_media as _del_media
+        for _u in _doc_urls:
+            _del_media(_u)
         self.stdout.write("  Phase 1 (public schema): done")
 
         # ── Phase 2 — Per-tenant schemas ──────────────────────────────────────
@@ -318,6 +329,10 @@ class Command(BaseCommand):
 
                         # 2a. Scrub Order PII fields; retain all financial fields.
                         if order_nums:
+                            _proof_urls = list(Order.objects.filter(
+                                customer_id=customer_id)
+                                .exclude(delivery_proof_photo_url="")
+                                .values_list("delivery_proof_photo_url", flat=True))
                             Order.objects.filter(customer_id=customer_id).update(
                                 customer=None,
                                 customer_name="",
@@ -334,6 +349,10 @@ class Command(BaseCommand):
                                 delivery_code="",
                                 delivery_proof_photo_url="",
                             )
+                            from accounts.private_media import (
+                                delete_stored_media as _del_proof)
+                            for _u in _proof_urls:
+                                _del_proof(_u)
                             total_orders_scrubbed += len(order_nums)
 
                         # 2b. Scrub Rating.comment; set customer FK to None.

@@ -3624,10 +3624,17 @@ class PlaceOrderView(APIView):
         # is_superuser (a Customer has no such field; a bare read would 500). RISK
         # IDENTITY-1 landmine: an authenticated principal is no longer necessarily a User.
         _is_staff_user = bool(user and user.is_authenticated and _linked_customer is None)
+        # P0-5: can_preview ORDER placement is narrowed — owner/super/
+        # platform, or same-tenant staff with perm_manage_orders who are
+        # clocked in. Any-staff preview bypassed closed/paused/unpublished
+        # gates for kitchen-only/off-shift logins. (Menu preview reads keep
+        # their own read-only gates elsewhere.)
         can_preview = bool(_is_staff_user and (
             user.is_superuser or
             getattr(user, "is_platform_admin", False) or
-            (getattr(user, "tenant_id", None) == tenant.id)
+            _is_tenant_owner(request) or
+            (getattr(user, "tenant_id", None) == tenant.id
+             and _staff_order_actor_authorized(request))
         ))
 
         if profile.is_menu_temporarily_disabled and not can_preview:
@@ -4445,7 +4452,17 @@ class PlaceOrderView(APIView):
                 if _ru is not None and getattr(_ru, "is_authenticated", False) and getattr(_ru, "id", None):
                     from accounts.models import User as _U
                     if getattr(_ru, "role", None) in {_U.Roles.TENANT_OWNER, _U.Roles.TENANT_STAFF}:
-                        _staff_creator_id = _ru.id
+                        # P0-5: staff_created (auto-confirmed round, caps
+                        # skipped) requires perm_manage_orders + clocked-in
+                        # + section/branch access to THIS table. Anyone
+                        # else's table order is a guest round: pending
+                        # until the waiter confirms. Attribution follows
+                        # the same gate so handled_by never claims a
+                        # confirmation that did not happen.
+                        if _staff_order_actor_authorized(
+                                request,
+                                table_slug if fulfillment_type == Order.FulfillmentType.TABLE else ""):
+                            _staff_creator_id = _ru.id
 
                 # Auto-accept (Toast/Square parity): when the owner has opted in,
                 # routine online orders (pickup/delivery) skip the manual-confirm
@@ -5206,9 +5223,28 @@ class CustomerOrderStatusView(APIView):
             except Exception:
                 delivery_block = None
 
+        # P0-4: delivery proof photo — signed 300s URL minted per view,
+        # ONLY for the authenticated order owner or the signed tracking-
+        # token holder (dispute/tracking lane). Anonymous order-number
+        # holders and table-bill viewers never see it; the stored path
+        # itself is not servable.
+        _proof_url = None
+        if (_owns or _token_ok) and order.delivery_proof_photo_url:
+            try:
+                from accounts.private_media import mint_proof_url as _mint_proof
+                from django.db import connection as _pm_conn
+                _proof_url = _mint_proof(
+                    request, order=order,
+                    tenant_schema=getattr(_pm_conn, "schema_name", ""),
+                    viewer="customer_owner" if _owns else "tracking_token",
+                )
+            except Exception:
+                _proof_url = None
+
         resp = {
             "order_number": order.order_number,
             "status": order.status,
+            "delivery_proof_photo_url": _proof_url,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
             "confirm_state": getattr(order, "confirm_state", "none"),
@@ -5718,6 +5754,40 @@ def _can_edit_tenant_order(request) -> bool:
             and user.effective_perm_manage_orders())
 
 
+def _staff_order_actor_authorized(request, table_slug="") -> bool:
+    """P0-5 (21 Dec): may this staff actor create a CONFIRMED staff round?
+
+    Waiter ruling: a staff-created table round auto-confirms only when the
+    actor holds perm_manage_orders on this tenant, is clocked in, and the
+    table is in their section/branch. Kitchen-only, off-shift or
+    other-section/branch staff fall back to the guest lane (pending round,
+    waiter confirms) — never auto-confirmed. Owners/super/platform pass
+    (clock-in exempt, undivided authority). Fail-closed on lookup error.
+    """
+    try:
+        if not _can_edit_tenant_order(request):
+            return False
+        if not _staff_clocked_in(request):
+            return False
+        if _is_tenant_owner(request) or not table_slug:
+            return True
+        from .waiter_views import _section_slugs_for
+        my_slugs, claimed_slugs = _section_slugs_for(request.user)
+        if claimed_slugs and table_slug in claimed_slugs and table_slug not in my_slugs:
+            return False
+        branch_ids = _staff_branch_ids(request)
+        if branch_ids is not None:
+            table_branch_id = (
+                TableLink.objects.filter(slug=table_slug)
+                .values_list("section__branch_id", flat=True).first()
+            )
+            if table_branch_id is not None and table_branch_id not in branch_ids:
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def _awaiting_call_response(order):
     """409 response while a guest COD order awaits its confirmation call.
 
@@ -5802,8 +5872,11 @@ def _staff_branch_ids(request):
     DatabaseOperationForbidden (SimpleTestCase forbids DB access); failing open
     there keeps the existing mocked tests green without a new mock burden.
     """
-    if _is_tenant_owner(request):
-        return None
+    try:
+        if _is_tenant_owner(request):
+            return None
+    except Exception:
+        pass  # mock/partial principal: fall through to scoped lookup
     _req_dict = getattr(request, "__dict__", None)
     if isinstance(_req_dict, dict) and "_staff_branch_ids_cache" in _req_dict:
         return _req_dict["_staff_branch_ids_cache"]

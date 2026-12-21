@@ -1,0 +1,300 @@
+"""Private media: driver KYC docs + delivery proof photos (21 Dec P0-4).
+
+Stored files live under ``uploads/private/`` (legacy KYC/proof files under
+``uploads/driver-docs/``). Neither prefix is publicly servable: nginx returns
+404 for both and the Django DEBUG media handler refuses them. The only way
+to read a file is a short-lived signed URL minted per view by an authorized
+endpoint (platform admin for KYC, the driver for their own docs, the order
+owner / tracking-token holder for proof). Every mint is audit-logged.
+
+Token payload binds (kind, subject id, doc kind, storage path). The serve
+view re-checks that the path is still the subject's CURRENT stored doc, so
+replacing a document revokes outstanding signed URLs for the old file
+(which is also deleted from storage on replace).
+
+Residual: if default storage is a public S3 bucket, objects are still
+reachable at their bucket URL by anyone who learns the UUID path; the
+bucket must be private (or these prefixes ACL-denied) for the signed
+endpoint to be the only door. Local filesystem + nginx is fully covered.
+"""
+import hashlib
+import logging
+import mimetypes
+from urllib.parse import unquote, urlparse
+
+from django.core import signing
+from django.core.files.storage import default_storage
+from django.http import FileResponse, Http404
+from rest_framework import status
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+logger = logging.getLogger(__name__)
+
+PRIVATE_PREFIXES = ("uploads/private/", "uploads/driver-docs/")
+SIGNED_URL_TTL_SECONDS = 300
+_SALT = "kepoli-private-media-v1"
+
+DOC_FIELDS = {
+    "id": "driver_id_doc_url",
+    "licence": "driver_licence_url",
+    "insurance": "driver_insurance_url",
+    "registration": "driver_registration_url",
+}
+
+
+def storage_path_from_url(url):
+    """Storage-relative path for a stored media URL, or None.
+
+    Accepts absolute or root-relative URLs whose path contains a private
+    prefix; anything else (external CDN test URLs, blanks) returns None so
+    callers never delete/serve files we do not own.
+    """
+    if not url:
+        return None
+    path = unquote(urlparse(str(url)).path or "")
+    for prefix in PRIVATE_PREFIXES:
+        idx = path.find(prefix)
+        if idx >= 0:
+            rel = path[idx:]
+            if ".." in rel.split("/"):
+                return None
+            return rel
+    return None
+
+
+def is_private_media_path(path):
+    rel = (path or "").lstrip("/")
+    return any(rel.startswith(p) for p in PRIVATE_PREFIXES)
+
+
+def delete_stored_media(url):
+    """Best-effort delete of a replaced private file. Returns True if gone."""
+    rel = storage_path_from_url(url)
+    if not rel:
+        return False
+    try:
+        if default_storage.exists(rel):
+            default_storage.delete(rel)
+        return not default_storage.exists(rel)
+    except Exception:
+        logger.exception("private media delete failed path=%s", rel)
+        return False
+
+
+def _path_fingerprint(rel_path):
+    return hashlib.sha256(rel_path.encode()).hexdigest()[:16]
+
+
+def mint_signed_url(request, *, kind, subject_id, doc_kind, stored_url,
+                    audit_action=None, audit_target="", audit_metadata=None):
+    """Mint a short-lived signed URL for one private file; audit the mint.
+
+    Returns None when the stored URL is not one of our private files.
+    """
+    rel = storage_path_from_url(stored_url)
+    if not rel:
+        return None
+    payload = {
+        "k": kind, "s": int(subject_id), "d": doc_kind,
+        "p": rel, "f": _path_fingerprint(rel),
+    }
+    token = signing.dumps(payload, salt=_SALT, compress=True)
+    if audit_action:
+        try:
+            from sales.audit import log_admin_action
+            log_admin_action(
+                action=audit_action, request=request,
+                target_repr=audit_target or f"{kind}:{subject_id}:{doc_kind}",
+                metadata={"doc_kind": doc_kind, "ttl_seconds": SIGNED_URL_TTL_SECONDS,
+                          **(audit_metadata or {})},
+            )
+        except Exception:
+            logger.exception("private media audit mint failed kind=%s", kind)
+    path = f"/api/private-media/{token}/"
+    return request.build_absolute_uri(path) if request is not None else path
+
+
+def _current_stored_url(payload):
+    """The subject's current stored URL for this doc, or None.
+
+    Proof photos live on the tenant-schema Order; the token carries the
+    tenant schema so the serve view (public host possible) can resolve it.
+    """
+    kind, subject_id, doc_kind = payload.get("k"), payload.get("s"), payload.get("d")
+    if kind == "driver_doc":
+        field = DOC_FIELDS.get(doc_kind)
+        if not field:
+            return None
+        from .models import Customer
+        row = Customer.objects.filter(pk=subject_id).values_list(field, flat=True).first()
+        return row or None
+    if kind == "proof":
+        schema = payload.get("schema") or ""
+        from django_tenants.utils import schema_context
+        from menu.models import Order
+        try:
+            with schema_context(schema):
+                row = (Order.objects.filter(pk=subject_id)
+                       .values_list("delivery_proof_photo_url", flat=True).first())
+        except Exception:
+            return None
+        return row or None
+    return None
+
+
+def mint_proof_url(request, *, order, tenant_schema, viewer):
+    rel = storage_path_from_url(getattr(order, "delivery_proof_photo_url", ""))
+    if not rel:
+        return None
+    payload = {
+        "k": "proof", "s": int(order.pk), "d": "proof", "p": rel,
+        "f": _path_fingerprint(rel), "schema": tenant_schema or "",
+    }
+    token = signing.dumps(payload, salt=_SALT, compress=True)
+    # Order-status polling re-mints every few seconds; audit at most once
+    # per order+viewer per TTL window so the log stays meaningful.
+    try:
+        from django.core.cache import cache
+        if not cache.add(f"proof-mint-audit:{order.pk}:{viewer}", 1,
+                         SIGNED_URL_TTL_SECONDS):
+            path = f"/api/private-media/{token}/"
+            return request.build_absolute_uri(path) if request is not None else path
+    except Exception:
+        pass
+    try:
+        from sales.audit import log_admin_action
+        from sales.models import AdminAuditLog
+        # request=None: the viewer is a Customer principal, not a User;
+        # passing it would make the audit actor FK unresolvable.
+        log_admin_action(
+            action=AdminAuditLog.Actions.DELIVERY_JOB_PII_VIEWED,
+            request=None, target_repr=f"proof:order:{order.pk}",
+            metadata={"doc_kind": "proof", "viewer": viewer,
+                      "ttl_seconds": SIGNED_URL_TTL_SECONDS},
+        )
+    except Exception:
+        logger.exception("proof media audit mint failed order=%s", order.pk)
+    path = f"/api/private-media/{token}/"
+    return request.build_absolute_uri(path) if request is not None else path
+
+
+class PrivateMediaServeView(APIView):
+    """GET /api/private-media/<token>/ — the signed URL itself is the
+    credential (300s, bound to subject+doc+path, revoked on replace)."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, token):
+        try:
+            payload = signing.loads(token, salt=_SALT,
+                                    max_age=SIGNED_URL_TTL_SECONDS)
+        except signing.BadSignature:
+            raise Http404
+        rel = payload.get("p") or ""
+        if not is_private_media_path(rel) or ".." in rel.split("/"):
+            raise Http404
+        if payload.get("f") != _path_fingerprint(rel):
+            raise Http404
+        # Revocation: the file must still be the subject's current doc.
+        current = _current_stored_url(payload)
+        if storage_path_from_url(current) != rel:
+            raise Http404
+        try:
+            fh = default_storage.open(rel, "rb")
+        except Exception:
+            raise Http404
+        content_type = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+        resp = FileResponse(fh, content_type=content_type)
+        resp["Cache-Control"] = "private, no-store"
+        resp["X-Content-Type-Options"] = "nosniff"
+        resp["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return resp
+
+
+class AdminDriverDocViewUrlView(APIView):
+    """GET /api/admin/drivers/<id>/docs/<kind>/view/ — platform admin mints
+    a 300s signed URL for ONE driver document. List payloads carry no URLs."""
+
+    @property
+    def permission_classes(self):
+        from sales.permissions import IsPlatformAdmin
+        return [IsPlatformAdmin]
+
+    def get(self, request, driver_id, kind):
+        field = DOC_FIELDS.get(kind)
+        if not field:
+            return Response({"detail": "Unknown document kind.", "code": "bad_kind"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from .models import Customer
+        driver = Customer.objects.filter(pk=driver_id, is_driver=True).first()
+        if driver is None:
+            return Response({"detail": "Driver not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        stored = getattr(driver, field) or ""
+        if not stored:
+            return Response({"detail": "Document not uploaded.", "code": "no_document"},
+                            status=status.HTTP_404_NOT_FOUND)
+        from sales.models import AdminAuditLog
+        url = mint_signed_url(
+            request, kind="driver_doc", subject_id=driver.id, doc_kind=kind,
+            stored_url=stored,
+            audit_action=AdminAuditLog.Actions.CAR_DOCS_VIEWED,
+            audit_target=f"driver:{driver.id}:doc:{kind}",
+            audit_metadata={"viewer": "platform_admin"},
+        )
+        if not url:
+            return Response({"detail": "Document unavailable.", "code": "no_document"},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response({"url": url, "expires_in": SIGNED_URL_TTL_SECONDS})
+
+
+class DriverOwnDocViewUrlView(APIView):
+    """GET /api/driver/docs/<kind>/view/ — driver mints a signed URL for
+    their OWN document (customer session, is_driver)."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, kind):
+        customer_id = request.session.get("customer_id")
+        if not customer_id:
+            return Response({"detail": "Customer session required."},
+                            status=status.HTTP_401_UNAUTHORIZED)
+        field = DOC_FIELDS.get(kind)
+        if not field:
+            return Response({"detail": "Unknown document kind.", "code": "bad_kind"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from .models import Customer
+        driver = Customer.objects.filter(pk=customer_id, is_driver=True).first()
+        if driver is None:
+            return Response({"detail": "Driver account not found."},
+                            status=status.HTTP_403_FORBIDDEN)
+        stored = getattr(driver, field) or ""
+        if not stored:
+            return Response({"detail": "Document not uploaded.", "code": "no_document"},
+                            status=status.HTTP_404_NOT_FOUND)
+        from sales.models import AdminAuditLog
+        url = mint_signed_url(
+            request, kind="driver_doc", subject_id=driver.id, doc_kind=kind,
+            stored_url=stored,
+            audit_action=AdminAuditLog.Actions.CAR_DOCS_VIEWED,
+            audit_target=f"driver:{driver.id}:doc:{kind}",
+            audit_metadata={"viewer": "driver_self"},
+        )
+        if not url:
+            return Response({"detail": "Document unavailable.", "code": "no_document"},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response({"url": url, "expires_in": SIGNED_URL_TTL_SECONDS})
+
+
+def guarded_media_serve(request, path, document_root=None):
+    """Django media handler (DEBUG / SERVE_MEDIA_FROM_DJANGO) that refuses
+    private prefixes — the stored KYC/proof path is 404 even in dev.
+    Prod nginx carries the same 404 locations."""
+    if is_private_media_path(path):
+        raise Http404
+    from django.views.static import serve as _serve
+    return _serve(request, path, document_root=document_root)

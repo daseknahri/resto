@@ -780,6 +780,8 @@ def merge_sessions(source, target):
     from .models import Order, TableSession
 
     ids = sorted([source.pk, target.pk])
+    # No select_related on the locked query: table__section is nullable,
+    # and FOR UPDATE cannot apply to the nullable side of an outer join.
     locked = {
         s.pk: s for s in TableSession.objects.select_for_update()
         .filter(pk__in=ids).order_by("id")
@@ -787,6 +789,18 @@ def merge_sessions(source, target):
     src, dst = locked[source.pk], locked[target.pk]
     if src.pk == dst.pk:
         raise SessionError("same_session", "Cannot merge a session into itself.", 400)
+    # P0-5: never merge across branches (even for owners) — bills,
+    # participants and payments would land in the wrong branch's books.
+    from .models import TableLink as _TL
+    _branches = dict(_TL.objects.filter(pk__in=[src.table_id, dst.table_id])
+                     .values_list("pk", "section__branch_id"))
+    _src_branch = _branches.get(src.table_id)
+    _dst_branch = _branches.get(dst.table_id)
+    if (_src_branch is not None and _dst_branch is not None
+            and _src_branch != _dst_branch):
+        raise SessionError(
+            "cross_branch",
+            "Cannot merge sessions from different branches.", 403)
     for s in (src, dst):
         if s.status not in (TableSession.Status.OPEN, TableSession.Status.DINING,
                             TableSession.Status.BILLING):
@@ -846,6 +860,17 @@ def move_session(session, new_table):
         raise SessionError("same_table", "Session is already on that table.", 400)
     # Lock destination row so two moves cannot both pass the occupant check.
     new_table = TableLink.objects.select_for_update().get(pk=new_table.pk)
+    # P0-5: never move a session across branches (even for owners).
+    _branches = dict(TableLink.objects.filter(
+        pk__in=[session.table_id, new_table.pk])
+        .values_list("pk", "section__branch_id"))
+    _src_branch = _branches.get(session.table_id)
+    _dst_branch = _branches.get(new_table.pk)
+    if (_src_branch is not None and _dst_branch is not None
+            and _src_branch != _dst_branch):
+        raise SessionError(
+            "cross_branch",
+            "Cannot move a session to a different branch.", 403)
     if not new_table.is_active:
         raise SessionError("table_unavailable", "Table is not active.", 404)
     occupant = live_session_for_table(new_table.pk)

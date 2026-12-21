@@ -2126,8 +2126,8 @@ const fetchStatus = async () => {
     online.value = Boolean(data.is_driver_online);
     if (data.driver_vehicle_type) driverVehicleType.value = data.driver_vehicle_type;
     driverCarApproved.value = Boolean(data.driver_car_approved);
-    driverLicenceUrl.value = data.driver_licence_url || '';
-    driverInsuranceUrl.value = data.driver_insurance_url || '';
+    driverLicenceUrl.value = data.papers?.licence ? 'uploaded' : '';
+    driverInsuranceUrl.value = data.papers?.insurance ? 'uploaded' : '';
     // D-2a: show a distinct rejected screen instead of the generic apply screen.
     driverRejected.value = Boolean(data.driver_rejected);
     driverRejectionReason.value = data.driver_rejection_reason || '';
@@ -2573,8 +2573,8 @@ const uploadDoc = async (kind, event) => {
     });
     // Reflect returned urls immediately
     driverCarApproved.value = Boolean(data.driver_car_approved);
-    driverLicenceUrl.value = data.driver_licence_url || '';
-    driverInsuranceUrl.value = data.driver_insurance_url || '';
+    driverLicenceUrl.value = data.papers?.licence ? 'uploaded' : '';
+    driverInsuranceUrl.value = data.papers?.insurance ? 'uploaded' : '';
     if (data.papers) driverPapers.value = { ...driverPapers.value, ...data.papers };
     toast.show(t('driverDocs.uploaded'), 'success');
     // A replaced doc on an approved driver sends them back to pending
