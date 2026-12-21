@@ -327,7 +327,9 @@ class PlaceOrderLoyaltyConcurrencyTests(SimpleTestCase):
             "customer_name": "Alice",
         }
 
-        with patch("menu.views.customer_or_none", return_value=customer), \
+        with patch("tenancy.menu_only.tenant_product_code",
+                   return_value="full_pos"), \
+             patch("menu.views.customer_or_none", return_value=customer), \
              patch("menu.views._is_restaurant_currently_open", return_value=True), \
              patch("menu.views._orders_paused_now", return_value=False), \
              patch("menu.models.RecipeLine"), \

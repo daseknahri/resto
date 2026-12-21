@@ -165,9 +165,16 @@ class PackageDriverAudienceCapTests(SimpleTestCase):
             ride.pickup_lng = 0.0 if valid_gps else None
             ride_m.objects.get.return_value = ride
 
-            # First Customer.filter(...) -> candidate list; second -> (id, locale) rows.
+            # Candidates come from can_work_qs(Customer.objects.all())
+            # (21 Dec papers/verification gate): a chainable QS whose
+            # filter/exclude return itself and which iterates drivers.
+            # Customer.filter(...) is then only the (id, locale) lookup.
+            cand_qs = MagicMock()
+            cand_qs.filter.return_value = cand_qs
+            cand_qs.exclude.return_value = cand_qs
+            cand_qs.__iter__ = lambda self: iter(drivers)
+            cust_m.objects.all.return_value = cand_qs
             cust_m.objects.filter.side_effect = [
-                drivers,
                 MagicMock(**{"values_list.return_value": []}),
             ]
 

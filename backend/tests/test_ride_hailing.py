@@ -51,7 +51,9 @@ def _session(customer_id=None):
 def _make_customer(pk=1, is_driver=False, driver_approved=False, is_driver_online=False,
                    driver_vehicle_type="", wallet_balance=Decimal("100.00"), name="Test User",
                    phone="0600000001", driver_lat=None, driver_lng=None,
-                   driver_car_approved=False, driver_licence_url="", driver_insurance_url=""):
+                   driver_car_approved=False,
+                   driver_licence_url="https://app/media/licence.jpg",
+                   driver_insurance_url="https://app/media/insurance.jpg"):
     # IDENTITY-1 sweep: spec=Customer so this object's __class__.__name__ == "Customer",
     # letting it be force_authenticate'd as request.user and pass IsCustomer's principal
     # check (permissions._is_customer_principal duck-types on the class name).
@@ -72,6 +74,15 @@ def _make_customer(pk=1, is_driver=False, driver_approved=False, is_driver_onlin
     c.driver_car_approved = driver_car_approved
     c.driver_licence_url = driver_licence_url
     c.driver_insurance_url = driver_insurance_url
+    # Vetted-driver defaults for the 21 Dec driver_can_work gate:
+    # spec=Customer auto-attrs are truthy MagicMocks (is_suspended!),
+    # which would refuse every ride/package surface as suspended.
+    c.is_suspended = False
+    c.driver_verification_status = "approved" if driver_approved else "none"
+    c.driver_id_doc_url = "https://app/media/id.jpg"
+    c.driver_registration_url = "https://app/media/reg.jpg"
+    c.driver_licence_expiry = None
+    c.driver_insurance_expiry = None
     return c
 
 

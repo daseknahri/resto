@@ -341,7 +341,9 @@ class PlaceOrderIdempotencyTests(SimpleTestCase):
         mock_order_qs.create.side_effect = IntegrityError("duplicate key")
 
         req = self._post({"idempotency_key": "race-key", "items": [{"slug": "burger", "qty": 1}]})
-        resp = self.view(req)
+        with patch("tenancy.menu_only.tenant_product_code",
+                   return_value="full_pos"):
+            resp = self.view(req)
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(resp.data["order_number"], "ORD-RACE")
@@ -421,7 +423,9 @@ class PlaceOrderIdempotencyTests(SimpleTestCase):
         order_b = _make_order(order_id=2, order_number="ORD-BBB", idempotency_key="key-two")
         mock_order_qs.create.side_effect = [order_a, order_b]
 
-        with patch("menu.views._generate_order_number", side_effect=["ORD-AAA", "ORD-BBB"]):
+        with patch("tenancy.menu_only.tenant_product_code",
+                   return_value="full_pos"), \
+                patch("menu.views._generate_order_number", side_effect=["ORD-AAA", "ORD-BBB"]):
             req1 = self._post({"idempotency_key": "key-one", "items": [{"slug": "burger", "qty": 1}]})
             resp1 = self.view(req1)
             req2 = self._post({"idempotency_key": "key-two", "items": [{"slug": "burger", "qty": 1}]})

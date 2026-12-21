@@ -315,6 +315,13 @@ class BareTableOrderGateTests(SimpleTestCase):
         closure = patch("menu.views.is_closure_date", return_value=False)
         closure.start()
         self.addCleanup(closure.stop)
+        # Table ordering is full_pos-only (21 Dec P0 gate); these mocked
+        # tenants carry no plan code, which now fails closed to
+        # menu_whatsapp -- pin the product this suite exercises.
+        _tpc = patch("tenancy.menu_only.tenant_product_code",
+                     return_value="full_pos")
+        _tpc.start()
+        self.addCleanup(_tpc.stop)
 
     def _profile(self):
         return SimpleNamespace(
