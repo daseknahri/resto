@@ -227,14 +227,20 @@ class DriverProofPhotoBypassTests(SimpleTestCase):
         _has_photo and completes the delivery (leave-at-door) without a code."""
         customer = _make_driver_customer()
         job = _make_job(status_val="picked_up", driver=customer)
+        job.delivery_lat, job.delivery_lng = 33.57, -7.58  # at the door
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         self._wire_status(mock_dj)
+        # Photo sha256 reuse check (21 Dec 2026): this image is new.
+        mock_dj.objects.filter.return_value.exclude.return_value.exists.return_value = False
         mock_cust_objs.filter.return_value.exists.return_value = True
 
         photo = SimpleUploadedFile("proof.jpg", b"\xff\xd8\xff\xe0fakejpeg", content_type="image/jpeg")
         req = self.factory.patch(
             "/api/driver/jobs/1/status/",
-            {"status": "delivered", "proof_photo": photo},
+            # Fresh GPS fix: photo-as-proof requires it since 21 Dec 2026
+            # (no dropoff pin on this mock job = allowed, review-flagged).
+            {"status": "delivered", "proof_photo": photo,
+             "lat": "33.57", "lng": "-7.58"},
             format="multipart",
         )
         with patch("accounts.ride_views._save_driver_doc_image", return_value="https://app/media/proof.jpg"), \
@@ -244,7 +250,7 @@ class DriverProofPhotoBypassTests(SimpleTestCase):
              patch("django.utils.timezone.now", return_value=MagicMock()):
             resp = self.view(self._authed(req, customer), job_id=1)
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         mock_complete.assert_called_once()
         # The server-saved URL (not any client value) is what gets recorded.
         self.assertEqual(mock_complete.call_args.kwargs.get("proof_photo_url"), "https://app/media/proof.jpg")

@@ -95,7 +95,7 @@ class DriverPushLocaleTests(SimpleTestCase):
             pass
         c = C(); c.driver_locale = "ar"; c.locale = "en"
         self.assertEqual(_driver_push_locale(c, _RIDE_OFFER_MESSAGES), "ar")
-        c.driver_locale = "ary"  # no Darija ride copy -> fr, never en
-        self.assertEqual(_driver_push_locale(c, _RIDE_OFFER_MESSAGES), "fr")
+        c.driver_locale = "ary"  # Darija ride copy added 21 Dec 2026 (P1 fix C)
+        self.assertEqual(_driver_push_locale(c, _RIDE_OFFER_MESSAGES), "ary")
         c.driver_locale = ""; c.locale = "en"
         self.assertEqual(_driver_push_locale(c, _RIDE_OFFER_MESSAGES), "fr")

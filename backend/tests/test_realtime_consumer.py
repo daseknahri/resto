@@ -61,6 +61,15 @@ class OwnerConsumerTests(SimpleTestCase):
         asyncio.run(self._authorized())
 
     async def _authorized(self):
+        # Ruling 21 Dec 2026: order pings are P2+ (P1 = WhatsApp only),
+        # so pin this tenant to online_ordering for the broadcast check.
+        async def _p2(*args, **kwargs):
+            return "online_ordering"
+        from unittest.mock import patch as _patch
+        with _patch.object(rt_consumers, "_tenant_product_code", new=_p2):
+            await self._authorized_p2()
+
+    async def _authorized_p2(self):
         comm = WebsocketCommunicator(
             _scoped_app({"tenant": _TENANT, "user": _user()}), "/ws/owner/"
         )
