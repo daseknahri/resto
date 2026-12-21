@@ -79,6 +79,7 @@ from .sla import (
 from .redaction import mask_token_in
 from .services import (
     OwnerAlreadyActivatedError,
+    cancel_tier_upgrade_request,
     create_tier_upgrade_request,
     decide_tier_upgrade_request,
     onboarding_package_for_lead,
@@ -2783,6 +2784,35 @@ class TierUpgradeRequestListCreateView(APIView):
         return Response(TierUpgradeRequestSerializer(upgrade_request).data, status=status.HTTP_201_CREATED)
 
 
+class TierUpgradeRequestCancelView(APIView):
+    """POST /api/tier-upgrade-requests/<id>/cancel/ -- owner cancels a
+    still-pending upgrade request (21 Dec P1 fix A)."""
+    permission_classes = [IsAuthenticated, IsTenantEditor]
+
+    def post(self, request, request_id):
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            upgrade_request = cancel_tier_upgrade_request(
+                tenant=tenant, request_id=request_id
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_admin_action(
+            action=AdminAuditLog.Actions.TIER_UPGRADE_CANCELED,
+            request=request,
+            actor=request.user,
+            tenant=upgrade_request.tenant,
+            target_repr=f"tier-upgrade-request:{upgrade_request.id}",
+            metadata={
+                "current_plan": upgrade_request.current_plan.code,
+                "target_plan": upgrade_request.target_plan.code,
+            },
+        )
+        return Response(TierUpgradeRequestSerializer(upgrade_request).data)
+
+
 class TierUpgradeTargetsView(APIView):
     permission_classes = [IsAuthenticated, IsTenantEditor]
 
@@ -2803,18 +2833,62 @@ class TierUpgradeTargetsView(APIView):
             _menu_only = tenant_menu_only_mode(tenant_obj)
             _current_code = "starter" if _menu_only else getattr(current_plan, "code", "")
             plans = list(Plan.objects.all())
+            # Effective current plan: a menu-only tenant may sit on a
+            # higher Plan row while paying the 99 MAD product; the
+            # quote (and displayed current price) must start from what
+            # they actually pay, exactly as admin approval computes it.
+            _effective_plan = current_plan
+            if _menu_only and getattr(current_plan, "code", "") != "starter":
+                _effective_plan = next(
+                    (p for p in plans if p.code == "starter"), current_plan
+                )
+            from .billing import (
+                latest_subscription,
+                plan_amount,
+                serialize_proration_quote,
+                upgrade_proration_quote,
+            )
+            _sub = latest_subscription(tenant_obj)
+            _pending_plan_code = (
+                external_plan_code(_sub.pending_plan.code)
+                if _sub is not None and getattr(_sub, "pending_plan_id", None) else None
+            )
+            _pending_effective = (
+                _sub.pending_plan_effective_date.isoformat()
+                if _sub is not None and getattr(_sub, "pending_plan_effective_date", None)
+                else None
+            )
             targets = []
+            downgrade_targets = []
             for plan in plans:
-                if not is_plan_upgrade(_current_code, getattr(plan, "code", "")):
-                    continue
-                targets.append(
-                    TierUpgradeTargetSerializer.from_plan(
+                if is_plan_upgrade(_current_code, getattr(plan, "code", "")):
+                    item = TierUpgradeTargetSerializer.from_plan(
                         plan,
                         can_request=not pending_exists,
                     )
-                )
+                    # Proration quote UI (21 Dec): the exact amount
+                    # approval will collect today, shown BEFORE the
+                    # owner requests -- never a surprise at payment.
+                    try:
+                        item["proration_quote"] = serialize_proration_quote(
+                            upgrade_proration_quote(tenant_obj, _effective_plan, plan)
+                        )
+                    except ValueError:
+                        item["proration_quote"] = None
+                    targets.append(item)
+                elif plan_tier_order(getattr(plan, "code", "")) < plan_tier_order(_current_code):
+                    downgrade_targets.append(
+                        TierUpgradeTargetSerializer.from_plan(
+                            plan,
+                            can_request=_pending_plan_code is None,
+                        )
+                    )
 
             targets.sort(key=lambda item: (plan_tier_order(item["code"]), item["name"].lower()))
+            downgrade_targets.sort(
+                key=lambda item: (plan_tier_order(item["code"]), item["name"].lower())
+            )
+            _current_amount = plan_amount(_effective_plan)
 
         return Response(
             {
@@ -2829,14 +2903,15 @@ class TierUpgradeTargetsView(APIView):
                 # collection rail yet): the owner sees what their tier and
                 # each upgrade target cost, e.g. 99 menu-only / 249 full.
                 "current_price_monthly": (
-                    str(current_plan.price_monthly)
-                    if getattr(current_plan, "price_monthly", None) is not None
-                    else None
+                    str(_current_amount) if _current_amount > 0 else None
                 ),
-                "current_currency": getattr(current_plan, "currency", "") or "MAD",
-                "current_billing_period": getattr(current_plan, "billing_period", "") or "monthly",
+                "current_currency": getattr(_effective_plan, "currency", "") or "MAD",
+                "current_billing_period": getattr(_effective_plan, "billing_period", "") or "monthly",
                 "has_pending_request": pending_exists,
+                "pending_plan_code": _pending_plan_code,
+                "pending_plan_effective_date": _pending_effective,
                 "targets": targets,
+                "downgrade_targets": downgrade_targets,
             }
         )
 
@@ -2893,6 +2968,44 @@ class TierDowngradeView(APIView):
                 "pending_plan_code": external_plan_code(getattr(result["pending_plan"], "code", "")),
                 "effective_date": result["effective_date"].isoformat(),
                 "refund_amount": str(result["refund_amount"]),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+    def delete(self, request):
+        """DELETE /api/tier-downgrade/ -- cancel the scheduled downgrade
+        before renewal; current tier continues, renewal repriced back."""
+        tenant = getattr(request, "tenant", None)
+        if tenant is None:
+            return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        from .billing import cancel_scheduled_downgrade
+        with schema_context(get_public_schema_name()):
+            try:
+                result = cancel_scheduled_downgrade(tenant)
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_admin_action(
+            action=AdminAuditLog.Actions.TIER_DOWNGRADE_CANCELED,
+            request=request,
+            actor=request.user,
+            tenant=result["tenant"],
+            target_repr=f"tier-downgrade:{result['tenant'].id}",
+            metadata={
+                "current_plan": getattr(result["current_plan"], "code", ""),
+                "canceled_pending_plan": getattr(result["canceled_pending_plan"], "code", ""),
+                "effective_date": (
+                    result["effective_date"].isoformat()
+                    if result["effective_date"] else None
+                ),
+            },
+        )
+        return Response(
+            {
+                "detail": "Scheduled downgrade canceled. Your current plan continues.",
+                "current_plan_code": external_plan_code(getattr(result["current_plan"], "code", "")),
+                "pending_plan_code": None,
+                "pending_plan_effective_date": None,
             },
             status=status.HTTP_200_OK,
         )

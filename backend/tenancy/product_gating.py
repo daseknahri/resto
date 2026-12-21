@@ -190,6 +190,7 @@ _SHARED_PREFIXES = (
 # Owner dish bulk/menu ops are menu-builder (shared); the recipe
 # sub-path is POS/inventory (p3, checked first).
 _SHARED_REGEXES = (
+    re.compile(r"^/api/tier-upgrade-requests/\d+/cancel/$"),
     re.compile(r"^/api/owner/orders/(\d+/)?$"),
     re.compile(r"^/api/order-status/[^/]+/$"),
     re.compile(r"^/api/marketplace/track/[^/]+/$"),

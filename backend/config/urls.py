@@ -169,6 +169,7 @@ from sales.views import (
     TierUpgradeTargetsView,
     TierUpgradeRequestListCreateView,
     TierDowngradeView,
+    TierUpgradeRequestCancelView,
 )
 from tenancy.api import AppManifestView, ImageDeleteView, ImageUploadView, OwnerDeletionRequestView, ProfileView, TenantMetaView, TranslateView
 
@@ -297,6 +298,7 @@ urlpatterns = [
     path("api/tier-upgrade-targets/", TierUpgradeTargetsView.as_view(), name="tier-upgrade-targets"),
     path("api/tier-upgrade-requests/", TierUpgradeRequestListCreateView.as_view(), name="tier-upgrade-requests"),
     path("api/tier-downgrade/", TierDowngradeView.as_view(), name="tier-downgrade"),
+    path("api/tier-upgrade-requests/<int:request_id>/cancel/", TierUpgradeRequestCancelView.as_view(), name="tier-upgrade-request-cancel"),
     path("api/repair-tenant-link/", RepairTenantLinkView.as_view(), name="repair-tenant-link"),
     path("api/owner/staff/", OwnerStaffListCreateView.as_view(), name="owner-staff-list"),
     path("api/owner/staff/<int:staff_id>/", OwnerStaffDeleteView.as_view(), name="owner-staff-delete"),

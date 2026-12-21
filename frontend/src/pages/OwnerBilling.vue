@@ -82,7 +82,17 @@
         <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" fill="currentColor">
           <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/>
         </svg>
-        <p class="text-sm text-amber-200">{{ t('ownerBilling.pendingRequestNote') }}</p>
+        <div class="flex-1 space-y-2">
+          <p class="text-sm text-amber-200">{{ t('ownerBilling.pendingRequestNote') }}</p>
+          <button
+            v-if="pendingRequest"
+            type="button"
+            class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60"
+            :disabled="planActionBusy === 'cancel-upgrade'"
+            :aria-busy="planActionBusy === 'cancel-upgrade'"
+            @click="cancelPendingUpgrade"
+          >{{ t('ownerBilling.cancelRequest') }}</button>
+        </div>
       </div>
     </section>
 
@@ -106,6 +116,18 @@
         </p>
         <p v-if="cashBilling.status === 'suspended'" role="alert" class="text-sm font-semibold text-red-300">
           {{ t('cashBilling.statusSuspended') }}
+        </p>
+        <!-- Arrears truth (21 Dec): stacked unpaid invoices total, not
+             just the oldest month amount_due points at. -->
+        <p
+          v-if="cashBilling.arrears?.arrears_count > 1"
+          role="alert"
+          class="rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2 text-sm font-semibold text-red-200"
+        >
+          {{ t('cashBilling.arrearsTotal', { total: cashBilling.arrears.arrears_total, currency: cashBilling.arrears.currency, count: cashBilling.arrears.arrears_count, date: cashBilling.arrears.oldest_due_date, days: cashBilling.arrears.days_overdue }) }}
+        </p>
+        <p v-else-if="cashBilling.arrears?.stage === 'due_soon'" role="status" class="text-sm font-semibold text-amber-200">
+          {{ t('cashBilling.dueSoonNote', { total: cashBilling.arrears.total_unpaid, currency: cashBilling.arrears.currency, date: cashBilling.arrears.next_due_date, days: cashBilling.arrears.days_until_due }) }}
         </p>
       </div>
       <div v-if="cashBilling.current_invoice" class="ui-glass space-y-2 p-4 text-sm text-slate-200">
@@ -212,6 +234,17 @@
                 {{ targetPriceLabel(target) }}
               </span>
             </div>
+            <p v-if="target.proration_quote" class="rounded-lg border border-slate-700/70 bg-slate-950/50 px-3 py-2 text-xs leading-relaxed text-slate-200">
+              <span v-if="Number(target.proration_quote.amount) > 0" class="font-semibold text-white">
+                {{ t('ownerBilling.quoteDueToday', { amount: target.proration_quote.amount, currency: target.proration_quote.currency }) }}
+              </span>
+              <span v-else class="font-semibold text-emerald-300">{{ t('ownerBilling.quoteFreeToday') }}</span>
+              <span class="block text-slate-400">
+                {{ target.proration_quote.basis === 'trial'
+                  ? t('ownerBilling.quoteTrialNote', { amount: target.proration_quote.renewal_amount, currency: target.proration_quote.currency, date: target.proration_quote.period_end })
+                  : t('ownerBilling.quoteBasis', { remaining: target.proration_quote.remaining_days, period: target.proration_quote.period_days, amount: target.proration_quote.renewal_amount, currency: target.proration_quote.currency, date: target.proration_quote.period_end }) }}
+              </span>
+            </p>
             <ul class="space-y-2">
               <li
                 v-for="f in targetFeatures(target)"
@@ -244,6 +277,16 @@
                 {{ t('ownerBilling.requestFormTitle', { plan: selectedPlanName }) }}
               </p>
               <p class="ui-subtle text-xs">{{ t('ownerBilling.requestFormHint') }}</p>
+              <p v-if="selectedQuote" class="rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-sm text-amber-100" role="status">
+                {{ Number(selectedQuote.amount) > 0
+                  ? t('ownerBilling.quoteDueToday', { amount: selectedQuote.amount, currency: selectedQuote.currency })
+                  : t('ownerBilling.quoteFreeToday') }}
+                <span class="block text-xs text-amber-200/80">
+                  {{ selectedQuote.basis === 'trial'
+                    ? t('ownerBilling.quoteTrialNote', { amount: selectedQuote.renewal_amount, currency: selectedQuote.currency, date: selectedQuote.period_end })
+                    : t('ownerBilling.quoteBasis', { remaining: selectedQuote.remaining_days, period: selectedQuote.period_days, amount: selectedQuote.renewal_amount, currency: selectedQuote.currency, date: selectedQuote.period_end }) }}
+                </span>
+              </p>
             </div>
             <textarea
               v-model="note"
@@ -302,6 +345,51 @@
         </div>
         <p class="text-sm font-semibold text-slate-100">{{ t('ownerBilling.highestTier') }}</p>
       </div>
+    </section>
+
+    <!-- ── Downgrade (scheduled at renewal, no refund) ─────────────── -->
+    <section v-if="downgradeTargets.length || pendingPlanCode" class="ui-panel ui-reveal space-y-4 p-4" style="--ui-delay: 70ms">
+      <div class="space-y-0.5">
+        <p class="ui-section-kicker">{{ t('ownerBilling.downgradeSection') }}</p>
+        <h2 class="ui-display text-lg font-semibold text-white">{{ t('ownerBilling.downgradeTitle') }}</h2>
+        <p class="ui-subtle">{{ t('ownerBilling.downgradeHint') }}</p>
+      </div>
+      <div
+        v-if="pendingPlanCode"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3"
+        role="status"
+      >
+        <p class="text-sm text-amber-200">
+          {{ t('ownerBilling.pendingDowngradeNote', { plan: pendingPlanName, date: pendingPlanEffectiveDate }) }}
+        </p>
+        <button
+          type="button"
+          class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60"
+          :disabled="planActionBusy === 'cancel-downgrade'"
+          :aria-busy="planActionBusy === 'cancel-downgrade'"
+          @click="cancelDowngrade"
+        >{{ t('ownerBilling.cancelDowngrade') }}</button>
+      </div>
+      <p v-if="planActionError" role="alert" class="rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5 text-sm text-red-300">{{ planActionError }}</p>
+      <ul v-if="!pendingPlanCode" class="space-y-2">
+        <li
+          v-for="target in downgradeTargets"
+          :key="target.code"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-3"
+        >
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-slate-100">{{ target.name }}</p>
+            <p v-if="targetPriceLabel(target)" class="text-xs tabular-nums text-slate-400">{{ targetPriceLabel(target) }}</p>
+          </div>
+          <button
+            type="button"
+            class="ui-btn-outline px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="!target.can_request || planActionBusy === 'downgrade-' + target.code"
+            :aria-busy="planActionBusy === 'downgrade-' + target.code"
+            @click="scheduleDowngrade(target)"
+          >{{ t('ownerBilling.downgradeSchedule') }}</button>
+        </li>
+      </ul>
     </section>
 
     <!-- ── Request history ────────────────────────────────────────────── -->
@@ -397,6 +485,14 @@
               <path d="M5 6h6M5 9h4" stroke-linecap="round"/>
             </svg>
             <span class="text-slate-300">{{ req.admin_note }}</span>
+          </div>
+          <div v-if="req.status === 'pending'" class="mt-3">
+            <button
+              type="button"
+              class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60"
+              :disabled="planActionBusy === 'cancel-upgrade'"
+              @click="cancelPendingUpgrade"
+            >{{ t('ownerBilling.cancelRequest') }}</button>
           </div>
           <!-- Invoice download -->
           <div v-if="req.status === 'approved'" class="mt-3">
@@ -785,6 +881,11 @@ const statementBranchId = ref('')
 const showDeletionConfirm = ref(false)
 const deletionReason = ref('')
 const targets = ref([])
+const downgradeTargets = ref([])
+const pendingPlanCode = ref(null)
+const pendingPlanEffectiveDate = ref(null)
+const planActionBusy = ref('')
+const planActionError = ref('')
 // A rejected request under Promise.allSettled below doesn't throw, so without these a
 // failed load would silently render a misleading state (the "highest tier" success for
 // a failed upgrade-targets fetch, "no requests" for a failed history fetch). True only
@@ -816,6 +917,18 @@ const hasPendingRequest = computed(
 )
 const selectedPlanName = computed(
   () => targets.value.find((t) => t.code === selectedCode.value)?.name || selectedCode.value
+)
+const pendingRequest = computed(
+  () => requests.value.find((r) => r.status === 'pending') || null
+)
+const selectedQuote = computed(
+  () => targets.value.find((t) => t.code === selectedCode.value)?.proration_quote || null
+)
+const pendingPlanName = computed(
+  () =>
+    downgradeTargets.value.find((t) => t.code === pendingPlanCode.value)?.name ||
+    pendingPlanCode.value ||
+    ''
 )
 
 // Founding price display (99 menu-only / 249 full POS, config only):
@@ -904,12 +1017,14 @@ const requestStatusClass = (s) => {
   if (s === 'pending')   return 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
   if (s === 'approved')  return 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
   if (s === 'rejected')  return 'bg-red-500/15 text-red-300 border border-red-500/30'
+  if (s === 'canceled')  return 'bg-slate-800 text-slate-400 border border-slate-700'
   return 'bg-slate-800 text-slate-400 border border-slate-700'
 }
 const requestStatusLabel = (s) => {
   if (s === 'pending')   return t('ownerBilling.statusPending')
   if (s === 'approved')  return t('ownerBilling.statusApproved')
   if (s === 'rejected')  return t('ownerBilling.statusRejected')
+  if (s === 'canceled')  return t('ownerBilling.statusCanceled')
   return s
 }
 
@@ -918,6 +1033,9 @@ const requestStatusLabel = (s) => {
 const applyBillingData = (d) => {
   if (d.targets !== undefined) {
     targets.value = d.targets
+    downgradeTargets.value = Array.isArray(d.downgrade_targets) ? d.downgrade_targets : []
+    pendingPlanCode.value = d.pending_plan_code || null
+    pendingPlanEffectiveDate.value = d.pending_plan_effective_date || null
     upgradeMeta.value = {
       current_tier_code:   d.current_tier_code   || currentTierCode.value,
       current_tier_name:   d.current_tier_name   || currentTierName.value,
@@ -968,6 +1086,9 @@ const fetchAll = async (force = false) => {
       snapshot.current_currency = d?.current_currency || 'MAD'
       snapshot.current_billing_period = d?.current_billing_period || 'monthly'
       snapshot.has_pending_request = d?.has_pending_request === true
+      snapshot.downgrade_targets = Array.isArray(d?.downgrade_targets) ? d.downgrade_targets : []
+      snapshot.pending_plan_code = d?.pending_plan_code || null
+      snapshot.pending_plan_effective_date = d?.pending_plan_effective_date || null
     }
     if (requestsRes.status === 'fulfilled') {
       snapshot.requests = Array.isArray(requestsRes.value.data) ? requestsRes.value.data : []
@@ -1002,7 +1123,16 @@ const submitRequest = async () => {
   // explicit confirm (target plan named) before the POST fires.
   const ok = await confirm({
     title: t('ownerBilling.upgradeConfirmTitle', { plan: selectedPlanName.value }),
-    body: t('ownerBilling.upgradeConfirmBody'),
+    body: selectedQuote.value
+      ? `${t('ownerBilling.upgradeConfirmBody')} ${
+          Number(selectedQuote.value.amount) > 0
+            ? t('ownerBilling.quoteDueToday', {
+                amount: selectedQuote.value.amount,
+                currency: selectedQuote.value.currency,
+              })
+            : t('ownerBilling.quoteFreeToday')
+        }`
+      : t('ownerBilling.upgradeConfirmBody'),
     confirmLabel: t('ownerBilling.submitRequest'),
     danger: false,
   })
@@ -1025,6 +1155,84 @@ const submitRequest = async () => {
     submitError.value = detail
   } finally {
     submitting.value = false
+  }
+}
+
+// ── Plan-change cancel / downgrade (21 Dec P1 fix A) ──────────────────────
+const cancelPendingUpgrade = async () => {
+  const req = pendingRequest.value
+  if (!req || planActionBusy.value) return
+  const ok = await confirm({
+    title: t('ownerBilling.cancelRequestConfirmTitle'),
+    body: t('ownerBilling.cancelRequestConfirmBody', { plan: req.target_plan_name || '' }),
+    confirmLabel: t('ownerBilling.cancelRequest'),
+    danger: true,
+  })
+  if (!ok) return
+  planActionError.value = ''
+  planActionBusy.value = 'cancel-upgrade'
+  try {
+    const { data } = await api.post(`/tier-upgrade-requests/${req.id}/cancel/`)
+    requests.value = requests.value.map((r) => (r.id === req.id ? data : r))
+    upgradeMeta.value = { ...upgradeMeta.value, has_pending_request: false }
+    bustCache(BILLING_CACHE_KEY)
+    toast.show(t('ownerBilling.requestCanceled'), 'success')
+    await fetchAll(true)
+  } catch (err) {
+    planActionError.value = err?.response?.data?.detail || t('ownerBilling.planActionFailed')
+    toast.show(planActionError.value, 'error')
+  } finally {
+    planActionBusy.value = ''
+  }
+}
+
+const scheduleDowngrade = async (target) => {
+  if (!target?.code || planActionBusy.value) return
+  const ok = await confirm({
+    title: t('ownerBilling.downgradeConfirmTitle', { plan: target.name }),
+    body: t('ownerBilling.downgradeConfirmBody', { plan: target.name }),
+    confirmLabel: t('ownerBilling.downgradeSchedule'),
+    danger: true,
+  })
+  if (!ok) return
+  planActionError.value = ''
+  planActionBusy.value = 'downgrade-' + target.code
+  try {
+    const { data } = await api.post('/tier-downgrade/', { target_plan_code: target.code })
+    pendingPlanCode.value = data?.pending_plan_code || target.code
+    pendingPlanEffectiveDate.value = data?.effective_date || null
+    bustCache(BILLING_CACHE_KEY)
+    toast.show(t('ownerBilling.downgradeScheduled'), 'success')
+    await fetchAll(true)
+  } catch (err) {
+    planActionError.value = err?.response?.data?.detail || t('ownerBilling.planActionFailed')
+  } finally {
+    planActionBusy.value = ''
+  }
+}
+
+const cancelDowngrade = async () => {
+  if (!pendingPlanCode.value || planActionBusy.value) return
+  const ok = await confirm({
+    title: t('ownerBilling.cancelDowngradeConfirmTitle'),
+    body: t('ownerBilling.cancelDowngradeConfirmBody', { plan: pendingPlanName.value }),
+    confirmLabel: t('ownerBilling.cancelDowngrade'),
+    danger: false,
+  })
+  if (!ok) return
+  planActionError.value = ''
+  planActionBusy.value = 'cancel-downgrade'
+  try {
+    await api.delete('/tier-downgrade/')
+    pendingPlanCode.value = null
+    pendingPlanEffectiveDate.value = null
+    bustCache(BILLING_CACHE_KEY)
+    toast.show(t('ownerBilling.downgradeCanceled'), 'success')
+    await fetchAll(true)
+  } catch (err) {
+    planActionError.value = err?.response?.data?.detail || t('ownerBilling.planActionFailed')
+  } finally {
+    planActionBusy.value = ''
   }
 }
 

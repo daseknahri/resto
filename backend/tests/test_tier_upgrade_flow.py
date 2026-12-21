@@ -199,6 +199,8 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = TierUpgradeTargetsView.as_view()
 
+    @patch("sales.billing.upgrade_proration_quote")
+    @patch("sales.billing.latest_subscription", return_value=None)
     @patch("sales.views.schema_context")
     @patch("sales.views.TierUpgradeRequest.objects")
     @patch("sales.views.Plan.objects")
@@ -209,7 +211,18 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         plan_objects,
         upgrade_objects,
         schema_context_mock,
+        _latest_sub,
+        quote_mock,
     ):
+        from datetime import date
+        from decimal import Decimal
+
+        quote_mock.return_value = {
+            "amount": Decimal("25.00"), "currency": "MAD",
+            "current_amount": Decimal("99.00"), "target_amount": Decimal("149.00"),
+            "basis": "invoice_period", "remaining_days": 15, "period_days": 30,
+            "period_start": date(2026, 12, 6), "period_end": date(2027, 1, 5),
+        }
         schema_context_mock.return_value = _passthrough_cm()
 
         current_plan = type(
@@ -268,3 +281,8 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         self.assertEqual([row["code"] for row in response.data["targets"]], ["growth", "pro"])
         self.assertTrue(response.data["targets"][0]["can_request"])
         self.assertFalse(response.data["targets"][1]["is_active"])
+        # P1 fix A: exact prorated quote rides each target; no lower
+        # plan exists below starter, and no downgrade is pending.
+        self.assertEqual(response.data["targets"][0]["proration_quote"]["amount"], "25.00")
+        self.assertEqual(response.data["downgrade_targets"], [])
+        self.assertIsNone(response.data["pending_plan_code"])

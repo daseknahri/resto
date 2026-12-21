@@ -87,14 +87,20 @@ class Command(BaseCommand):
             )
 
         apply = options["apply"]
+        reminders_sent = 0
         if apply:
             # Generate cash invoices + apply grace/suspend transitions for
             # trial/renewal tenants (idempotent; see sales.billing).
-            from sales.billing import sync_tenant_billing
+            # Reminder cadence (21 Dec): due-soon / grace / weekly
+            # suspended, deduped by reminder_key in the audit log so
+            # this daily cron sends each stage exactly once.
+            from sales.billing import maybe_send_billing_reminder, sync_tenant_billing
 
             for _tenant in Tenant.objects.exclude(schema_name="public"):
                 try:
-                    sync_tenant_billing(_tenant)
+                    _state = sync_tenant_billing(_tenant)
+                    if maybe_send_billing_reminder(_tenant, _state):
+                        reminders_sent += 1
                 except Exception:
                     continue
         grace_days = options["grace_days"]
@@ -211,7 +217,8 @@ class Command(BaseCommand):
         prefix = "" if apply else "[dry-run] "
         self.stdout.write(
             f"{prefix}recovered={len(recovered)} flagged_overdue={len(flagged)} "
-            f"suspended={len(suspended)} reactivated={len(reactivated)} (grace={grace_days}d)"
+            f"suspended={len(suspended)} reactivated={len(reactivated)} "
+            f"reminders_sent={reminders_sent} (grace={grace_days}d)"
         )
         for tenant in reactivated:
             self.stdout.write(f"{prefix}  reactivated: {tenant.slug} (paid again)")
