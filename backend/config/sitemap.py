@@ -109,6 +109,7 @@ def _tenant_storefront_paths() -> list[str]:
     paths: list[str] = []
     try:
         from tenancy.models import Profile
+        from tenancy.tiering import MARKETPLACE_PLAN_CODES
 
         rows = (
             Profile.objects
@@ -116,6 +117,8 @@ def _tenant_storefront_paths() -> list[str]:
                 directory_opt_in=True,
                 is_menu_published=True,
                 menu_only_mode=False,
+                # P0-2: mirror MarketplaceView plan-or-flag gate.
+                tenant__plan__code__in=MARKETPLACE_PLAN_CODES,
                 tenant__lifecycle_status="active",
             )
             .select_related("tenant")

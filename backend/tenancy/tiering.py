@@ -77,6 +77,16 @@ PLAN_TIER_ORDER = {
     "pro": 3,
 }
 
+# Plan codes (canonical + aliases) whose product includes marketplace
+# ordering/discovery (P2 online_ordering and up). Directory/sitemap
+# querysets filter on this IN ADDITION TO menu_only_mode=False, so a
+# starter-plan tenant whose flag desynced to False is still excluded
+# (P0-2, 21 Dec 2026: most restrictive of plan-or-flag wins).
+MARKETPLACE_PLAN_CODES = tuple(sorted(
+    code for code, canonical in PLAN_CODE_CANONICAL.items()
+    if canonical in ("growth", "pro")
+))
+
 
 PLAN_FEATURE_FLAG_CATALOG = {
     "customer_reservations": {
@@ -224,7 +234,11 @@ def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
         ordering_mode = "checkout"
     try:
         from django.conf import settings as _s
-        shared_wallet = bool(getattr(_s, "SHARED_WALLET_ENABLED", False))
+        # P0-1: advertise the shared wallet only when BOTH the feature
+        # flag and the real-money licence gate are on.
+        shared_wallet = bool(
+            getattr(_s, "SHARED_WALLET_ENABLED", False)
+            and getattr(_s, "WALLET_REAL_MONEY_ENABLED", False))
     except Exception:
         shared_wallet = False
     return {

@@ -216,10 +216,19 @@ def _shared_wallet_hook(tx, *, refund):
     """Post owner-settlement legs for wallet order pay/refund when the
     shared wallet is enabled (license gate). No-op otherwise, and for
     non-order movements (topup/bonus/earning/...). P1 tenants refused
-    upstream by checkout gating; journal never posts for them."""
+    upstream by checkout gating; journal never posts for them.
+
+    P0-1 (21 Dec 2026): BOTH flags required. Shared-on + real-off
+    posts NO journal legs -- and must not raise here either: a legacy
+    REFUND credit is money exiting (allowed while real money is off)
+    and blocking it would strand held money. Payment debits are
+    already refused upstream while real money is off, so no payment
+    leg can be owed in that state."""
     try:
         from django.conf import settings as _s
         if not getattr(_s, "SHARED_WALLET_ENABLED", False):
+            return
+        if not wallet_real_money_enabled():
             return
         if not tx.tenant_id:
             return

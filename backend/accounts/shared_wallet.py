@@ -6,9 +6,13 @@ holds the cash). Order at B paid from wallet -> client -X, owner B
 settlement +X (platform owes B). Payout -> owner -X, platform +X.
 Refund reverses the payment legs. Every group sums to zero.
 
-HARD GATE: SHARED_WALLET_ENABLED defaults OFF; do not enable for real
-money or market it until the e-money license + user go. P1 tenants
-(menu_whatsapp) are refused: no payment/wire in app.
+HARD GATE (P0-1, 21 Dec 2026): the shared wallet requires BOTH
+SHARED_WALLET_ENABLED *and* WALLET_REAL_MONEY_ENABLED, everywhere --
+counter top-up, reversal, owner payout and journal refund/payment
+legs alike. Either flag alone is inert: SHARED on its own reads like
+"the P2 wallet feature" during env setup, but it is NOT a licence.
+Do not enable for real money or market it until the e-money license
++ user go. P1 tenants (menu_whatsapp) are refused: no payment/wire.
 """
 from decimal import Decimal, InvalidOperation
 
@@ -17,13 +21,33 @@ from django.db import transaction
 from django.db.models import Sum
 
 from .models import Customer, OwnerSettlementPayout, SharedWalletEntry
-from .wallet_service import WalletError, credit_wallet, debit_wallet
+from .wallet_service import (
+    WalletError,
+    WalletRealMoneyDisabled,
+    credit_wallet,
+    debit_wallet,
+    wallet_real_money_enabled,
+)
 
 CENT = Decimal("0.01")
 
 
-def enabled():
+def shared_flag_enabled():
+    """Raw SHARED_WALLET_ENABLED flag (feature switch, NOT a licence)."""
     return bool(getattr(settings, "SHARED_WALLET_ENABLED", False))
+
+
+def enabled():
+    """Effective gate: BOTH flags. Shared-on + real-money-off is OFF."""
+    return shared_flag_enabled() and wallet_real_money_enabled()
+
+
+def disabled_code():
+    """Error code for a refused shared-wallet surface: name the licence
+    gate when that is the blocker, so ops fix the right flag."""
+    if shared_flag_enabled() and not wallet_real_money_enabled():
+        return "wallet_real_money_disabled"
+    return "shared_wallet_disabled"
 
 
 def _cfg(name, default):
@@ -44,8 +68,12 @@ def _amount(value):
 
 
 def _require_enabled():
-    if not enabled():
+    if not shared_flag_enabled():
         raise WalletError("shared wallet is disabled (license gate)")
+    if not wallet_real_money_enabled():
+        raise WalletRealMoneyDisabled(
+            "Shared wallet real money is disabled until the licence "
+            "is obtained (WALLET_REAL_MONEY_ENABLED is off).")
 
 
 def _require_p2_tenant(tenant_id):

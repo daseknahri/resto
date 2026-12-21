@@ -5679,11 +5679,16 @@ class MarketplaceView(APIView):
 
             from django.db.models import Q
 
+            from tenancy.tiering import MARKETPLACE_PLAN_CODES
+
             qs = (
                 Profile.objects
                 # Only ACTIVE tenants are discoverable — suspended / past-grace (and canceled)
                 # restaurants drop out of the marketplace but keep serving their own subdomain.
-                .filter(directory_opt_in=True, is_menu_published=True, tenant__lifecycle_status="active", menu_only_mode=False)
+                # P0-2: plan-or-flag, most restrictive wins -- a starter-plan
+                # tenant with a desynced menu_only_mode=False must not be
+                # listed (and growth/pro with flag True stays out until healed).
+                .filter(directory_opt_in=True, is_menu_published=True, tenant__lifecycle_status="active", menu_only_mode=False, tenant__plan__code__in=MARKETPLACE_PLAN_CODES)
                 .select_related("tenant")
                 .order_by("tenant__name")
             )
@@ -6105,7 +6110,8 @@ class MarketplaceMenuView(APIView):
                 # Publish gate is checked LIVE on EVERY request (parity with the twin
                 # menu.views.DishViewSet.list, which enforces its public-menu policy BEFORE its
                 # cache) — an unpublished menu 404s immediately, never served from a warm body.
-                if not profile or not profile.is_menu_published or getattr(profile, "menu_only_mode", False):
+                from tenancy.menu_only import marketplace_product_code as _mkt_product
+                if not profile or not profile.is_menu_published or _mkt_product(tenant, profile) == "menu_whatsapp":
                     # Menu-only tenants are not on the marketplace: their
                     # channel is their own QR menu + WhatsApp (no in-system
                     # marketplace order, no commission). Same 404 as an
@@ -6586,8 +6592,10 @@ class MarketplacePlaceOrderView(APIView):
                 profile = _Profile.objects.filter(tenant=tenant).first()
                 if not profile or not profile.is_menu_published:
                     return Response({"detail": "Restaurant is not available.", "code": "unavailable"}, status=status.HTTP_404_NOT_FOUND)
-                if getattr(profile, "menu_only_mode", False):
-                    # Menu-only product: orders go to the restaurant's
+                from tenancy.menu_only import marketplace_product_code as _mkt_product
+                if _mkt_product(tenant, profile) == "menu_whatsapp":
+                    # Menu-only product (plan-or-flag, P0-2): orders go to
+                    # the restaurant's
                     # WhatsApp, never into an in-system marketplace order
                     # (the idempotent replay above still returns a
                     # pre-downgrade order for a retried request).
@@ -16759,10 +16767,10 @@ class AdminSharedWalletSettlementView(APIView):
 
     def post(self, request, *args, **kwargs):
         from accounts import shared_wallet as sw
-        from accounts.wallet_service import WalletError
+        from accounts.wallet_service import WalletError, WalletRealMoneyDisabled
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
-                             "code": "shared_wallet_disabled"}, status=403)
+                             "code": sw.disabled_code()}, status=403)
         try:
             payout, balance = sw.record_owner_payout(
                 tenant_id=int(request.data.get("tenant_id")),
@@ -16771,6 +16779,9 @@ class AdminSharedWalletSettlementView(APIView):
                 idempotency_key=str(request.data.get("idempotency_key") or "")[:160],
                 method=str(request.data.get("method") or "cash"),
                 reference=str(request.data.get("reference") or "")[:160])
+        except WalletRealMoneyDisabled as exc:
+            return Response({"detail": str(exc),
+                             "code": "wallet_real_money_disabled"}, status=403)
         except (TypeError, ValueError, WalletError) as exc:
             return Response({"detail": str(exc)}, status=400)
         return Response({"payout_id": payout.id, "amount": str(payout.amount),

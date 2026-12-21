@@ -201,3 +201,32 @@ def debug_disabled_in_production(app_configs, **kwargs):
             id="rostoy.E003",
         )]
     return []
+
+
+@register(deploy=True)
+def shared_wallet_requires_real_money_licence(app_configs, **kwargs):
+    """P0-1 (21 Dec 2026): SHARED_WALLET_ENABLED without
+    WALLET_REAL_MONEY_ENABLED is a licence-gate misconfiguration.
+
+    The shared flag reads like "the P2 wallet feature" during env
+    setup; flipping it alone must never look like a working wallet.
+    Runtime surfaces already require BOTH flags (accounts.shared_wallet),
+    so this state is inert -- but inert-and-silent is how an operator
+    later "fixes" it by flipping the licence flag without the licence.
+    Hard-fail the deploy check so the typo is caught at boot. No DEBUG
+    skip: the misconfiguration is wrong in every environment.
+    """
+    if getattr(settings, "SHARED_WALLET_ENABLED", False) and not getattr(
+            settings, "WALLET_REAL_MONEY_ENABLED", False):
+        return [Error(
+            "SHARED_WALLET_ENABLED is on but WALLET_REAL_MONEY_ENABLED "
+            "is off: the shared wallet requires BOTH flags.",
+            hint=(
+                "Either turn SHARED_WALLET_ENABLED off, or -- only with "
+                "the e-money licence obtained and explicit go -- turn "
+                "WALLET_REAL_MONEY_ENABLED on as well. The shared flag "
+                "alone is not a licence."
+            ),
+            id="kepoli.E004",
+        )]
+    return []
