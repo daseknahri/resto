@@ -25,6 +25,7 @@
     <div v-if="codChosen" class="ui-panel rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3">
       <p class="text-sm font-semibold text-emerald-300">{{ t('mktMenu.payCashOnHandoverTitle') }}</p>
       <p class="mt-0.5 text-xs text-slate-400">{{ t('mktMenu.payCashOnHandoverNote') }}</p>
+      <p v-if="codConfirmationRequired" class="mt-0.5 text-xs text-emerald-200/80">{{ t('cartPage.guestCodConfirmCallNote') }}</p>
     </div>
 
     <!-- Pay now from wallet -->
@@ -68,6 +69,8 @@ const paymentMethod = defineModel('paymentMethod', { type: String, default: 'wal
 defineProps({
   /** Whether cash-on-handover is offered (codEligible). */
   codEligible: { type: Boolean, default: false },
+  /** Cash is held for a staff confirmation call (signed-in untrusted). */
+  codConfirmationRequired: { type: Boolean, default: false },
   /** Whether cash-on-handover is the current choice (codChosen). */
   codChosen: { type: Boolean, default: false },
   /** True while "Schedule for later" is on: the server only honours cash for IMMEDIATE

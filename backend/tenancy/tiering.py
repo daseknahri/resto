@@ -137,10 +137,21 @@ def is_plan_upgrade(current_code: str | None, target_code: str | None) -> bool:
 
 
 def product_code_for_plan(code, menu_only_mode=False):
-    """Effective product. menu_only_mode (legacy P1 flag) wins over plan."""
+    """Effective product. menu_only_mode (legacy P1 flag) wins over plan.
+
+    Unknown/missing plan codes fail CLOSED to the most restricted product
+    (21 Dec 2026 hardening P0): a typo'd or admin-created Plan.code must
+    never silently grant full POS/wallet/kitchen.
+    """
     if menu_only_mode:
         return "menu_whatsapp"
-    return PRODUCT_BY_PLAN.get(canonical_plan_code(code), "full_pos")
+    product = PRODUCT_BY_PLAN.get(canonical_plan_code(code))
+    if product is None:
+        import logging
+        logging.getLogger(__name__).warning(
+            "unknown plan code %r mapped to menu_whatsapp (fail-closed)", code)
+        return "menu_whatsapp"
+    return product
 
 
 def product_definition(code, menu_only_mode=False):

@@ -72,6 +72,16 @@ describe("useTenantStore menu-only mode", () => {
     expect(store.productCode).toBe("full_pos");
   });
 
+  it("unknown/missing tier fails closed to menu_whatsapp (21 Dec 2026)", () => {
+    const store = useTenantStore();
+    store.meta = { entitlements: { tier_code: "enterprise" }, profile: {} };
+    expect(store.productCode).toBe("menu_whatsapp");
+    store.meta = { entitlements: {}, profile: {} };
+    expect(store.productCode).toBe("menu_whatsapp");
+    store.meta = { profile: {} };
+    expect(store.productCode).toBe("menu_whatsapp");
+  });
+
   it("browse-only plan is not menu-only mode", () => {
     const store = useTenantStore();
     store.meta = { plan: {}, profile: {} };

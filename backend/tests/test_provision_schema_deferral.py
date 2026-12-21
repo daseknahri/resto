@@ -96,6 +96,7 @@ class _ProvisionHarness(SimpleTestCase):
             "Domain": patch("sales.services.Domain"),
             "get_user_model": patch("sales.services.get_user_model"),
             "Subscription": patch("sales.services.Subscription"),
+            "Profile": patch("sales.services.Profile"),
             "ProvisioningJob": patch("sales.services.ProvisioningJob"),
             "issue_activation": patch("sales.services.issue_activation"),
             "schema_exists": patch("sales.services.schema_exists", return_value=schema_preexists),
@@ -121,6 +122,7 @@ class _ProvisionHarness(SimpleTestCase):
             User.objects.get_or_create.return_value = (MagicMock(pk=existing_user.pk), False)
             User.objects.select_for_update.return_value.get.return_value = existing_user
 
+        m["Profile"].objects.get_or_create.return_value = (MagicMock(), True)
         job = MagicMock(id=99, status=RUNNING)
         m["ProvisioningJob"].objects.create.return_value = job
         m["issue_activation"].return_value = (
@@ -148,6 +150,29 @@ class ProvisionSchemaDeferralTests(_ProvisionHarness):
         tenant.create_schema.assert_called_once_with(check_if_exists=True)
         self.assertEqual(job.status, SUCCESS)
         m["drop_schema"].assert_not_called()
+
+    def test_provision_mirrors_self_signup_profile_and_trial(self):
+        """21 Dec 2026 P0: provision_lead must not create a free-forever
+        tenant with a broken P1 profile — owner set, menu_only_mode from
+        the plan, delivery off, trialing subscription with an end date."""
+        m, tenant, job, lead = self._setup()
+        lead.phone = "0612345678"
+        provision_lead(lead, domain_suffix="localhost")
+        # Tenant owner wired.
+        self.assertIsNotNone(tenant.owner)
+        # Profile get-or-create + P1 mirror (starter → menu_only_mode).
+        m["Profile"].objects.get_or_create.assert_called_once()
+        profile = m["Profile"].objects.get_or_create.return_value[0]
+        self.assertTrue(profile.menu_only_mode)
+        self.assertFalse(profile.delivery_enabled)
+        self.assertTrue(profile.whatsapp_number)
+        profile.save.assert_called()
+        # Subscription is a bounded trial, never open-ended.
+        create_kwargs = m["Subscription"].objects.create.call_args.kwargs
+        self.assertEqual(create_kwargs["status"], "trialing")
+        self.assertIsNotNone(create_kwargs["trial_ends_at"])
+        self.assertIsNotNone(create_kwargs["end_date"])
+        m["Subscription"].objects.get_or_create.assert_not_called()
 
     def test_schema_failure_rolls_back_tenant_and_marks_job_failed(self):
         m, tenant, job, lead = self._setup(create_schema_side_effect=RuntimeError("boom"))

@@ -71,3 +71,15 @@ describe("MarketplaceCheckoutPayNow", () => {
     expect(w.text()).toContain("mktMenu.topUpWallet");
   });
 });
+
+describe("MarketplaceCheckoutPayNow confirmation-COD (21 Dec 2026)", () => {
+  it("shows the confirmation-call note when cash needs staff confirmation", () => {
+    const w = mountIt({ codEligible: true, codChosen: true, codConfirmationRequired: true });
+    expect(w.text()).toContain("cartPage.guestCodConfirmCallNote");
+  });
+
+  it("hides the note for trusted COD", () => {
+    const w = mountIt({ codEligible: true, codChosen: true, codConfirmationRequired: false });
+    expect(w.text()).not.toContain("cartPage.guestCodConfirmCallNote");
+  });
+});

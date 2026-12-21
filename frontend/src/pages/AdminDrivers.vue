@@ -376,11 +376,37 @@
                     :placeholder="t('adminDrivers.rejectReasonPlaceholder')"
                     :aria-label="t('adminDrivers.rejectReasonPlaceholder')"
                   />
+                  <!-- Papers + identity for EVERY driver (21 Dec 2026):
+                       moto ID/registration were invisible before, so a
+                       moto driver could never actually be vetted. -->
+                  <div class="space-y-1.5 text-xs" data-testid="admin-driver-papers">
+                    <p class="text-slate-400">
+                      {{ selected.driver_vehicle_type || '—' }} · {{ selected.plate || '—' }} · {{ selected.zone || '—' }}
+                      <span v-if="selected.phone_verified" class="text-emerald-300">· {{ t('adminDrivers.phoneVerified') }}</span>
+                    </p>
+                    <div class="flex gap-3 flex-wrap">
+                      <a v-if="selected.driver_id_doc_url" :href="selected.driver_id_doc_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.id') }}</a>
+                      <a v-if="selected.driver_licence_url" :href="selected.driver_licence_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.licenceLink') }}</a>
+                      <a v-if="selected.driver_insurance_url" :href="selected.driver_insurance_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('adminConsole.insuranceLink') }}</a>
+                      <a v-if="selected.driver_registration_url" :href="selected.driver_registration_url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 underline underline-offset-2">{{ t('driverDocs.registration') }}</a>
+                    </div>
+                    <p v-if="missingPapers(selected).length" class="text-amber-300">
+                      {{ t('adminDrivers.papersMissing', { list: missingPapers(selected).join(', ') }) }}
+                    </p>
+                    <div v-if="!selected.approved" class="grid grid-cols-2 gap-2 pt-1">
+                      <label class="space-y-1 text-slate-400">{{ t('adminConsole.licenceExpiry') }}
+                        <input v-model="licenceExpiryInput" type="date" class="ui-input w-full text-sm" :aria-label="t('adminConsole.licenceExpiry')" />
+                      </label>
+                      <label class="space-y-1 text-slate-400">{{ t('adminConsole.insuranceExpiry') }}
+                        <input v-model="insuranceExpiryInput" type="date" class="ui-input w-full text-sm" :aria-label="t('adminConsole.insuranceExpiry')" />
+                      </label>
+                    </div>
+                  </div>
                   <div class="flex gap-2">
                     <button
                       v-if="!selected.approved"
                       class="flex-1 rounded-xl bg-emerald-600 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                      :disabled="vetting"
+                      :disabled="vetting || missingPapers(selected).length > 0"
                       @click="setApproval(true)"
                     >{{ t('adminDrivers.approve') }}</button>
                     <button
@@ -706,6 +732,9 @@ const submitPayout = async () => {
   }
 };
 
+const PAPER_KINDS = ['id', 'licence', 'insurance', 'registration'];
+const missingPapers = (d) => PAPER_KINDS.filter((k) => !d?.papers?.[k]);
+
 const setApproval = async (approve) => {
   if (!selected.value || vetting.value) return;
   // A2-23: approve confirms like reject does — approving grants job access and
@@ -729,7 +758,12 @@ const setApproval = async (approve) => {
   }
   vetting.value = true;
   try {
-    const body = approve ? {} : { reason: rejectReason.value.trim() };
+    const body = approve
+      ? {
+          licence_expiry: licenceExpiryInput.value || undefined,
+          insurance_expiry: insuranceExpiryInput.value || undefined,
+        }
+      : { reason: rejectReason.value.trim() };
     await api.post(`/admin/drivers/${selected.value.id}/${approve ? 'approve' : 'reject'}/`, body);
     toast.show(approve ? t('adminDrivers.approveDone') : t('adminDrivers.rejectDone'), 'success');
     if (approve) {

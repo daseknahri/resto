@@ -19,7 +19,7 @@ from django_tenants.utils import (
 )
 from django.utils.text import slugify
 
-from tenancy.models import Domain, Plan, Tenant
+from tenancy.models import Domain, Plan, Profile, Tenant
 from tenancy.tiering import canonical_plan_code, external_plan_code, is_plan_upgrade
 from .messaging import (
     build_activation_message,
@@ -572,6 +572,7 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
                 schema_name=slug,
                 name=lead.name or slug,
                 plan=plan,
+                owner=user,
             )
             tenant.auto_create_schema = False
             tenant.save()
@@ -580,7 +581,31 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
             user.tenant = tenant
             user.save()
 
-            Subscription.objects.get_or_create(tenant=tenant, plan=plan)
+            # Mirror the self-signup finishing step (21 Dec 2026 P0):
+            # assisted provisioning used to create an open-ended active
+            # subscription (never billed/suspended), never set the P1
+            # menu_only_mode flag (broken POS nav + dead WhatsApp channel
+            # + wrong marketplace listing), and never set tenant.owner
+            # (renewal reminders could never fire). Every provisioned
+            # tenant now starts the same trial self-signup gets; the
+            # self-signup view re-stamps the same values seconds later.
+            from accounts.phone import normalize_e164
+            from .billing import TRIAL_DAYS
+            _phone = normalize_e164(lead.phone, default_dial_code="212") or (lead.phone or "")
+            profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
+            profile.menu_only_mode = canonical_plan_code(plan.code) == "starter"
+            if _phone:
+                profile.whatsapp = _phone
+                profile.phone = _phone
+            profile.delivery_enabled = False
+            profile.save(update_fields=[
+                "menu_only_mode", "whatsapp", "phone", "delivery_enabled"])
+            _trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
+            Subscription.objects.create(
+                tenant=tenant, plan=plan, status="trialing",
+                trial_ends_at=_trial_ends,
+                end_date=timezone.localtime(_trial_ends).date(),
+            )
 
             job = ProvisioningJob.objects.create(
                 lead=lead, tenant=tenant, status=ProvisioningJob.Status.RUNNING

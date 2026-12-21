@@ -228,6 +228,8 @@ const driverRow = (id, overrides = {}) => ({
   driver_vehicle_type: "scooter",
   driver_licence_url: "",
   driver_insurance_url: "",
+  papers: { id: true, licence: true, insurance: true, registration: true },
+  phone_verified: true,
   driver_car_approved: false,
   driver_licence_expiry: null,
   driver_insurance_expiry: null,

@@ -2073,6 +2073,10 @@ driverOffer: {
 driverDocs: {
   title: "Car documents",
   hint: "Upload your driving licence and insurance to receive ride requests.",
+  papersTitle: "Your documents",
+  papersHint: "Upload all four documents. They are checked before you can go online; replacing one sends it back for review.",
+  id: "ID document",
+  registration: "Vehicle registration",
   licence: "Driving licence",
   insurance: "Insurance certificate",
   upload: "Upload",
@@ -6104,6 +6108,8 @@ adminZones: {
   radiusPlaceholder: "5",
 },
 adminDrivers: {
+  papersMissing: "Missing: {list}",
+  phoneVerified: "phone verified",
   onlineStale: "{count} with stale location",
   scaleBoardTitle: "Incidents & shifts",
   incidentsTitle: "Driver incidents (SOS / support)",

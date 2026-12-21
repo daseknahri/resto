@@ -5,8 +5,20 @@ from django_tenants.models import DomainMixin, TenantMixin
 
 
 class Plan(models.Model):
+    # Canonical codes + accepted aliases (tenancy.tiering.PLAN_CODE_CANONICAL).
+    # Constraining the field stops a typo'd admin-created code from existing
+    # at all; product_code_for_plan additionally fails closed on unknowns.
+    CODE_CHOICES = [
+        ("starter", "Starter (Menu + WhatsApp)"),
+        ("growth", "Growth (Online ordering)"),
+        ("pro", "Pro (Full POS)"),
+        ("basic", "Basic (alias of starter)"),
+        ("menu_whatsapp", "Menu + WhatsApp (alias of starter)"),
+        ("online_ordering", "Online ordering (alias of growth)"),
+        ("full_pos", "Full POS (alias of pro)"),
+    ]
     name = models.CharField(max_length=100)
-    code = models.SlugField(unique=True)
+    code = models.SlugField(unique=True, choices=CODE_CHOICES)
     description = models.TextField(blank=True)
     can_checkout = models.BooleanField(default=False)
     can_whatsapp_order = models.BooleanField(default=False)

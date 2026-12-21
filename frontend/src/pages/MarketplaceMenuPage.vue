@@ -725,6 +725,7 @@
             v-if="customerStore.isAuthenticated && orderTotal > 0"
             v-model:payment-method="paymentMethod"
             :cod-eligible="codEligible"
+            :cod-confirmation-required="codConfirmationRequired"
             :cod-chosen="codChosen"
             :schedule-blocks-cash="scheduleBlocksCash"
             :wallet-covers-total="walletCoversTotal"
@@ -1767,6 +1768,11 @@ const walletCoversTotal = computed(() => walletBalanceNum.value >= orderTotal.va
 // Trusted-customer cash-on-handover (COD): eligibility comes from the marketplace
 // menu payload (backend reports cod_eligible for the signed-in customer).
 const codEligible = computed(() => restaurant.value?.cod_eligible === true);
+// Signed-in confirmation-COD (21 Dec 2026): untrusted signed-in cash is
+// held for the staff confirmation call, capped like guest COD.
+const codConfirmationRequired = computed(
+  () => restaurant.value?.cod_confirmation_required === true
+);
 // Guest COD parity: signed-out customers may pay cash (confirmation call)
 // when the restaurant opted in — no wallet/sign-in wall on the hub.
 const guestCodEligible = computed(

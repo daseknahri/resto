@@ -2072,6 +2072,10 @@ driverOffer: {
 driverDocs: {
   title: "Documents véhicule",
   hint: "Déposez votre permis de conduire et votre assurance pour recevoir des demandes de course.",
+  papersTitle: "Vos documents",
+  papersHint: "Déposez les quatre documents. Ils sont vérifiés avant de pouvoir passer en ligne ; en remplacer un le renvoie en validation.",
+  id: "Pièce d'identité",
+  registration: "Carte grise",
   licence: "Permis de conduire",
   insurance: "Attestation d'assurance",
   upload: "Déposer",
@@ -6102,6 +6106,8 @@ adminZones: {
   radiusPlaceholder: "5",
 },
 adminDrivers: {
+  papersMissing: "Manquant : {list}",
+  phoneVerified: "telephone verifie",
   onlineStale: "{count} avec position ancienne",
   scaleBoardTitle: "Incidents et horaires",
   incidentsTitle: "Incidents livreurs (SOS / aide)",

@@ -821,25 +821,20 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
 
         is_package = ride.kind == RideRequest.Kind.PACKAGE
 
+        # Papers/expiry/verification gate (21 Dec 2026): push candidates
+        # are the same vetted pool that may accept — pending, suspended,
+        # papers-incomplete or expired drivers get no offer push.
+        from .driver_gates import can_work_qs as _can_work_qs
+        _base_qs = _can_work_qs(Customer.objects.all()).filter(is_driver_online=True)
         if is_package:
             # Package: all online approved drivers, any vehicle type
-            candidates = list(
-                Customer.objects.filter(
-                    is_driver=True,
-                    driver_approved=True,
-                    is_driver_online=True,
-                )
-            )
+            candidates = list(_base_qs)
         else:
             # Ride: online approved CAR drivers with car docs approved
-            candidates = list(
-                Customer.objects.filter(
-                    is_driver=True,
-                    driver_approved=True,
-                    is_driver_online=True,
-                    driver_vehicle_type=Customer.VEHICLE_TYPE_CAR,
-                )
-            )
+            candidates = list(_base_qs.filter(
+                driver_vehicle_type=Customer.VEHICLE_TYPE_CAR,
+                driver_car_approved=True,
+            ))
 
     # Pick up to _RIDE_DISPATCH_CAP nearest by haversine (using last known GPS when
     # available), then HARD-CAP the audience. The cap now applies even when pickup GPS is

@@ -628,6 +628,10 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
                     idempotency_key=f"cashout:{req.id}:f",
                     reference=f"cashout:{req.id}",
                     note="Driver cash-out reimbursement",
+                    # Paired with the CASHOUT wallet debit above: net
+                    # minting is zero, so this leg stays open while the
+                    # wallet licence gate is off (money exit).
+                    already_paid=True,
                 )
             except Exception:
                 # R15b: the driver wallet was already debited (wallet_service logged that leg);

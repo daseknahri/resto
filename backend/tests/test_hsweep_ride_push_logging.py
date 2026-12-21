@@ -56,9 +56,15 @@ class NotifyCarDriversNewRideLoggingTests(SimpleTestCase):
 
             candidate = MagicMock()
             candidate.id = 1
-            # First filter → candidate list; second filter → (id, locale) values_list.
+            # Candidates come through driver_gates.can_work_qs (21 Dec 2026):
+            # objects.all().filter(...).exclude(...)... chain → [candidate].
+            cand_qs = MagicMock()
+            cand_qs.filter.return_value = cand_qs
+            cand_qs.exclude.return_value = cand_qs
+            cand_qs.__iter__.return_value = iter([candidate])
+            cust_m.objects.all.return_value = cand_qs
+            # Later filter → (id, locale) values_list.
             cust_m.objects.filter.side_effect = [
-                [candidate],
                 MagicMock(**{"values_list.return_value": [(1, "en")]}),
             ]
             sub_m.objects.filter.return_value = [_sub(customer_id=1)]

@@ -4693,6 +4693,10 @@ Object.assign(arabicMessages, {
   driverDocs: {
     title: "وثائق السيارة",
     hint: "ارفع رخصة القيادة والتأمين لاستقبال طلبات الرحلات.",
+    papersTitle: "وثائقك",
+    papersHint: "ارفع الوثائق الأربع. يتم التحقق منها قبل أن تتمكن من الاتصال؛ واستبدال أي وثيقة يعيدها للمراجعة.",
+    id: "بطاقة الهوية",
+    registration: "شهادة تسجيل المركبة",
     licence: "رخصة القيادة",
     insurance: "وثيقة التأمين",
     upload: "رفع",
@@ -6195,6 +6199,8 @@ Object.assign(arabicMessages, {
     "radiusPlaceholder": "5",
   },
   adminDrivers: {
+    papersMissing: "ينقص: {list}",
+    phoneVerified: "الهاتف مُتحقق منه",
     "onlineStale": "{count} بموقع قديم",
     scaleBoardTitle: "الحوادث والدوام",
     incidentsTitle: "حوادث السائقين (نجدة / دعم)",

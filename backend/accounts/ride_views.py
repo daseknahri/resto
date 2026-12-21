@@ -200,16 +200,23 @@ def _get_driver(request):
             status=status.HTTP_401_UNAUTHORIZED,
         )
     try:
-        drv = Customer.objects.get(
-            pk=customer_id, is_driver=True, driver_approved=True, is_driver_online=True,
-            is_suspended=False,
-        )
-        return drv, None
+        drv = Customer.objects.get(pk=customer_id, is_driver=True)
     except Customer.DoesNotExist:
         return None, Response(
             {"detail": "Driver must be approved and online."},
             status=status.HTTP_403_FORBIDDEN,
         )
+    # Verification + papers + expiry authoritative (21 Dec 2026): ride
+    # and package list/accept share the delivery work gate.
+    from .driver_gates import driver_can_work as _can_work_ride
+    _ok, _code, _extra = _can_work_ride(drv, require_online=True)
+    if not _ok:
+        return None, Response(
+            {"detail": "Driver must be approved and online.",
+             "code": _code, **_extra},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return drv, None
 
 
 # ── Rider views ───────────────────────────────────────────────────────────────────
@@ -1787,6 +1794,29 @@ class AdminCarApprovalView(APIView):
                             {"detail": f"The stored {key} has expired — upload a renewed document first."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                    # Papers ruling (21 Dec 2026): car approval with no
+                    # expiry on record is not an approval — the admin
+                    # must enter the date read off the document.
+                    from django.conf import settings as _cfg_car
+                    if stored is None and getattr(
+                            _cfg_car, "DRIVER_PAPERS_REQUIRED", True):
+                        return Response(
+                            {"detail": f"{key} is required to approve car documents.",
+                             "code": "papers_expired", "expired": [key]},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+            from django.conf import settings as _cfg_car2
+            if getattr(_cfg_car2, "DRIVER_PAPERS_REQUIRED", True) and not (
+                    driver.driver_licence_url and driver.driver_insurance_url):
+                return Response(
+                    {"detail": "Licence and insurance documents are required "
+                               "before car approval.",
+                     "code": "papers_incomplete",
+                     "missing": [k for k, v in (
+                         ("licence", driver.driver_licence_url),
+                         ("insurance", driver.driver_insurance_url)) if not v]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         driver.save(update_fields=update_fields)
 

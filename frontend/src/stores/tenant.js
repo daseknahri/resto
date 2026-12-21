@@ -69,9 +69,12 @@ export const useTenantStore = defineStore("tenant", {
      */
     productCode() {
       if (this.isMenuOnlyMode) return "menu_whatsapp";
+      // Fail closed (21 Dec 2026): an unknown/missing tier is the most
+      // restricted product, never full POS. Only an explicit pro tier
+      // (or a server-sent product_code) unlocks full_pos.
       return this.entitlements?.product_code
         || (this.entitlements?.tier_code === "growth" ? "online_ordering"
-          : this.entitlements?.tier_code === "basic" ? "menu_whatsapp" : "full_pos");
+          : this.entitlements?.tier_code === "pro" ? "full_pos" : "menu_whatsapp");
     },
     isOnlineOrdering() { return this.productCode === "online_ordering"; },
     productCapabilities() {

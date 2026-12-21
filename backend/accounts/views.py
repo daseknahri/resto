@@ -3466,9 +3466,17 @@ class AdminWalletBonusView(APIView):
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
-        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
+        from accounts.wallet_service import (
+            MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletTransaction
 
+        # Licence gate (21 Dec 2026): bonus minting is money-IN; this
+        # bulk path bypasses credit_wallet, so refuse here while OFF.
+        if not wallet_real_money_enabled():
+            return Response(
+                {"detail": "Wallet real money is disabled until the licence is obtained.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN)
         raw_amount = request.data.get("amount")
         try:
             amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
@@ -3718,7 +3726,12 @@ class AdminFundTenantView(APIView):
         except Tenant.DoesNotExist:
             return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _code = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _code} if _code else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _code == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         log_admin_action(
             action=AdminAuditLog.Actions.TENANT_FLOAT_FUNDED,
@@ -4647,7 +4660,12 @@ class AdminCustomerCreditView(APIView):
         except Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _code = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _code} if _code else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _code == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         log_admin_action(
             action=AdminAuditLog.Actions.CUSTOMER_WALLET_CREDITED,
@@ -4770,8 +4788,17 @@ class AdminWalletVoucherView(APIView):
         from decimal import Decimal as _Dec, InvalidOperation
         from django.utils import timezone as _tz
         import datetime
-        from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
+        from accounts.wallet_service import (
+            MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletVoucher
+
+        # Licence gate (21 Dec 2026): minting bearer vouchers while
+        # wallet money is OFF creates stranded promises. Refuse.
+        if not wallet_real_money_enabled():
+            return Response(
+                {"detail": "Wallet real money is disabled until the licence is obtained.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN)
 
         raw_amount = request.data.get("amount")
         try:
@@ -5026,6 +5053,12 @@ class CustomerWalletRedeemVoucherView(APIView):
         code = str(request.data.get("code") or "").strip().upper()
         if not code:
             return Response({"detail": "Voucher code is required."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounts.wallet_service import wallet_real_money_enabled as _wrme
+        if not _wrme():
+            return Response(
+                {"detail": "Wallet real money is disabled until the licence is obtained.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN)
 
         # OPS-5g: per-actor invalid-code lockout. A scanner iterating codes racks up
         # failures fast and is locked out; a legit redeem (right code first try) never
@@ -6311,7 +6344,21 @@ class MarketplaceMenuView(APIView):
                 from menu.views import _cod_eligible as _mkt_menu_cod_eligible
                 _mkt_menu_customer = customer_or_none(request)
                 _mkt_menu_cust_id = _mkt_menu_customer.id if _mkt_menu_customer else None
-                out["cod_eligible"] = bool(_mkt_menu_cod_eligible(profile, _mkt_menu_cust_id))
+                _mkt_trusted_cod = bool(_mkt_menu_cod_eligible(profile, _mkt_menu_cust_id))
+                # Signed-in confirmation-COD parity with direct checkout
+                # (21 Dec 2026 P0): signing in must never make a customer
+                # worse off than a guest — an untrusted signed-in customer
+                # gets the same cash-with-confirmation-call lane, under
+                # the guest-COD switch/cap, instead of being forced into
+                # the licence-off wallet.
+                _mkt_confirmation_cod = bool(
+                    _mkt_menu_cust_id and not _mkt_trusted_cod
+                    and getattr(profile, "guest_cod_enabled", True))
+                out["cod_eligible"] = _mkt_trusted_cod or _mkt_confirmation_cod
+                out["cod_confirmation_required"] = _mkt_confirmation_cod
+                out["cod_max_total"] = (
+                    str(getattr(profile, "guest_cod_max_total", "300.00") or "300.00")
+                    if _mkt_confirmation_cod else None)
                 # Guest COD parity with direct checkout (per-request: profile
                 # opt-in/cap must never be served stale from the menu cache).
                 out["guest_cod_enabled"] = bool(getattr(profile, "guest_cod_enabled", True))
@@ -6918,6 +6965,8 @@ class MarketplacePlaceOrderView(APIView):
                 # created UNPAID and settled at handover (driver collects for delivery).
                 _mkt_cod_order = False
                 _mkt_guest_cod = False
+                _mkt_confirmation_cod = False
+                _mkt_cod_phone = ""
                 _mkt_guest_ip = None
                 _requires_prepay = fulfillment_type in ("pickup", "delivery")
                 if _requires_prepay and total > Decimal("0") and _mkt_guest_cod_intent:
@@ -6983,6 +7032,31 @@ class MarketplacePlaceOrderView(APIView):
                     ):
                         _mkt_cod_order = True
                         use_wallet = False  # cash on handover — do not require/deduct wallet
+                    elif (
+                        _mkt_pay_method == "cash"
+                        and not _wants_schedule
+                        and bool(getattr(profile, "guest_cod_enabled", True))
+                    ):
+                        # Signed-in confirmation-COD (21 Dec 2026 P0, direct
+                        # checkout parity): untrusted signed-in cash under
+                        # the guest-COD switch/cap/guards; born awaiting_call,
+                        # unpaid, never auto-accepted, no dispatch before the
+                        # staff confirmation call.
+                        from menu.guest_cod import check_guest_cod as _check_conf_cod
+                        from sales.audit import get_request_ip as _get_conf_ip
+                        _mkt_cod_phone = (
+                            (customer_phone or "").strip()
+                            or (getattr(_linked_customer, "phone", "") or ""))
+                        _mkt_guest_ip = _get_conf_ip(request)
+                        _conf_err = _check_conf_cod(
+                            profile, phone=_mkt_cod_phone, ip=_mkt_guest_ip,
+                            total=total, items=items_raw,
+                        )
+                        if _conf_err:
+                            return Response(_conf_err, status=status.HTTP_429_TOO_MANY_REQUESTS)
+                        _mkt_confirmation_cod = True
+                        _mkt_cod_order = True
+                        use_wallet = False
                     else:
                         _wallet_avail = Decimal(str(_linked_customer.wallet_balance or "0"))
                         if _wallet_avail < total:
@@ -7069,12 +7143,13 @@ class MarketplacePlaceOrderView(APIView):
 
                 try:
                     with _dbtx.atomic():
-                        if _mkt_guest_cod:
+                        if _mkt_guest_cod or _mkt_confirmation_cod:
                             from menu.guest_cod import check_guest_cod as _recheck_guest_cod
                             from menu.guest_cod import lock_guest_cod as _lock_guest_cod
-                            _lock_guest_cod(phone=customer_phone, ip=_mkt_guest_ip)
+                            _lock_phone = customer_phone if _mkt_guest_cod else _mkt_cod_phone
+                            _lock_guest_cod(phone=_lock_phone, ip=_mkt_guest_ip)
                             _guest_err = _recheck_guest_cod(
-                                profile, phone=customer_phone, ip=_mkt_guest_ip,
+                                profile, phone=_lock_phone, ip=_mkt_guest_ip,
                                 total=total, items=items_raw,
                             )
                             if _guest_err:
@@ -7216,7 +7291,7 @@ class MarketplacePlaceOrderView(APIView):
                         from menu.views import _auto_accept_now as _mkt_auto_accept_now
                         _mkt_auto_accept = _mkt_auto_accept_now(
                             profile, is_scheduled=_is_scheduled, fulfillment_type=fulfillment_type
-                        ) and not _mkt_guest_cod  # awaiting confirmation call first
+                        ) and not _mkt_guest_cod and not _mkt_confirmation_cod  # awaiting confirmation call first
                         if _mkt_auto_accept and _mkt_est_ready is None:
                             _mkt_base = getattr(profile, "default_prep_minutes", None) or 20
                             try:
@@ -7275,7 +7350,7 @@ class MarketplacePlaceOrderView(APIView):
                             loyalty_discount=_loyalty_discount,
                             redeemed_loyalty_points=(_loyalty_points_spent or None),
                             estimated_ready_minutes=_mkt_est_ready,
-                            confirmation_state=("awaiting_call" if _mkt_guest_cod else "none"),
+                            confirmation_state=("awaiting_call" if (_mkt_guest_cod or _mkt_confirmation_cod) else "none"),
                             is_guest_cod=_mkt_guest_cod,
                             guest_ip=(_mkt_guest_ip if _mkt_guest_cod else None),
                             idempotency_key=_mkt_idem_key,
@@ -9141,12 +9216,8 @@ def _driver_cash_payload(driver_id) -> dict:
 
 def _driver_papers_state(customer):
     """Papers checklist; URLs are private (owner/admin payloads only)."""
-    return {
-        "id": bool(customer.driver_id_doc_url),
-        "licence": bool(customer.driver_licence_url),
-        "insurance": bool(customer.driver_insurance_url),
-        "registration": bool(customer.driver_registration_url),
-    }
+    from .driver_gates import papers_state
+    return papers_state(customer)
 
 
 def _driver_papers_missing(customer):
@@ -9154,10 +9225,8 @@ def _driver_papers_missing(customer):
 
     Returns [] when the gate is explicitly disabled in settings.
     """
-    from django.conf import settings as _cfg
-    if not getattr(_cfg, "DRIVER_PAPERS_REQUIRED", True):
-        return []
-    return [k for k, v in _driver_papers_state(customer).items() if not v]
+    from .driver_gates import papers_missing
+    return papers_missing(customer)
 
 
 class DriverRegisterView(APIView):
@@ -9202,11 +9271,13 @@ class DriverRegisterView(APIView):
             if val:
                 setattr(customer, field, val)
                 fields.append(field)
-        # Identity-bearing change after approval (plate / vehicle type)
-        # must be re-vetted: dispatch excludes pending, and the driver is
+        # Identity-bearing change after approval (name / vehicle / plate /
+        # vehicle type) must be re-vetted: every work gate reads the
+        # verification status (driver_gates.driver_can_work), and the driver is
         # forced offline until an admin re-approves (never-stop 19 Dec).
         _identity_changed = any(
-            f in fields for f in ("driver_plate", "driver_vehicle_type"))
+            f in fields for f in ("name", "driver_vehicle", "driver_plate",
+                                  "driver_vehicle_type"))
         if (_identity_changed and customer.driver_approved
                 and customer.driver_verification_status == "approved"):
             customer.driver_verification_status = "pending"
@@ -9353,38 +9424,27 @@ class DriverStatusView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        online = bool(request.data.get("online", False))
-        # Only vetted drivers may go online (and therefore receive/accept jobs).
-        if online and customer.driver_verification_status == "suspended":
-            return Response(
-                {"detail": "Your driver account is suspended.", "code": "driver_suspended"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        if online and not customer.driver_approved:
-            return Response(
-                {"detail": "Your driver application is pending approval.", "code": "pending_approval"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        # Omitted `online` = unchanged (21 Dec 2026): the FE vehicle
+        # picker PATCHes only driver_vehicle_type and used to silently
+        # force the driver offline server-side.
+        online = (bool(request.data["online"]) if "online" in request.data
+                  else bool(customer.is_driver_online))
+        # Only vetted drivers may go online: verification status is the
+        # authority (pending re-vet blocks even with driver_approved set),
+        # plus papers completeness + expiry (driver_gates).
         if online:
-            _missing_papers = _driver_papers_missing(customer)
-            if _missing_papers:
+            from .driver_gates import driver_can_work as _can_work_online
+            _ok, _code, _extra = _can_work_online(customer)
+            if not _ok:
+                _details = {
+                    "driver_suspended": "Your driver account is suspended.",
+                    "pending_approval": "Your driver application is pending approval.",
+                    "papers_incomplete": "Driver papers incomplete.",
+                    "papers_expired": "Driver papers expired: " + ", ".join(_extra.get("expired", [])),
+                }
                 return Response(
-                    {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
-                     "missing": _missing_papers},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        if online:
-            from django.utils import timezone as _tz2
-            _today = _tz2.localdate()
-            _expired = [
-                name for name, exp in (
-                    ("licence", customer.driver_licence_expiry),
-                    ("insurance", customer.driver_insurance_expiry))
-                if exp is not None and exp < _today]
-            if _expired:
-                return Response(
-                    {"detail": "Driver papers expired: " + ", ".join(_expired),
-                     "code": "papers_expired", "expired": _expired},
+                    {"detail": _details.get(_code, "Driver cannot go online."),
+                     "code": _code, **_extra},
                     status=status.HTTP_403_FORBIDDEN,
                 )
         # Wave D-D shifts: enforcement (default off) binds only drivers
@@ -9417,8 +9477,19 @@ class DriverStatusView(APIView):
                     {"detail": f"driver_vehicle_type must be one of {valid_types}."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            customer.driver_vehicle_type = raw_vtype
-            update_fields.append("driver_vehicle_type")
+            if raw_vtype != (customer.driver_vehicle_type or ""):
+                customer.driver_vehicle_type = raw_vtype
+                update_fields.append("driver_vehicle_type")
+                # Vehicle-type change after approval re-vets (21 Dec 2026):
+                # pending + offline + car approval reset, exactly like a
+                # doc replace / register identity change.
+                if (customer.driver_approved
+                        and customer.driver_verification_status == "approved"):
+                    customer.driver_verification_status = "pending"
+                    customer.is_driver_online = False
+                    customer.driver_car_approved = False
+                    update_fields += ["driver_verification_status",
+                                      "driver_car_approved"]
 
         zone = request.data.get("zone")
         if zone is not None:
@@ -9430,6 +9501,9 @@ class DriverStatusView(APIView):
             "is_driver_online": customer.is_driver_online,
             "driver_zone_name": customer.driver_zone_name,
             "driver_vehicle_type": customer.driver_vehicle_type,
+            "driver_status": customer.driver_verification_status,
+            "driver_approved": bool(customer.driver_approved),
+            "papers": _driver_papers_state(customer),
             **_driver_scale_payload(customer),
         })
 
@@ -9702,10 +9776,8 @@ class DriverJobListView(APIView):
         # addresses) are visible ONLY to approved + online + non-suspended
         # drivers. Everyone else gets an empty pending list; their own
         # active job above is always visible.
-        _can_see_pending = bool(
-            customer.driver_approved and customer.is_driver_online
-            and not getattr(customer, "is_suspended", False)
-        )
+        from .driver_gates import driver_can_work as _can_work_list
+        _can_see_pending = _can_work_list(customer, require_online=True)[0]
         # Wave D-D: stack capacity / destination / shift / quality
         # gates shape the pending list. Best-effort: a read failure
         # leaves the pre-D-D list untouched.
@@ -9949,15 +10021,15 @@ class DriverJobAcceptView(APIView):
         # IsCustomer guarantees request.user is the signed-in Customer principal; the
         # approved-and-online gate stays here so the 403 contract is preserved.
         customer = request.user
-        if not (customer.is_driver and customer.driver_approved and customer.is_driver_online):
-            return Response({"detail": "Driver must be approved and online to accept jobs."}, status=status.HTTP_403_FORBIDDEN)
-        # Papers before rides (19 Dec 2026): re-check at accept, not only
-        # at approval/online -- papers can be removed/expire after approval.
-        _missing_papers = _driver_papers_missing(customer)
-        if _missing_papers:
+        # Verification + papers + expiry are authoritative at accept
+        # (21 Dec 2026): a pending re-vet driver cannot claim pool jobs
+        # even while driver_approved is still set.
+        from .driver_gates import driver_can_work as _can_work_accept
+        _ok, _code, _extra = _can_work_accept(customer, require_online=True)
+        if not _ok:
             return Response(
-                {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
-                 "missing": _missing_papers},
+                {"detail": "Driver must be approved and online to accept jobs.",
+                 "code": _code, **_extra},
                 status=status.HTTP_403_FORBIDDEN)
 
         # Wave D-A offline-queue replay: the FE queue sends a stable
@@ -10019,7 +10091,19 @@ class DriverJobAcceptView(APIView):
             # Serialize this driver's concurrent accepts (double-tap / two tabs) on the
             # driver row, then re-check capacity under the lock — the pre-check above is
             # racy on its own and could otherwise let one driver hold two jobs at once.
-            Customer.objects.select_for_update().filter(pk=customer.id).first()
+            _locked_driver = Customer.objects.select_for_update().filter(pk=customer.id).first()
+            # Re-check the work gate on the locked row: a revoke/doc
+            # replace racing this accept must not slip through on the
+            # stale session principal.
+            # Duck-type on class name (mock harnesses patch Customer itself).
+            if type(_locked_driver).__name__ == "Customer":
+                _ok2, _code2, _extra2 = _can_work_accept(
+                    _locked_driver, require_online=True)
+                if not _ok2:
+                    return Response(
+                        {"detail": "Driver must be approved and online to accept jobs.",
+                         "code": _code2, **_extra2},
+                        status=status.HTTP_403_FORBIDDEN)
             _active_locked = _active_for_accept(customer.id)
             if len(_active_locked) >= _dd_cfg_accept.get("max_active_jobs", 2):
                 return Response(
@@ -12794,6 +12878,7 @@ class AdminDriverListView(APIView):
                 "driver_vehicle_type": d.driver_vehicle_type or "",
                 "driver_status": d.driver_verification_status,
                 "plate": d.driver_plate or "", "zone": d.driver_zone_name or "",
+                "phone_verified": bool(d.phone_verified),
                 "papers": _driver_papers_state(d),
                 "driver_licence_url": d.driver_licence_url or "",
                 "driver_insurance_url": d.driver_insurance_url or "",
@@ -13053,6 +13138,40 @@ class AdminDriverApprovalView(APIView):
                     return Response(
                         {"detail": "Driver papers incomplete.", "code": "papers_incomplete",
                          "missing": missing}, status=400)
+                # Approval is the vetting decision (21 Dec 2026): plate +
+                # vehicle + verified phone + future licence/insurance
+                # expiries (supplied here or already stored) are required,
+                # so no approved driver starts with null/expired papers.
+                _missing_identity = [
+                    name for name, val in (
+                        ("plate", (driver.driver_plate or "").strip()),
+                        ("vehicle", (driver.driver_vehicle or "").strip()),
+                        ("phone_verified", driver.phone_verified),
+                    ) if not val]
+                if _missing_identity:
+                    return Response(
+                        {"detail": "Driver identity incomplete: " + ", ".join(_missing_identity),
+                         "code": "driver_identity_incomplete",
+                         "missing": _missing_identity}, status=400)
+                import datetime as _dt_appr
+                _today_appr = _dt_appr.date.today()
+                for _field, _key in (
+                        ("driver_licence_expiry", "licence_expiry"),
+                        ("driver_insurance_expiry", "insurance_expiry")):
+                    _raw = str(request.data.get(_key) or "").strip()
+                    if _raw:
+                        try:
+                            _parsed = _dt_appr.date.fromisoformat(_raw)
+                        except ValueError:
+                            return Response(
+                                {"detail": f"Invalid date for {_key}: {_raw!r}. Use YYYY-MM-DD.",
+                                 "code": "bad_expiry_date"}, status=400)
+                        setattr(driver, _field, _parsed)
+                    _eff = getattr(driver, _field)
+                    if _eff is None or _eff < _today_appr:
+                        return Response(
+                            {"detail": f"{_key} must be a future date to approve.",
+                             "code": "papers_expired", "expired": [_key]}, status=400)
             driver.is_driver = True
             driver.driver_approved = True
             driver.driver_verification_status = "approved"
@@ -13065,6 +13184,7 @@ class AdminDriverApprovalView(APIView):
                 "is_driver", "driver_approved", "driver_rejection_reason",
                 "driver_rejected_at", "driver_verification_status",
                 "driver_reviewed_at", "driver_reviewed_by_user_id", "updated_at",
+                "driver_licence_expiry", "driver_insurance_expiry",
             ])
         else:
             # Decline/suspend: revoke approval, force offline, record why.

@@ -313,13 +313,14 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
                     "The frozen driver can't be reassigned their own job.",
                     code="same_driver",
                 )
-            new_driver = Customer.objects.filter(
-                pk=new_driver_id, is_driver=True, driver_approved=True,
-                is_suspended=False,
-            ).first()
-            if new_driver is None:
+            new_driver = Customer.objects.filter(pk=new_driver_id).first()
+            # Papers/expiry/verification gate (21 Dec 2026): a frozen
+            # reassign exposes the customer address/contact exactly like
+            # a fresh assignment — no bypass for pending/incomplete drivers.
+            from .driver_gates import driver_can_work as _can_work_frozen
+            if new_driver is None or not _can_work_frozen(new_driver)[0]:
                 raise FrozenResolutionError(
-                    "That driver is not an approved driver.",
+                    "That driver is not an approved driver with complete papers.",
                     code="driver_not_approved",
                 )
             # One active job per driver (same capacity rule as accept).
@@ -733,11 +734,14 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
         driver = (
             Customer.objects.select_for_update().filter(pk=driver_id).first()
         )
-        if driver is None or not driver.is_driver or not driver.driver_approved \
-                or driver.is_suspended:
+        # Papers/expiry/verification gate (21 Dec 2026): override_reason
+        # may waive online/GPS/stack, never papers or pending re-vet.
+        from .driver_gates import driver_can_work as _can_work_manual
+        _mw_ok, _mw_code, _mw_extra = _can_work_manual(driver) if driver else (False, "", {})
+        if not _mw_ok:
             raise DeliveryActionError(
-                "That driver is not an approved driver.",
-                code="driver_not_approved")
+                "That driver is not an approved driver with complete papers.",
+                code=_mw_code or "driver_not_approved")
         now = timezone.now()
         fresh_since = now - timedelta(seconds=POSITION_FRESH_SECONDS)
         gps_fresh = (

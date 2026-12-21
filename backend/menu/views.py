@@ -3695,6 +3695,22 @@ class PlaceOrderView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         validated = serializer.validated_data
+        # P3 payload-semantic gate (21 Dec 2026 P0): /api/place-order/ is a
+        # P2 route, but a table_slug / fulfillment_type=table payload would
+        # auto-open a P3 TableSession whose confirm/pay surfaces are
+        # tier-blocked below full_pos — a stuck pending round with stock
+        # (and wallet) already moved. Refuse before item resolution.
+        if (validated.get("table_slug") or "").strip() or \
+                validated.get("fulfillment_type") == Order.FulfillmentType.TABLE:
+            from tenancy.menu_only import tenant_product_code as _tpc_table
+            _table_product = _tpc_table(getattr(request, "tenant", None))
+            if _table_product != "full_pos":
+                return Response(
+                    {"detail": "Table ordering is not included in your product "
+                               f"({_table_product}). Upgrade to unlock it.",
+                     "code": "product_tier_blocked", "product_code": _table_product},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         items_input = validated["items"]
 
         # WAITER-COURSING: an OPTIONAL initial `fired_course` lets the entry surface
@@ -9958,7 +9974,8 @@ class OwnerDeliveryJobActionView(APIView):
                          "code": "driver_not_approved"},
                         status=status.HTTP_409_CONFLICT,
                     )
-                from accounts.wallet_service import credit_wallet
+                from accounts.wallet_service import (
+                    WalletRealMoneyDisabled as _WRMD_NS, credit_wallet)
                 from accounts.models import WalletTransaction as _WT
                 from accounts.verticals import DRIVER as _DRIVER
                 if _noshow_amount and _noshow_amount > 0:
@@ -9968,14 +9985,20 @@ class OwnerDeliveryJobActionView(APIView):
                         _jtop(job, "noshow", _noshow_amount)
                     except Exception:
                         pass
-                    credit_wallet(
-                        job.driver_id, _noshow_amount, tx_type=_WT.Type.EARNING,
-                        idempotency_key=f"noshow:{job.id}", reference=f"noshow:{order.order_number}",
-                        tenant_id=tenant.id, note="No-show payout", require_verified=False,
-                        # C13: a driver payout belongs to the driver vertical, NOT the
-                        # tenant's consumer vertical that tenant_id would auto-derive.
-                        vertical=_DRIVER,
-                    )
+                    try:
+                        credit_wallet(
+                            job.driver_id, _noshow_amount, tx_type=_WT.Type.EARNING,
+                            idempotency_key=f"noshow:{job.id}", reference=f"noshow:{order.order_number}",
+                            tenant_id=tenant.id, note="No-show payout", require_verified=False,
+                            # C13: a driver payout belongs to the driver vertical, NOT the
+                            # tenant's consumer vertical that tenant_id would auto-derive.
+                            vertical=_DRIVER,
+                        )
+                    except _WRMD_NS:
+                        return Response(
+                            {"detail": "Wallet real money is disabled until the licence is obtained.",
+                             "code": "wallet_real_money_disabled"},
+                            status=status.HTTP_403_FORBIDDEN)
                 # Always stamp NOSHOW_PAID after a payout (not only when resolution was unset)
                 # so the redispatch guard above can reliably tell this job already disbursed.
                 job.resolution = _DJob.Resolution.NOSHOW_PAID
@@ -17512,6 +17535,12 @@ class CustomerLoyaltyRedeemView(APIView):
                     "duplicate": True,
                 })
 
+        from accounts.wallet_service import wallet_real_money_enabled as _wrme_loy
+        if not _wrme_loy():
+            return Response(
+                {"detail": "Wallet real money is disabled until the licence is obtained.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN)
         # Validate threshold and balance
         if _customer.loyalty_points < _cfg.redeem_threshold:
             return Response(
@@ -19680,7 +19709,12 @@ class OwnerWalletTopupView(APIView):
         except Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _code = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _code} if _code else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _code == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         # On an idempotent replay the customer-side leg is looked up by key; fall back to
         # the customer's current balance if it isn't returned.

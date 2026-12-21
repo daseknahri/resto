@@ -99,10 +99,12 @@ class UnverifiedWallet(WalletError):
 class WalletRealMoneyDisabled(WalletError):
     """Real wallet money is licence-gated off (19 Dec 2026 ruling).
 
-    Raised for money-in credits (top-up/bonus/transfer-in) and wallet
-    spend (payment debits) while WALLET_REAL_MONEY_ENABLED is off.
-    Refunds/reversals/cash-out/corrections are NOT gated: money already
-    held must always be able to exit or be corrected.
+    Default-deny (21 Dec 2026 hardening): while WALLET_REAL_MONEY_ENABLED
+    is off, EVERY wallet credit is refused except REFUND and
+    already_paid PSP money (never strand money a PSP already took), and
+    payment/transfer debits are refused. Cash-out and balance-reducing
+    correction debits still move: they cannot mint money, and money
+    already held must always be able to exit.
     """
 
     code = "wallet_real_money_disabled"
@@ -269,11 +271,10 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
         return existing
 
-    # Licence gate (19 Dec 2026): money-IN off until licensed.
-    # already_paid only for money a PSP already took (webhook/reconciler).
-    if not already_paid and tx_type in (
-            WalletTransaction.Type.TOPUP, WalletTransaction.Type.BONUS,
-            WalletTransaction.Type.TRANSFER_IN):
+    # Licence gate: default-deny money-IN until licensed (21 Dec 2026).
+    # Only REFUND and already_paid PSP money are exempt — relabelling a
+    # credit ADJUSTMENT/LOYALTY/EARNING/PAYOUT/etc. must not mint balance.
+    if not already_paid and tx_type != WalletTransaction.Type.REFUND:
         require_wallet_real_money()
 
     # P1b: tag the row's consumer vertical for per-service spend views. An explicit
@@ -351,10 +352,11 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
         return existing
 
-    # Licence gate (19 Dec 2026): wallet SPEND is off until licensed.
-    # Cash-out/adjustment/commission debits still move (money exit /
-    # correction); only payment debits are gated.
-    if tx_type == WalletTransaction.Type.PAYMENT:
+    # Licence gate: wallet SPEND and P2P transfer-out are off until
+    # licensed. Cash-out/adjustment/commission debits still move (money
+    # exit / balance-reducing correction; they cannot mint balance).
+    if tx_type in (WalletTransaction.Type.PAYMENT,
+                   WalletTransaction.Type.TRANSFER_OUT):
         require_wallet_real_money()
 
     # P1b: derive vertical from tenant_id (explicit wins) before the row lock.
@@ -418,7 +420,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
 
 @transaction.atomic
 def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_key=None,
-                        reference="", note="", currency="MAD"):
+                        reference="", note="", currency="MAD", already_paid=False):
     """Platform funds a restaurant's distributable float. Returns the TenantFloatTransaction.
 
     Idempotent on idempotency_key (a retried request reuses the original row).
@@ -444,6 +446,11 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
         _warn_idempotency_amount_mismatch(existing, amount, "float funding")
         return existing
 
+    # Licence gate: funding float mints distributable wallet money.
+    # already_paid is only the paired driver cash-out reimbursement leg
+    # (wallet debit already happened; net minting is zero).
+    if not already_paid:
+        require_wallet_real_money()
     tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
     # Re-check idempotency under the tenant row lock (see credit_wallet).
     if idempotency_key:
@@ -511,6 +518,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
                 idempotency_key=f"{idempotency_key}:w"
             ).first()
         return existing, wallet_tx
+
+    # Licence gate: float -> wallet distribution is money-IN (21 Dec 2026).
+    require_wallet_real_money()
 
     # P1b: derive vertical from the originating tenant (explicit wins). Metadata only.
     if vertical is None:
@@ -581,8 +591,8 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
 # ── Peer-to-peer gifting (on-platform, no cash-out) ─────────────────────────────
 #
 # Regulated money transmission in most markets — gated behind settings.WALLET_P2P_ENABLED
-# at the view layer. The service itself just moves the money atomically; it does NOT
-# check the feature flag (callers must) so it stays unit-testable.
+# at the view layer, and by the wallet licence gate here (21 Dec 2026):
+# enabling P2P while real money is OFF must not move money.
 
 
 @transaction.atomic
@@ -625,6 +635,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
             ).first()
         return existing, in_tx
 
+    require_wallet_real_money()
     # Lock both rows in a stable order (lowest id first) to avoid deadlocks.
     first_id, second_id = sorted([int(sender_id), int(recipient_id)])
     locked = {
@@ -1179,6 +1190,7 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
             raise WalletError("idempotency key collision: belongs to another customer")
         return existing, wallet_tx
 
+    require_wallet_real_money()
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     _require_verified(cust)
 

@@ -92,6 +92,11 @@ def _profile(cod_enabled=True):
     p.delivery_provider = "own"
     p.cod_enabled = cod_enabled
     p.cod_min_paid_orders = 3
+    # Confirmation-COD lane (21 Dec 2026) keys off guest_cod_enabled; a bare
+    # MagicMock attr is truthy, so default it OFF — guest/confirmation tests
+    # opt in explicitly.
+    p.guest_cod_enabled = False
+    p.guest_cod_max_total = None
     # No distance pricing / not delivery in these tests → flat path not exercised.
     p.lat = None
     p.lng = None
@@ -321,6 +326,64 @@ class MarketplaceCodPlaceOrderTests(SimpleTestCase):
         create_kwargs = order_cls.objects.create.call_args.kwargs
         self.assertEqual(create_kwargs["confirmation_state"], "awaiting_call")
         self.assertTrue(create_kwargs["is_guest_cod"])
+
+    def test_signed_in_untrusted_cash_places_awaiting_call(self):
+        """21 Dec 2026 P0: signed-in but not COD-trusted + guest COD enabled
+        → confirmation lane (awaiting_call, unpaid), not wallet_insufficient."""
+        profile = _profile(cod_enabled=True)
+        profile.guest_cod_enabled = True
+        profile.guest_cod_max_total = Decimal("200.00")
+        customer = _customer(cid=7, wallet="0")
+        created_order = MagicMock()
+        created_order.order_number = "ORD-CONF1"
+        created_order.status = "pending"
+        created_order.total = Decimal("10.00")
+        created_order.delivery_fee = Decimal("0")
+        created_order.currency = "MAD"
+        created_order.wallet_amount_paid = Decimal("0")
+        created_order.scheduled_for = None
+        created_order.confirmation_state = "awaiting_call"
+        created_order.is_guest_cod = False
+        payload = {
+            "restaurant": "bistro",
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "pickup",
+            "payment_method": "cash",
+        }
+        with patch("menu.guest_cod.check_guest_cod", return_value=None) as mock_guard:
+            resp, order_cls, _wtx = self._run_order(
+                cod_eligible=False, profile=profile, customer=customer,
+                payload=payload, created_order=created_order,
+            )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["confirmation_state"], "awaiting_call")
+        create_kwargs = order_cls.objects.create.call_args.kwargs
+        self.assertEqual(create_kwargs["confirmation_state"], "awaiting_call")
+        self.assertFalse(create_kwargs["is_guest_cod"])
+        # Guard ran with the signed-in customer's phone + the guest cap.
+        self.assertTrue(mock_guard.called)
+        guard_kwargs = mock_guard.call_args.kwargs
+        self.assertEqual(guard_kwargs["phone"], customer.phone)
+
+    def test_signed_in_untrusted_cash_guard_rejection_is_429(self):
+        profile = _profile(cod_enabled=True)
+        profile.guest_cod_enabled = True
+        profile.guest_cod_max_total = Decimal("5.00")  # below the 10.00 total
+        customer = _customer(cid=7, wallet="0")
+        payload = {
+            "restaurant": "bistro",
+            "items": [{"slug": "burger", "qty": 1}],
+            "fulfillment_type": "pickup",
+            "payment_method": "cash",
+        }
+        with patch("menu.guest_cod.check_guest_cod",
+                   return_value="Order total exceeds the cash limit."):
+            resp, _o, _w = self._run_order(
+                cod_eligible=False, profile=profile, customer=customer,
+                payload=payload,
+            )
+        self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertIn("cash limit", str(resp.data))
 
     def test_guest_delivery_without_cash_still_requires_signin(self):
         profile = _profile(cod_enabled=True)

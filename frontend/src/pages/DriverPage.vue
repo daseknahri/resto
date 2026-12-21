@@ -192,6 +192,22 @@
           />
         </div>
       <div class="space-y-1.5">
+        <p class="text-xs font-medium text-slate-400">{{ t('driverRides.vehicleTypeLabel') }}</p>
+        <div class="flex gap-2" role="group" :aria-label="t('driverRides.vehicleTypeLabel')">
+          <button
+            v-for="vt in VEHICLE_TYPES"
+            :key="vt.value"
+            type="button"
+            class="ui-press flex-1 rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+            :class="applyVehicleType === vt.value
+              ? 'border-emerald-500/50 bg-emerald-600/20 text-emerald-300'
+              : 'border-slate-700 bg-slate-900/40 text-slate-400 hover:border-slate-600 hover:text-slate-200'"
+            :aria-pressed="applyVehicleType === vt.value"
+            @click="applyVehicleType = vt.value"
+          >{{ t(vt.label) }}</button>
+        </div>
+      </div>
+      <div class="space-y-1.5">
         <label class="text-xs font-medium text-slate-400" for="driver-plate">{{ t('driver.plateLabel') }}</label>
         <input id="driver-plate" v-model.trim="driverPlate" type="text" class="ui-input" autocomplete="off" />
       </div>
@@ -224,6 +240,11 @@
         <p class="text-base font-semibold text-slate-100">{{ t('driver.pendingTitle') }}</p>
         <p class="ui-subtle">{{ t('driver.pendingBody') }}</p>
       </div>
+      <DriverPapersChecklist
+        :papers="driverPapers"
+        :uploading="uploadingDoc"
+        @upload="uploadDoc"
+      />
       <button
         class="ui-btn-outline ui-press ui-touch-target inline-flex items-center justify-center gap-2 px-5 py-2 text-sm"
         :disabled="busy || refreshingStatus"
@@ -757,75 +778,20 @@
                 </div>
               </div>
 
-              <!-- Car-docs card: only for car drivers -->
-              <div
-                v-if="driverVehicleType === 'car'"
-                class="space-y-3"
-              >
-                <!-- Approved chip -->
-                <template v-if="driverCarApproved">
-                  <div class="flex items-center gap-2">
-                    <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
-                      <AppIcon name="check" class="h-3.5 w-3.5" aria-hidden="true" />
-                      {{ t('driverDocs.approved') }}
-                    </span>
-                  </div>
-                </template>
-                <!-- Upload UI -->
-                <template v-else>
-                  <div class="space-y-1">
-                    <p class="text-sm font-semibold text-slate-100">{{ t('driverDocs.title') }}</p>
-                    <p class="text-xs text-slate-400">{{ t('driverDocs.hint') }}</p>
-                  </div>
-                  <!-- Licence row -->
-                  <div class="flex items-center justify-between gap-3">
-                    <span class="text-sm text-slate-300">{{ t('driverDocs.licence') }}</span>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <span
-                        v-if="driverLicenceUrl"
-                        class="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300"
-                      >{{ t('driverDocs.submitted') }}</span>
-                      <span
-                        v-else
-                        class="rounded-full bg-slate-700/60 px-2.5 py-0.5 text-[11px] text-slate-400"
-                      >—</span>
-                      <label class="ui-btn-outline ui-press cursor-pointer px-3 py-1.5 text-xs disabled:opacity-50">
-                        {{ driverLicenceUrl ? t('driverDocs.replace') : t('driverDocs.upload') }}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          class="sr-only"
-                          :disabled="uploadingDoc"
-                          @change="uploadDoc('licence', $event)"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                  <!-- Insurance row -->
-                  <div class="flex items-center justify-between gap-3">
-                    <span class="text-sm text-slate-300">{{ t('driverDocs.insurance') }}</span>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <span
-                        v-if="driverInsuranceUrl"
-                        class="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300"
-                      >{{ t('driverDocs.submitted') }}</span>
-                      <span
-                        v-else
-                        class="rounded-full bg-slate-700/60 px-2.5 py-0.5 text-[11px] text-slate-400"
-                      >—</span>
-                      <label class="ui-btn-outline ui-press cursor-pointer px-3 py-1.5 text-xs disabled:opacity-50">
-                        {{ driverInsuranceUrl ? t('driverDocs.replace') : t('driverDocs.upload') }}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          class="sr-only"
-                          :disabled="uploadingDoc"
-                          @change="uploadDoc('insurance', $event)"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                </template>
+              <!-- Papers checklist: all four docs, every vehicle type
+                   (21 Dec 2026 — moto drivers were locked out before) -->
+              <div class="space-y-3">
+                <div v-if="driverVehicleType === 'car' && driverCarApproved" class="flex items-center gap-2">
+                  <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
+                    <AppIcon name="check" class="h-3.5 w-3.5" aria-hidden="true" />
+                    {{ t('driverDocs.approved') }}
+                  </span>
+                </div>
+                <DriverPapersChecklist
+                  :papers="driverPapers"
+                  :uploading="uploadingDoc"
+                  @upload="uploadDoc"
+                />
               </div>
             </div>
           </template>
@@ -1324,6 +1290,7 @@ import DriverCashoutModal from '../components/DriverCashoutModal.vue';
 import DriverCashHeldPanel from '../components/DriverCashHeldPanel.vue';
 import DriverScalePanel from '../components/DriverScalePanel.vue';
 import DriverQueueStatus from '../components/DriverQueueStatus.vue';
+import DriverPapersChecklist from '../components/DriverPapersChecklist.vue';
 import { useI18n } from '../composables/useI18n';
 import { useCustomerStore } from '../stores/customer';
 import { useToastStore } from '../stores/toast';
@@ -1563,6 +1530,10 @@ const driverCarApproved = ref(false);
 const driverLicenceUrl = ref('');
 const driverInsuranceUrl = ref('');
 const uploadingDoc = ref(false);
+// Papers checklist state (21 Dec 2026): all four docs, every vehicle type.
+const driverPapers = ref({ id: false, licence: false, insurance: false, registration: false });
+const driverStatus = ref('none');
+const applyVehicleType = ref('motorbike');
 
 // ── Rate last passenger (from last_completed window) ──────────────────────────
 const lastCompleted = ref(null);
@@ -2129,7 +2100,13 @@ const fetchStatus = async () => {
   try {
     const { data } = await api.get('/driver/status/');
     isDriver.value = Boolean(data.is_driver);
-    approved.value = Boolean(data.driver_approved);
+    driverStatus.value = data.driver_status || 'none';
+    if (data.papers) driverPapers.value = { ...driverPapers.value, ...data.papers };
+    // Verification status is authoritative: a pending re-vet (doc
+    // replaced / identity changed) shows the pending screen with the
+    // papers checklist even while driver_approved is still set.
+    approved.value = Boolean(data.driver_approved)
+      && !['pending', 'rejected', 'suspended'].includes(driverStatus.value);
     online.value = Boolean(data.is_driver_online);
     if (data.driver_vehicle_type) driverVehicleType.value = data.driver_vehicle_type;
     driverCarApproved.value = Boolean(data.driver_car_approved);
@@ -2305,9 +2282,12 @@ const becomeDriver = async () => {
   errorMsg.value = '';
   busy.value = true;
   try {
-    const { data } = await api.post('/driver/register/', { vehicle: vehicle.value, vehicle_type: 'motorbike', plate: driverPlate.value, zone: driverZone.value });
+    const { data } = await api.post('/driver/register/', { vehicle: vehicle.value, vehicle_type: applyVehicleType.value, plate: driverPlate.value, zone: driverZone.value });
     isDriver.value = Boolean(data.is_driver);
-    approved.value = Boolean(data.driver_approved);
+    driverStatus.value = data.driver_status || 'pending';
+    if (data.papers) driverPapers.value = { ...driverPapers.value, ...data.papers };
+    approved.value = Boolean(data.driver_approved)
+      && !['pending', 'rejected', 'suspended'].includes(driverStatus.value);
     online.value = Boolean(data.is_driver_online);
     // A successful (re)application clears the prior-rejection screen.
     driverRejected.value = false;
@@ -2456,8 +2436,14 @@ const setVehicleType = async (vt) => {
   if (driverVehicleType.value === vt) return;
   busy.value = true;
   try {
-    await api.patch('/driver/status/', { driver_vehicle_type: vt });
+    const { data } = await api.patch('/driver/status/', { driver_vehicle_type: vt });
     driverVehicleType.value = vt;
+    if (data?.driver_status) driverStatus.value = data.driver_status;
+    if (data?.papers) driverPapers.value = { ...driverPapers.value, ...data.papers };
+    if (['pending', 'rejected', 'suspended'].includes(driverStatus.value)) {
+      approved.value = false;
+      online.value = false;
+    }
     // Refresh rides — car gets offers, others won't
     if (vt === 'car') fetchRides();
     else { rideOffers.value = []; activeRide.value = null; }
@@ -2573,7 +2559,11 @@ const uploadDoc = async (kind, event) => {
     driverCarApproved.value = Boolean(data.driver_car_approved);
     driverLicenceUrl.value = data.driver_licence_url || '';
     driverInsuranceUrl.value = data.driver_insurance_url || '';
+    if (data.papers) driverPapers.value = { ...driverPapers.value, ...data.papers };
     toast.show(t('driverDocs.uploaded'), 'success');
+    // A replaced doc on an approved driver sends them back to pending
+    // review — refresh so the pending screen + checklist take over.
+    await fetchStatus();
   } catch {
     toast.show(t('driverDocs.uploadFailed'), 'error');
   } finally {
