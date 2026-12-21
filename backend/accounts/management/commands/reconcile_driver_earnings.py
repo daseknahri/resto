@@ -99,6 +99,13 @@ class Command(BaseCommand):
         from django.db.models import Q
         delivered_q = Q(status=DeliveryJob.Status.DELIVERED, driver__isnull=False,
                         driver_payout__gt=0)
+        # Photo-COD 48h hold: an actively-held job is not missing its
+        # credit, it is waiting on the owner/window -- exclude it so it
+        # never alerts as a failed credit. Expired holds stay in the
+        # scan: _credit_driver_earnings stamps the expiry release and
+        # credits (auto-release path).
+        delivered_q &= ~Q(earnings_hold_until__gt=timezone.now(),
+                          earnings_released_at__isnull=True)
         noshow_q = Q(status=DeliveryJob.Status.FAILED,
                      resolution=DeliveryJob.Resolution.NOSHOW_PAID,
                      driver__isnull=False, driver_payout__gt=0)

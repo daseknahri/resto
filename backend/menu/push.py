@@ -296,12 +296,30 @@ def _push_to_tenant(schema_name: str, title: str, body: str, url: str) -> None:
         logger.warning("_push_to_tenant(%s) failed: %s", schema_name, exc)
 
 
+def _is_p1_menu_whatsapp(schema_name: str) -> bool:
+    """True only for a resolved P1 (menu_whatsapp) tenant. Ruling 21 Dec
+    2026: P1 gets no order pings -- WhatsApp only. Unknown/unresolvable
+    schema keeps the legacy send behaviour (push is a ping, not a gate;
+    a lookup hiccup must not silence P2/P3 owners)."""
+    try:
+        from tenancy.menu_only import tenant_product_code
+        from tenancy.models import Tenant
+
+        tenant = Tenant.objects.filter(schema_name=schema_name).first()
+        return tenant is not None and tenant_product_code(tenant) == "menu_whatsapp"
+    except Exception:
+        return False
+
+
 def push_new_order(schema_name: str, order_number: str, customer_name: str, total: str, currency: str) -> None:
     """
     Send a 'New order' push to all subscribed staff for a tenant. Enqueued on the Celery
     worker when a broker is configured; otherwise runs in a daemon thread (never blocks
-    the HTTP response either way).
+    the HTTP response either way). P1 (menu_whatsapp) tenants get no
+    ping: their orders arrive on WhatsApp only (ruling 21 Dec 2026).
     """
+    if _is_p1_menu_whatsapp(schema_name):
+        return
     title = f"New order #{order_number}"
     name = (customer_name or "Customer").strip()
     body = f"{name} — {total} {currency}"
@@ -317,8 +335,10 @@ def push_sla_escalation(schema_name: str, order_number: str, waited_minutes: int
     Deep-links to OwnerOrders filtered to this order number (?q=…) so a single tap
     lands the owner on the order that needs confirming. Enqueued like push_new_order
     (Celery when a broker is configured, else a bounded inline thread) so it never
-    blocks the sweep.
+    blocks the sweep. P1 tenants get no ping (WhatsApp only).
     """
+    if _is_p1_menu_whatsapp(schema_name):
+        return
     title = f"Order #{order_number} still waiting"
     body = f"Order #{order_number} has been waiting {waited_minutes} min — confirm it"
     url = f"/owner/orders?q={order_number}"

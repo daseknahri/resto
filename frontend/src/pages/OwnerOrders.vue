@@ -844,6 +844,11 @@
               >{{ t(`ownerOrders.djStatus_${o.delivery_job.status}`) }}</span>
             </div>
             <p v-if="o.delivery_job.driver_silent" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200">{{ t('ownerOrders.djDriverSilent') }}</p>
+            <!-- Photo-COD 48h earnings hold (ruling 21 Dec 2026): owner releases early -->
+            <div v-if="o.delivery_job.earnings_held" class="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1">
+              <span class="text-[11px] font-semibold text-amber-200">{{ t('ownerOrders.djEarningsHeld') }}</span>
+              <button type="button" class="ui-touch-target min-h-[44px] rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 disabled:opacity-50" :disabled="deliveryActing === o.id" @click="deliveryAction(o, 'release_earnings_hold')">{{ t('ownerOrders.djReleaseEarnings') }}</button>
+            </div>
             <div v-if="o.delivery_job.driver" class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <span>{{ o.delivery_job.driver.name || t('ownerOrders.djDriverUnnamed') }}</span>

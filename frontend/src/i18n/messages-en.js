@@ -5722,6 +5722,8 @@ ownerOrders: {
   djStatus_failed: "Failed",
   djDriverUnnamed: "Driver",
   djDriverSilent: "Picked up — driver silent, check with the customer",
+  djEarningsHeld: "Photo proof on cash order — driver pay held 48h for review",
+  djReleaseEarnings: "Release driver pay",
   djOnline: "Online",
   djSearching: "Looking for a driver…",
   djRateDriver: "Rate driver",

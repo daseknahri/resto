@@ -1811,6 +1811,13 @@ class DeliveryJob(models.Model):
         max_digits=8, decimal_places=2, default=0)
     cash_short_reason = models.CharField(max_length=300, blank=True, default="")
     delivery_review_flags = models.JSONField(default=list, blank=True)
+    # Photo-COD earnings hold (ruling 21 Dec 2026): photo-completed COD
+    # holds driver earnings 48h; owner releases early, expiry releases
+    # automatically. Source records which path released it.
+    earnings_hold_until = models.DateTimeField(null=True, blank=True)
+    earnings_released_at = models.DateTimeField(null=True, blank=True)
+    earnings_release_source = models.CharField(
+        max_length=12, blank=True, default="")
 
     # ── Ranked-offer dispatch ───────────────────────────────────────────────────
     # The job is offered to the nearest free driver first (exclusively) for a short

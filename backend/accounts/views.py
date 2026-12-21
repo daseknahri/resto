@@ -8828,6 +8828,13 @@ def _serialize_delivery_job(
         "cash_collected": str(getattr(job, "cash_collected", 0) or 0),
         # Photo-proof / short-COD review evidence (21 Dec 2026): owner +
         # admin boards flag these jobs; pool payloads strip them below.
+        "earnings_hold_until": (
+            job.earnings_hold_until.isoformat()
+            if getattr(job, "earnings_hold_until", None) else None),
+        "earnings_released_at": (
+            job.earnings_released_at.isoformat()
+            if getattr(job, "earnings_released_at", None) else None),
+        "earnings_held": _earnings_held(job),
         "cash_short_amount": str(getattr(job, "cash_short_amount", 0) or 0),
         "cash_short_reason": getattr(job, "cash_short_reason", "") or "",
         "delivery_review_flags": list(
@@ -9666,16 +9673,20 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
         logger.exception("driver-arriving push failed for driver %s", getattr(driver, "id", "?"))
 
 
-# GPS anti-spoof bounds (21 Dec 2026 P1). A fix worse than this accuracy
-# cannot prove proximity (dispatch ranking / arrival / proof), and a jump
-# faster than this between accepted fixes is a teleport, not a moto.
-GPS_MAX_ACCURACY_M = 500.0
-GPS_MAX_SPEED_KMH = 160.0
+# GPS anti-spoof bounds (21 Dec 2026 P1; loosened same day by ruling --
+# real drivers on cheap phones in dense streets must not be locked out).
+# A fix worse than this accuracy cannot prove proximity (dispatch
+# ranking / arrival / proof), and a jump faster than this between
+# accepted fixes is a teleport, not a moto. Chosen loosened values:
+# accuracy 500m -> 1000m, speed 160 -> 250 km/h, and the jump must also
+# cover >= 2 km (was 1 km) before speed is judged. is_mock stays refused.
+GPS_MAX_ACCURACY_M = 1000.0
+GPS_MAX_SPEED_KMH = 250.0
 # Below this elapsed time a "jump" is usually GPS jitter in a medina;
 # only judge speed once the fixes are far enough apart in time, and
 # always allow small repositioning regardless of the implied speed.
 GPS_TELEPORT_MIN_SECONDS = 20.0
-GPS_TELEPORT_MIN_KM = 1.0
+GPS_TELEPORT_MIN_KM = 2.0
 
 
 def _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now):
@@ -9797,6 +9808,7 @@ _POOL_PII_KEYS = (
     "release_reason", "return_reason", "items", "order_total",
     "cash_short_amount", "cash_short_reason", "delivery_review_flags",
     "proof_photo_at", "proof_gps_distance_km",
+    "earnings_hold_until", "earnings_released_at", "earnings_held",
 )
 
 
@@ -11173,6 +11185,25 @@ def _journal_min_payout_topup(job, kind, payout) -> None:
         )
 
 
+# Photo-COD earnings hold (ruling 21 Dec 2026): a delivery completed by
+# photo proof on a COD order holds the driver's earnings 48h. The owner
+# releases early (delivery-action release_earnings_hold); after the
+# window the hold auto-releases (expiry stamp below, driven by the
+# reconcile cron / any credit attempt). While held, NO earnings credit
+# is minted -- and while wallet real money is OFF nothing mints anyway
+# (credit_wallet refuses), the hold only governs crediting order.
+EARNINGS_HOLD_HOURS = 48
+
+
+def _earnings_held(job, now=None) -> bool:
+    until = getattr(job, "earnings_hold_until", None)
+    if until is None or getattr(job, "earnings_released_at", None):
+        return False
+    from django.utils import timezone as _tz
+
+    return until > (now or _tz.now())
+
+
 def _credit_driver_earnings(job) -> None:
     """Credit the driver's wallet with this job's payout exactly once (idempotent on the
     job id). Best-effort — a hiccup here must never block completing the delivery; the
@@ -11182,6 +11213,23 @@ def _credit_driver_earnings(job) -> None:
         from accounts.models import WalletTransaction as _WT
         if not getattr(job, "driver_id", None):
             return
+        # Photo-COD 48h hold: defer the whole earnings credit (payout +
+        # tip) until the owner releases or the window expires. Expiry
+        # stamps the release so the flag clears and reconcile stops
+        # treating the job as missing its credit.
+        if getattr(job, "earnings_hold_until", None) and not getattr(
+                job, "earnings_released_at", None):
+            from django.utils import timezone as _tz_hold
+            _now_hold = _tz_hold.now()
+            if job.earnings_hold_until > _now_hold:
+                return
+            from .models import DeliveryJob as _DJHold
+            _DJHold.objects.filter(
+                pk=job.pk, earnings_released_at__isnull=True).update(
+                earnings_released_at=_now_hold,
+                earnings_release_source="expiry")
+            job.earnings_released_at = _now_hold
+            job.earnings_release_source = "expiry"
         # Wave D-B: minimum payout floor (free-delivery jobs pay at
         # least driver_min_payout); the top-up difference is journaled
         # to its funder and stamped on the job.
@@ -12279,6 +12327,7 @@ class DriverJobStatusUpdateView(APIView):
                 if _outstanding is not None and _cash_collected_input is not None:
                     if _photo_bypass and _outstanding > 0:
                         _delivery_review_flags.append("photo_cod")
+                        _delivery_review_flags.append("earnings_held_48h")
                     if _cash_collected_input < _outstanding:
                         _cash_short_amount = (
                             _outstanding - _cash_collected_input)
@@ -12371,6 +12420,11 @@ class DriverJobStatusUpdateView(APIView):
                     job.delivery_review_flags = sorted(
                         set(_delivery_review_flags))
                     update_fields.append("delivery_review_flags")
+                if "photo_cod" in _delivery_review_flags:
+                    from datetime import timedelta as _td_hold
+                    job.earnings_hold_until = now + _td_hold(
+                        hours=EARNINGS_HOLD_HOURS)
+                    update_fields.append("earnings_hold_until")
             elif new_status == DeliveryJob.Status.FAILED:
                 update_fields += ["failure_reason", "failure_note", "failed_at", "resolution"]
                 if job.failure_reason == DeliveryJob.FailureReason.CUSTOMER_NO_SHOW:

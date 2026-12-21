@@ -19,21 +19,23 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from .groups import tenant_group
 
 
-# Product gate (21 Dec 2026 P1): the owner socket carries events from
-# different product buckets. Order pings are shared (read-only order list
-# exists on every product); staff chat + waiter calls are P3 (full_pos)
-# surfaces over HTTP (tenancy.product_gating), so their live bodies must
-# not reach a P1/P2 (or downgraded) tenant's staff over WS either.
-# Fail-closed: an event not in the shared allowlist is treated as P3, so a
-# future P3 event cannot leak below P3 by omission.
-SHARED_OWNER_EVENTS = frozenset({"order.new", "order.updated"})
+# Product gate (21 Dec 2026 P1, ruling same day): P1 (menu_whatsapp) gets
+# NO pings at all -- its orders arrive on WhatsApp only. Order pings are
+# P2+ (online_ordering / full_pos); staff chat + waiter calls are P3
+# (full_pos) surfaces over HTTP (tenancy.product_gating), so their live
+# bodies must not reach a P1/P2 (or downgraded) tenant's staff over WS
+# either. Fail-closed: an unknown event is treated as P3, so a future P3
+# event cannot leak below P3 by omission.
+ORDER_OWNER_EVENTS = frozenset({"order.new", "order.updated"})
 P3_OWNER_EVENTS = frozenset({"chat.message", "waiter.call", "waiter.call.ack"})
+# Back-compat name: nothing is shared with P1 any more.
+SHARED_OWNER_EVENTS = frozenset()
 
 
 def owner_event_allowed(event, product_code):
     """True if an owner-channel event may be forwarded at this product."""
-    if event in SHARED_OWNER_EVENTS:
-        return True
+    if event in ORDER_OWNER_EVENTS:
+        return product_code in ("online_ordering", "full_pos")
     return product_code == "full_pos"
 
 
@@ -85,9 +87,10 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
         # P3 events re-check the product live so a downgrade revokes an
         # already-open socket instead of leaking until reconnect.
         event = message.get("event")
-        if event not in SHARED_OWNER_EVENTS:
-            self.product_code = await _tenant_product_code(
-                getattr(self, "tenant", None))
+        # Product re-checked live on every event: a downgrade (incl. to
+        # P1, which gets no pings) revokes an already-open socket.
+        self.product_code = await _tenant_product_code(
+            getattr(self, "tenant", None))
         if not owner_event_allowed(event, getattr(self, "product_code", "")):
             return
         await self.send_json({"event": event, "payload": message.get("payload", {})})

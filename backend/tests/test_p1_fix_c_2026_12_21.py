@@ -51,9 +51,12 @@ def _authed(req, customer):
 # ── WS product gate ──────────────────────────────────────────────────────
 
 class OwnerEventGateTests(SimpleTestCase):
-    def test_shared_order_pings_flow_below_p3(self):
+    def test_order_pings_p2_plus_only_no_p1_pings(self):
+        # Ruling 21 Dec 2026: P1 (menu_whatsapp) gets no pings, WhatsApp only.
         from realtime.consumers import owner_event_allowed
-        for product in ("menu_whatsapp", "online_ordering", "full_pos"):
+        self.assertFalse(owner_event_allowed("order.new", "menu_whatsapp"))
+        self.assertFalse(owner_event_allowed("order.updated", "menu_whatsapp"))
+        for product in ("online_ordering", "full_pos"):
             self.assertTrue(owner_event_allowed("order.new", product))
             self.assertTrue(owner_event_allowed("order.updated", product))
 

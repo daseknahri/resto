@@ -5720,6 +5720,8 @@ ownerOrders: {
   djStatus_failed: "Echec",
   djDriverUnnamed: "Livreur",
   djDriverSilent: "Recupere — chauffeur silencieux, verifiez avec le client",
+  djEarningsHeld: "Preuve photo sur commande especes — paie du chauffeur retenue 48h pour verification",
+  djReleaseEarnings: "Liberer la paie du chauffeur",
   djOnline: "En ligne",
   djSearching: "Recherche d'un livreur...",
   djRateDriver: "Evaluer le livreur",

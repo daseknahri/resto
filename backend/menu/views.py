@@ -9800,7 +9800,8 @@ class OwnerDeliveryJobActionView(APIView):
         action = (request.data.get("action") or "").strip()
         if action not in ("redispatch", "refund_cancel", "confirm_noshow", "unassign",
                           "assign_driver", "confirm_return",
-                          "resolve_frozen_reassign", "resolve_frozen_fail"):
+                          "resolve_frozen_reassign", "resolve_frozen_fail",
+                          "release_earnings_hold"):
             return Response({"detail": "Unknown action.", "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
 
         order = Order.objects.filter(pk=order_id).first()
@@ -9926,6 +9927,33 @@ class OwnerDeliveryJobActionView(APIView):
                      "code": _code},
                     status=status.HTTP_409_CONFLICT,
                 )
+
+            if action == "release_earnings_hold":
+                # Photo-COD 48h hold (ruling 21 Dec 2026): the owner
+                # releases the driver's held earnings early. Idempotent:
+                # no hold / already released is a clean ok. The credit
+                # itself stays wallet-gated (OFF = nothing mints; the
+                # release stamp is recorded and reconcile credits when
+                # the licence flip happens).
+                _already_released = job.earnings_released_at is not None
+                if job.earnings_hold_until is not None and not _already_released:
+                    job.earnings_released_at = _tz.now()
+                    job.earnings_release_source = "owner"
+                    job.save(update_fields=[
+                        "earnings_released_at", "earnings_release_source"])
+                    from accounts.views import _credit_driver_earnings as _cde
+                    _cde(job)
+                return Response({
+                    "ok": True,
+                    "resolution": "earnings_released",
+                    "earnings_hold_until": (
+                        job.earnings_hold_until.isoformat()
+                        if job.earnings_hold_until else None),
+                    "earnings_released_at": (
+                        job.earnings_released_at.isoformat()
+                        if job.earnings_released_at else None),
+                    "earnings_release_source": job.earnings_release_source,
+                })
 
             if action == "redispatch":
                 if job.status != _DJob.Status.FAILED:
@@ -10922,6 +10950,14 @@ class OwnerOrderListView(APIView):
                         "returned_at": _dj.returned_at.isoformat() if getattr(_dj, "returned_at", None) else None,
                         "contact_attempts_count": int(getattr(_dj, "contact_attempts_count", 0) or 0),
                         "manually_assigned_by_role": getattr(_dj, "manually_assigned_by_role", "") or "",
+                        # Photo-COD 48h earnings hold: owner sees + releases.
+                        "delivery_review_flags": getattr(_dj, "delivery_review_flags", []) or [],
+                        "earnings_hold_until": _dj.earnings_hold_until.isoformat() if getattr(_dj, "earnings_hold_until", None) else None,
+                        "earnings_released_at": _dj.earnings_released_at.isoformat() if getattr(_dj, "earnings_released_at", None) else None,
+                        "earnings_held": bool(
+                            getattr(_dj, "earnings_hold_until", None)
+                            and not getattr(_dj, "earnings_released_at", None)
+                            and _dj.earnings_hold_until > timezone.now()),
                     }
 
         # VAT settings (read once) — prices are VAT-inclusive; we only break out

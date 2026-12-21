@@ -3206,6 +3206,8 @@ const arabicMessages = {
     "djStatus_failed": "فشل",
     "djDriverUnnamed": "السائق",
     "djDriverSilent": "تم الاستلام — السائق لا يرد، تحقق مع الزبون",
+    "djEarningsHeld": "Photo proof on cash order - driver pay held 48h for review",
+    "djReleaseEarnings": "Release driver pay",
     "djOnline": "متصل",
     "djSearching": "جارٍ البحث عن سائق…",
     "djRateDriver": "تقييم السائق",
