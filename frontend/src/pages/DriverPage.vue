@@ -1251,6 +1251,7 @@
     v-model:proof-photo-file="proofPhotoFile"
     v-model:cash-collected="cashCollectedInput"
     v-model:cash-state="cashStateInput"
+    v-model:cash-short-reason="cashShortReasonInput"
     v-model:tendered="tenderedInput"
     :collect-cash="Boolean(activeJob?.collect_cash) || activeAmountDue > 0"
     :order-total="activeJob?.order_total || ''"
@@ -1438,6 +1439,7 @@ const handoverForced = ref(false);
 const handoverNeedsOverride = ref(false);
 const handoverError = ref('');
 const cashStateInput = ref('full');
+const cashShortReasonInput = ref('');
 const tenderedInput = ref('');
 
 // Push subscribe failure is surfaced (banner + re-subscribe), never silently
@@ -1901,6 +1903,11 @@ const submitDeliveryCode = async () => {
       : cashStateInput.value === 'refused'
         ? '0'
         : cashCollectedInput.value.trim();
+  if (_isCod && cashStateInput.value !== 'full'
+      && cashShortReasonInput.value.trim().length < 3) {
+    codeError.value = t('driver.cashShortReasonRequired');
+    return;
+  }
   if (_isCod && cashStateInput.value === 'partial' && !_cash) {
     // Validate BEFORE setting codeSubmitting: returning with the flag set
     // wedged the modal (submit disabled + early-return) even after
@@ -1921,6 +1928,15 @@ const submitDeliveryCode = async () => {
       // confirm flag so an omitted amount can never read as full.
       payload.cash_collected = _cash;
       if (cashStateInput.value === 'full') payload.confirm_cash_collected_full = true;
+      if (cashStateInput.value !== 'full') {
+        payload.cash_short_reason = cashShortReasonInput.value.trim();
+      }
+    }
+    // Photo proof is GPS-checked at the door (21 Dec 2026): send the
+    // last live fix with the close (stored fix is the BE fallback).
+    if (lastKnownPos) {
+      payload.lat = lastKnownPos.lat;
+      payload.lng = lastKnownPos.lng;
     }
     const result = await queueStore.submit(
       { kind: 'delivered', jobId: job.id, payload },
@@ -2601,6 +2617,7 @@ const advance = async (toStatus, extra = {}) => {
     // driver switches to partial/refused when reality differs.
     cashCollectedInput.value = activeAmountDue.value > 0 ? String(activeAmountDue.value) : '';
     cashStateInput.value = 'full';
+    cashShortReasonInput.value = '';
     tenderedInput.value = '';
     codeModalOpen.value = true;
     return;
@@ -2811,12 +2828,15 @@ const gpsStale = computed(
   () => lastPositionAckMs > 0 && gpsNow.value - lastPositionAckMs > GPS_STALE_MS,
 );
 
-const sendPosition = (lat, lng, { force = false } = {}) => {
+const sendPosition = (lat, lng, { force = false, accuracy = null } = {}) => {
   const nowMs = Date.now();
   if (!force && nowMs - lastPositionSent < 10000) return; // throttle to ~10s
   lastPositionSent = nowMs;
-  lastKnownPos = { lat, lng };
-  api.post('/driver/position/', { lat, lng })
+  lastKnownPos = { lat, lng, accuracy };
+  api.post('/driver/position/', {
+    lat, lng,
+    ...(Number.isFinite(accuracy) ? { accuracy_m: accuracy } : {}),
+  })
     .then(() => { lastPositionAckMs = Date.now(); })
     .catch(() => {});
 };
@@ -2828,7 +2848,8 @@ const startGpsHeartbeat = () => {
   gpsHeartbeatTimer = setInterval(() => {
     gpsNow.value = Date.now();
     if (online.value && lastKnownPos) {
-      sendPosition(lastKnownPos.lat, lastKnownPos.lng, { force: true });
+      sendPosition(lastKnownPos.lat, lastKnownPos.lng,
+        { force: true, accuracy: lastKnownPos.accuracy });
     }
   }, 120000);
 };
@@ -2845,7 +2866,11 @@ const startGeo = () => {
   startGpsHeartbeat();
   if (geoWatchId !== null) return;
   geoWatchId = navigator.geolocation.watchPosition(
-    (pos) => { geoError.value = ''; sendPosition(pos.coords.latitude, pos.coords.longitude); },
+    (pos) => {
+      geoError.value = '';
+      sendPosition(pos.coords.latitude, pos.coords.longitude,
+        { accuracy: pos.coords.accuracy });
+    },
     () => { geoError.value = t('driver.locationDenied'); },
     { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 },
   );
@@ -2959,7 +2984,10 @@ onMounted(async () => {
     if (currentLocale.value !== accountDriverLang && typeof setLocale === 'function') {
       await setLocale(accountDriverLang, { persist: false, userOverride: false });
     }
-  } else if (!getDriverLang() && customerStore.customer?.is_driver) {
+  } else if (!getDriverLang()) {
+    // Ask once on the driver/apply screen itself (21 Dec 2026): an
+    // applicant who is not a driver yet previously got French signup
+    // with no choice. Signed-in only (apply requires an account).
     showDriverLangAsk.value = true;
   } else if (getDriverLang()) {
     syncDriverLocaleToAccount(getDriverLang());

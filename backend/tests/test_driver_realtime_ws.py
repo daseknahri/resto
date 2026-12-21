@@ -120,15 +120,34 @@ class ResolveDriverIdTests(SimpleTestCase):
         # _resolve_driver_id is database_sync_to_async-wrapped; call the
         # underlying sync function through asyncio with a mocked queryset.
         mock_customer = MagicMock()
-        mock_customer.objects.filter.return_value.only.return_value.first.return_value = cust
+        mock_customer.objects.filter.return_value.first.return_value = cust
         with patch.dict(sys.modules, {}), patch(
             "accounts.models.Customer", mock_customer
         ), patch("django_tenants.utils.schema_context", MagicMock()):
             return asyncio.run(rt_consumers._resolve_driver_id(7))
 
     def test_approved_driver_resolves(self):
-        cust = SimpleNamespace(id=7, is_driver=True, driver_approved=True, is_suspended=False)
+        # Vetted driver (21 Dec 2026): verification + papers authoritative.
+        cust = SimpleNamespace(
+            id=7, is_driver=True, driver_approved=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_id_doc_url="https://x/id.jpg",
+            driver_licence_url="https://x/lic.jpg",
+            driver_insurance_url="https://x/ins.jpg",
+            driver_registration_url="https://x/reg.jpg",
+            driver_licence_expiry=None, driver_insurance_expiry=None)
         self.assertEqual(self._resolve(cust), 7)
+
+    def test_pending_revet_driver_rejected(self):
+        cust = SimpleNamespace(
+            id=7, is_driver=True, driver_approved=True, is_suspended=False,
+            driver_verification_status="pending",
+            driver_id_doc_url="https://x/id.jpg",
+            driver_licence_url="https://x/lic.jpg",
+            driver_insurance_url="https://x/ins.jpg",
+            driver_registration_url="https://x/reg.jpg",
+            driver_licence_expiry=None, driver_insurance_expiry=None)
+        self.assertIsNone(self._resolve(cust))
 
     def test_unapproved_driver_rejected(self):
         cust = SimpleNamespace(id=7, is_driver=True, driver_approved=False, is_suspended=False)

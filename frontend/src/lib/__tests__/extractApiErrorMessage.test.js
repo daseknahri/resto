@@ -175,4 +175,14 @@ describe("extractApiErrorMessage", () => {
     expect(mapApiErrorCode(undefined)).toBe("");
     expect(mapApiErrorCode(null)).toBe("");
   });
+
+  it("maps driver gate/proof/GPS codes (21 Dec 2026) to localized copy", () => {
+    expect(mapApiErrorCode("papers_incomplete")).toBe("apiClient.papersIncomplete");
+    expect(mapApiErrorCode("papers_expired")).toBe("apiClient.papersExpired");
+    expect(mapApiErrorCode("pending_approval")).toBe("apiClient.pendingApproval");
+    expect(mapApiErrorCode("proof_photo_gps_too_far")).toBe("apiClient.proofPhotoGpsTooFar");
+    expect(mapApiErrorCode("proof_photo_reused")).toBe("apiClient.proofPhotoReused");
+    expect(mapApiErrorCode("cash_short_reason_required")).toBe("apiClient.cashShortReasonRequired");
+    expect(mapApiErrorCode("gps_teleport")).toBe("apiClient.gpsTeleport");
+  });
 });

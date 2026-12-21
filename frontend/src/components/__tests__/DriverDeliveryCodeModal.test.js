@@ -120,4 +120,21 @@ describe("DriverDeliveryCodeModal", () => {
     await w.find('input[inputmode="decimal"]').setValue("120.5");
     expect(w.emitted("update:cashCollected")[0]).toEqual(["120.5"]);
   });
+
+  // Short COD cash needs a reason (21 Dec 2026).
+  it("shows the short-cash reason only when cash is not full, and blocks submit without it", async () => {
+    const full = mountIt({ collectCash: true, orderTotal: 150, cashState: "full", codeInput: "1234" });
+    expect(full.find("#cash-short-reason-input").exists()).toBe(false);
+    const w = mountIt({
+      collectCash: true, orderTotal: 150, cashState: "refused",
+      cashCollected: "0", cashShortReason: "", codeInput: "1234",
+    });
+    expect(w.find("#cash-short-reason-input").exists()).toBe(true);
+    await submitBtn(w).trigger("click");
+    expect(w.emitted("submit")).toBeFalsy();
+    expect(w.emitted("update:codeError")?.at(-1)).toEqual(["driver.cashShortReasonRequired"]);
+    await w.setProps({ cashShortReason: "customer refused" });
+    await submitBtn(w).trigger("click");
+    expect(w.emitted("submit")).toHaveLength(1);
+  });
 });
