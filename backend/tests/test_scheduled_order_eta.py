@@ -132,6 +132,7 @@ class PlaceOrderScheduledEtaTests(SimpleTestCase):
             tx_mock = stack.enter_context(patch("menu.views.transaction"))
             stack.enter_context(patch("menu.views._generate_order_number", return_value="ORD-SCHED-1"))
             stack.enter_context(patch("menu.views._broadcast_order_change"))
+            stack.enter_context(patch("menu.views._staff_clocked_in", return_value=True))  # P0-5: authorized waiter is clocked in
 
             profile_mock.filter.return_value.first.return_value = _busy_profile(busy_minutes=15, prep=20)
             dish_mock.filter.return_value.select_related.return_value.prefetch_related.return_value = [_dish()]
@@ -197,6 +198,7 @@ class ReleaseScheduledOrdersEtaTests(SimpleTestCase):
             stack.enter_context(patch(f"{mod}.schema_context"))
             order_cls = stack.enter_context(patch("menu.models.Order"))
             stack.enter_context(patch("menu.views._broadcast_order_change"))
+            stack.enter_context(patch("menu.views._staff_clocked_in", return_value=True))  # P0-5: authorized waiter is clocked in
             stack.enter_context(patch("menu.views._notify_restaurant_new_order"))
             stack.enter_context(patch("menu.push.push_new_order"))
 

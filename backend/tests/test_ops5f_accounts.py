@@ -115,6 +115,9 @@ class MarketplaceOptionBindingTests(SimpleTestCase):
         tenant = SimpleNamespace(
             slug="bistro", name="Bistro", schema_name="bistro",
             id=1, lifecycle_status="active",
+            # P0-2 (21 Dec): marketplace gates on effective product
+            # (plan-or-flag); this tenant is growth/P2.
+            plan=SimpleNamespace(code="growth"),
         )
 
         # Dish queryset → dishes_map

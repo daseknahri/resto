@@ -227,6 +227,7 @@ def _staff_user(role=User.Roles.TENANT_STAFF, tenant_id=TENANT_ID, **perms):
         role=role, tenant_id=tenant_id, id=11, pk=11,
         perm_manage_orders=True, perm_view_revenue=False,
         perm_edit_menu=False, perm_void=False, perm_kitchen=False,
+        effective_perm_manage_orders=lambda: True,
     )
     for key, value in perms.items():
         setattr(user, key, value)
@@ -322,6 +323,11 @@ class BareTableOrderGateTests(SimpleTestCase):
                      return_value="full_pos")
         _tpc.start()
         self.addCleanup(_tpc.stop)
+        # P0-5 (21 Dec): staff bare-label lane needs perm_manage_orders
+        # + clocked-in; this waiter is on shift.
+        _clock = patch("menu.views._staff_clocked_in", return_value=True)
+        _clock.start()
+        self.addCleanup(_clock.stop)
 
     def _profile(self):
         return SimpleNamespace(

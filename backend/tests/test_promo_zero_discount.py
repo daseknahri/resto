@@ -109,6 +109,7 @@ class CodePromoZeroDiscountTests(SimpleTestCase):
             tx_mock = stack.enter_context(patch("menu.views.transaction"))
             stack.enter_context(patch("menu.views._generate_order_number", return_value="ORD-PROMO-1"))
             stack.enter_context(patch("menu.views._broadcast_order_change"))
+            stack.enter_context(patch("menu.views._staff_clocked_in", return_value=True))  # P0-5: authorized waiter is clocked in
 
             profile_mock.filter.return_value.first.return_value = _profile()
             dish_mock.filter.return_value.select_related.return_value.prefetch_related.return_value = [_dish()]

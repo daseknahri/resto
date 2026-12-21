@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
@@ -34,7 +35,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         atomic_mock.return_value = _passthrough_cm()
 
         current_plan = Mock(code="starter")
-        target_plan = Mock(code="growth")
+        target_plan = Mock(code="growth", is_active=True, price_monthly=Decimal("149"))
         tenant_obj = Mock(id=12, plan=current_plan)
         requester = Mock(is_authenticated=True)
 
@@ -80,7 +81,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         atomic_mock.return_value = _passthrough_cm()
 
         current_plan = Mock(code="starter")
-        target_plan = Mock(code="growth")
+        target_plan = Mock(code="growth", is_active=True, price_monthly=Decimal("149"))
         tenant_obj = Mock(id=44, plan=current_plan)
 
         tenant_objects.select_related.return_value.get.return_value = tenant_obj
@@ -109,7 +110,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         atomic_mock.return_value = _passthrough_cm()
 
         current_plan = Mock(code="starter", name="Basic")
-        target_plan = Mock(code="growth", name="Growth", is_active=True)
+        target_plan = Mock(code="growth", name="Growth", is_active=True, price_monthly=Decimal("149"))
         tenant_obj = Mock(id=8, slug="demo", plan=current_plan)
         request_obj = Mock(
             id=3,
@@ -127,7 +128,6 @@ class TierUpgradeServiceTests(SimpleTestCase):
         # refuse BEFORE any mutation: request stays pending,
         # tenant/subscription untouched.
         from datetime import date
-        from decimal import Decimal
 
         quote = {
             "amount": Decimal("25.00"), "currency": "MAD",
@@ -166,7 +166,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         atomic_mock.return_value = _passthrough_cm()
 
         current_plan = Mock(code="starter", name="Basic")
-        target_plan = Mock(code="growth", name="Growth", is_active=True)
+        target_plan = Mock(code="growth", name="Growth", is_active=True, price_monthly=Decimal("149"))
         tenant_obj = Mock(id=8, slug="demo", plan=current_plan)
         request_obj = Mock(
             id=9,
@@ -230,6 +230,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
             (),
             {
                 "code": "starter",
+                "price_monthly": Decimal("99"),
                 "name": "Basic",
                 "can_checkout": False,
                 "can_whatsapp_order": True,
@@ -242,6 +243,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
             (),
             {
                 "code": "growth",
+                "price_monthly": Decimal("149"),
                 "name": "Growth",
                 "can_checkout": False,
                 "can_whatsapp_order": True,
@@ -254,6 +256,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
             (),
             {
                 "code": "pro",
+                "price_monthly": Decimal("249"),
                 "name": "Pro",
                 "can_checkout": True,
                 "can_whatsapp_order": True,

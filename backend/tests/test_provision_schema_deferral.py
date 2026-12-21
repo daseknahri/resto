@@ -25,6 +25,7 @@ These are mock-based (SimpleTestCase, no DB), following test_tier_structure.py's
 provision_lead pattern; the real end-to-end success path is exercised by the e2e job.
 """
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase, override_settings
@@ -79,7 +80,8 @@ class _ProvisionHarness(SimpleTestCase):
         existing_user=None,
         **job_filter_kwargs,
     ):
-        plan = type("Plan", (), {"code": "starter", "is_active": True})()
+        plan = type("Plan", (), {"code": "starter", "is_active": True,
+                                 "price_monthly": Decimal("99")})()  # P0-3 sellable
         lead = MagicMock(id=42, plan=plan, name="Demo Co", email="owner@demo.test",
                          phone="", onboarded_at=None)
 

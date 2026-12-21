@@ -535,10 +535,12 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
         current_plan = MagicMock()
         current_plan.code = "starter"
         current_plan.is_active = True
+        current_plan.price_monthly = Decimal("99")
 
         target_plan = MagicMock()
         target_plan.code = "growth"
         target_plan.is_active = True
+        target_plan.price_monthly = Decimal("149")
         target_plan.name = "Growth"
 
         tenant_obj = MagicMock()

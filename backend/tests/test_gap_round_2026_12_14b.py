@@ -72,6 +72,7 @@ class BranchUnavailableRollbackTests(SimpleTestCase):
         with patch("tenancy.menu_only.tenant_product_code",
                    return_value="full_pos"), \
                 patch("menu.views.is_closure_date", return_value=False), \
+                patch("menu.views._staff_clocked_in", return_value=True), \
                 patch("menu.views.Profile.objects") as profile_mock, \
                 patch("menu.views.Dish.objects") as dish_mock, \
                 patch("menu.views.DishOption.objects") as opt_mock, \

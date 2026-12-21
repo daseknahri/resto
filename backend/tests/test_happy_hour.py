@@ -630,6 +630,7 @@ class PlaceOrderViewHappyHourIntegrationTests(SimpleTestCase):
             stack.enter_context(patch("menu.views._profile_now", return_value=now_local))
             tx_mock = stack.enter_context(patch("menu.views.transaction"))
             stack.enter_context(patch("menu.views._generate_order_number", return_value="ORD-HH-001"))
+            stack.enter_context(patch("menu.views._staff_clocked_in", return_value=True))  # P0-5: authorized waiter is clocked in
             stack.enter_context(patch("menu.views._broadcast_order_change"))
 
             profile_mock.filter.return_value.first.return_value = _profile()
@@ -740,6 +741,7 @@ class StaffAppendOrderItemsHappyHourTests(SimpleTestCase):
             stack.enter_context(patch("menu.views._can_access_order", return_value=True))
             tx_mock = stack.enter_context(patch("menu.views.transaction"))
             stack.enter_context(patch("menu.views._broadcast_order_change"))
+            stack.enter_context(patch("menu.views._staff_clocked_in", return_value=True))  # P0-5: authorized waiter is clocked in
             stack.enter_context(patch("menu.views._staff_order_payload", return_value={}))
 
             prof = _profile()

@@ -1,5 +1,6 @@
 """Tests for the enforce_subscriptions management command (DB-backed → CI)."""
 from datetime import timedelta
+from decimal import Decimal
 from io import StringIO
 
 from django.core.management import call_command
@@ -18,7 +19,8 @@ def _make_tenant(slug, plan):
 class EnforceSubscriptionsTests(TransactionTestCase):
     def setUp(self):
         from tenancy.models import Plan
-        self.plan = Plan.objects.create(name="Starter", code="enf-starter")
+        self.plan = Plan.objects.create(
+            name="Starter", code="enf-starter", price_monthly=Decimal("99"))
 
     def _tenant_status(self, tenant):
         from tenancy.models import Tenant
