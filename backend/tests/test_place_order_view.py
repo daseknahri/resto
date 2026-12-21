@@ -294,7 +294,9 @@ class PlaceOrderViewTests(SimpleTestCase):
 
         payload = {"items": [{"slug": "burger", "qty": 1}], "table_slug": "table-99"}
         req = self._post(data=payload)
-        with patch("menu.views.DishOption.objects") as opt_mock:
+        with patch("tenancy.menu_only.tenant_product_code",
+                   return_value="full_pos"), \
+                patch("menu.views.DishOption.objects") as opt_mock:
             opt_mock.filter.return_value = []
             resp = self.view(req)
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)

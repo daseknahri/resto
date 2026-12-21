@@ -227,6 +227,13 @@ class DriverProofPhotoBypassTests(SimpleTestCase):
         _has_photo and completes the delivery (leave-at-door) without a code."""
         customer = _make_driver_customer()
         job = _make_job(status_val="picked_up", driver=customer)
+        # Address-only order (no dropoff pin): photo proof completes and
+        # is review-flagged (21 Dec P1 fix C); GPS-at-pin is covered by
+        # test_p1_fix_c_2026_12_21.
+        job.delivery_lat = None
+        job.delivery_lng = None
+        # Photo-hash dedupe (21 Dec P1 fix C): no prior job used it.
+        mock_dj.objects.filter.return_value.exclude.return_value.exists.return_value = False
         mock_dj.objects.select_for_update.return_value.get.return_value = job
         self._wire_status(mock_dj)
         mock_cust_objs.filter.return_value.exists.return_value = True

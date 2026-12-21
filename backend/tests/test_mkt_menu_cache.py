@@ -69,6 +69,10 @@ def _make_profile(cod_enabled=True):
     p.menu_only_mode = False  # menu-only gate (14 Dec): MagicMock attr is truthy
     p.cod_enabled = cod_enabled
     p.cod_min_paid_orders = 3
+    # Confirmation-COD lane off: this suite pins the trusted-customer
+    # trap; signed-untrusted confirmation eligibility (21 Dec P0) is
+    # covered by test_a4_marketplace_cod. A MagicMock attr is truthy.
+    p.guest_cod_enabled = False
     p.tagline = ""
     p.logo_url = ""
     p.cuisine_type = ""

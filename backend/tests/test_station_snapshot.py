@@ -143,6 +143,13 @@ class PlacementStationSnapshotTests(SimpleTestCase):
         from menu.views import PlaceOrderView
         self.factory = APIRequestFactory()
         self.view = PlaceOrderView.as_view()
+        # Table ordering is full_pos-only (21 Dec P0 gate); these mocked
+        # tenants carry no plan code, which now fails closed to
+        # menu_whatsapp -- pin the product this suite exercises.
+        _tpc = patch("tenancy.menu_only.tenant_product_code",
+                     return_value="full_pos")
+        _tpc.start()
+        self.addCleanup(_tpc.stop)
 
     def _run(self, dish):
         """Invoke PlaceOrderView for a single-item table order, return item_om."""

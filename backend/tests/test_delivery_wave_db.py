@@ -261,7 +261,9 @@ class ManualAssignTests(_Base):
         unapproved = _mk_driver(driver_approved=False)
         with self.assertRaises(DeliveryActionError) as ctx:
             manual_assign_delivery_job(job3.id, unapproved.id)
-        self.assertEqual(ctx.exception.code, "driver_not_approved")
+        # 21 Dec driver gate: unapproved = pending_approval (the code
+        # the FE localizes), not the legacy driver_not_approved.
+        self.assertEqual(ctx.exception.code, "pending_approval")
         picked = _mk_job(_mk_driver(), status=DeliveryJob.Status.PICKED_UP,
                          picked_up_at=timezone.now())
         with self.assertRaises(DeliveryActionError) as ctx:

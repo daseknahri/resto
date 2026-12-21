@@ -69,7 +69,9 @@ class BranchUnavailableRollbackTests(SimpleTestCase):
         dish.stock_qty = None
         dish.combo_components.all.return_value = []
         dish.category = None
-        with patch("menu.views.is_closure_date", return_value=False), \
+        with patch("tenancy.menu_only.tenant_product_code",
+                   return_value="full_pos"), \
+                patch("menu.views.is_closure_date", return_value=False), \
                 patch("menu.views.Profile.objects") as profile_mock, \
                 patch("menu.views.Dish.objects") as dish_mock, \
                 patch("menu.views.DishOption.objects") as opt_mock, \
