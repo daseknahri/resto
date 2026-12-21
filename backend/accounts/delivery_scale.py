@@ -341,14 +341,14 @@ def send_due_shift_reminders(now=None) -> int:
                 start_time=shift.start_time.strftime("%H:%M"),
                 minutes_until=int(round(minutes_until)))
             try:
+                from accounts.push import shift_reminder_copy
                 from accounts.tasks import campaign_push, enqueue
 
+                _title, _body = shift_reminder_copy(
+                    shift.driver, shift.start_time.strftime("%H:%M"))
                 enqueue(
                     campaign_push, shift.driver_id, "",
-                    "Shift starting soon",
-                    f"Your delivery shift starts at "
-                    f"{shift.start_time.strftime('%H:%M')}. Go online when ready.",
-                    "/driver")
+                    _title, _body, "/driver")
             except Exception:
                 logger.debug("shift reminder push enqueue failed", exc_info=True)
             sent += 1

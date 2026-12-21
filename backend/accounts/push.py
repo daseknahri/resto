@@ -90,6 +90,26 @@ _NEW_JOB_MESSAGES = {
 }
 
 
+# Pre-shift reminder to ONE driver. {t} = shift start HH:MM.
+_SHIFT_REMINDER_MESSAGES = {
+    "en": {"title": "Shift starting soon",
+           "body": "Your delivery shift starts at {t}. Go online when ready."},
+    "fr": {"title": "Service bientot",
+           "body": "Votre service de livraison commence a {t}. Passez en ligne quand vous etes pret."},
+    "ar": {"title": "ورديتك ستبدأ قريباً",
+           "body": "وردية التوصيل الخاصة بك تبدأ في {t}. اتصل عندما تكون جاهزاً."},
+    "ary": {"title": "الخدمة غادي تبدا قريب",
+            "body": "الخدمة ديال التوصيل غادي تبدا مع {t}. دخل أونلاين ملي تكون واجد."},
+}
+
+
+def shift_reminder_copy(customer, start_hhmm):
+    """(title, body) for the pre-shift reminder in the driver's language."""
+    loc = _driver_push_locale(customer, _SHIFT_REMINDER_MESSAGES)
+    msg = _SHIFT_REMINDER_MESSAGES[loc]
+    return msg["title"], msg["body"].format(t=start_hhmm)
+
+
 def _driver_push_locale(customer, messages):
     """Driver push language (option C, 14 Dec 2026): the account-synced
     ask-once choice first, then the customer locale; a driver who never
@@ -780,12 +800,14 @@ _RIDE_OFFER_MESSAGES = {
     "en": {"title": "New ride request", "body": "A rider needs a car nearby — tap to view."},
     "fr": {"title": "Nouvelle demande de course", "body": "Un passager cherche une voiture — touchez pour voir."},
     "ar": {"title": "طلب ركوب جديد", "body": "راكب يبحث عن سيارة قريبة — اضغط لعرض التفاصيل."},
+    "ary": {"title": "كاينة كورسة جديدة", "body": "كاين راكب كيقلب على طوموبيل قريبة — ضغط باش تشوفها."},
 }
 
 _PACKAGE_OFFER_MESSAGES = {
     "en": {"title": "New package delivery", "body": "A package needs delivering — tap to view."},
     "fr": {"title": "Nouvelle livraison de colis", "body": "Un colis a livrer — touchez pour voir."},
     "ar": {"title": "طلب توصيل طرد", "body": "هناك طرد بحاجة للتوصيل — اضغط لعرض التفاصيل."},
+    "ary": {"title": "كاين كولي خاصو يتوصل", "body": "كاين كولي خاصو التوصيل — ضغط باش تشوفو."},
 }
 
 _RIDE_ACCEPTED_MESSAGES = {
@@ -1146,6 +1168,16 @@ _DOC_EXPIRY_WARNING_MESSAGES = {
             "body": "تأمين سيارتك سينتهي خلال {d} يوم — حمّل وثيقة جديدة للاستمرار في العمل.",
         },
     },
+    "ary": {
+        "licence": {
+            "title": "البيرمي غادي يسالي قريب",
+            "body": "البيرمي ديالك غادي يسالي فـ {d} يوم — صيفط واحد جديد باش تبقى خدام.",
+        },
+        "insurance": {
+            "title": "لاصورانص غادي تسالي قريب",
+            "body": "لاصورانص ديال الطوموبيل غادي تسالي فـ {d} يوم — صيفط وحدة جديدة باش تبقى خدام.",
+        },
+    },
 }
 
 # Sent when doc has already expired and the driver is de-approved.
@@ -1178,6 +1210,16 @@ _DOC_EXPIRED_MESSAGES = {
         "insurance": {
             "title": "انتهى التأمين",
             "body": "انتهى تأمين سيارتك — تم إيقاف تفعيل حسابك. حمّل وثيقة تأمين جديدة لإعادة التفعيل.",
+        },
+    },
+    "ary": {
+        "licence": {
+            "title": "البيرمي سالا",
+            "body": "البيرمي ديالك سالا — الحساب ديالك توقف. صيفط بيرمي جديد باش يرجع يتفعّل.",
+        },
+        "insurance": {
+            "title": "لاصورانص سالات",
+            "body": "لاصورانص ديال الطوموبيل سالات — الحساب ديالك توقف. صيفط وحدة جديدة باش يرجع يتفعّل.",
         },
     },
 }

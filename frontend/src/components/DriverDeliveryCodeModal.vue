@@ -73,6 +73,21 @@
             @input="onCashCollectedInput"
           />
           <p class="text-[11px] text-slate-400">{{ t('driver.cashCollectedHint') }}</p>
+          <!-- Short COD cash needs a reason (21 Dec 2026): partial/refused
+               is explained to the owner, never a silent unpaid order. -->
+          <template v-if="cashState !== 'full'">
+            <label class="text-xs font-semibold text-slate-300" for="cash-short-reason-input">{{ t('driver.cashShortReasonLabel') }}</label>
+            <input
+              id="cash-short-reason-input"
+              v-model="cashShortReason"
+              type="text"
+              maxlength="300"
+              class="ui-input"
+              :placeholder="t('driver.cashShortReasonPlaceholder')"
+              :aria-label="t('driver.cashShortReasonLabel')"
+              :disabled="submitting"
+            />
+          </template>
           <label class="text-xs font-semibold text-slate-300" for="cash-tendered-input">{{ t('driver.tenderedLabel') }}</label>
           <div class="flex gap-2">
             <button
@@ -214,6 +229,8 @@ const cashCollected = defineModel('cashCollected', { type: String, default: '' }
 const cashState = defineModel('cashState', { type: String, default: 'full' });
 /** Wave D-B tendered amount for the change helper. */
 const tendered = defineModel('tendered', { type: String, default: '' });
+/** Short-COD reason (partial/refused), two-way — parent submit reads it. */
+const cashShortReason = defineModel('cashShortReason', { type: String, default: '' });
 
 const CASH_STATES = ['full', 'partial', 'refused'];
 const due = computed(() => {
@@ -252,6 +269,11 @@ const onSubmit = () => {
   if (props.collectCash && cashState.value === 'partial') {
     const c = Number(String(cashCollected.value).replace(',', '.'));
     if (!Number.isFinite(c) || c < 0) return;
+  }
+  if (props.collectCash && cashState.value !== 'full'
+      && cashShortReason.value.trim().length < 3) {
+    codeError.value = t('driver.cashShortReasonRequired');
+    return;
   }
   emit('submit');
 };

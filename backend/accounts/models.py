@@ -114,6 +114,9 @@ class Customer(models.Model):
     driver_lat = models.FloatField(null=True, blank=True)
     driver_lng = models.FloatField(null=True, blank=True)
     driver_position_updated_at = models.DateTimeField(null=True, blank=True)
+    # GPS anti-spoof (21 Dec 2026): accuracy (metres) of the last accepted
+    # fix, as reported by the device. Null = client did not report it.
+    driver_position_accuracy_m = models.FloatField(null=True, blank=True)
     # Wave D-D destination filter ("heading home"): the driver pins a
     # destination + radius; when enabled, offers whose drop-off falls
     # outside the radius are filtered out, and drop-offs inside it are
@@ -1795,6 +1798,19 @@ class DeliveryJob(models.Model):
     # Proof-of-delivery code brute-force guard.
     code_attempts = models.PositiveSmallIntegerField(default=0)
     code_locked_until = models.DateTimeField(null=True, blank=True)
+    # Photo-proof / COD-cash review evidence (21 Dec 2026 P1): a photo
+    # completing a delivery is hashed (reuse of the same image on another
+    # job is refused), server-timestamped, and GPS-checked against the
+    # dropoff; short COD cash needs a reason and is flagged for the
+    # owner/admin board instead of silently staying unpaid.
+    proof_photo_sha256 = models.CharField(
+        max_length=64, blank=True, default="", db_index=True)
+    proof_photo_at = models.DateTimeField(null=True, blank=True)
+    proof_gps_distance_km = models.FloatField(null=True, blank=True)
+    cash_short_amount = models.DecimalField(
+        max_digits=8, decimal_places=2, default=0)
+    cash_short_reason = models.CharField(max_length=300, blank=True, default="")
+    delivery_review_flags = models.JSONField(default=list, blank=True)
 
     # ── Ranked-offer dispatch ───────────────────────────────────────────────────
     # The job is offered to the nearest free driver first (exclusively) for a short

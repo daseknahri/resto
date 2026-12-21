@@ -194,6 +194,22 @@ export const API_ERROR_CODE_MESSAGES = {
   missing_fields: "apiClient.missingFields",
   staff_session_conflict: "apiClient.sessionConflict",
   no_tenant: "apiClient.noTenant",
+  // Driver gates / proof / GPS (21 Dec 2026): localized, never raw English.
+  papers_incomplete: "apiClient.papersIncomplete",
+  papers_expired: "apiClient.papersExpired",
+  pending_approval: "apiClient.pendingApproval",
+  driver_suspended: "apiClient.driverSuspended",
+  driver_not_approved: "apiClient.driverNotApproved",
+  driver_offline: "apiClient.driverOffline",
+  proof_photo_gps_required: "apiClient.proofPhotoGpsRequired",
+  proof_photo_gps_too_far: "apiClient.proofPhotoGpsTooFar",
+  proof_photo_reused: "apiClient.proofPhotoReused",
+  cash_short_reason_required: "apiClient.cashShortReasonRequired",
+  gps_mock_location: "apiClient.gpsMockLocation",
+  gps_accuracy_too_low: "apiClient.gpsAccuracyTooLow",
+  gps_teleport: "apiClient.gpsTeleport",
+  bad_return_code: "apiClient.badReturnCode",
+  pickup_code_locked: "apiClient.pickupCodeLocked",
 };
 
 // Prefix families: one localized key per family (see map above).

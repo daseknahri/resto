@@ -430,6 +430,9 @@ export const useDriverQueueStore = defineStore("driverQueue", {
         fd.append("idempotency_key", entry.id);
         if (payload.cash_collected !== undefined && payload.cash_collected !== "") fd.append("cash_collected", payload.cash_collected);
         if (payload.confirm_cash_collected_full) fd.append("confirm_cash_collected_full", "true");
+        if (payload.cash_short_reason) fd.append("cash_short_reason", payload.cash_short_reason);
+        if (payload.lat !== undefined && payload.lat !== null) fd.append("lat", String(payload.lat));
+        if (payload.lng !== undefined && payload.lng !== null) fd.append("lng", String(payload.lng));
         if (payload.code) fd.append("code", payload.code);
         const blob = photoFile || dataUrlToBlob(entry.photo);
         fd.append("proof_photo", blob, entry.photo?.name || photoFile?.name || "proof.jpg");
