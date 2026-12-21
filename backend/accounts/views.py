@@ -7140,6 +7140,14 @@ class MarketplacePlaceOrderView(APIView):
                 if fulfillment_type == "delivery" and _linked_customer:
                     customer_name = _linked_customer.name or customer_name
                     customer_phone = _linked_customer.phone or customer_phone
+                if _mkt_confirmation_cod:
+                    # Signed pickup may omit name/phone in the payload;
+                    # stamp the guard phone (account fallback) so the
+                    # cap counters + no-show blocklist key on it and
+                    # staff can phone the customer to confirm.
+                    customer_phone = customer_phone or _mkt_cod_phone
+                    customer_name = customer_name or (
+                        getattr(_linked_customer, "name", "") or "")
 
                 try:
                     with _dbtx.atomic():
@@ -7352,7 +7360,10 @@ class MarketplacePlaceOrderView(APIView):
                             estimated_ready_minutes=_mkt_est_ready,
                             confirmation_state=("awaiting_call" if (_mkt_guest_cod or _mkt_confirmation_cod) else "none"),
                             is_guest_cod=_mkt_guest_cod,
-                            guest_ip=(_mkt_guest_ip if _mkt_guest_cod else None),
+                            is_confirmation_cod=bool(
+                                _mkt_guest_cod or _mkt_confirmation_cod),
+                            guest_ip=(_mkt_guest_ip if (
+                                _mkt_guest_cod or _mkt_confirmation_cod) else None),
                             idempotency_key=_mkt_idem_key,
                         )
                         # Insert all order lines in a single round-trip (mirrors the

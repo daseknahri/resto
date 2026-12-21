@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import api from "../lib/api";
+import { useCartStore } from "./cart";
 import {
   afterFailedCheckout,
   checkoutSnapshot,
@@ -73,10 +74,19 @@ export const useOrderStore = defineStore("order", {
       this._checkoutIdem = keyForCheckoutSnapshot(this._checkoutIdem, snapshot);
       const sameCart = isSameSnapshot(this._checkoutIdem, snapshot);
       try {
+        // Table round: mint/reuse the guest participant token and send
+        // it as a header only (never body/URL) so the round attaches
+        // to this phone's participant row -- the proof for the guest
+        // bill / ask-bill / pay-wallet panel (21 Dec 2026 P1).
+        const headers = {};
+        if (payload?.table_slug) {
+          const token = useCartStore().ensureParticipantToken(payload.table_slug);
+          if (token) headers["X-Participant-Token"] = token;
+        }
         const res = await api.post("/place-order/", {
           ...payload,
           idempotency_key: this._checkoutIdem.key,
-        });
+        }, { headers });
         this.placedOrderNumber = res.data.order_number;
         this._checkoutIdem = null;
         return {

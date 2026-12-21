@@ -103,6 +103,23 @@
         >{{ t('orderStatus.whatsappRestaurant') }}</a>
       </div>
 
+      <!-- Table round awaiting waiter confirmation (21 Dec P1) -->
+      <div
+        v-if="orderData.confirm_state === 'pending_confirm'"
+        class="ui-reveal rounded-2xl border border-amber-400/50 bg-amber-500/12 p-5 text-center"
+        role="status"
+        data-testid="pending-confirm"
+      >
+        <p class="text-lg font-bold text-amber-100">{{ t('tableSession.guestPendingTitle') }}</p>
+        <p class="mt-1.5 text-sm leading-relaxed text-amber-100/80">{{ t('tableSession.guestPendingBody') }}</p>
+      </div>
+
+      <!-- Guest table bill (own share / ask-bill / wallet split) -->
+      <GuestTableBill
+        v-if="orderData.fulfillment_type === 'table' && (orderData.table_slug || cart.tableSlug)"
+        :table-slug="orderData.table_slug || cart.tableSlug"
+      />
+
       <!-- Poll-failure warning — shown after 2+ consecutive refresh failures -->
       <div
         v-if="pollFailures > 1 && isLiveStatus && !loading"
@@ -792,12 +809,14 @@ import AppIcon from "../components/AppIcon.vue";
 import ConnectionDot from "../components/ConnectionDot.vue";
 import CustomerAuthModal from "../components/CustomerAuthModal.vue";
 import DeliveryTracker from "../components/DeliveryTracker.vue";
+import GuestTableBill from "../components/GuestTableBill.vue";
 import OrderStatusTimeline from "../components/OrderStatusTimeline.vue";
 import PushPrimingSheet from "../components/PushPrimingSheet.vue";
 import { useI18n } from "../composables/useI18n";
 import { useOrderRealtime } from "../composables/useOrderRealtime";
 import { useReorder } from "../composables/useReorder";
 import { useOrderRating } from "../composables/useOrderRating";
+import { useCartStore } from "../stores/cart";
 import { useCustomerStore } from "../stores/customer";
 import { useOrderStore } from "../stores/order";
 import { toWaPhone } from "../lib/phone";
@@ -813,6 +832,7 @@ const props = defineProps({
 
 const router = useRouter();
 const route = useRoute();
+const cart = useCartStore();
 const customerStore = useCustomerStore();
 const orderStore = useOrderStore();
 const tenant = useTenantStore();

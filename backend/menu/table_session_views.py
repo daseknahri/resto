@@ -186,12 +186,10 @@ class StaffTableSessionActionView(APIView):
             return denied
         try:
             if action == "ask-bill":
-                if not _guest_on_session(request, session):
-                    return Response(
-                        {"detail": "Order from this table first, or ask "
-                                   "the waiter for the bill.",
-                         "code": "not_on_session"},
-                        status=status.HTTP_403_FORBIDDEN)
+                # Staff gate + section check above are the authority
+                # here. The guest-participant check belongs only to
+                # GuestTableSessionActionView -- copy-pasting it here
+                # made staff ask-bill always 403 (21 Dec P1).
                 session = svc.ask_bill(session)
             elif action == "leave":
                 session = svc.leave_table(session)

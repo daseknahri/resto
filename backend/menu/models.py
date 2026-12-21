@@ -759,6 +759,12 @@ class Order(models.Model):
         default=ConfirmationState.NONE, db_index=True,
     )
     is_guest_cod = models.BooleanField(default=False, db_index=True)
+    # Confirmation-COD lane (guest OR signed-in untrusted, 21 Dec 2026
+    # P1): the single counter key for cap/rate/duplicate/blocklist
+    # guards. is_guest_cod stays guest-only (payload/badge semantics);
+    # is_confirmation_cod is stamped on BOTH lanes so signed orders
+    # count toward the same phone/IP caps and feed the blocklist.
+    is_confirmation_cod = models.BooleanField(default=False, db_index=True)
     guest_ip = models.GenericIPAddressField(null=True, blank=True)
     confirmation_decided_at = models.DateTimeField(null=True, blank=True)
     confirmation_decided_by_user_id = models.IntegerField(null=True, blank=True)

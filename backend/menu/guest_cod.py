@@ -119,7 +119,7 @@ def check_guest_cod(profile, *, phone, ip, total, items):
     per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
     if per_phone > 0 and digits:
         count = Order.objects.filter(
-            is_guest_cod=True,
+            is_confirmation_cod=True,
             customer_phone_digits=digits,
             created_at__gte=now - timedelta(days=1),
         ).count()
@@ -132,7 +132,7 @@ def check_guest_cod(profile, *, phone, ip, total, items):
     per_ip = int(getattr(profile, "guest_cod_max_orders_per_ip_per_hour", 5) or 0)
     if per_ip > 0 and ip:
         count = Order.objects.filter(
-            is_guest_cod=True,
+            is_confirmation_cod=True,
             guest_ip=ip,
             created_at__gte=now - timedelta(hours=1),
         ).count()
@@ -146,7 +146,7 @@ def check_guest_cod(profile, *, phone, ip, total, items):
     if window > 0 and digits:
         recent = (
             Order.objects.filter(
-                is_guest_cod=True,
+                is_confirmation_cod=True,
                 customer_phone_digits=digits,
                 created_at__gte=now - timedelta(minutes=window),
             )
@@ -214,7 +214,7 @@ def record_guest_no_show(profile, *, phone, reason=""):
 
 
 def guest_risk_map(orders):
-    """{order_id: risk dict} for guest COD orders, batched by phone.
+    """{order_id: risk dict} for confirmation-COD orders, batched by phone.
 
     Risk = this phone's history at this restaurant (prior guest orders,
     completed, cancelled/rejected, no-shows, blocked). ``flagged`` is the
@@ -222,7 +222,11 @@ def guest_risk_map(orders):
     """
     from .models import GuestCodPhoneFlag, Order
 
-    guest_orders = [o for o in orders if getattr(o, "is_guest_cod", False)]
+    guest_orders = [
+        o for o in orders
+        if getattr(o, "is_confirmation_cod", False)
+        or getattr(o, "is_guest_cod", False)
+    ]
     if not guest_orders:
         return {}
     digits_set = {
@@ -233,7 +237,7 @@ def guest_risk_map(orders):
     history = {}
     if digits_set:
         rows = (
-            Order.objects.filter(is_guest_cod=True, customer_phone_digits__in=digits_set)
+            Order.objects.filter(is_confirmation_cod=True, customer_phone_digits__in=digits_set)
             .values("customer_phone_digits")
             .annotate(
                 total=Count("id"),
