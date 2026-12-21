@@ -39,6 +39,7 @@ from .product_gating import (
 __all__ = [
     "MenuOnlyModeMiddleware",
     "classify_route",
+    "marketplace_product_code",
     "menu_only_blocked",
     "normalize_api_path",
     "product_blocked",
@@ -67,6 +68,42 @@ def tenant_product_code(tenant) -> str:
         return product_code_for_plan(plan_code, bool(menu_only))
     except Exception:
         return "menu_whatsapp"
+
+
+def marketplace_product_code(tenant, profile=None):
+    """Effective product for marketplace order/menu surfaces (P0-2).
+
+    Most restrictive of plan-or-flag wins: a starter-plan tenant whose
+    ``menu_only_mode`` flag desynced to False is still P1, and a
+    growth/pro tenant whose flag desynced to True stays P1 until the
+    flag is healed. Unknown plan codes fail closed to P1 (via
+    ``product_code_for_plan``). ``profile`` is the already-fetched
+    Profile row when the caller has one, so no extra query is paid.
+
+    Returns ``"menu_whatsapp"`` when the tenant must be refused, else
+    the effective product code. ``None`` only when the plan code is
+    unresolved and non-string (non-ORM caller/test double): the flag
+    gate above has already been applied, and real tenants always
+    carry a string Plan.code (required FK), so production paths never
+    take that branch.
+    """
+    from .tiering import product_code_for_plan
+    menu_only = bool(getattr(profile, "menu_only_mode", False)) if profile is not None else None
+    if menu_only:
+        return "menu_whatsapp"
+    if tenant is None:
+        return "menu_whatsapp"
+    try:
+        plan_code = getattr(getattr(tenant, "plan", None), "code", None)
+    except Exception:
+        return "menu_whatsapp"  # lookup failure fails closed
+    if isinstance(plan_code, str):
+        return product_code_for_plan(plan_code, bool(menu_only))
+    if plan_code is None:
+        # No plan resolved on the object: authoritative DB lookup,
+        # itself fail-closed for a resolved tenant.
+        return tenant_product_code(tenant)
+    return None
 
 
 def profile_menu_only_mode(profile) -> bool:

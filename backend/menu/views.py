@@ -21702,13 +21702,17 @@ class OwnerSharedWalletView(APIView):
 
     def post(self, request, *args, **kwargs):
         from accounts import shared_wallet as sw
-        from accounts.wallet_service import WalletError, server_idempotency_fingerprint
+        from accounts.wallet_service import (
+            WalletError,
+            WalletRealMoneyDisabled,
+            server_idempotency_fingerprint,
+        )
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
-                             "code": "shared_wallet_disabled"}, status=403)
+                             "code": sw.disabled_code()}, status=403)
         try:
             customer_id = int(request.data.get("customer_id"))
             amount = request.data.get("amount")
@@ -21726,6 +21730,9 @@ class OwnerSharedWalletView(APIView):
                 idempotency_key=key,
                 reference=str(request.data.get("reference") or "")[:160],
                 note=str(request.data.get("note") or "Counter top-up")[:200])
+        except WalletRealMoneyDisabled as exc:
+            return Response({"detail": str(exc),
+                             "code": "wallet_real_money_disabled"}, status=403)
         except WalletError as exc:
             return Response({"detail": str(exc), "code": "shared_wallet_error"}, status=400)
         except Exception:
@@ -21747,13 +21754,13 @@ class OwnerSharedWalletReverseView(APIView):
 
     def post(self, request, *args, **kwargs):
         from accounts import shared_wallet as sw
-        from accounts.wallet_service import WalletError
+        from accounts.wallet_service import WalletError, WalletRealMoneyDisabled
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
-                             "code": "shared_wallet_disabled"}, status=403)
+                             "code": sw.disabled_code()}, status=403)
         try:
             customer_id = int(request.data.get("customer_id"))
         except (TypeError, ValueError):
@@ -21770,6 +21777,9 @@ class OwnerSharedWalletReverseView(APIView):
                 actor_user_id=getattr(request.user, "id", None),
                 idempotency_key=key, original_group_key=original,
                 note=str(request.data.get("note") or "Counter top-up reversal")[:200])
+        except WalletRealMoneyDisabled as exc:
+            return Response({"detail": str(exc),
+                             "code": "wallet_real_money_disabled"}, status=403)
         except WalletError as exc:
             return Response({"detail": str(exc), "code": "shared_wallet_error"}, status=400)
         except Exception:

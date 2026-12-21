@@ -656,6 +656,9 @@ WALLET_REAL_MONEY_ENABLED = parse_bool_env("WALLET_REAL_MONEY_ENABLED", False)
 # businesses + owner settlement ledger. HARD LICENSE GATE: OFF by
 # default everywhere; never enable for real money / market it until
 # the e-money license is obtained and the user gives explicit go.
+# P0-1 (21 Dec 2026): effective only when WALLET_REAL_MONEY_ENABLED is
+# ALSO on -- this flag alone is inert, and check --deploy refuses the
+# shared-on/real-off combination (kepoli.E004).
 SHARED_WALLET_ENABLED = parse_bool_env("SHARED_WALLET_ENABLED", False)
 SHARED_WALLET_MAX_BALANCE_MAD = os.getenv("SHARED_WALLET_MAX_BALANCE_MAD", "5000").strip() or "5000"
 SHARED_WALLET_TOPUP_MIN_MAD = os.getenv("SHARED_WALLET_TOPUP_MIN_MAD", "10").strip() or "10"

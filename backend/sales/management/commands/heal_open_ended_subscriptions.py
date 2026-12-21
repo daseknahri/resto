@@ -9,6 +9,17 @@ provisioned lead — the signature of that bug — so ops can put them on
 trial/billing deliberately. Legacy founding tenants (no lead) are
 never listed or touched.
 
+P0-2 (21 Dec 2026): the dry-run ALSO reports every tenant whose
+Profile.menu_only_mode flag desyncs from its plan (starter plan with
+flag False would otherwise keep marketplace ordering/discovery it
+never bought; growth/pro with flag True is hidden from discovery it
+paid for). Marketplace surfaces now gate on plan-or-flag (most
+restrictive wins), so a desync is safe but still wrong: the report
+names it for a deliberate operator fix. The desync section is
+REPORT-ONLY even under ``--apply`` -- flipping a billed tenant's
+product flag is an operator decision, not a side effect of healing
+open-ended subscriptions.
+
 Dry-run by default (report only). ``--apply`` starts a fresh trial
 (TRIAL_DAYS) from now, sets tenant.owner from the lead's owner account
 when missing, and aligns Profile.menu_only_mode with the plan. It
@@ -57,6 +68,31 @@ def open_ended_provisioned_tenants():
     return rows
 
 
+def menu_only_flag_desyncs():
+    """[(tenant, plan_code, menu_only_mode, expected)] for every tenant
+    whose Profile.menu_only_mode disagrees with its plan.
+
+    Expected flag: True iff the canonical plan is starter (P1). A
+    missing Profile counts as flag False (the model default), so a
+    starter tenant with no profile row is reported too. Covers ALL
+    tenants -- billed, trialing and legacy alike -- unlike the
+    open-ended-provisioned signature above.
+    """
+    from tenancy.models import Profile, Tenant
+    from tenancy.tiering import canonical_plan_code
+
+    flags = dict(Profile.objects.values_list("tenant_id", "menu_only_mode"))
+    rows = []
+    tenants = Tenant.objects.select_related("plan").order_by("id")
+    for tenant in tenants:
+        plan_code = getattr(getattr(tenant, "plan", None), "code", None)
+        expected = canonical_plan_code(plan_code) == "starter"
+        actual = bool(flags.get(tenant.id, False))
+        if actual != expected:
+            rows.append((tenant, plan_code, actual, expected))
+    return rows
+
+
 class Command(BaseCommand):
     help = "Report/heal open-ended subscriptions created by assisted provisioning."
 
@@ -68,6 +104,21 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         apply = options["apply"]
         with schema_context(get_public_schema_name()):
+            # P0-2 desync report: always listed (dry-run and --apply
+            # alike), never auto-healed here.
+            desyncs = menu_only_flag_desyncs()
+            if desyncs:
+                self.stdout.write(
+                    f"menu_only_mode flag/plan desync: {len(desyncs)} tenant(s) "
+                    "(report only; marketplace gates on plan-or-flag, "
+                    "most restrictive wins):")
+                for tenant, plan_code, actual, expected in desyncs:
+                    self.stdout.write(
+                        f"  desync tenant={tenant.slug} id={tenant.id} "
+                        f"plan={plan_code} menu_only_mode={actual} "
+                        f"expected={expected}")
+            else:
+                self.stdout.write("No menu_only_mode flag/plan desync found.")
             rows = open_ended_provisioned_tenants()
             if not rows:
                 self.stdout.write("No open-ended provisioned subscriptions found.")
