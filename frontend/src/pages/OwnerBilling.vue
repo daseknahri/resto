@@ -217,12 +217,18 @@
             </svg>
           </div>
 
-          <!-- Coming soon badge -->
+          <!-- Coming soon / unpriced badge: not sellable, can_request=false -->
           <span
             v-if="!target.is_active"
             class="absolute start-3 top-3 rounded-full border border-sky-700/50 bg-sky-900/30 px-2 py-0.5 text-[10px] font-semibold text-sky-400"
           >
             {{ t('common.soon') }}
+          </span>
+          <span
+            v-else-if="target.can_request_reason === 'plan_unpriced'"
+            class="absolute start-3 top-3 rounded-full border border-amber-700/50 bg-amber-900/30 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
+          >
+            {{ t('pricing.priceTodo') }}
           </span>
 
           <div class="space-y-4 pe-6">
@@ -380,6 +386,8 @@
           <div class="min-w-0">
             <p class="text-sm font-semibold text-slate-100">{{ target.name }}</p>
             <p v-if="targetPriceLabel(target)" class="text-xs tabular-nums text-slate-400">{{ targetPriceLabel(target) }}</p>
+            <span v-if="!target.is_active" class="mt-1 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ t('common.soon') }}</span>
+            <span v-else-if="target.can_request_reason === 'plan_unpriced'" class="mt-1 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ t('pricing.priceTodo') }}</span>
           </div>
           <button
             type="button"
@@ -931,9 +939,9 @@ const pendingPlanName = computed(
     ''
 )
 
-// Founding price display (99 menu-only / 249 full POS, config only):
-// API price wins; lib/pricing founding fallback covers an unseeded tier so
-// billing never shows a plan without its decided price.
+// Stored plan price display (99 menu-only / 249 full POS seeds): the
+// API price is the only price. A null price shows no label at all —
+// no founding fallback for a cleared price (P0-3).
 const priceLabel = (code, priceMonthly, currency, period, priceStatus) => {
   const resolved = resolvePlanPricing(
     priceMonthly !== null && priceMonthly !== undefined && priceMonthly !== ''

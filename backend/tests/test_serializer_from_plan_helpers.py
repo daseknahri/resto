@@ -21,7 +21,13 @@ from sales.serializers import AdminPlanFeatureFlagPlanSerializer, TierUpgradeTar
 # ── plan helper ───────────────────────────────────────────────────────────────
 
 def _plan(code="growth", name="Growth", is_active=True):
-    return SimpleNamespace(code=code, name=name, is_active=is_active)
+    from decimal import Decimal
+
+    return SimpleNamespace(
+        code=code, name=name, is_active=is_active,
+        price_monthly=Decimal("149.00"), currency="MAD",
+        billing_period="monthly",
+    )
 
 
 def _flag_obj(key="online_ordering", enabled=True, config=None):
@@ -96,12 +102,21 @@ class TierUpgradeTargetSerializerFromPlanTests(SimpleTestCase):
         self.assertEqual(result["price_monthly"], "249.00")
         self.assertEqual(result["currency"], "MAD")
         self.assertEqual(result["billing_period"], "monthly")
+        # Priced but inactive: shown, never requestable (P0-3).
+        self.assertFalse(result["can_request"])
+        self.assertEqual(result["can_request_reason"], "plan_inactive")
+        self.assertFalse(result["is_sellable"])
 
     def test_unpriced_plan_price_is_none_with_defaults(self):
-        result = self._call()  # _plan() carries no price attrs
+        plan = SimpleNamespace(code="growth", name="Growth", is_active=True)
+        result = self._call(plan=plan)  # no price attrs at all
         self.assertIsNone(result["price_monthly"])
         self.assertEqual(result["currency"], "MAD")
         self.assertEqual(result["billing_period"], "monthly")
+        # Unpriced: not sellable, no founding fallback (P0-3).
+        self.assertFalse(result["can_request"])
+        self.assertEqual(result["can_request_reason"], "plan_unpriced")
+        self.assertFalse(result["is_sellable"])
 
     def test_max_staff_accounts_defaults_to_zero_when_absent(self):
         ents = {k: v for k, v in _BASE_ENTITLEMENTS.items() if k != "max_staff_accounts"}

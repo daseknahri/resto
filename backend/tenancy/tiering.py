@@ -146,6 +146,40 @@ def is_plan_upgrade(current_code: str | None, target_code: str | None) -> bool:
     return plan_tier_order(target_code) > plan_tier_order(current_code)
 
 
+def plan_not_sellable_reason(plan) -> str | None:
+    """Single sellability rule (21 Dec 2026 P0-3): a tier is sellable
+    only when it is active AND carries a positive price. Pausing a tier
+    (``is_active=False``) or clearing ``price_monthly`` in the admin
+    must stop every selling surface -- landing CTA, signup/provision,
+    upgrade/downgrade targets -- with the same reason code. Seed prices
+    are defaults stored on the Plan row; there is no founding-price
+    fallback for a null/zero price anywhere. Accepts a Plan instance
+    or a ``.values()`` dict. Returns None when sellable."""
+    if plan is None:
+        return "plan_unavailable"
+    if isinstance(plan, dict):
+        is_active = plan.get("is_active", True)
+        price = plan.get("price_monthly")
+    else:
+        is_active = getattr(plan, "is_active", True)
+        price = getattr(plan, "price_monthly", None)
+    if not is_active:
+        return "plan_inactive"
+    try:
+        from decimal import Decimal
+
+        amount = Decimal(str(price)) if price is not None else Decimal("0")
+    except Exception:
+        amount = Decimal("0")
+    if amount <= 0:
+        return "plan_unpriced"
+    return None
+
+
+def is_plan_sellable(plan) -> bool:
+    return plan_not_sellable_reason(plan) is None
+
+
 def product_code_for_plan(code, menu_only_mode=False):
     """Effective product. menu_only_mode (legacy P1 flag) wins over plan.
 

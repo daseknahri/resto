@@ -20,7 +20,12 @@ from django_tenants.utils import (
 from django.utils.text import slugify
 
 from tenancy.models import Domain, Plan, Profile, Tenant
-from tenancy.tiering import canonical_plan_code, external_plan_code, is_plan_upgrade
+from tenancy.tiering import (
+    canonical_plan_code,
+    external_plan_code,
+    is_plan_upgrade,
+    plan_not_sellable_reason,
+)
 from .messaging import (
     build_activation_message,
     build_activation_url,
@@ -510,15 +515,20 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
             if plan is None:
                 _log_provisioning_event("lead_provision_blocked", lead_id=lead.id, reason="plan_missing")
                 raise ValueError("Lead has no plan selected. Assign a plan before provisioning.")
-            if not getattr(plan, "is_active", True):
+            _sellable_reason = plan_not_sellable_reason(plan)
+            if _sellable_reason is not None:
                 _log_provisioning_event(
                     "lead_provision_blocked",
                     lead_id=lead.id,
-                    reason="plan_inactive",
+                    reason=_sellable_reason,
                     plan_code=getattr(plan, "code", ""),
                 )
+                if _sellable_reason == "plan_inactive":
+                    raise ValueError(
+                        f"Plan '{external_plan_code(plan.code)}' is not launched yet. Keep lead on waitlist or activate the plan first."
+                    )
                 raise ValueError(
-                    f"Plan '{external_plan_code(plan.code)}' is not launched yet. Keep lead on waitlist or activate the plan first."
+                    f"Plan '{external_plan_code(plan.code)}' has no price set. Keep lead on waitlist or set price_monthly first."
                 )
             preview = preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug)
             slug = preview["resolved_slug"]
@@ -1030,6 +1040,18 @@ def create_tier_upgrade_request(
             if not is_plan_upgrade(_current_code, getattr(target_plan, "code", "")):
                 raise ValueError("Target plan must be higher than current plan.")
 
+            _sellable_reason = plan_not_sellable_reason(target_plan)
+            if _sellable_reason == "plan_inactive":
+                raise ValueError(
+                    f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. "
+                    "It cannot be requested until it is activated."
+                )
+            if _sellable_reason is not None:
+                raise ValueError(
+                    f"Plan '{external_plan_code(target_plan.code)}' has no price set. "
+                    "It cannot be requested until price_monthly is set."
+                )
+
             if TierUpgradeRequest.objects.filter(
                 tenant=tenant_obj,
                 status=TierUpgradeRequest.Status.PENDING,
@@ -1109,9 +1131,14 @@ def decide_tier_upgrade_request(
             # never the old open-ended, never-billed subscription, and
             # Profile.menu_only_mode is cleared so a 99 -> 149/249 owner
             # is not left product-blocked on the plan they just bought.
-            if not getattr(target_plan, "is_active", True):
+            _sellable_reason = plan_not_sellable_reason(target_plan)
+            if _sellable_reason == "plan_inactive":
                 raise ValueError(
                     f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. Activate this plan before approval."
+                )
+            if _sellable_reason is not None:
+                raise ValueError(
+                    f"Plan '{external_plan_code(target_plan.code)}' has no price set. Set price_monthly before approval."
                 )
 
             from tenancy.menu_only import tenant_menu_only_mode

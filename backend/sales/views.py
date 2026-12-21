@@ -36,6 +36,7 @@ from tenancy.tiering import (
     external_plan_code,
     plan_display_name,
     plan_feature_flag_catalog,
+    plan_not_sellable_reason,
     plan_tier_order,
     product_code_for_plan,
     is_plan_upgrade,
@@ -2869,11 +2870,16 @@ class TierUpgradeTargetsView(APIView):
                     # Proration quote UI (21 Dec): the exact amount
                     # approval will collect today, shown BEFORE the
                     # owner requests -- never a surprise at payment.
-                    try:
-                        item["proration_quote"] = serialize_proration_quote(
-                            upgrade_proration_quote(tenant_obj, _effective_plan, plan)
-                        )
-                    except ValueError:
+                    # An inactive/unpriced tier gets no quote: it is
+                    # not sellable (can_request=False + reason, P0-3).
+                    if item["is_sellable"]:
+                        try:
+                            item["proration_quote"] = serialize_proration_quote(
+                                upgrade_proration_quote(tenant_obj, _effective_plan, plan)
+                            )
+                        except ValueError:
+                            item["proration_quote"] = None
+                    else:
                         item["proration_quote"] = None
                     targets.append(item)
                 elif plan_tier_order(getattr(plan, "code", "")) < plan_tier_order(_current_code):
@@ -2881,6 +2887,10 @@ class TierUpgradeTargetsView(APIView):
                         TierUpgradeTargetSerializer.from_plan(
                             plan,
                             can_request=_pending_plan_code is None,
+                            can_request_reason=(
+                                "pending_downgrade_exists"
+                                if _pending_plan_code is not None else None
+                            ),
                         )
                     )
 
@@ -2899,9 +2909,10 @@ class TierUpgradeTargetsView(APIView):
                     getattr(current_plan, "code", ""),
                     fallback=getattr(current_plan, "name", ""),
                 ),
-                # Founding price display in billing (config only — no
-                # collection rail yet): the owner sees what their tier and
-                # each upgrade target cost, e.g. 99 menu-only / 249 full.
+                # Stored plan price display in billing: the owner sees
+                # what their tier and each upgrade target cost, e.g.
+                # 99 menu-only / 249 full. Null price -> null here, no
+                # founding fallback (P0-3).
                 "current_price_monthly": (
                     str(_current_amount) if _current_amount > 0 else None
                 ),
@@ -3994,10 +4005,13 @@ class PublicPlanPricingView(APIView):
     menu + WhatsApp 99 MAD/mo (internal code "starter"), online ordering
     149 MAD/mo ("growth", decided-for-start 19 Dec 2026) and full POS
     249 MAD/mo ("pro"): a priced-but-inactive tier must still show its
-    price on the landing instead of "Price TBD", with is_active telling
-    the UI to badge it honestly. To hide a tier entirely, clear its
-    price AND deactivate it. price_status comes from tenancy.tiering
-    PRODUCTS (single source of truth), never hardcoded here.
+    price on the landing instead of "Price TBD", badged Soon with a
+    disabled CTA. Sellable = active AND priced (P0-3): is_sellable /
+    not_sellable_reason carry that rule so no surface invents its own.
+    To hide a tier entirely, clear its price AND deactivate it (the row
+    then drops out and the UI treats the tier as not sellable).
+    price_status comes from tenancy.tiering PRODUCTS (single source
+    of truth), never hardcoded here.
 
     Codes are EXTERNAL (starter -> basic, tenancy.tiering): returning the
     raw internal code was the plan-code mismatch that made every landing
@@ -4019,6 +4033,8 @@ class PublicPlanPricingView(APIView):
                 "currency": p["currency"] or "MAD",
                 "billing_period": p["billing_period"] or "monthly",
                 "is_active": bool(p["is_active"]),
+                "is_sellable": plan_not_sellable_reason(p) is None,
+                "not_sellable_reason": plan_not_sellable_reason(p),
                 "product_code": product_code_for_plan(p["code"]),
                 "price_status": PRODUCTS.get(
                     product_code_for_plan(p["code"]), {}

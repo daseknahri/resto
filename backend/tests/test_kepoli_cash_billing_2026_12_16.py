@@ -242,12 +242,17 @@ class CommercialFinalGapTests(TransactionTestCase):
         sub = Subscription.objects.get(tenant=self.tenant)
         self.assertEqual(sub.end_date, far_end)
 
-    def test_zero_plan_price_falls_back_and_unknown_plan_refuses_zero_invoice(self):
+    def test_zero_or_null_plan_price_never_bills_founding_fallback(self):
+        # P0-3 (21 Dec 2026): clearing/zeroing price_monthly makes the
+        # tier not sellable; plan_amount is 0 (never the old founding
+        # 99) and invoice issuance refuses a zero amount.
         from sales.billing import ensure_invoice_for_period, plan_amount
         from tenancy.models import Plan
 
         self.plan.price_monthly = Decimal("0.00")
-        self.assertEqual(plan_amount(self.plan), Decimal("99.00"))
+        self.assertEqual(plan_amount(self.plan), Decimal("0.00"))
+        self.plan.price_monthly = None
+        self.assertEqual(plan_amount(self.plan), Decimal("0.00"))
         unknown = Plan.objects.create(
             name="Mystery", code="mystery", price_monthly=Decimal("0.00")
         )

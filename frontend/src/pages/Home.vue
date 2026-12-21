@@ -301,10 +301,10 @@
           :aria-label="plan.name + ' — ' + (plan.available ? t('home.plans.planAvailable') : t('common.soon'))"
         >
           <div class="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" aria-hidden="true"></div>
-          <div v-if="plan.recommended" class="pointer-events-none absolute end-5 top-5 rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--color-secondary)]" aria-hidden="true">
+          <div v-if="plan.recommended && plan.available" class="pointer-events-none absolute end-5 top-5 rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--color-secondary)]" aria-hidden="true">
             {{ t("home.plans.planRecommended") }}
           </div>
-          <span v-if="plan.recommended" class="sr-only">{{ t("home.recommended") }}</span>
+          <span v-if="plan.recommended && plan.available" class="sr-only">{{ t("home.recommended") }}</span>
           <div class="flex items-center justify-between gap-3">
             <div class="min-w-0">
               <p class="ui-kicker">{{ t("common.plan") }}</p>
@@ -333,12 +333,23 @@
             </li>
           </ul>
           <RouterLink
+            v-if="plan.available"
             :to="{ name: 'lead', query: { plan: plan.code } }"
             class="ui-press mt-7 inline-flex w-full items-center justify-center rounded-full border px-4 py-2.5 text-sm font-semibold transition-colors ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
             :class="plan.recommended ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/10 text-[var(--color-secondary)] hover:bg-[var(--color-secondary)]/20' : 'border-slate-700 text-slate-100 hover:border-slate-500 hover:bg-slate-800/50'"
           >
             {{ plan.cta }}
           </RouterLink>
+          <!-- Inactive/unpriced tier (P0-3): Soon, no signup CTA. -->
+          <button
+            v-else
+            type="button"
+            disabled
+            aria-disabled="true"
+            class="mt-7 inline-flex w-full cursor-not-allowed items-center justify-center rounded-full border border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-400 opacity-60 ui-touch-target"
+          >
+            {{ t("common.soon") }}
+          </button>
         </article>
       </div>
     </section>
@@ -402,8 +413,8 @@ const brandDomain = BRAND_DOMAIN;
 const demoUrl = DEMO_MENU_URL;
 
 // Live pricing fetched from /api/public/plans/ — populated on mount.
-// Founding fallback (99 / 149 / 249, lib/pricing) covers an
-// unreachable API or unseeded tier, so a card never shows "Price TBD".
+// No founding fallback (P0-3): until the live row proves a tier active
+// + priced, its card reads Soon with a disabled CTA.
 const livePricing = ref({});
 onMounted(async () => {
   livePricing.value = await fetchPlanPricing();
@@ -412,7 +423,7 @@ onMounted(async () => {
 /**
  * The three products (19 Dec 2026): menu + WhatsApp (basic, 99 MAD/mo),
  * online ordering (growth, 149 MAD/mo decided-for-start) and full POS
- * (pro, 249 MAD/mo). Price resolution (live API > founding fallback)
+ * (pro, 249 MAD/mo). Price + sellability resolution (live API only)
  * lives in lib/pricing so landing, lead form and billing agree.
  */
 const planCard = (code, recommended) => {
@@ -426,7 +437,9 @@ const planCard = (code, recommended) => {
       t(`home.plans.${code}.feature2`),
       t(`home.plans.${code}.feature3`),
     ],
-    available: true,
+    // Sellable = live row active + priced (P0-3); anything else is
+    // Soon with a disabled CTA, never a signup link.
+    available: resolved.isSellable,
     recommended,
     cta: t(`home.plans.${code}.cta`),
     price: formatPlanPrice(resolved.price),

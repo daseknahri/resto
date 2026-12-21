@@ -77,6 +77,7 @@ describe("LeadCapture — mount smoke", () => {
 
   afterEach(() => {
     routeState.query = {};
+    vi.unstubAllGlobals();
   });
 
   // ── (1) default render — empty route query ──────────────────────────────────
@@ -123,5 +124,34 @@ describe("LeadCapture — mount smoke", () => {
     expect(wrapper.find(".ui-stat-value").text()).toBe("leadCapture.planNamePro");
     // Heading still renders in this variation.
     expect(wrapper.text()).toContain("signup.title");
+  });
+
+  // ── (3) inactive/unpriced tiers disabled (P0-3) ──────────────────────────
+  // growth paused, pro price cleared: both cards disabled + badged, a
+  // ?plan=pro deep link lands on the first sellable tier (basic).
+  it("disables inactive/unpriced plan cards and reselects a sellable tier", async () => {
+    routeState.query = { plan: "pro" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve([
+          { code: "basic", price_monthly: "99.00", currency: "MAD", billing_period: "monthly", is_active: true },
+          { code: "growth", price_monthly: "149.00", currency: "MAD", billing_period: "monthly", is_active: false },
+          { code: "pro", price_monthly: null, currency: "MAD", billing_period: "monthly", is_active: true },
+        ]),
+      }))
+    );
+    const wrapper = mountPage();
+    await flushPromises();
+    const cards = wrapper.findAll(".ui-selection-card");
+    expect(cards).toHaveLength(3);
+    expect(cards[0].attributes("disabled")).toBeUndefined();
+    expect(cards[1].attributes("disabled")).toBeDefined();
+    expect(cards[2].attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("common.soon");
+    expect(wrapper.text()).toContain("pricing.priceTodo");
+    // Deep-linked pro is not sellable -> selection fell back to basic.
+    expect(wrapper.find(".ui-stat-value").text()).toBe("leadCapture.planNameBasic");
   });
 });
