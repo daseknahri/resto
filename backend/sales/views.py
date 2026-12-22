@@ -1348,6 +1348,32 @@ class AdminTenantLifecycleView(APIView):
             # concurrent-index migrations) inside this request.
             tenant.auto_create_schema = False
             tenant.save(update_fields=update_fields)
+            if action == "reactivate":
+                # Next13 A carried (reactivate override window): the
+                # flip to ACTIVE never let a tenant with suspended
+                # arrears trade -- the guard's next sync re-suspended
+                # it, so the override only flickered the marketplace
+                # listing and the admin response/audit claimed ACTIVE.
+                # Sync now and answer with the truthful state: hard
+                # stop lifted, billing suspension stands until the
+                # arrears are settled. Best-effort + logged, like the
+                # pre-suspend/pre-cancel syncs.
+                try:
+                    from .billing import sync_tenant_billing
+
+                    sync_tenant_billing(tenant)
+                    tenant.refresh_from_db(fields=[
+                        "is_active", "lifecycle_status", "suspended_at",
+                        "payment_overdue_since"])
+                    if (tenant.lifecycle_status
+                            == Tenant.LifecycleStatus.SUSPENDED):
+                        detail = (
+                            "Tenant reactivated; billing suspension "
+                            "remains until arrears are settled.")
+                except Exception:
+                    logger.exception(
+                        "lifecycle reactivate: billing sync failed "
+                        "tenant_id=%s slug=%s", tenant.id, tenant.slug)
             if action not in ("suspend", "reactivate"):
                 # Cancel clears pending tier intents (22 Dec next5 A):
                 # a pending upgrade / scheduled downgrade must not
@@ -1504,6 +1530,10 @@ class AdminTenantDeliveryView(APIView):
                 raw = body["delivery_radius_km"]
                 if raw in (None, "", "null"):
                     profile.delivery_radius_km = None
+                elif isinstance(raw, bool):
+                    # Next13 A fresh: float(True) silently set a 1 km
+                    # radius. A boolean is not a distance.
+                    return Response({"detail": "Invalid delivery_radius_km.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 else:
                     try:
                         rv = float(raw)
@@ -1542,11 +1572,19 @@ class AdminTenantDeliveryView(APIView):
                 update_fields.append("marketplace_commission_pct")
 
             if "platform_delivery_enabled" in body:
-                profile.platform_delivery_enabled = bool(body["platform_delivery_enabled"])
+                # Next13 A fresh: bool("false") enrolled the tenant in
+                # the platform delivery network. Strict boolean only.
+                if not isinstance(body["platform_delivery_enabled"], bool):
+                    return Response({"detail": "platform_delivery_enabled must be a boolean.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                profile.platform_delivery_enabled = body["platform_delivery_enabled"]
                 update_fields.append("platform_delivery_enabled")
 
             if "delivery_zone_description" in body:
-                profile.delivery_zone_description = str(body["delivery_zone_description"] or "")[:200]
+                # Next13 A fresh: a list stored as "['medina']".
+                _zone = body["delivery_zone_description"]
+                if _zone is not None and not isinstance(_zone, str):
+                    return Response({"detail": "delivery_zone_description must be text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                profile.delivery_zone_description = (_zone or "")[:200]
                 update_fields.append("delivery_zone_description")
 
             if update_fields:

@@ -179,8 +179,13 @@ class ReactivateOverdueMarkerTests(Next8ABase):
             tenant_id=tenant.id)
         self.assertEqual(resp.status_code, 200)
         tenant.refresh_from_db()
+        # Next13 A: reactivate syncs before answering -- with a
+        # suspended arrears invoice the truthful state is the billing
+        # suspension (hard stop lifted, is_active True), not an ACTIVE
+        # flicker the next sync undoes. The overdue marker is kept.
+        self.assertTrue(tenant.is_active)
         self.assertEqual(tenant.lifecycle_status,
-                         Tenant.LifecycleStatus.ACTIVE)
+                         Tenant.LifecycleStatus.SUSPENDED)
         self.assertIsNotNone(tenant.payment_overdue_since)
         self.assertEqual(tenant.payment_overdue_since, overdue_since)
 
