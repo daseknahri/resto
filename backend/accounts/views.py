@@ -4695,6 +4695,50 @@ class AdminCustomerDetailView(APIView):
                     {"detail": f"{_toggle} must be true or false."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+        # Next13 C fresh: name/phone/email lists were str()-coerced
+        # into the identity row, and the profile validation ran AFTER
+        # is_suspended was saved -- a PATCH answering 400 (bad email)
+        # had already suspended the customer/driver. Validate the
+        # whole profile leg strict before any save or audit below.
+        _profile = {}
+        for _field in ("name", "phone", "email"):
+            if (_field in request.data
+                    and request.data[_field] is not None
+                    and not isinstance(request.data[_field], str)):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        if "name" in request.data:
+            _name = (request.data["name"] or "").strip()
+            if len(_name) > 80:
+                return Response({"detail": "Name must be 80 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
+            _profile["name"] = _name
+        if "phone" in request.data:
+            _phone = (request.data["phone"] or "").strip()
+            if len(_phone) > 30:
+                return Response({"detail": "Phone must be 30 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
+            if _phone and Customer.objects.filter(phone=_phone).exclude(pk=c.pk).exists():
+                return Response({"detail": "Phone is already used by another customer."}, status=status.HTTP_400_BAD_REQUEST)
+            if _phone != (c.phone or ""):
+                # M-17: the verified identity changed — the old
+                # verification no longer applies.
+                _profile["phone_verified"] = False
+            _profile["phone"] = _phone
+        if "email" in request.data:
+            _email = (request.data["email"] or "").strip().lower()
+            if len(_email) > 254 or (_email and "@" not in _email):
+                return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+            if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
+                return Response(
+                    {"detail": "This email is already linked to another account.", "code": "email_taken"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _email != (c.email or "").lower():
+                # M-17: the verified identity changed (or was cleared) —
+                # the old verification no longer applies.
+                _profile["email_verified"] = False
+            _profile["email"] = _email
         reopened_deliveries = 0
         frozen_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
@@ -4713,38 +4757,7 @@ class AdminCustomerDetailView(APIView):
                 "CUSTOMER_SUSPENDED", request, customer_id,
                 {"customer_id": customer_id, "is_suspended": new_value},
             )
-        if any(k in request.data for k in ("name", "phone", "email")):
-            _profile = {}
-            if "name" in request.data:
-                _name = str(request.data["name"] or "").strip()
-                if len(_name) > 80:
-                    return Response({"detail": "Name must be 80 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
-                _profile["name"] = _name
-            if "phone" in request.data:
-                _phone = str(request.data["phone"] or "").strip()
-                if len(_phone) > 30:
-                    return Response({"detail": "Phone must be 30 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
-                if _phone and Customer.objects.filter(phone=_phone).exclude(pk=c.pk).exists():
-                    return Response({"detail": "Phone is already used by another customer."}, status=status.HTTP_400_BAD_REQUEST)
-                if _phone != (c.phone or ""):
-                    # M-17: the verified identity changed — the old
-                    # verification no longer applies.
-                    _profile["phone_verified"] = False
-                _profile["phone"] = _phone
-            if "email" in request.data:
-                _email = str(request.data["email"] or "").strip().lower()
-                if len(_email) > 254 or (_email and "@" not in _email):
-                    return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
-                if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
-                    return Response(
-                        {"detail": "This email is already linked to another account.", "code": "email_taken"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                if _email != (c.email or "").lower():
-                    # M-17: the verified identity changed (or was cleared) —
-                    # the old verification no longer applies.
-                    _profile["email_verified"] = False
-                _profile["email"] = _email
+        if _profile:
             for _k, _v in _profile.items():
                 setattr(c, _k, _v)
             # save() recomputes phone_digits from phone — include it or the
