@@ -706,9 +706,29 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             )
             tenant.lifecycle_status = Tenant.LifecycleStatus.SUSPENDED
             tenant.payment_overdue_since = tenant_row.payment_overdue_since or now
-        elif overdue_invoice is not None and tenant_row.payment_overdue_since is None:
-            Tenant.objects.filter(pk=tenant.id).update(payment_overdue_since=now)
-            tenant.payment_overdue_since = now
+        elif overdue_invoice is not None and suspended_invoice is None:
+            # Grace, not suspension: the oldest suspended invoice was
+            # settled and only a newer invoice is inside its grace
+            # window. Lift a billing suspension back to ACTIVE (the
+            # marketplace listing keys on lifecycle_status, so staying
+            # SUSPENDED hid a tenant the guard already lets trade);
+            # the overdue marker stays until fully paid up. An admin
+            # hard stop (is_active=False) is never lifted here.
+            updates = {}
+            if tenant_row.payment_overdue_since is None:
+                updates["payment_overdue_since"] = now
+                tenant.payment_overdue_since = now
+            if (
+                tenant_row.lifecycle_status == Tenant.LifecycleStatus.SUSPENDED
+                and tenant_row.is_active
+            ):
+                updates.update(
+                    lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
+                    suspended_at=None,
+                )
+                tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
+            if updates:
+                Tenant.objects.filter(pk=tenant.id).update(**updates)
         elif (
             not any(i.due_date <= today for i in unpaid)
             and tenant_row.payment_overdue_since is not None
@@ -892,15 +912,44 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
     if trial_ends_at:
         trial_days_left = max(0, (timezone.localtime(trial_ends_at).date() - today).days)
 
+    # Effective status, not the stored one: billing_state is also read
+    # without a preceding sync, and a stored "due" invoice past grace
+    # must read suspended (arrears_state already judged it so; the two
+    # disagreed and the banner said due while reminders said suspended).
+    effective = {i.id: invoice_effective_status(i, today) for i in unpaid}
+    current_effective = (
+        effective.get(current.id, current.status) if current is not None else None
+    )
     status = "active"
-    if any(i.status == SubscriptionInvoice.Status.SUSPENDED for i in unpaid):
+    if SubscriptionInvoice.Status.SUSPENDED in effective.values():
         status = "suspended"
-    elif any(i.status == SubscriptionInvoice.Status.OVERDUE for i in unpaid):
+    elif any(
+        s in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.GRACE)
+        for s in effective.values()
+    ):
         status = "grace"
     elif in_trial:
         status = "trialing"
-    elif current is not None and current.status == SubscriptionInvoice.Status.DUE:
+    elif current_effective == SubscriptionInvoice.Status.DUE:
         status = "due"
+    invoice_payloads = []
+    for invoice in invoices:
+        payload = serialize_invoice(invoice)
+        eff = effective.get(invoice.id)
+        if eff is not None and eff != payload["status"]:
+            payload["status"] = eff
+            payload["phase"] = (
+                "grace" if eff == SubscriptionInvoice.Status.OVERDUE else eff
+            )
+            payload["is_overdue"] = eff in (
+                SubscriptionInvoice.Status.OVERDUE,
+                SubscriptionInvoice.Status.SUSPENDED,
+            )
+        invoice_payloads.append(payload)
+    current_payload = next(
+        (p for p in invoice_payloads if current is not None and p["id"] == current.id),
+        None,
+    )
 
     arrears = arrears_state(invoices, today=today)
     return {
@@ -914,7 +963,8 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         "grace_days": grace_days(),
         "grace_ends_at": (
             (current.due_date + timedelta(days=grace_days())).isoformat()
-            if current is not None and current.status == SubscriptionInvoice.Status.OVERDUE
+            if current is not None
+            and current_effective == SubscriptionInvoice.Status.OVERDUE
             else None
         ),
         "subscription_status": getattr(sub, "status", None) if sub else None,
@@ -927,8 +977,8 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             sub.pending_plan_effective_date.isoformat()
             if sub is not None and getattr(sub, "pending_plan_effective_date", None) else None
         ),
-        "current_invoice": serialize_invoice(current) if current is not None else None,
-        "invoices": [serialize_invoice(i) for i in invoices],
+        "current_invoice": current_payload,
+        "invoices": invoice_payloads,
         "amount_due": (
             str(current.amount)
             if current is not None

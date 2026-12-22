@@ -35,12 +35,19 @@ class TenantAdminSaveModelTests(SimpleTestCase):
         return tenant
 
     def _save(self, tenant, previous):
+        # Pin to the next4 A contract: save_model also reads plan_id
+        # (billing alignment) and syncs/shifts billing on cancel /
+        # reactivate -- stub those DB effects in this SimpleTestCase.
+        if len(previous) == 2:
+            previous = (*previous, None)
         qs = MagicMock()
         qs.values_list.return_value.first.return_value = previous
         with (
             patch.object(Tenant.objects, "filter", return_value=qs),
             patch("tenancy.admin.log_admin_action") as log_action,
             patch.object(self.model_admin, "message_user") as message_user,
+            patch("sales.billing.sync_tenant_billing"),
+            patch("sales.billing.shift_billing_anchor_after_cancel"),
         ):
             self.model_admin.save_model(self.request, tenant, None, True)
         return log_action, message_user

@@ -1125,9 +1125,13 @@ class AdminTenantListView(APIView):
             from .models import Subscription
             primary_domain_rows = Domain.objects.filter(tenant_id=OuterRef("pk"), is_primary=True).order_by("id")
             fallback_domain_rows = Domain.objects.filter(tenant_id=OuterRef("pk")).order_by("id")
+            # Latest live subscription (trialing included): a trialing
+            # tenant showed no end date, and -start_date could pick a
+            # stale row over the subscription billing actually uses
+            # (latest by -created_at/-id, sales.billing).
             active_sub_end_date = Subscription.objects.filter(
-                tenant_id=OuterRef("pk"), status="active"
-            ).order_by("-start_date").values("end_date")[:1]
+                tenant_id=OuterRef("pk"), status__in=("active", "trialing")
+            ).order_by("-created_at", "-id").values("end_date")[:1]
             queryset = (
                 Tenant.objects.select_related("plan", "owner")
                 .annotate(
@@ -2947,14 +2951,15 @@ class TierUpgradeTargetsView(APIView):
                         item["proration_quote"] = None
                     targets.append(item)
                 elif plan_tier_order(getattr(plan, "code", "")) < plan_tier_order(_current_code):
+                    # can_request stays True with a pending downgrade:
+                    # schedule_tier_downgrade supports re-scheduling a
+                    # different target (repricing the abandoned tier
+                    # back), so the targets surface must not trap the
+                    # owner behind cancel-first.
                     downgrade_targets.append(
                         TierUpgradeTargetSerializer.from_plan(
                             plan,
-                            can_request=_pending_plan_code is None,
-                            can_request_reason=(
-                                "pending_downgrade_exists"
-                                if _pending_plan_code is not None else None
-                            ),
+                            can_request=True,
                         )
                     )
 
@@ -2969,8 +2974,10 @@ class TierUpgradeTargetsView(APIView):
                 "current_tier_code": external_plan_code(_current_code),
                 "current_product_code": product_code_for_plan(_current_code),
                 "approvals_held_proration": False,
+                # Menu-only tenant on a higher Plan row: name the
+                # product they pay for, matching current_tier_code.
                 "current_tier_name": plan_display_name(
-                    getattr(current_plan, "code", ""),
+                    "starter" if _menu_only else getattr(current_plan, "code", ""),
                     fallback=getattr(current_plan, "name", ""),
                 ),
                 # Stored plan price display in billing: the owner sees

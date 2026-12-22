@@ -28,6 +28,7 @@ vi.mock("../../lib/api", () => ({
 }));
 
 import AdminBilling from "../AdminBilling.vue";
+import api from "../../lib/api";
 
 const invoice = (overrides = {}) => ({
   id: 1,
@@ -49,6 +50,9 @@ const invoice = (overrides = {}) => ({
 let wrapper;
 beforeEach(() => {
   _rows = [];
+  api.post.mockClear();
+  api.post.mockResolvedValue({ data: {} });
+  window.confirm = vi.fn(() => true);
 });
 afterEach(() => {
   wrapper?.unmount();
@@ -69,5 +73,42 @@ describe("AdminBilling", () => {
       .findAll("button")
       .filter((b) => b.text().includes("adminBilling.recordPayment"));
     expect(buttons).toHaveLength(1);
+  });
+
+  it("confirms before recording a payment and honours cancel", async () => {
+    _rows = [invoice({ id: 1, status: "due" })];
+    window.confirm = vi.fn(() => false);
+    wrapper = shallowMount(AdminBilling);
+    await flushPromises();
+    const button = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("adminBilling.recordPayment"));
+    await button.trigger("click");
+    await flushPromises();
+    expect(window.confirm).toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+
+    window.confirm = vi.fn(() => true);
+    await button.trigger("click");
+    await flushPromises();
+    expect(api.post).toHaveBeenCalledWith(
+      "/admin/billing/invoices/1/record-cash/",
+      expect.objectContaining({ amount: "99.00", method: "cash" })
+    );
+  });
+
+  it("surfaces the backend refusal detail", async () => {
+    _rows = [invoice({ id: 1, status: "due" })];
+    api.post.mockRejectedValueOnce({
+      response: { data: { detail: "already recorded as paid by cash" } },
+    });
+    wrapper = shallowMount(AdminBilling);
+    await flushPromises();
+    const button = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("adminBilling.recordPayment"));
+    await button.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("already recorded as paid by cash");
   });
 });

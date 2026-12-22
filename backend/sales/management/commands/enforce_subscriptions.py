@@ -91,6 +91,16 @@ class Command(BaseCommand):
             )
 
         apply = options["apply"]
+        # Validate BEFORE the apply block: sync + reminder emails are
+        # side effects, and a typo'd --grace-days must not send them
+        # and only then fail (21 Dec next4 A).
+        grace_days = options["grace_days"]
+        if grace_days is None:
+            grace_days = Tenant.GRACE_PERIOD_DAYS
+        if grace_days < 0:
+            raise CommandError("--grace-days must be >= 0.")
+        if grace_days > 365:
+            raise CommandError("--grace-days must be <= 365.")
         reminders_sent = 0
         if apply:
             # Generate cash invoices + apply grace/suspend transitions for
@@ -115,12 +125,6 @@ class Command(BaseCommand):
                         _tenant.id, _tenant.slug,
                     )
                     continue
-        grace_days = options["grace_days"]
-        if grace_days is None:
-            grace_days = Tenant.GRACE_PERIOD_DAYS
-        if grace_days < 0:
-            raise CommandError("--grace-days must be >= 0.")
-
         now = timezone.now()
         # Local date, matching sales.billing sync (21 Dec next3 A):
         # now.date() is UTC and disagreed at the day boundary.
