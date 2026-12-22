@@ -12,6 +12,8 @@ POST /api/admin/billing/invoices/<id>/record-cash/
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import logging
 import os
@@ -19,7 +21,7 @@ import re
 import urllib.parse
 import urllib.request
 import json as jsonlib
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
@@ -845,6 +847,38 @@ class OwnerBillingView(APIView):
         return Response(state)
 
 
+
+def _encode_ledger_cursor(invoice) -> str:
+    """Opaque keyset cursor for the admin ledger ordering (next11 A):
+    (unpaid_rank, due_date, -period_start, -id). Offset load-more
+    dup/skipped rows whenever a payment or new invoice shifted the
+    ledger between pages; a cursor anchors on the last row seen."""
+    rank = 0 if invoice.status in (
+        SubscriptionInvoice.Status.DUE, SubscriptionInvoice.Status.OVERDUE,
+        SubscriptionInvoice.Status.GRACE, SubscriptionInvoice.Status.SUSPENDED,
+    ) else 1
+    raw = jsonlib.dumps(
+        [rank, invoice.due_date.isoformat(),
+         invoice.period_start.isoformat(), invoice.id],
+        separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_ledger_cursor(raw):
+    """(rank, due_date, period_start, id) or None when malformed."""
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        data = jsonlib.loads(base64.urlsafe_b64decode(padded.encode()))
+        rank, due, period, inv_id = data
+        if rank not in (0, 1) or isinstance(rank, bool):
+            return None
+        if not isinstance(inv_id, int) or isinstance(inv_id, bool) or inv_id < 1:
+            return None
+        return rank, date.fromisoformat(due), date.fromisoformat(period), inv_id
+    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
+        return None
+
+
 class AdminBillingInvoicesView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
@@ -866,6 +900,17 @@ class AdminBillingInvoicesView(APIView):
                 {"detail": "offset must be a non-negative integer."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Next11 A: keyset cursor (carried offset drift). Garbage or
+        # cursor+nonzero-offset is a 400 before any sync side effect.
+        _cursor = None
+        if "cursor" in request.query_params:
+            _cursor_raw = (request.query_params.get("cursor") or "").strip()
+            _cursor = _decode_ledger_cursor(_cursor_raw) if _cursor_raw else None
+            if _cursor is None or int(_offset_raw) != 0:
+                return Response(
+                    {"detail": "cursor is malformed or combined with offset."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         _status_raw = (request.query_params.get("status") or "").strip().lower()
         if _status_raw and _status_raw not in SubscriptionInvoice.Status.values:
             return Response(
@@ -1000,14 +1045,33 @@ class AdminBillingInvoicesView(APIView):
             total = qs.count()
             limit = int(_limit_raw)
             offset = int(_offset_raw)
-            rows = [serialize_invoice(i) for i in qs[offset : offset + limit]]
+            if _cursor is not None:
+                _rank, _due, _period, _cid = _cursor
+                qs = qs.filter(
+                    Q(_unpaid_rank__gt=_rank)
+                    | Q(_unpaid_rank=_rank, due_date__gt=_due)
+                    | Q(_unpaid_rank=_rank, due_date=_due,
+                        period_start__lt=_period)
+                    | Q(_unpaid_rank=_rank, due_date=_due,
+                        period_start=_period, id__lt=_cid)
+                )
+                fetched = list(qs[: limit + 1])
+            else:
+                fetched = list(qs[offset : offset + limit + 1])
+            has_more = len(fetched) > limit
+            page = fetched[:limit]
+            rows = [serialize_invoice(i) for i in page]
+            next_cursor = (
+                _encode_ledger_cursor(page[-1]) if has_more and page else None
+            )
         return Response(
             {
                 "invoices": rows,
                 "total": total,
                 "limit": limit,
                 "offset": offset,
-                "has_more": offset + len(rows) < total,
+                "has_more": has_more,
+                "next_cursor": next_cursor,
             }
         )
 
@@ -1016,14 +1080,23 @@ class AdminRecordCashView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
+        # Next11 A fresh: str() coerced a list/dict note into the
+        # ledger + audit ("['x']"). Text fields must be text.
+        _data = request.data or {}
+        for _field in ("note", "method"):
+            if _data.get(_field) is not None and not isinstance(_data.get(_field), str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         try:
             invoice = record_payment(
                 invoice_id,
                 actor=request.user,
-                amount=(request.data or {}).get("amount"),
-                note=str((request.data or {}).get("note") or ""),
+                amount=_data.get("amount"),
+                note=_data.get("note") or "",
                 request=request,
-                method=str((request.data or {}).get("method") or "cash"),
+                method=_data.get("method") or "cash",
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1040,11 +1113,19 @@ class AdminVoidInvoiceView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
+        # Next11 A fresh: reason=["x"] passed the required-reason
+        # audit gate as "['x']". The reason must be text.
+        _reason = (request.data or {}).get("reason")
+        if _reason is not None and not isinstance(_reason, str):
+            return Response(
+                {"detail": "reason must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             invoice = void_invoice(
                 invoice_id,
                 actor=request.user,
-                reason=str((request.data or {}).get("reason") or ""),
+                reason=_reason or "",
                 request=request,
             )
         except ValueError as exc:

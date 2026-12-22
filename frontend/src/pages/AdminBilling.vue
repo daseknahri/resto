@@ -121,6 +121,7 @@ const error = ref("");
 
 const total = ref(0);
 const hasMore = ref(false);
+const nextCursor = ref(null);
 const searchInput = ref("");
 const search = ref("");
 const PAGE_LIMIT = 500;
@@ -133,7 +134,12 @@ const load = async (append = false) => {
   loading.value = true;
   error.value = "";
   try {
-    const params = { limit: PAGE_LIMIT, offset: append ? invoices.value.length : 0 };
+    // Keyset cursor load-more (next11 A): offset dup/skipped rows
+    // when the ledger changed between pages. Offset stays as the
+    // first-page / fallback shape.
+    const params = { limit: PAGE_LIMIT };
+    if (append && nextCursor.value) params.cursor = nextCursor.value;
+    else params.offset = append ? invoices.value.length : 0;
     if (filter.value) params.status = filter.value;
     if (search.value) params.q = search.value;
     const { data } = await api.get("/admin/billing/invoices/", { params });
@@ -141,6 +147,7 @@ const load = async (append = false) => {
     invoices.value = append ? [...invoices.value, ...rows] : rows;
     total.value = data.total ?? invoices.value.length;
     hasMore.value = Boolean(data.has_more);
+    nextCursor.value = data.next_cursor || null;
   } catch {
     error.value = t("adminBilling.failed");
   } finally {
