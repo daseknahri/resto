@@ -918,7 +918,22 @@ class AdminBillingInvoicesView(APIView):
                         {"detail": "Invalid status filter."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
-                qs = qs.filter(status=status_filter)
+                if status_filter == SubscriptionInvoice.Status.GRACE:
+                    # Next8 A: effective grace is stored-overdue inside
+                    # the grace window (invoice_effective_status never
+                    # returns GRACE); filtering the stored value alone
+                    # matched only legacy rows and hid real grace debt.
+                    qs = qs.filter(
+                        Q(status=SubscriptionInvoice.Status.GRACE)
+                        | Q(
+                            status=SubscriptionInvoice.Status.OVERDUE,
+                            due_date__lte=_today,
+                            due_date__gte=_today - timedelta(
+                                days=grace_days()),
+                        )
+                    )
+                else:
+                    qs = qs.filter(status=status_filter)
             # Collection ledger (21 Dec next2 A): unpaid invoices first,
             # oldest due first, so the rows an admin must collect never
             # fall off the page behind paid history (the old flat

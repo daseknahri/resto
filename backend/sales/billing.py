@@ -1602,6 +1602,17 @@ _BLOCKED_EXACT = {
     "/api/order-eligibility/",
     "/api/waiter-call/",
     "/api/reservations/",
+    # Next8 A: trading surfaces added after the guard that the
+    # denylist leaked while billing-suspended.
+    "/api/promo-code-check/",
+    "/api/waitlist/",
+    "/api/reorder-resolve/",
+    "/api/customer/loyalty/redeem/",
+    "/api/owner/wallet/charge/",
+    "/api/owner/wallet/topup/",
+    "/api/owner/wallet/shared/",
+    "/api/owner/wallet/shared/reverse/",
+    "/api/owner/campaigns/",
 }
 _BLOCKED_PREFIXES = (
     "/api/staff/",
@@ -1611,6 +1622,21 @@ _BLOCKED_PREFIXES = (
     "/api/owner/drawer/",
     "/api/owner/z-report",
     "/api/marketplace/order/",
+    # Next8 A: guest table ordering/payment, order wallet payment,
+    # marketplace menu reads, flash-sale opt-in, loyalty grants and
+    # guest reservation management are trading, not recovery.
+    "/api/table-session/",
+    "/api/table-context/",
+    "/api/orders/",
+    "/api/marketplace/menu/",
+    "/api/owner/flash-sales/",
+    "/api/reservations/manage/",
+)
+# Owner reservation/customer mutations are trading ops; reads and
+# exports stay open (audit/export while suspended).
+_BLOCKED_MUTATION_PREFIXES = (
+    "/api/owner/reservations/",
+    "/api/owner/customers/",
 )
 # Public menu reads (anonymous/customer). Owner menu management lives under
 # /api/owner/... and stays open.
@@ -1627,8 +1653,19 @@ def billing_blocked(path: str, method: str = "GET") -> bool:
         # Owner order history stays readable (export/audit), mutations block.
         if normalized.startswith("/api/owner/orders/") and method.upper() == "GET":
             return False
+        # Customer order-history reads stay open; pay-wallet blocks.
+        if (
+            normalized.startswith("/api/orders/")
+            and method.upper() == "GET"
+        ):
+            return False
         return True
     if normalized.startswith(_PUBLIC_MENU_PREFIXES) and method.upper() == "GET":
+        return True
+    if (
+        normalized.startswith(_BLOCKED_MUTATION_PREFIXES)
+        and method.upper() not in ("GET", "HEAD")
+    ):
         return True
     return False
 
