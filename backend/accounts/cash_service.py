@@ -54,6 +54,70 @@ _ZERO = Decimal("0.00")
 # enough that a forgotten code never reserves cash indefinitely.
 HANDIN_TTL = timedelta(hours=2)
 
+# Next6-C: owner hand-in confirm code lockout (cash-out parity).
+# The 6-digit code is the physical-presence proof; the owner view
+# was a throttle-only oracle for it. Per-actor failed attempts,
+# fail-closed on cache outage (cache_fail_closed helpers).
+HANDIN_CONFIRM_MAX_FAILURES = 5
+HANDIN_CONFIRM_LOCK_SECONDS = 900
+
+
+def _handin_fail_cache_key(*, actor_user_id, tenant_id) -> str:
+    ident = f"u{actor_user_id}" if actor_user_id else f"t{tenant_id}"
+    return f"handin_confirm_fail:{ident}"
+
+
+def handin_code_locked(*, actor_user_id, tenant_id) -> bool:
+    """True when this actor is locked out. Raises CashHandInError
+    (service_unavailable) when the counter cannot be read."""
+    from django.core.cache import cache
+
+    from .cache_fail_closed import CacheUnavailable, cache_counter
+
+    try:
+        failures = cache_counter(
+            cache,
+            _handin_fail_cache_key(
+                actor_user_id=actor_user_id, tenant_id=tenant_id),
+            where="handin_lockout_check")
+    except CacheUnavailable:
+        raise CashHandInError(
+            "Hand-in confirmation is temporarily unavailable. "
+            "Please try again shortly.",
+            code="service_unavailable")
+    return failures >= HANDIN_CONFIRM_MAX_FAILURES
+
+
+def record_handin_code_failure(*, actor_user_id, tenant_id) -> None:
+    from django.core.cache import cache
+
+    from .cache_fail_closed import (
+        CacheUnavailable, cache_incr_fixed_window)
+
+    try:
+        cache_incr_fixed_window(
+            cache,
+            _handin_fail_cache_key(
+                actor_user_id=actor_user_id, tenant_id=tenant_id),
+            HANDIN_CONFIRM_LOCK_SECONDS,
+            where="handin_lockout_incr")
+    except CacheUnavailable:
+        raise CashHandInError(
+            "Hand-in confirmation is temporarily unavailable. "
+            "Please try again shortly.",
+            code="service_unavailable")
+
+
+def clear_handin_code_failures(*, actor_user_id, tenant_id) -> None:
+    try:
+        from django.core.cache import cache
+
+        cache.delete(_handin_fail_cache_key(
+            actor_user_id=actor_user_id, tenant_id=tenant_id))
+    except Exception:
+        payments_logger.debug(
+            "handin failure-counter clear failed", exc_info=True)
+
 
 class CashHandInError(WalletError):
     """Hand-in failure with a stable machine ``code`` (mirrors CashoutError)."""

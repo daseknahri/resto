@@ -463,6 +463,18 @@ class RideCreateView(APIView):
         recipient_phone = ""
         package_note = ""
         if kind == "package":
+            # Next6-C: non-string identity fields are refused, never
+            # str()-coerced (a dict/list repr became the recipient name
+            # and an SMS target).
+            for _field in ("recipient_name", "recipient_phone",
+                           "package_note"):
+                _raw_field = request.data.get(_field)
+                if _raw_field is not None and not isinstance(
+                        _raw_field, str):
+                    return Response(
+                        {"detail": f"{_field} must be a string.",
+                         "code": f"bad_{_field}"},
+                        status=status.HTTP_400_BAD_REQUEST)
             recipient_name = str(request.data.get("recipient_name") or "").strip()[:80]
             recipient_phone = str(request.data.get("recipient_phone") or "").strip()[:50]
             if not recipient_name:
@@ -523,9 +535,22 @@ class RideCreateView(APIView):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next6-C: an unknown payment method is refused, never
+        # silently flipped to wallet (a cash-intent typo charged the
+        # rider's wallet at completion).
         payment_method = request.data.get("payment_method", "wallet")
         if payment_method not in ("wallet", "cash"):
-            payment_method = "wallet"
+            return Response(
+                {"detail": "payment_method must be 'wallet' or 'cash'.",
+                 "code": "bad_payment_method"},
+                status=status.HTTP_400_BAD_REQUEST)
+        for _addr_field in ("pickup_address", "dropoff_address"):
+            _raw_addr = request.data.get(_addr_field)
+            if _raw_addr is not None and not isinstance(_raw_addr, str):
+                return Response(
+                    {"detail": f"{_addr_field} must be a string.",
+                     "code": f"bad_{_addr_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         fare = result["fare"]
 
@@ -1446,7 +1471,8 @@ def _serialize_recipient_track(ride):
             from datetime import timedelta as _td_track
             _pos_at = getattr(drv, "driver_position_updated_at", None)
             if (_pos_at is not None
-                    and _pos_at >= _tz.now() - _td_track(seconds=300)
+                    and _tz.now() - _td_track(seconds=300) <= _pos_at
+                    <= _tz.now()
                     and valid_coord(drv.driver_lat, drv.driver_lng)):
                 driver_lat = drv.driver_lat
                 driver_lng = drv.driver_lng
@@ -1660,7 +1686,12 @@ class DriverDocUploadView(APIView):
         _replaced_url = getattr(driver, _doc_field) or ""
         update_fields = ["driver_car_approved", "updated_at"]
         driver.driver_car_approved = False  # Reset on each new submission
-        if driver.driver_verification_status == "approved":
+        # Next6-C: legacy approved drivers still carry status "none"
+        # (grandfathered by driver_gates). A doc replace must re-vet
+        # them too -- checking only "approved" let an unvetted new
+        # licence/id/insurance ride the legacy approval.
+        if driver.driver_approved and driver.driver_verification_status in (
+                "approved", "none"):
             driver.driver_verification_status = "pending"
             driver.is_driver_online = False
             update_fields += ["driver_verification_status", "is_driver_online"]
@@ -1689,7 +1720,9 @@ class DriverDocUploadView(APIView):
                 .filter(pk=driver.id).first())
             if (_locked2 is not None
                     and type(_locked2).__name__ == "Customer"
-                    and _locked2.driver_verification_status == "approved"
+                    and _locked2.driver_approved
+                    and _locked2.driver_verification_status in (
+                        "approved", "none")
                     and driver.driver_verification_status != "pending"):
                 driver.driver_verification_status = "pending"
                 driver.is_driver_online = False

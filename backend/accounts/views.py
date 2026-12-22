@@ -9730,8 +9730,12 @@ class DriverRegisterView(APIView):
             if customer.driver_car_approved:
                 customer.driver_car_approved = False
                 fields.append("driver_car_approved")
+        # Next6-C: legacy approved + status "none" re-vets too, and
+        # must not be healed to "approved" below after an identity
+        # change (that healed the unvetted change sight-unseen).
         if (_identity_changed and customer.driver_approved
-                and customer.driver_verification_status == "approved"):
+                and customer.driver_verification_status in (
+                    "approved", "none")):
             customer.driver_verification_status = "pending"
             customer.is_driver_online = False
             fields += ["driver_verification_status", "is_driver_online"]
@@ -9953,14 +9957,19 @@ class DriverStatusView(APIView):
                 update_fields.append("driver_vehicle_type")
                 # Vehicle-type change after approval re-vets (21 Dec 2026):
                 # pending + offline + car approval reset, exactly like a
-                # doc replace / register identity change.
+                # doc replace / register identity change. Next6-C:
+                # legacy approved + "none" included, and car approval
+                # resets on any type change (a motorbike switch must
+                # not keep a car blessing for a later switch back).
+                if customer.driver_car_approved:
+                    customer.driver_car_approved = False
+                    update_fields.append("driver_car_approved")
                 if (customer.driver_approved
-                        and customer.driver_verification_status == "approved"):
+                        and customer.driver_verification_status in (
+                            "approved", "none")):
                     customer.driver_verification_status = "pending"
                     customer.is_driver_online = False
-                    customer.driver_car_approved = False
-                    update_fields += ["driver_verification_status",
-                                      "driver_car_approved"]
+                    update_fields.append("driver_verification_status")
 
         if "zone" in request.data:
             zone, _zone_err = _strict_text_value(request.data, "zone", 80)
@@ -10164,6 +10173,52 @@ def _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now):
                     "Position jump is not plausible. Your last trusted "
                     "position is kept.")
     return None
+
+
+def _transition_gps_fix(customer, data, now):
+    """Next6-C: (lat, lng, rejection) for a job-status transition.
+
+    Request-supplied coords used to bypass the position endpoint's
+    anti-spoof checks entirely -- a driver could copy the dropoff
+    coords out of their own job payload and "prove" photo delivery
+    from anywhere. A supplied fix now faces the same mock/accuracy/
+    teleport judgement against the last accepted anchor; no supplied
+    fix falls back to the stored fix only while it is fresh
+    (0-300s; a future-dated stamp is not fresh).
+    """
+    from datetime import datetime as _dt_fix, timedelta as _td_fix
+
+    lat = _parse_coord(data.get("lat"), -90, 90)
+    lng = _parse_coord(data.get("lng"), -180, 180)
+    if lat is not None and lng is not None:
+        _acc_raw = data.get("accuracy_m", data.get("accuracy"))
+        accuracy_m = None
+        if _acc_raw is not None and str(_acc_raw).strip() != "":
+            accuracy_m = _parse_coord(_acc_raw, 0, 100000)
+            if accuracy_m is None:
+                return None, None, (
+                    "bad_accuracy",
+                    "accuracy_m must be a finite number >= 0.")
+        _mock_raw = data.get("is_mock", data.get("mock_location"))
+        is_mock = _mock_raw is True or str(
+            _mock_raw or "").strip().lower() in ("1", "true", "yes")
+        rejection = _gps_fix_rejection(
+            customer, lat, lng, accuracy_m, is_mock, now)
+        if rejection is not None:
+            return None, None, rejection
+        return lat, lng, None
+    _pos_at = getattr(customer, "driver_position_updated_at", None)
+    if (
+        isinstance(getattr(customer, "driver_lat", None), (int, float))
+        and not isinstance(customer.driver_lat, bool)
+        and isinstance(getattr(customer, "driver_lng", None), (int, float))
+        and not isinstance(customer.driver_lng, bool)
+        and isinstance(_pos_at, _dt_fix)
+        and isinstance(now, _dt_fix)
+        and now - _td_fix(seconds=300) <= _pos_at <= now
+    ):
+        return customer.driver_lat, customer.driver_lng, None
+    return None, None, None
 
 
 class DriverPositionUpdateView(APIView):
@@ -12520,7 +12575,29 @@ class DriverJobStatusUpdateView(APIView):
 
         # All state checks + the mutate happen UNDER a row lock so a concurrent cancel /
         # accept / re-dispatch can't be raced (TOCTOU). Side effects run after commit.
-        with _dbtx.atomic():
+        # Next6-C: a proof photo saved before the lock is deleted on
+        # every exit that does not consume it (wrong code, reused
+        # image, GPS refusal, short-cash refusal, replay...) instead
+        # of orphaning a private-media file per rejected attempt.
+        from contextlib import contextmanager as _cm_proof
+
+        _proof_state = {"consumed": False}
+
+        @_cm_proof
+        def _proof_guard():
+            try:
+                yield
+            finally:
+                if _proof_photo_url and not _proof_state["consumed"]:
+                    try:
+                        from .private_media import delete_stored_media
+                        delete_stored_media(_proof_photo_url)
+                    except Exception:
+                        logger.exception(
+                            "proof photo orphan cleanup failed job_id=%s",
+                            job_id)
+
+        with _proof_guard(), _dbtx.atomic():
             try:
                 job = DeliveryJob.objects.select_for_update().get(pk=job_id, driver=customer)
             except DeliveryJob.DoesNotExist:
@@ -12693,19 +12770,12 @@ class DriverJobStatusUpdateView(APIView):
                 # GPS proximity soft-check: fresh fix (request or stored)
                 # vs pickup point; outside the radius an override reason
                 # is required and recorded. No fix / no coords = soft pass.
-                _plat = _parse_coord(request.data.get("lat"), -90, 90)
-                _plng = _parse_coord(request.data.get("lng"), -180, 180)
-                if _plat is None or _plng is None:
-                    from datetime import datetime as _dt_gps
-                    _pos_at = getattr(customer, "driver_position_updated_at", None)
-                    if (
-                        isinstance(getattr(customer, "driver_lat", None), (int, float))
-                        and isinstance(getattr(customer, "driver_lng", None), (int, float))
-                        and isinstance(_pos_at, _dt_gps)
-                        and isinstance(now, _dt_gps)
-                        and _pos_at >= now - _td(seconds=300)
-                    ):
-                        _plat, _plng = customer.driver_lat, customer.driver_lng
+                _plat, _plng, _gps_rej = _transition_gps_fix(
+                    customer, request.data, now)
+                if _gps_rej is not None:
+                    return Response(
+                        {"detail": _gps_rej[1], "code": _gps_rej[0]},
+                        status=status.HTTP_409_CONFLICT)
                 if (
                     _plat is not None and _plng is not None
                     and job.pickup_lat is not None and job.pickup_lng is not None
@@ -12737,8 +12807,12 @@ class DriverJobStatusUpdateView(APIView):
             # exist); an override reason is recorded via failure_note
             # only if the driver later fails — the gate is the control.
             if new_status == DeliveryJob.Status.ARRIVED_AT_CUSTOMER:
-                _alat = _parse_coord(request.data.get("lat"), -90, 90)
-                _alng = _parse_coord(request.data.get("lng"), -180, 180)
+                _alat, _alng, _gps_rej_a = _transition_gps_fix(
+                    customer, request.data, now)
+                if _gps_rej_a is not None:
+                    return Response(
+                        {"detail": _gps_rej_a[1], "code": _gps_rej_a[0]},
+                        status=status.HTTP_409_CONFLICT)
                 if _alat is not None and _alng is not None \
                         and job.delivery_lat is not None and job.delivery_lng is not None:
                     try:
@@ -12809,8 +12883,10 @@ class DriverJobStatusUpdateView(APIView):
                 if not _expected_rcode:
                     # Legacy no-code job: GPS at restaurant + reason is
                     # the minimum proof (P1-4 fallback).
-                    _rlat = _parse_coord(request.data.get("lat"), -90, 90)
-                    _rlng = _parse_coord(request.data.get("lng"), -180, 180)
+                    _rlat, _rlng, _gps_rej_r = _transition_gps_fix(
+                        customer, request.data, now)
+                    if _gps_rej_r is not None:
+                        _rlat = _rlng = None
                     if _rlat is not None and _rlng is not None \
                             and job.pickup_lat is not None and job.pickup_lng is not None \
                             and (job.return_reason or "").strip():
@@ -12950,19 +13026,13 @@ class DriverJobStatusUpdateView(APIView):
                     # Fresh GPS inside the dropoff radius. Fix sources:
                     # this request, else the stored position if <=5 min
                     # old (same freshness rule as pickup).
-                    _dlat = _parse_coord(request.data.get("lat"), -90, 90)
-                    _dlng = _parse_coord(request.data.get("lng"), -180, 180)
-                    if _dlat is None or _dlng is None:
-                        from datetime import datetime as _dt_proof
-                        _pos_at = getattr(customer, "driver_position_updated_at", None)
-                        if (
-                            isinstance(getattr(customer, "driver_lat", None), (int, float))
-                            and isinstance(getattr(customer, "driver_lng", None), (int, float))
-                            and isinstance(_pos_at, _dt_proof)
-                            and isinstance(now, _dt_proof)
-                            and _pos_at >= now - _td(seconds=300)
-                        ):
-                            _dlat, _dlng = customer.driver_lat, customer.driver_lng
+                    _dlat, _dlng, _gps_rej_p = _transition_gps_fix(
+                        customer, request.data, now)
+                    if _gps_rej_p is not None:
+                        return Response(
+                            {"detail": _gps_rej_p[1],
+                             "code": _gps_rej_p[0]},
+                            status=status.HTTP_409_CONFLICT)
                     if job.delivery_lat is not None and job.delivery_lng is not None:
                         if _dlat is None or _dlng is None:
                             return Response(
@@ -13184,6 +13254,8 @@ class DriverJobStatusUpdateView(APIView):
                     job.noshow_payout_amount = _ns_amt(job.driver_payout or "0")
                     update_fields.append("noshow_payout_amount")
             job.save(update_fields=update_fields)
+            if new_status == DeliveryJob.Status.DELIVERED:
+                _proof_state["consumed"] = True
 
         # ── Side effects (after the lock is released) ──────────────────────────
         if new_status == DeliveryJob.Status.PICKED_UP:
@@ -14394,10 +14466,15 @@ class AdminDriverApprovalView(APIView):
             driver.driver_reviewed_by_user_id = getattr(request.user, "id", None)
             driver.is_driver = True if suspend else False
             driver.is_driver_online = False
+            # Next6-C: a revoke also voids car approval -- a later
+            # driver re-approval must not inherit it sight-unseen
+            # (car-approve is its own vetting decision).
+            driver.driver_car_approved = False
             driver.driver_rejection_reason = str(request.data.get("reason") or "")[:300]
             driver.driver_rejected_at = _tz.now()
             driver.save(update_fields=[
                 "driver_approved", "is_driver", "is_driver_online",
+                "driver_car_approved",
                 "driver_rejection_reason", "driver_rejected_at",
                 "driver_verification_status", "driver_reviewed_at",
                 "driver_reviewed_by_user_id", "updated_at",
@@ -14632,6 +14709,9 @@ class DriverEarningsView(APIView):
 
         return Response({
             "earned": str(s["earned"]), "paid": str(s["paid"]), "owed": str(s["owed"]),
+            # Next6-C: photo-COD earnings inside the 48h hold (in
+            # `earned`, not yet in the wallet / `owed`).
+            "held_earnings": str(s.get("held_earnings", "0.00")),
             # Wallet-based available balance (the cashable amount) + cash-out eligibility.
             "available": available,
             "cashout_min": str(CASHOUT_MIN),
@@ -16033,10 +16113,17 @@ class AdminCreateDeliveryJobView(APIView):
             if not data.get(field):
                 return Response({"detail": f"{field} is required."}, status=400)
 
+        # Next6-C: strict tenant/order types (bool tenant_id and
+        # dict order_number coerced silently before).
+        if isinstance(data["tenant_id"], bool) or not isinstance(
+                data["order_number"], str):
+            return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
         try:
             tenant_id = int(data["tenant_id"])
             order_number = str(data["order_number"]).strip().upper()
         except (ValueError, TypeError):
+            return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
+        if tenant_id <= 0 or not order_number:
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
 
         if DeliveryJob.objects.filter(tenant_id=tenant_id, order_number=order_number).exists():
@@ -16045,18 +16132,33 @@ class AdminCreateDeliveryJobView(APIView):
         zone = None
         if data.get("zone_id"):
             try:
-                zone = DeliveryZone.objects.get(pk=data["zone_id"])
+                # Next6-C: an inactive zone must not price/zone a
+                # new job; an unknown zone_id is refused, not
+                # silently dropped.
+                zone = DeliveryZone.objects.get(
+                    pk=data["zone_id"], is_active=True)
             except (DeliveryZone.DoesNotExist, ValueError, TypeError):
-                pass
+                return Response(
+                    {"detail": "Invalid or inactive zone_id.",
+                     "code": "bad_zone"}, status=400)
 
         # Parse coordinates once, guarded — a non-numeric coord raises ValueError on float()
         # (used both in the distance calc and the create below) → an uncaught 500.
-        try:
-            pickup_lat = float(data["pickup_lat"]) if data.get("pickup_lat") else None
-            pickup_lng = float(data["pickup_lng"]) if data.get("pickup_lng") else None
-            del_lat = float(data["delivery_lat"]) if data.get("delivery_lat") else None
-            del_lng = float(data["delivery_lng"]) if data.get("delivery_lng") else None
-        except (TypeError, ValueError):
+        # Next6-C: bounded finite coords (out-of-range / NaN / inf
+        # were stored; a 0.0 coord was dropped as falsy). A supplied
+        # but invalid coord is a 400, never a silent None.
+        def _admin_coord(key, lo, hi):
+            raw = data.get(key)
+            if raw is None or raw == "":
+                return None, True
+            parsed = _parse_coord(raw, lo, hi)
+            return parsed, parsed is not None
+
+        pickup_lat, _ok1 = _admin_coord("pickup_lat", -90, 90)
+        pickup_lng, _ok2 = _admin_coord("pickup_lng", -180, 180)
+        del_lat, _ok3 = _admin_coord("delivery_lat", -90, 90)
+        del_lng, _ok4 = _admin_coord("delivery_lng", -180, 180)
+        if not (_ok1 and _ok2 and _ok3 and _ok4):
             return Response({"detail": "Invalid coordinates."}, status=400)
 
         # Auto-compute fee from zone tiers when distance coords are available
@@ -16075,7 +16177,13 @@ class AdminCreateDeliveryJobView(APIView):
             # or malicious input that would mis-record the ledger. Reject with a 400,
             # mirroring the negative-decimal rejection in AdminTenantDeliveryView
             # (sales/views.py — raise InvalidOperation, caught by the same handler).
-            if delivery_fee < 0 or driver_payout < 0:
+            # Next6-C: finite + capped (NaN passed the <0 check and
+            # a fat-finger fee/payout minted ledger money).
+            if (not delivery_fee.is_finite()
+                    or not driver_payout.is_finite()
+                    or delivery_fee < 0 or driver_payout < 0
+                    or delivery_fee > Decimal("100000")
+                    or driver_payout > Decimal("100000")):
                 raise InvalidOperation
         except (InvalidOperation, ValueError, TypeError):
             return Response({"detail": "Invalid delivery_fee or driver_payout."}, status=400)
@@ -16158,8 +16266,11 @@ class AdminCreateDeliveryJobView(APIView):
             _order_sched = False
         if not _order_sched:
             try:
+                # Next6-C: job-scoped broadcast (exclusions/dedupe/
+                # stale check), never the generic no-job blast.
+                from accounts.driver_realtime import offer_payload as _op
                 from accounts.push import push_new_job_to_drivers as _pnj
-                _pnj(None)
+                _pnj(None, offer=_op(job))
             except Exception:
                 pass
         # R7-14: enter the ranked cascade — a bare broadcast push never offers

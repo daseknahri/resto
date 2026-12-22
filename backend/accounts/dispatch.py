@@ -290,12 +290,21 @@ def _do_push(action, tenant_id, job_id=None):
             from .push import push_new_job_to_drivers
             if payload is not None:
                 push_new_job_to_drivers(name, offer=payload)
+            elif job_id:
+                # Next6-C: never a generic broadcast -- the job_id
+                # carries the stale/declined/released/owner/COD
+                # exclusions + dedupe even when payload building
+                # failed.
+                push_new_job_to_drivers(name, offer={"job_id": job_id})
             else:
                 push_new_job_to_drivers(name)
         elif kind == "offer":
             from .push import push_job_offer_to_driver
             if payload is not None:
                 push_job_offer_to_driver(action[1], name, offer=payload)
+            elif job_id:
+                push_job_offer_to_driver(
+                    action[1], name, offer={"job_id": job_id})
             else:
                 push_job_offer_to_driver(action[1], name)
     except Exception:

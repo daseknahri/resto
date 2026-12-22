@@ -151,6 +151,20 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     paid = (
         DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]
     ) or Decimal("0")
+    # Next6-C: photo-COD earnings inside the 48h hold are in the
+    # lifetime `earned` sum but are NOT in the wallet yet -- surface
+    # them separately so the tiles reconcile instead of reading as
+    # missing money.
+    from django.utils import timezone as _tz_held
+
+    held_earnings = (
+        DeliveryJob.objects.filter(
+            driver_id=driver_id, status=DeliveryJob.Status.DELIVERED,
+            earnings_hold_until__gt=_tz_held.now(),
+            earnings_released_at__isnull=True)
+        .aggregate(s=Sum(Coalesce(
+            "driver_payout_effective", F("driver_payout"))))["s"]
+    ) or Decimal("0")
 
     ride_earned_raw = (
         WalletTransaction.objects
@@ -259,6 +273,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         # via self-service cash-outs (invisible to `paid`), so the tiles reconcile:
         # earned − paid − cashout_total ≈ wallet_balance (modulo ride/tip credits).
         "ledger_owed": _owed(driver_id),
+        "held_earnings": _money(held_earnings),
         "cashout_total": _money(cashout_total),
         "ride_earned": _money(ride_earned_raw),
         "rides_completed": rides_completed,
@@ -291,9 +306,19 @@ def _owed(driver_id) -> Decimal:
     """
     from .models import DeliveryJob, DriverPayout
 
+    # Next6-C: earnings inside the photo-COD 48h hold are not yet
+    # payable -- counting them here let an admin direct settlement
+    # pay the held amount early (owner-release ruling bypass) as
+    # long as other wallet balance covered the debit. They rejoin
+    # the cap on release/expiry, when the wallet credit lands.
+    from django.utils import timezone as _tz_owed
+
     earned = (
         DeliveryJob.objects
         .filter(driver_id=driver_id, status=DeliveryJob.Status.DELIVERED)
+        .exclude(
+            earnings_hold_until__gt=_tz_owed.now(),
+            earnings_released_at__isnull=True)
         .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
     ) or Decimal("0")
     paid = (

@@ -53,7 +53,11 @@ def storage_path_from_url(url):
     """
     if not url:
         return None
-    path = unquote(urlparse(str(url)).path or "")
+    # Next6-C: normalise backslashes before the prefix/traversal
+    # checks -- on a Windows filesystem "uploads\\private\\..\\x"
+    # is the same path the forward-slash checks were written for,
+    # and it slipped past both.
+    path = unquote(urlparse(str(url)).path or "").replace("\\", "/")
     for prefix in PRIVATE_PREFIXES:
         idx = path.find(prefix)
         if idx >= 0:
@@ -65,7 +69,8 @@ def storage_path_from_url(url):
 
 
 def is_private_media_path(path):
-    rel = (path or "").lstrip("/")
+    # Next6-C: backslash form must not bypass the guarded handler.
+    rel = (path or "").replace("\\", "/").lstrip("/")
     return any(rel.startswith(p) for p in PRIVATE_PREFIXES)
 
 
@@ -111,7 +116,10 @@ def mint_signed_url(request, *, kind, subject_id, doc_kind, stored_url,
                           **(audit_metadata or {})},
             )
         except Exception:
+            # Next6-C: KYC viewing is audit-or-nothing -- a mint that
+            # cannot be logged must not hand out the document.
             logger.exception("private media audit mint failed kind=%s", kind)
+            return None
     path = f"/api/private-media/{token}/"
     return request.build_absolute_uri(path) if request is not None else path
 

@@ -19,6 +19,8 @@ def _agg(value, extra=None):
     if extra:
         d.update(extra)
     m.aggregate.return_value = d
+    # Next6-C: _owed excludes held photo-COD earnings before aggregating.
+    m.exclude.return_value.aggregate.return_value = d
     return m
 
 
@@ -31,10 +33,12 @@ class DriverEarningsSummaryLedgerTests(SimpleTestCase):
     def test_summary_exposes_ledger_owed_and_cashout_total(
         self, mock_job_objs, mock_payout_objs, mock_tx_objs, mock_ride_objs, mock_cust_objs
     ):
-        # DeliveryJob.filter is called 3×: summary earned, summary today, _owed earned.
+        # DeliveryJob.filter is called 4x: summary earned, summary
+        # today, summary held (next6-C), _owed earned.
         mock_job_objs.filter.side_effect = [
             _agg(Decimal("100")),
             _agg(Decimal("10"), {"n": 1}),
+            _agg(Decimal("0")),
             _agg(Decimal("100")),
         ]
         # DriverPayout.filter is called 2×: summary paid, _owed paid.
