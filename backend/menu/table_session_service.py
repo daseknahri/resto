@@ -308,11 +308,22 @@ def _participant(session, *, token="", customer_id=None):
         th = hash_participant_token(token)
         p = SessionParticipant.objects.filter(session=session, token_hash=th).first()
         if p is None:
-            n = SessionParticipant.objects.filter(session=session).count() + 1
-            if n > MAX_PARTICIPANTS:
+            count = SessionParticipant.objects.filter(session=session).count()
+            if count + 1 > MAX_PARTICIPANTS:
                 raise SessionError(
                     "too_many_participants",
                     "Too many phones on this table; ask the waiter.")
+            # Label must be UNIQUE in the session (21 Dec 2026 next4-B):
+            # guest payloads match a round to its owner BY LABEL, so a
+            # count+1 label that collides with an existing one (labels go
+            # non-contiguous after a session merge) lets one phone read
+            # another guest's rounds.
+            taken = set(SessionParticipant.objects.filter(session=session)
+                        .exclude(guest_label="")
+                        .values_list("guest_label", flat=True))
+            n = count + 1
+            while f"Guest {n}" in taken:
+                n += 1
             p = SessionParticipant.objects.create(
                 session=session, token_hash=th, guest_label=f"Guest {n}"
             )
@@ -395,6 +406,22 @@ def confirm_round(order, *, waiter_user_id):
     order = Order.objects.select_for_update().get(pk=order.pk)
     if order.confirm_state != Order.ConfirmState.PENDING_CONFIRM:
         raise SessionError("not_pending_confirm", "Round is not awaiting confirmation.")
+    # A pending round cancelled/completed by another path (legacy rows
+    # keep confirm_state=pending_confirm) must not fire to the kitchen
+    # on a later waiter tap (21 Dec 2026 next4-B).
+    if order.status in (Order.Status.CANCELLED, Order.Status.COMPLETED):
+        raise SessionError(
+            "round_terminal",
+            f"Round is {order.status}; it cannot be confirmed.")
+    if order.session_id:
+        _sess_status = (TableSession.objects.filter(pk=order.session_id)
+                        .values_list("status", flat=True).first())
+        if _sess_status not in (TableSession.Status.OPEN,
+                                TableSession.Status.DINING,
+                                TableSession.Status.BILLING):
+            raise SessionError(
+                "session_not_live",
+                "Table session is no longer live; round cannot be confirmed.")
     order.confirm_state = Order.ConfirmState.CONFIRMED
     order.handled_by_user_id = waiter_user_id or order.handled_by_user_id
     order.save(update_fields=["confirm_state", "handled_by_user_id"])
@@ -440,6 +467,14 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
     order = Order.objects.select_for_update().get(pk=order.pk)
     if order.confirm_state != Order.ConfirmState.PENDING_CONFIRM:
         raise SessionError("not_pending_confirm", "Round is not awaiting confirmation.")
+    # Already-cancelled pending round (21 Dec 2026 next4-B): the cancel
+    # path already restored loyalty/stock/promo/wallet, and the loyalty
+    # + restock helpers are NOT idempotent -- rejecting it here would
+    # claw loyalty and restock a second time.
+    if order.status in (Order.Status.CANCELLED, Order.Status.COMPLETED):
+        raise SessionError(
+            "round_terminal",
+            f"Round is {order.status}; it was already settled by cancel.")
 
     # Cash/card first: its implied-cash math reads wallet_amount_paid
     # before the wallet refund zeroes it.
@@ -659,32 +694,64 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         customer_id = _valid_int(customer_id, 1, 2**31 - 1)
         if customer_id is None:
             raise SessionError("bad_customer", "customer_id must be an integer.", 400)
-    if idempotency_key:
+    def _idem_replay():
+        if not idempotency_key:
+            return None
         existing = SessionPayment.objects.filter(
             idempotency_key=idempotency_key).first()
-        if existing is not None:
-            if existing.session_id != session.pk:
-                raise SessionError("idempotency_collision",
-                                   "Idempotency key belongs to another session.")
-            # Replay must be the SAME tender: a reused key with a different
-            # method/amount is a client bug, not a silent success (offline
-            # queue would otherwise drop a real cash record).
-            if existing.method != method or (
-                split_mode == "full" and amount is not None
-                and _money(amount) != _money(existing.amount)
-            ):
-                raise SessionError(
-                    "idempotency_mismatch",
-                    "Idempotency key was used for a different payment.")
-            return existing, bill(session)
+        if existing is None:
+            return None
+        if existing.session_id != session.pk:
+            raise SessionError("idempotency_collision",
+                               "Idempotency key belongs to another session.")
+        # Replay must be the SAME tender (21 Dec 2026 next4-B): the old
+        # check compared only method + full-mode amount, so a reused key
+        # with a different seat/item/equal pick or a different wallet
+        # customer silently returned the first payment -- the offline
+        # queue dropped a real tender, and a second guest's wallet pay
+        # reported success with no debit.
+        mismatch = (
+            existing.method != method
+            or existing.split_mode != split_mode
+            or (existing.customer_id or None) != (customer_id or None)
+            or (split_mode == "full" and amount is not None
+                and _money(amount) != _money(existing.amount))
+            or (split_mode != "item" and split_key and existing.split_key
+                and split_key != existing.split_key)
+            or (split_mode == "item" and item_ids is not None
+                and sorted(int(i) for i in (existing.paid_item_ids or []))
+                != sorted(int(i) for i in item_ids
+                          if _valid_int(i, 1, 2**31 - 1) is not None))
+            or (split_mode == "equal" and shares is not None
+                and existing.split_key
+                and existing.split_key.rpartition("/")[2] != str(shares))
+        )
+        if mismatch:
+            raise SessionError(
+                "idempotency_mismatch",
+                "Idempotency key was used for a different payment.")
+        return existing
 
+    # Lock FIRST, then replay-check (21 Dec 2026 next4-B): two concurrent
+    # same-key tenders both passed the unlocked check and the loser hit
+    # the unique constraint as a 500 instead of replaying. The session
+    # lock serializes same-session tenders; a cross-session key race is
+    # caught at create below.
     session = TableSession.objects.select_for_update().get(pk=session.pk)
+    _replay = _idem_replay()
+    if _replay is not None:
+        return _replay, bill(session)
     if session.status not in (
         TableSession.Status.DINING, TableSession.Status.BILLING,
-        TableSession.Status.OPEN,
+        TableSession.Status.OPEN, TableSession.Status.PAID,
     ):
         raise SessionError("session_not_payable",
                            f"Session is {session.status}; payment refused.")
+    # PAID is payable ONLY when a balance re-opened after settling
+    # (void/comp refund or appended items on a paid session): the
+    # balance<=0 already_paid guard below refuses a settled bill, and
+    # clean/leave now refuse to close over the re-opened balance, so
+    # the money is collectable instead of stranded (next4-B).
     b = bill(session)
     if b["pending_rounds"]:
         raise SessionError(
@@ -736,13 +803,26 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     if method == "wallet" and not customer_id:
         raise SessionError("no_customer", "Wallet payment needs a signed customer.")
 
-    payment = SessionPayment.objects.create(
-        session=session, amount=amount, method=method, split_mode=split_mode,
-        split_key=split_key or "", paid_item_ids=paid_item_ids,
-        customer_id=customer_id, recorded_by_user_id=recorded_by_user_id,
-        recorded_by_name=recorded_by_name or "", note=(note or "")[:120],
-        idempotency_key=idempotency_key or None,
-    )
+    try:
+        with transaction.atomic():
+            payment = SessionPayment.objects.create(
+                session=session, amount=amount, method=method,
+                split_mode=split_mode,
+                split_key=split_key or "", paid_item_ids=paid_item_ids,
+                customer_id=customer_id,
+                recorded_by_user_id=recorded_by_user_id,
+                recorded_by_name=recorded_by_name or "",
+                note=(note or "")[:120],
+                idempotency_key=idempotency_key or None,
+            )
+    except Exception:
+        # Cross-session same-key race: the unique constraint fired.
+        # Replay/collision/mismatch via the same check; anything else
+        # (no row landed) re-raises.
+        _replay = _idem_replay()
+        if _replay is None:
+            raise
+        return _replay, bill(session)
 
     if method == "wallet":
         from accounts.models import WalletTransaction
@@ -798,7 +878,7 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     after = bill(session)
     if after["balance"] <= 0 and session.status in (
         TableSession.Status.DINING, TableSession.Status.BILLING,
-        TableSession.Status.OPEN,
+        TableSession.Status.OPEN, TableSession.Status.PAID,
     ):
         _transition(session, TableSession.Status.PAID,
                     paid_at=timezone.now(),
@@ -831,7 +911,10 @@ def leave_table(session):
     from .models import TableSession
 
     session = TableSession.objects.select_for_update().get(pk=session.pk)
-    if session.status != TableSession.Status.PAID:
+    # Balance check even when PAID (21 Dec 2026 next4-B): a void/comp
+    # refund or appended items after settling re-open a balance on a
+    # PAID session; leave->clean used to close it with money still due.
+    if session.close_reason not in ("walkout", "void"):
         b = bill(session)
         if b["balance"] > 0 or b["pending_rounds"]:
             raise SessionError(
@@ -856,7 +939,12 @@ def clean_table(session, *, waiter_user_id=None):
                                "Cannot clean: bill balance is still due.")
         raise SessionError("bad_transition",
                            f"Session is {session.status}; cannot clean yet.")
-    if session.status == TableSession.Status.DIRTY:
+    if session.status in (TableSession.Status.DIRTY,
+                          TableSession.Status.PAID):
+        # PAID too (21 Dec 2026 next4-B): balance re-opened by a
+        # post-settle void/comp/append must be collected (pay_session
+        # accepts PAID with a balance) or force-closed, never cleaned
+        # away. Walkout/void dirty sessions keep their shrinkage path.
         b = bill(session)
         if b["balance"] > 0 and session.close_reason not in ("walkout", "void"):
             raise SessionError(
@@ -865,6 +953,8 @@ def clean_table(session, *, waiter_user_id=None):
                 "force-close first.")
     pending = Order.objects.filter(
         session_id=session.pk, confirm_state=Order.ConfirmState.PENDING_CONFIRM
+    ).exclude(
+        status__in=[Order.Status.CANCELLED, Order.Status.COMPLETED]
     ).exists()
     if pending:
         raise SessionError("round_pending_confirm",
@@ -912,6 +1002,10 @@ def force_close(session, *, manager_user_id, reason, note="",
         Order.objects.filter(
             session_id=session.pk,
             confirm_state=Order.ConfirmState.PENDING_CONFIRM,
+        ).exclude(
+            # Already-cancelled pending rounds were restored by their
+            # cancel path; reject_round would restore twice (next4-B).
+            status__in=[Order.Status.CANCELLED, Order.Status.COMPLETED],
         ).order_by("id").values_list("id", flat=True)
     )
     for order_id in pending_ids:
@@ -966,7 +1060,9 @@ def merge_sessions(source, target):
             raise SessionError("session_not_mergeable",
                                f"Session {s.pk} is {s.status}.")
     base = Order.objects.filter(session_id=dst.pk).count()
+    _moved_round_ids = []
     for i, rnd in enumerate(session_rounds(src), start=1):
+        _moved_round_ids.append(rnd.pk)
         rnd.session_id = dst.pk
         rnd.round_number = base + i
         rnd.table_label = dst.display_name or rnd.table_label
@@ -982,14 +1078,34 @@ def merge_sessions(source, target):
     dst_customers = set(SessionParticipant.objects.filter(session_id=dst.pk)
                         .exclude(customer_id__isnull=True)
                         .values_list("customer_id", flat=True))
+    dst_labels = set(SessionParticipant.objects.filter(session_id=dst.pk)
+                     .exclude(guest_label="")
+                     .values_list("guest_label", flat=True))
     for part in SessionParticipant.objects.filter(session_id=src.pk):
         if (part.token_hash and part.token_hash in dst_tokens) or (
             part.customer_id and part.customer_id in dst_customers
         ):
             part.delete()
         else:
+            # Both tables mint "Guest 1" (21 Dec 2026 next4-B): guest
+            # payloads match rounds to owners BY LABEL, so a colliding
+            # moved participant would read the destination guest's
+            # rounds (and vice versa). Relabel the moved phone and its
+            # moved rounds to a label free on the destination.
+            if part.guest_label and part.guest_label in dst_labels:
+                _old_label = part.guest_label
+                _n = len(dst_labels) + 1
+                while f"Guest {_n}" in dst_labels:
+                    _n += 1
+                part.guest_label = f"Guest {_n}"
+                Order.objects.filter(
+                    pk__in=_moved_round_ids,
+                    participant_label=_old_label,
+                ).update(participant_label=part.guest_label)
+            if part.guest_label:
+                dst_labels.add(part.guest_label)
             part.session_id = dst.pk
-            part.save(update_fields=["session"])
+            part.save(update_fields=["session", "guest_label"])
     dst.display_name = f"{dst.display_name}+{src.display_name}"[:80]
     dst.covers = (dst.covers or 0) + (src.covers or 0)
     if dst.status == TableSession.Status.OPEN:

@@ -169,9 +169,12 @@ def check_guest_cod(profile, *, phone, ip, total, items):
 
     per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
     if per_phone > 0 and digits:
+        # Count trusted-COD orders for the same phone too (21 Dec 2026
+        # next4-B): lane-switching (trusted by day, guest by night)
+        # otherwise stacks both daily quotas on one phone.
         count = Order.objects.filter(
             _quota_q(),
-            is_confirmation_cod=True,
+            Q(is_confirmation_cod=True) | Q(is_trusted_cod=True),
             customer_phone_digits=digits,
             created_at__gte=now - timedelta(days=1),
         ).count()
@@ -275,6 +278,11 @@ def check_trusted_cod(profile, *, phone, customer_id, total):
     per_day = _profile_int(profile, "cod_max_orders_per_customer_per_day", 10)
     if per_day > 0 and customer_id:
         try:
+            # Confirmation-lane orders do NOT consume the trusted rate
+            # (decided contract, p1next-B): the trusted quota counts
+            # trusted orders only. The guest phone quota above counts
+            # trusted orders for the phone, so lane-switching cannot
+            # stack a second daily quota on top of the trusted one.
             count = int(Order.objects.filter(
                 _quota_q(),
                 is_trusted_cod=True,
