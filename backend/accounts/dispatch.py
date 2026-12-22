@@ -483,6 +483,16 @@ def offer_to_next_driver(job_id):
             from tenancy.models import Tenant as _Tenant
             _t = _Tenant.objects.filter(pk=job.tenant_id).first()
             if _t is not None and tenant_product_code(_t) == "menu_whatsapp":
+                # Next8 C: close any stale open pool / exclusive
+                # offer opened before the downgrade -- returning
+                # early alone left the job pool-visible forever
+                # (accept 409s, but payout/distance stayed listed).
+                if job.is_open_pool or job.offered_to_id is not None:
+                    job.is_open_pool = False
+                    job.offered_to = None
+                    job.offer_expires_at = None
+                    job.save(update_fields=[
+                        "is_open_pool", "offered_to", "offer_expires_at"])
                 return None
         except Exception:
             pass

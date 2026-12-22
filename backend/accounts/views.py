@@ -10531,6 +10531,19 @@ class DriverJobListView(APIView):
                 ).exclude(pk__in=_excl_ids).select_related("driver")[: max(0, 20 - len(_exclusive))]
             )
             pending_jobs = _exclusive + _rest
+            # Next8 C: P1 (menu+WhatsApp) jobs predating a downgrade
+            # must not sit in the pool list (accept already 409s;
+            # listing leaked payout/distance/quarter and wasted
+            # slots). Positive-read per tenant, cached for the page;
+            # active jobs above are untouched (mid-delivery food).
+            _p1_cache = {}
+            _visible_pending = []
+            for _pj in pending_jobs:
+                if _pj.tenant_id not in _p1_cache:
+                    _p1_cache[_pj.tenant_id] = _tenant_is_p1(_pj.tenant_id)
+                if not _p1_cache[_pj.tenant_id]:
+                    _visible_pending.append(_pj)
+            pending_jobs = _visible_pending
 
         # Enrich jobs with the order summary, BATCHED by tenant — one schema switch
         # per tenant instead of one per job (a driver poll can carry ~20 pending jobs

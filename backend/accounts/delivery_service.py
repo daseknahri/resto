@@ -756,6 +756,30 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
             raise DeliveryActionError(
                 "This no-show was already paid out; refund/cancel instead.",
                 code="already_paid")
+        # Next8 C: P1 (menu+WhatsApp) has no platform delivery.
+        # Accept/admin-create were gated in next7-C, but owner/admin
+        # manual assign could still hand a pre-downgrade job to a
+        # named driver. Positive read only: an unreadable tenant
+        # fails open, never strands a live P2/P3 job. The idempotent
+        # same-driver return above stands (downgrade mid-delivery
+        # must not strand food already with a driver).
+        try:
+            from tenancy.menu_only import tenant_product_code as _tpc_manual
+            from tenancy.models import Tenant as _TenantManual
+
+            _tenant_manual = _TenantManual.objects.filter(
+                pk=job.tenant_id).first()
+            _is_p1_manual = (
+                _tenant_manual is not None
+                and _tpc_manual(_tenant_manual) == "menu_whatsapp"
+            )
+        except Exception:
+            _is_p1_manual = False
+        if _is_p1_manual:
+            raise DeliveryActionError(
+                "This restaurant is on the menu + WhatsApp product; "
+                "platform delivery is not included.",
+                code="product_tier_blocked", http_status=409)
         # Gap round 14 Dec 2026: dispatch-after-confirm also binds
         # MANUAL assign — pool/accept/pickup already refuse pending,
         # but owner/admin could assign a named driver to a pending,
