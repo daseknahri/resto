@@ -160,11 +160,33 @@ def plan_not_sellable_reason(plan) -> str | None:
     if isinstance(plan, dict):
         is_active = plan.get("is_active", True)
         price = plan.get("price_monthly")
+        currency = plan.get("currency")
+        billing_period = plan.get("billing_period")
     else:
         is_active = getattr(plan, "is_active", True)
         price = getattr(plan, "price_monthly", None)
+        currency = getattr(plan, "currency", None)
+        billing_period = getattr(plan, "billing_period", None)
     if not is_active:
         return "plan_inactive"
+    # Collection is cash / bank transfer in MAD, monthly (22 Dec next5 A):
+    # a plan edited to EUR or "annually" was still sellable, so signup /
+    # upgrade invoiced price_monthly every month in that currency --
+    # arrears summed mixed currencies and the 10 MAD proration floor
+    # applied to euros. Until multi-currency / annual rails exist, only
+    # MAD monthly is sellable (blank = the MAD/monthly defaults every
+    # invoice writer already assumes).
+    # Only a real configured string can refuse: DB CharFields always
+    # carry str/blank, while mock/namespace plans in unit harnesses may
+    # carry non-string placeholders for fields they do not set.
+    if isinstance(currency, str) and currency.strip() and currency.strip().upper() != "MAD":
+        return "plan_currency_unsupported"
+    if (
+        isinstance(billing_period, str)
+        and billing_period.strip()
+        and billing_period.strip().lower() != "monthly"
+    ):
+        return "plan_period_unsupported"
     try:
         from decimal import Decimal
 
@@ -178,6 +200,27 @@ def plan_not_sellable_reason(plan) -> str | None:
 
 def is_plan_sellable(plan) -> bool:
     return plan_not_sellable_reason(plan) is None
+
+
+def plan_not_sellable_message(reason: str | None, code: str | None = None) -> str:
+    """Operator-facing refusal for a sellability reason, one wording for
+    every selling surface (signup, provision, upgrade, downgrade)."""
+    label = f"Plan '{external_plan_code(code)}'" if code else "This plan"
+    if reason == "plan_inactive":
+        return f"{label} is not launched yet. Activate this plan before selling it."
+    if reason == "plan_currency_unsupported":
+        return (
+            f"{label} is priced in a currency Kepoli cannot collect yet "
+            "(cash / bank transfer is MAD only). Set currency to MAD before selling it."
+        )
+    if reason == "plan_period_unsupported":
+        return (
+            f"{label} has a billing period Kepoli cannot bill yet "
+            "(monthly only). Set billing_period to monthly before selling it."
+        )
+    if reason == "plan_unpriced":
+        return f"{label} has no price set. Set price_monthly before selling it."
+    return f"{label} is not available yet."
 
 
 def product_code_for_plan(code, menu_only_mode=False):

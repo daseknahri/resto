@@ -148,6 +148,24 @@ class TenantAdmin(admin.ModelAdmin):
             change and previous_plan_id is not None and obj.plan_id != previous_plan_id
         )
         super().save_model(request, obj, form, change)
+        if (
+            change
+            and previous_lifecycle is not None
+            and previous_lifecycle != Tenant.LifecycleStatus.CANCELED
+            and obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED
+        ):
+            # Same rule as the lifecycle API (22 Dec next5 A): pending
+            # upgrade/downgrade intents do not survive cancel.
+            try:
+                from sales.billing import cancel_pending_tier_intents
+
+                cancel_pending_tier_intents(obj)
+            except Exception:
+                logger.exception(
+                    "tenant admin cancel: clearing pending tier intents "
+                    "failed tenant_id=%s slug=%s",
+                    obj.id, obj.slug,
+                )
         if plan_changed and obj.plan_id is not None:
             from django.utils import timezone
 

@@ -350,7 +350,22 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
                 invoice.currency = currency
                 fields.append("currency")
         if fields:
-            invoice.save(update_fields=fields + ["updated_at"])
+            # Conditional update (22 Dec next5 A): the unpaid queryset was
+            # evaluated before this loop, so a payment recorded in
+            # between (record_payment locks the row, checks the exact
+            # amount, marks PAID) must not have its ledger amount/plan
+            # overwritten by this stale reprice. Only a row still unpaid
+            # at write time is repriced.
+            updates = {field: getattr(invoice, field) for field in fields}
+            if "plan" in updates:
+                updates["plan_id"] = invoice.plan_id
+                del updates["plan"]
+            SubscriptionInvoice.objects.filter(pk=invoice.pk).exclude(
+                status__in=(
+                    SubscriptionInvoice.Status.PAID,
+                    SubscriptionInvoice.Status.VOID,
+                )
+            ).update(**updates)
 
 
 def _set_menu_only_mode(tenant_id, plan) -> None:
@@ -384,16 +399,10 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
         from tenancy.menu_only import tenant_menu_only_mode
         current_code = "starter" if tenant_menu_only_mode(tenant_obj) else getattr(tenant_obj.plan, "code", "")
         _reason = plan_not_sellable_reason(target_plan)
-        if _reason == "plan_inactive":
-            raise ValueError(
-                f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. "
-                "Activate this plan before scheduling a downgrade to it."
-            )
         if _reason is not None:
-            raise ValueError(
-                f"Plan '{external_plan_code(target_plan.code)}' has no price set. "
-                "Set price_monthly before scheduling a downgrade to it."
-            )
+            from tenancy.tiering import plan_not_sellable_message
+
+            raise ValueError(plan_not_sellable_message(_reason, target_plan.code))
         if plan_tier_order(getattr(target_plan, "code", "")) >= plan_tier_order(current_code):
             raise ValueError("Target plan must be lower than the current plan to schedule a downgrade.")
         sub = latest_subscription(tenant_obj)
@@ -512,6 +521,22 @@ def apply_pending_plan_change(tenant, today: date | None = None) -> bool:
     effective = sub.pending_plan_effective_date
     if effective is not None and effective > today:
         return False
+    # Lock + recheck (22 Dec next5 A): an unlocked apply racing a
+    # cancel/reschedule/upgrade-approval could clear a NEWER pending
+    # intent or revert the plan the other path just set.
+    with transaction.atomic():
+        sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+        if sub.pending_plan_id is None:
+            return False
+        effective = sub.pending_plan_effective_date
+        if effective is not None and effective > today:
+            return False
+        return _apply_pending_plan_change_locked(tenant, sub, today)
+    return False
+
+
+def _apply_pending_plan_change_locked(tenant, sub, today) -> bool:
+    effective = sub.pending_plan_effective_date
     target_plan = sub.pending_plan
     Tenant.objects.filter(pk=tenant.id).update(plan=target_plan)
     tenant.plan = target_plan
@@ -682,8 +707,19 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             SubscriptionInvoice.Status.PAID,
             SubscriptionInvoice.Status.VOID,
         ):
-            invoice.status = effective
-            invoice.save(update_fields=["status", "updated_at"])
+            # Conditional transition (22 Dec next5 A): this list was read
+            # before the loop, so a payment recorded concurrently must
+            # never be resurrected to overdue/suspended by a stale sync
+            # save. Only flip a row still in the status we read; on a
+            # lost race re-read the row so lifecycle decisions below
+            # judge the committed state.
+            flipped = SubscriptionInvoice.objects.filter(
+                pk=invoice.pk, status=invoice.status
+            ).update(status=effective)
+            if flipped:
+                invoice.status = effective
+            else:
+                invoice.refresh_from_db(fields=["status"])
 
     unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
     # Oldest unpaid first: cash collection settles the earliest debt, and
@@ -729,9 +765,12 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
                 tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
             if updates:
                 Tenant.objects.filter(pk=tenant.id).update(**updates)
-        elif (
-            not any(i.due_date <= today for i in unpaid)
-            and tenant_row.payment_overdue_since is not None
+        elif not any(i.due_date <= today for i in unpaid) and (
+            tenant_row.payment_overdue_since is not None
+            or (
+                tenant_row.lifecycle_status == Tenant.LifecycleStatus.SUSPENDED
+                and tenant_row.is_active
+            )
         ):
             # Paid up (a future-due renewal invoice is not arrears and
             # must not keep the tenant suspended): clear the overdue
@@ -1216,6 +1255,114 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
 def record_cash_payment(invoice_id: int, actor, amount=None, note: str = "", request=None):
     """Back-compat alias: cash is the default recorded method."""
     return record_payment(invoice_id, actor, amount=amount, note=note, request=request, method="cash")
+
+
+def cancel_pending_tier_intents(tenant, today: date | None = None) -> dict:
+    """Cancel every pending tier-change intent for a tenant (22 Dec next5 A).
+
+    Called when a tenant is canceled: a pending upgrade request and a
+    scheduled downgrade used to survive cancel, so after reactivation
+    the stale upgrade blocked new requests (and could be approved on
+    pre-cancel intent) and the downgrade applied on the first sync,
+    reactivating the restaurant straight into the lower tier at the
+    lower price. Future invoices already repriced to the pending tier
+    are priced back to the current tier. Caller holds the public schema.
+    """
+    today = today or timezone.localdate()
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        canceled_upgrades = TierUpgradeRequest.objects.filter(
+            tenant_id=tenant.id, status=TierUpgradeRequest.Status.PENDING
+        ).update(
+            status=TierUpgradeRequest.Status.CANCELED,
+            decided_at=timezone.now(),
+        )
+        cleared_downgrade = False
+        sub = latest_subscription(tenant)
+        if sub is not None and sub.pending_plan_id is not None:
+            sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+            if sub.pending_plan_id is not None:
+                effective = sub.pending_plan_effective_date
+                sub.pending_plan = None
+                sub.pending_plan_effective_date = None
+                sub.save(
+                    update_fields=["pending_plan", "pending_plan_effective_date"]
+                )
+                cleared_downgrade = True
+                tenant_obj = (
+                    Tenant.objects.select_related("plan")
+                    .filter(pk=tenant.id)
+                    .first()
+                )
+                if tenant_obj is not None and tenant_obj.plan_id is not None:
+                    _reprice_unpaid_invoices(
+                        tenant.id,
+                        tenant_obj.plan,
+                        amount_from=effective,
+                        today=today,
+                        plan_from=effective,
+                    )
+        return {
+            "canceled_upgrades": canceled_upgrades,
+            "cleared_downgrade": cleared_downgrade,
+        }
+
+
+def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
+    """Admin voids an UNPAID invoice with a recorded reason (22 Dec next5 A).
+
+    Operator-error recovery previously had no API: a wrongly issued
+    invoice stayed collectable forever and kept the tenant suspended.
+    Void is a write-off of that period -- the unique (tenant,
+    period_start) row stays as ledger evidence, so sync never
+    regenerates the period; the next period bills normally. A paid
+    invoice can never be voided here (that would erase collected
+    money); an already-void invoice returns as-is (idempotent, no
+    second audit row).
+    """
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to void an invoice.")
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        invoice = (
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
+            .filter(pk=invoice_id)
+            .first()
+        )
+        if invoice is None:
+            raise ValueError("Invoice not found.")
+        if invoice.status == SubscriptionInvoice.Status.PAID:
+            raise ValueError(
+                "This invoice is already paid and cannot be voided."
+            )
+        if invoice.status == SubscriptionInvoice.Status.VOID:
+            return invoice
+        previous_status = invoice.status
+        invoice.status = SubscriptionInvoice.Status.VOID
+        note = f"Void: {reason}"
+        invoice.payment_note = (
+            f"{invoice.payment_note} | {note}" if invoice.payment_note else note
+        )[:500]
+        invoice.save(update_fields=["status", "payment_note", "updated_at"])
+        AdminAuditLog.objects.create(
+            action=AdminAuditLog.Actions.SUBSCRIPTION_INVOICE_VOIDED,
+            actor=actor if getattr(actor, "pk", None) else None,
+            tenant_id=invoice.tenant_id,
+            target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
+            metadata={
+                "amount": str(invoice.amount),
+                "currency": invoice.currency,
+                "period_start": invoice.period_start.isoformat(),
+                "period_end": invoice.period_end.isoformat(),
+                "previous_status": previous_status,
+                "reason": reason[:500],
+            },
+        )
+        # Voiding the blocking invoice lifts a billing suspension now,
+        # not at the next cron (sync skips canceled tenants itself).
+        sync_tenant_billing(invoice.tenant)
+        invoice.refresh_from_db()
+        return invoice
 
 
 # ── Enforcement guard ────────────────────────────────────────────────────────

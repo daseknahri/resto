@@ -141,6 +141,7 @@ from config.api import health_view
 from sales.billing_views import (
     AdminBillingInvoicesView,
     AdminRecordCashView,
+    AdminVoidInvoiceView,
     OwnerBillingView,
     PublicSignupView,
 )
@@ -196,6 +197,11 @@ shared_api_urlpatterns = [
         "api/admin/billing/invoices/<int:invoice_id>/record-cash/",
         AdminRecordCashView.as_view(),
         name="admin-billing-record-cash",
+    ),
+    path(
+        "api/admin/billing/invoices/<int:invoice_id>/void/",
+        AdminVoidInvoiceView.as_view(),
+        name="admin-billing-void-invoice",
     ),
     path("api/public/email/suppression/", EmailSuppressionWebhookView.as_view(), name="email-suppression-webhook"),
     path("api/reservations/manage/<uuid:token>/", PublicReservationManageView.as_view(), name="reservation-manage"),

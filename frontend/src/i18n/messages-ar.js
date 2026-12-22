@@ -7478,7 +7478,11 @@ Object.assign(arabicMessages, {
   "failed": "تعذر تسجيل النقد.",
   "empty": "لا فواتير بعد.",
   "filterAll": "الكل",
-  "showingTruncated": "عرض {shown} من {total} فاتورة (غير المدفوعة أولا). صف حسب الحالة لتضييق القائمة."
+  "showingTruncated": "عرض {shown} من {total} فاتورة (غير المدفوعة أولا). صف حسب الحالة لتضييق القائمة.",
+  "voidInvoice": "إلغاء الفاتورة",
+  "voiding": "جار الإلغاء...",
+  "voided": "تم إلغاء الفاتورة.",
+  "voidPrompt": "سبب إلغاء هذه الفاتورة (شطب، مدقق):"
 },
 
 thermal: {

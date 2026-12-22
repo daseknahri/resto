@@ -7415,6 +7415,10 @@ adminBilling: {
   empty: "Pas encore de factures.",
   filterAll: "Toutes",
   showingTruncated: "Affichage de {shown} factures sur {total} (impayees d'abord). Filtrez par statut pour reduire la liste.",
+  voidInvoice: "Annuler la facture",
+  voiding: "Annulation...",
+  voided: "Facture annulee.",
+  voidPrompt: "Motif d'annulation de cette facture (abandon, audite) :",
 },
 
 thermal: {

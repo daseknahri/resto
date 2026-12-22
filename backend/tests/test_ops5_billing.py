@@ -590,6 +590,7 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
              patch("sales.services.TierUpgradeRequest.objects") as mock_req_qs, \
              patch("sales.services.Tenant.objects") as mock_tenant_qs, \
              patch("sales.services.Subscription.objects") as mock_sub_qs, \
+             patch("sales.services.SubscriptionInvoice.objects") as mock_inv_qs, \
              patch("sales.services.is_plan_upgrade", return_value=True), \
              patch("tenancy.menu_only.tenant_menu_only_mode", return_value=False), \
              patch("sales.billing.sync_tenant_billing"), \
@@ -602,6 +603,11 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
             # whose .status != PENDING, tripping the "already resolved" guard.
             mock_req_qs.select_for_update.return_value.select_related.return_value.get.return_value = upgrade_request
             mock_tenant_qs.select_related.return_value.get.return_value = tenant_obj
+
+            # Arrears revalidation (22 Dec next5 A): no quoted base
+            # invoices and no new due arrears since the quote.
+            mock_inv_qs.select_for_update.return_value.filter.return_value.order_by.return_value = []
+            mock_inv_qs.filter.return_value.exclude.return_value.exclude.return_value.exists.return_value = False
 
             # Subscription.objects.filter and update_or_create — no-ops
             mock_sub_qs.filter.return_value.exclude.return_value.update.return_value = 0
