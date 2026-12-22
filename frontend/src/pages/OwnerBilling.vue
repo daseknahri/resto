@@ -383,7 +383,10 @@
         >{{ t('ownerBilling.cancelDowngrade') }}</button>
       </div>
       <p v-if="planActionError" role="alert" class="rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5 text-sm text-red-300">{{ planActionError }}</p>
-      <ul v-if="!pendingPlanCode" class="space-y-2">
+      <!-- Targets stay visible with a pending downgrade: the backend
+           supports re-scheduling a different target, so hiding the
+           list trapped the owner behind cancel-first. -->
+      <ul class="space-y-2">
         <li
           v-for="target in downgradeTargets"
           :key="target.code"
@@ -398,7 +401,7 @@
           <button
             type="button"
             class="ui-btn-outline px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="!target.can_request || planActionBusy === 'downgrade-' + target.code"
+            :disabled="!target.can_request || target.code === pendingPlanCode || planActionBusy === 'downgrade-' + target.code"
             :aria-busy="planActionBusy === 'downgrade-' + target.code"
             @click="scheduleDowngrade(target)"
           >{{ t('ownerBilling.downgradeSchedule') }}</button>
@@ -1237,10 +1240,19 @@ const scheduleDowngrade = async (target) => {
   planActionBusy.value = 'downgrade-' + target.code
   try {
     const { data } = await api.post('/tier-downgrade/', { target_plan_code: target.code })
-    pendingPlanCode.value = data?.pending_plan_code || target.code
-    pendingPlanEffectiveDate.value = data?.effective_date || null
+    // Applied immediately (no paid period remained) returns
+    // pending_plan_code=null: do not invent a pending downgrade.
+    pendingPlanCode.value = data?.pending_plan_code ?? null
+    pendingPlanEffectiveDate.value = data?.applied
+      ? null
+      : data?.effective_date || null
     bustCache(BILLING_CACHE_KEY)
-    toast.show(t('ownerBilling.downgradeScheduled'), 'success')
+    toast.show(
+      data?.applied && data?.detail
+        ? data.detail
+        : t('ownerBilling.downgradeScheduled'),
+      'success'
+    )
     await fetchAll(true)
   } catch (err) {
     planActionError.value = err?.response?.data?.detail || t('ownerBilling.planActionFailed')

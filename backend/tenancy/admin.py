@@ -1,5 +1,9 @@
+import logging
+
 from django.contrib import admin
 from django.contrib import messages
+
+logger = logging.getLogger(__name__)
 
 from sales.audit import log_admin_action
 from sales.models import AdminAuditLog
@@ -48,10 +52,16 @@ class TenantAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         previous_is_active = None
         previous_lifecycle = None
+        previous_plan_id = None
         if change:
-            existing = Tenant.objects.filter(pk=obj.pk).values_list("is_active", "lifecycle_status").first()
+            existing = Tenant.objects.filter(pk=obj.pk).values_list(
+                "is_active", "lifecycle_status", "plan_id"
+            ).first()
             if existing:
-                previous_is_active, previous_lifecycle = existing
+                previous_is_active, previous_lifecycle, previous_plan_id = existing
+            # Editing an existing tenant must never (re)build its
+            # schema inside the admin request.
+            obj.auto_create_schema = False
         # A-38: the old code silently rewrote lifecycle_status from is_active,
         # so an admin who deliberately set lifecycle "canceled" while leaving
         # is_active ticked got rewritten to ACTIVE with no warning. The
@@ -98,7 +108,71 @@ class TenantAdmin(admin.ModelAdmin):
                     "Lifecycle set to Suspended because the tenant was deactivated.",
                     level=messages.WARNING,
                 )
+        # Billing alignment (21 Dec next4 A): this admin is an operator
+        # surface, and plan/lifecycle edits here bypassed every rule
+        # the API enforces -- cancel lost un-invoiced arrears,
+        # reactivation back-billed the canceled gap, and a plan edit
+        # left menu_only_mode + subscription plan (hence renewal
+        # price) on the old tier.
+        if change and previous_lifecycle is not None:
+            from sales.billing import (
+                shift_billing_anchor_after_cancel,
+                sync_tenant_billing,
+            )
+
+            if (
+                previous_lifecycle != Tenant.LifecycleStatus.CANCELED
+                and obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED
+            ):
+                # sync mutates obj.lifecycle_status when it suspends
+                # for arrears; the admin's chosen cancel must win.
+                _desired_lifecycle = obj.lifecycle_status
+                _desired_is_active = obj.is_active
+                try:
+                    sync_tenant_billing(obj)
+                except Exception:
+                    logger.exception(
+                        "tenant admin cancel: pre-cancel billing sync "
+                        "failed tenant_id=%s slug=%s",
+                        obj.id, obj.slug,
+                    )
+                finally:
+                    obj.lifecycle_status = _desired_lifecycle
+                    obj.is_active = _desired_is_active
+            elif (
+                previous_lifecycle == Tenant.LifecycleStatus.CANCELED
+                and obj.lifecycle_status == Tenant.LifecycleStatus.ACTIVE
+            ):
+                shift_billing_anchor_after_cancel(obj)
+        plan_changed = bool(
+            change and previous_plan_id is not None and obj.plan_id != previous_plan_id
+        )
         super().save_model(request, obj, form, change)
+        if plan_changed and obj.plan_id is not None:
+            from django.utils import timezone
+
+            from sales.billing import (
+                _reprice_unpaid_invoices,
+                _set_menu_only_mode,
+                latest_subscription,
+            )
+
+            _set_menu_only_mode(obj.id, obj.plan)
+            sub = latest_subscription(obj)
+            if sub is not None:
+                sub.plan = obj.plan
+                sub.pending_plan = None
+                sub.pending_plan_effective_date = None
+                sub.save(
+                    update_fields=[
+                        "plan", "pending_plan", "pending_plan_effective_date",
+                    ]
+                )
+            today = timezone.localdate()
+            _reprice_unpaid_invoices(
+                obj.id, obj.plan, amount_from=today, today=today,
+                plan_from=today,
+            )
 
         if previous_is_active is True and obj.is_active is False:
             log_admin_action(

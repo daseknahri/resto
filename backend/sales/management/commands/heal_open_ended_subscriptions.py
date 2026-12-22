@@ -51,6 +51,17 @@ def open_ended_provisioned_tenants():
         if sub.tenant_id in seen_tenants:
             continue
         seen_tenants.add(sub.tenant_id)
+        # Only the LATEST subscription defines billing state: an older
+        # open-ended row under a newer bounded one is history, and
+        # healing it would start a trial on a dead subscription.
+        latest_id = (
+            Subscription.objects.filter(tenant_id=sub.tenant_id)
+            .order_by("-created_at", "-id")
+            .values_list("id", flat=True)
+            .first()
+        )
+        if latest_id != sub.id:
+            continue
         if SubscriptionInvoice.objects.filter(tenant_id=sub.tenant_id).exists():
             continue
         job = (
@@ -63,8 +74,11 @@ def open_ended_provisioned_tenants():
         if lead is None:
             continue  # legacy founding tenant: never touched
         tenant = sub.tenant or Tenant.objects.filter(pk=sub.tenant_id).first()
-        if tenant is not None:
-            rows.append((tenant, sub, lead))
+        if tenant is None:
+            continue
+        if tenant.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+            continue  # never restart billing on a canceled restaurant
+        rows.append((tenant, sub, lead))
     return rows
 
 
@@ -140,10 +154,16 @@ class Command(BaseCommand):
                 sub.save(update_fields=["status", "trial_ends_at", "end_date"])
                 if not tenant.owner_id:
                     from django.contrib.auth import get_user_model
+                    # Owner role only: the first user row for a tenant
+                    # can be staff/customer, and naming them
+                    # tenant.owner misdirects billing reminders.
                     owner = get_user_model().objects.filter(
-                        tenant_id=tenant.id).order_by("id").first()
+                        tenant_id=tenant.id, role="tenant_owner"
+                    ).order_by("id").first()
                     if owner is not None:
                         tenant.owner = owner
+                        # Never (re)build the schema on this save.
+                        tenant.auto_create_schema = False
                         tenant.save(update_fields=["owner"])
                 profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
                 menu_only = canonical_plan_code(sub.plan.code) == "starter"

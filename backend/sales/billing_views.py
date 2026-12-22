@@ -37,7 +37,12 @@ from rest_framework.views import APIView
 
 from accounts.phone import normalize_e164
 from tenancy.models import Plan, Profile, Tenant
-from tenancy.tiering import external_plan_code, plan_not_sellable_reason, product_code_for_plan
+from tenancy.tiering import (
+    canonical_plan_code,
+    external_plan_code,
+    plan_not_sellable_reason,
+    product_code_for_plan,
+)
 
 from .billing import (
     TRIAL_DAYS,
@@ -180,7 +185,9 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
     if tenant.plan_id is None:
         return False
 
-    plan_code = (getattr(tenant.plan, "code", "") or "").lower()
+    # Canonical: an alias row (basic/menu_whatsapp) IS starter; the raw
+    # comparison forced menu_only_mode=False on heal (21 Dec next4 A).
+    plan_code = canonical_plan_code(getattr(tenant.plan, "code", ""))
     profile, _created = Profile.objects.get_or_create(tenant_id=tenant.id)
     updates = []
     if not (profile.whatsapp or "").strip():
@@ -248,7 +255,8 @@ class PublicSignupView(APIView):
         phone_raw = str(data.get("phone") or "").strip()
         password = str(data.get("password") or "")
         plan_code_raw = str(data.get("plan_code") or "basic").strip().lower()
-        requested_slug = slugify(str(data.get("slug") or ""))[:50]
+        raw_slug = str(data.get("slug") or "").strip()
+        requested_slug = slugify(raw_slug)[:50].strip("-")
         business_type = str(data.get("business_type") or "restaurant").strip().lower()
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
             business_type = "restaurant"
@@ -256,6 +264,15 @@ class PublicSignupView(APIView):
         errors = {}
         if len(restaurant_name) < 2:
             errors["restaurant_name"] = "Restaurant name is required."
+        elif len(restaurant_name) > 200:
+            # Tenant.name max_length: longer names 500'd in provisioning.
+            errors["restaurant_name"] = "Restaurant name is too long."
+        if len(owner_name) > 150:
+            errors["owner_name"] = "Owner name is too long."
+        if len(password) > 256:
+            # Bound the PBKDF2 input: an unbounded password is a cheap
+            # hashing-cost amplifier on a public endpoint.
+            errors["password"] = "Password is too long."
         # 150 = username max_length: the owner username IS the email,
         # so a longer address passed validation then 500'd inside
         # provisioning, leaking the phone claim for an hour.
@@ -266,7 +283,9 @@ class PublicSignupView(APIView):
             errors["phone"] = "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...)."
         if plan_code_raw not in SIGNUP_PLANS:
             errors["plan_code"] = "Choose menu+WhatsApp (basic), online ordering (growth) or full POS (pro)."
-        if requested_slug:
+        if raw_slug and not requested_slug:
+            errors["slug"] = "This address is invalid or reserved."
+        elif requested_slug:
             if not _SLUG_RE.match(requested_slug) or is_reserved_slug(requested_slug):
                 errors["slug"] = "This address is invalid or reserved."
         try:
@@ -281,7 +300,10 @@ class PublicSignupView(APIView):
         # concurrent attempts); fail-open on a cache outage, matching
         # activation_resend_allowed -- the per-IP throttle and the
         # atomic phone claim below still bound provisioning.
-        for label, value in (("email", email), ("phone", _phone_digits(phone_raw))):
+        # Key the phone counter on the NORMALIZED number: 06... and
+        # +212... are the same WhatsApp number and must share one
+        # bucket, or rotating formats multiplies the allowance.
+        for label, value in (("email", email), ("phone", phone_e164)):
             key = "signup:" + label + ":" + hashlib.sha256(value.encode()).hexdigest()
             try:
                 cache.add(key, 0, 3600)
@@ -296,6 +318,21 @@ class PublicSignupView(APIView):
 
         with schema_context(get_public_schema_name()):
             user, existing_tenant = _existing_tenant_for_retry(email, password)
+            if (
+                existing_tenant is not None
+                and existing_tenant.lifecycle_status
+                == Tenant.LifecycleStatus.CANCELED
+            ):
+                # A canceled restaurant is not a successful signup
+                # retry: returning 200 sent the owner to onboarding
+                # for a tenant that cannot trade.
+                return Response(
+                    {
+                        "detail": "This restaurant was canceled. Contact Kepoli support to reactivate it.",
+                        "code": "tenant_canceled",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             if existing_tenant is not None:
                 payload = self._payload(existing_tenant, user, created=False)
                 if _heal_partial_self_signup(existing_tenant, user, email, phone_e164):

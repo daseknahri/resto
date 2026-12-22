@@ -14,6 +14,7 @@ from .models import (
     ReservationTimelineEvent,
     SignupPhoneClaim,
     Subscription,
+    SubscriptionInvoice,
     TierUpgradeRequest,
 )
 from .redaction import mask_token_in
@@ -117,6 +118,39 @@ class SubscriptionAdmin(admin.ModelAdmin):
     # A-41: status is owned by the subscription enforcement / billing flow —
     # hand-editing it here would bypass enforce_subscriptions.
     readonly_fields = ("status",)
+
+
+@admin.register(SubscriptionInvoice)
+class SubscriptionInvoiceAdmin(admin.ModelAdmin):
+    """Cash ledger evidence, read-only.
+
+    The invoice table was not registered at all, so the only operator
+    view of a disputed payment was the AdminBilling page (unpaid-first,
+    truncated) or a shell. Status/amount edits here would bypass
+    record_payment (audit row + subscription extension), so every
+    field is read-only and add/delete are disabled; recording stays
+    in AdminBilling, void/reverse remain deliberate shell operations
+    until an audited API exists.
+    """
+
+    list_display = (
+        "id", "tenant", "plan", "amount", "currency", "period_start",
+        "period_end", "due_date", "status", "payment_method", "paid_at",
+        "recorded_by",
+    )
+    list_filter = ("status", "payment_method", "currency", "plan")
+    search_fields = ("tenant__slug", "tenant__name", "payment_note")
+    readonly_fields = (
+        "tenant", "plan", "amount", "currency", "period_start",
+        "period_end", "due_date", "status", "payment_method", "paid_at",
+        "recorded_by", "payment_note", "created_at", "updated_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(TierUpgradeRequest)

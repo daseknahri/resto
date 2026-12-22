@@ -81,7 +81,7 @@ const { t } = useI18n();
 const invoices = ref([]);
 const loading = ref(true);
 const filter = ref("");
-const filters = ["", "due", "overdue", "suspended", "paid"];
+const filters = ["", "due", "overdue", "grace", "suspended", "paid", "void"];
 const notes = reactive({});
 const methods = reactive({});
 const recordingId = ref(null);
@@ -118,6 +118,18 @@ const setFilter = (f) => {
 };
 
 const recordCash = async (inv) => {
+  // Recording a payment is irreversible from this page (no
+  // void/reverse API), so a misclick must not become a ledger entry:
+  // confirm tenant + amount + method first.
+  const method = methods[inv.id] || "cash";
+  if (
+    typeof window !== "undefined" &&
+    !window.confirm(
+      `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency} - ${method}`
+    )
+  ) {
+    return;
+  }
   recordingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -125,12 +137,14 @@ const recordCash = async (inv) => {
     await api.post(`/admin/billing/invoices/${inv.id}/record-cash/`, {
       amount: inv.amount,
       note: notes[inv.id] || "",
-      method: methods[inv.id] || "cash",
+      method,
     });
     message.value = t("adminBilling.recordedPayment");
     await load();
-  } catch {
-    error.value = t("adminBilling.failed");
+  } catch (err) {
+    // Surface the backend refusal (e.g. already recorded by another
+    // method) instead of a generic failure the admin cannot act on.
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
     recordingId.value = null;
   }
