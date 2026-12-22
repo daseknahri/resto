@@ -594,7 +594,12 @@ def _award_append_loyalty(order, appended_food_subtotal) -> int:
         appended = Decimal(str(appended_food_subtotal or "0"))
     except Exception:
         return 0
-    if not customer_id or appended <= Decimal("0"):
+    # Real linked customers only: mock/legacy orders carry non-int
+    # customer_id placeholders and must not hit the DB (next12 int:
+    # happy-hour mock appends raised DatabaseOperationForbidden).
+    if (not isinstance(customer_id, int)
+            or isinstance(customer_id, bool)
+            or customer_id < 1 or appended <= Decimal("0")):
         return 0
     cfg = LoyaltyConfig.objects.filter(enabled=True).first()
     if cfg is None:
