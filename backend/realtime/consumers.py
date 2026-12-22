@@ -118,9 +118,22 @@ def _is_platform_admin(user):
     # Same rule as sales.permissions.IsPlatformAdmin — one source of truth via
     # the User flags, so socket auth can never drift from API auth. (DB access:
     # scope["user"] is lazy, so this runs in a thread like _is_tenant_staff.)
+    # Next6-C: re-read the row -- scope["user"] is the connect-time
+    # instance, so checking its in-memory flags kept a demoted /
+    # deactivated admin receiving platform pings until disconnect.
     if not user or not getattr(user, "is_authenticated", False):
         return False
-    return bool(user.is_superuser or getattr(user, "is_platform_admin", False))
+    try:
+        from accounts.models import User
+
+        row = (User.objects.filter(pk=user.pk)
+               .values("is_active", "is_superuser", "role").first())
+    except Exception:
+        return False
+    if not row or not row["is_active"]:
+        return False
+    return bool(row["is_superuser"]
+                or row["role"] == User.Roles.PLATFORM_SUPERADMIN)
 
 
 class AdminConsumer(AsyncJsonWebsocketConsumer):

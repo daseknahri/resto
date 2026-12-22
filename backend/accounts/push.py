@@ -1181,6 +1181,26 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
             return 0
         candidates = [c for c in candidates if c.id not in _busy_ids]
 
+    # Next6-C: the driver who abandoned this trip is excluded from
+    # re-accepting it -- do not wake them with its offer push either
+    # (accept would 409). A cache read failure skips that driver
+    # (fail closed per candidate; the list/sweep still surface it).
+    try:
+        from .ride_views import _ride_abandon_excluded as _abandoned
+
+        _kept = []
+        for _cand in candidates:
+            try:
+                if _abandoned(ride_id, _cand.id):
+                    continue
+            except Exception as _abandon_exc:
+                if not _db_forbidden(_abandon_exc):
+                    continue
+            _kept.append(_cand)
+        candidates = _kept
+    except Exception:
+        logger.exception("ride push abandon-exclusion unavailable")
+
     pickup_lat = ride.pickup_lat
     pickup_lng = ride.pickup_lng
     if valid_coord(pickup_lat, pickup_lng):

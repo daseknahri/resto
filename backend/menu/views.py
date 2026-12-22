@@ -9984,7 +9984,24 @@ class OwnerDriverCashoutLookupView(APIView):
         _actor_id = getattr(request.user, "id", None)
         _tenant_id = getattr(tenant, "id", None)
         _fail_key = _cashout_fail_cache_key(actor_user_id=_actor_id, tenant_id=_tenant_id)
-        if (_cache.get(_fail_key) or 0) >= CASHOUT_CONFIRM_MAX_FAILURES:
+        # Next6-C: fail closed on cache outage (confirm parity) --
+        # cache.get reads "no failures" while Redis is down, which
+        # reopened the lookup oracle exactly when degraded.
+        from accounts.cache_fail_closed import (
+            CacheUnavailable as _CacheDown,
+            cache_counter as _cache_counter,
+            cache_incr_fixed_window as _cache_incr,
+        )
+        try:
+            _failures = _cache_counter(
+                _cache, _fail_key, where="cashout_lookup_lockout")
+        except _CacheDown:
+            return Response(
+                {"detail": "Cash-out is temporarily unavailable. "
+                           "Please try again shortly.",
+                 "code": "service_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        if _failures >= CASHOUT_CONFIRM_MAX_FAILURES:
             return Response(
                 {"detail": "Too many incorrect cash-out codes — try again shortly.", "code": "locked"},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -9998,10 +10015,15 @@ class OwnerDriverCashoutLookupView(APIView):
         )
         if req is None:
             try:
-                _cache.add(_fail_key, 0, CASHOUT_CONFIRM_LOCK_SECONDS)
-                _cache.incr(_fail_key)
-            except Exception:
-                pass
+                _cache_incr(_cache, _fail_key,
+                            CASHOUT_CONFIRM_LOCK_SECONDS,
+                            where="cashout_lookup_lockout_incr")
+            except _CacheDown:
+                return Response(
+                    {"detail": "Cash-out is temporarily unavailable. "
+                               "Please try again shortly.",
+                     "code": "service_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE)
             return Response({"detail": "No pending cash-out for that code.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
         driver = _Cust.objects.filter(pk=req.driver_id).only("name", "phone").first()
@@ -10162,9 +10184,28 @@ class OwnerDriverCashHandInView(APIView):
         from accounts.cash_service import (
             CashHandInError,
             _serialize_handin,
+            clear_handin_code_failures,
             confirm_handin,
+            handin_code_locked,
+            record_handin_code_failure,
         )
         from accounts.models import DriverCashHandIn
+
+        # Next6-C: per-actor code lockout (cash-out parity) -- the
+        # confirm endpoint was a throttle-only oracle for the
+        # 6-digit physical-presence code.
+        _actor_id_hi = getattr(request.user, "id", None)
+        try:
+            if handin_code_locked(actor_user_id=_actor_id_hi,
+                                  tenant_id=tenant.id):
+                return Response(
+                    {"detail": "Too many incorrect hand-in codes — "
+                               "try again shortly.",
+                     "code": "locked"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS)
+        except CashHandInError as e:
+            return Response({"detail": str(e), "code": e.code},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         # Tenant scope is the authority: resolve the hand-in inside this
         # tenant first (by id or code), then confirm by id.
@@ -10173,16 +10214,23 @@ class OwnerDriverCashHandInView(APIView):
             status=DriverCashHandIn.Status.PENDING,
         )
         target = qs.filter(code=code).order_by("created_at").first()
-        if target is not None and handin_id and str(target.id) != str(handin_id):
+        if target is None or (
+                handin_id and str(target.id) != str(handin_id)):
+            try:
+                record_handin_code_failure(
+                    actor_user_id=_actor_id_hi, tenant_id=tenant.id)
+            except CashHandInError as e:
+                return Response({"detail": str(e), "code": e.code},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            if target is None:
+                return Response(
+                    {"detail": "No hand-in found for that code.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
             return Response(
                 {"detail": "Code does not match that hand-in.",
                  "code": "code_mismatch"},
                 status=status.HTTP_400_BAD_REQUEST,
-            )
-        if target is None:
-            return Response(
-                {"detail": "No hand-in found for that code.", "code": "not_found"},
-                status=status.HTTP_404_NOT_FOUND,
             )
         try:
             handin = confirm_handin(
@@ -10194,6 +10242,8 @@ class OwnerDriverCashHandInView(APIView):
             _http = (status.HTTP_404_NOT_FOUND if e.code == "not_found"
                      else status.HTTP_409_CONFLICT)
             return Response({"detail": str(e), "code": e.code}, status=_http)
+        clear_handin_code_failures(
+            actor_user_id=_actor_id_hi, tenant_id=tenant.id)
         row = _serialize_handin(handin)
         row.pop("code", None)
         row["restaurant_name"] = getattr(tenant, "name", "") or ""

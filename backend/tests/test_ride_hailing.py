@@ -2466,6 +2466,8 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         # DeliveryJob.objects.filter(...).aggregate(...) mock path regardless of the
         # actual call site), so it must carry both keys: "s" (Sum) and "n" (Count).
         mock_job.objects.filter.return_value.aggregate.return_value = {"s": Decimal("100.00"), "n": 4}
+        # Next6-C: _owed excludes held photo-COD earnings first.
+        mock_job.objects.filter.return_value.exclude.return_value.aggregate.return_value = {"s": Decimal("100.00"), "n": 4}
         mock_job.Status.DELIVERED = "delivered"
         mock_payout.objects.filter.return_value.aggregate.return_value = {"s": Decimal("40.00")}
 
@@ -2509,6 +2511,8 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         # Same shared-mock-path note as above: this backs both the earned Sum and the
         # folded today-stats Sum+Count aggregate, so it needs "n" alongside "s".
         mock_job.objects.filter.return_value.aggregate.return_value = {"s": None, "n": 0}
+        # Next6-C: _owed excludes held photo-COD earnings first.
+        mock_job.objects.filter.return_value.exclude.return_value.aggregate.return_value = {"s": None, "n": 0}
         mock_job.Status.DELIVERED = "delivered"
         mock_payout.objects.filter.return_value.aggregate.return_value = {"s": None}
         mock_wtx.objects.filter.return_value.aggregate.return_value = {"s": None}
@@ -2544,6 +2548,8 @@ class DriverEarningsSummaryRideFieldsTests(SimpleTestCase):
         # Earned 100 across delivered jobs. This same mock also backs the folded today-stats
         # aggregate, so it must carry both "s" (Sum) and "n" (Count).
         mock_job.objects.filter.return_value.aggregate.return_value = {"s": Decimal("100.00"), "n": 0}
+        # Next6-C: _owed excludes held photo-COD earnings first.
+        mock_job.objects.filter.return_value.exclude.return_value.aggregate.return_value = {"s": Decimal("100.00"), "n": 0}
         mock_job.Status.DELIVERED = "delivered"
         # No DriverPayout rows — a self-service cash-out never creates one (the whole point).
         mock_payout.objects.filter.return_value.aggregate.return_value = {"s": None}
