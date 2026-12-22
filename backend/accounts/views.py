@@ -16835,6 +16835,20 @@ class AdminDeliveryJobActionView(APIView):
                 return Response({"detail": "Delivery job not found.", "code": "not_found"},
                                 status=status.HTTP_404_NOT_FOUND)
 
+            # Next9 C: P1 redispatch/rejob re-entered SEARCHING for
+            # a job pool/accept/dispatch refuse (see owner action).
+            # Refuse before mutation; cancel+refund_cancel stays open.
+            if action == "redispatch" or (
+                    action == "cancel" and _order_resolution == "rejob"):
+                from accounts.delivery_service import tenant_is_p1 as _is_p1_adm
+                if _is_p1_adm(job.tenant_id):
+                    return Response(
+                        {"detail": "This restaurant is on the menu + WhatsApp "
+                                   "product; platform delivery is not included. "
+                                   "Refund/cancel instead.",
+                         "code": "product_tier_blocked"},
+                        status=status.HTTP_409_CONFLICT)
+
             if action == "redispatch":
                 # R8-20: the R7-31 stamp is the last-known outcome — a FAILED
                 # job the owner already fulfilled must never re-enter
