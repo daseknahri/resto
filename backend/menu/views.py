@@ -469,28 +469,25 @@ def _within_business_hours(profile, dt_local_source) -> bool:
     """True if *dt_local_source* (an aware datetime) falls inside the restaurant's
     configured open window for that local day. When no schedule is configured we
     accept any time — the manual is_open toggle governs live ordering, not future
-    scheduling."""
+    scheduling.
+
+    Uses the SINGLE shared window rule (tenancy.openstate.schedule_open_now,
+    next5-B): the old inline ``open <= hhmm < close`` copy made every
+    overnight window (18:00-02:00) empty, so a late-night restaurant
+    could take ASAP orders all evening yet every scheduled slot --
+    evening leg AND after-midnight tail -- refused schedule_closed.
+    """
     schedule = getattr(profile, "business_hours_schedule", None)
     if not schedule or not isinstance(schedule, dict):
         return True
     if not any(isinstance(v, dict) and v.get("enabled", False) for v in schedule.values()):
         return True
     try:
-        from zoneinfo import ZoneInfo
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
-        local = dt_local_source.astimezone(ZoneInfo(tz_name))
+        local = dt_local_source.astimezone(tenant_timezone(profile))
     except Exception:
         local = dt_local_source
-    entry = schedule.get(_WEEKDAY_TO_KEY.get(local.weekday()))
-    if not entry or not isinstance(entry, dict) or not entry.get("enabled", False):
-        return False
-    open_str = (entry.get("open") or "").strip()
-    close_str = (entry.get("close") or "").strip()
-    if not open_str or not close_str:
-        return False
-    hhmm = local.strftime("%H:%M")
-    return open_str <= hhmm < close_str
-
+    result = schedule_open_now(schedule, local)
+    return True if result is None else bool(result)
 
 def _validate_scheduled_for(profile, fulfillment_type, scheduled_for):
     """Validate a requested advance-order fulfilment time.
@@ -520,7 +517,13 @@ def _validate_scheduled_for(profile, fulfillment_type, scheduled_for):
     # later" order on a closure day (the very thing the closed storefront steers the
     # customer to) would be accepted, prepaid, and released to the kitchen on the
     # holiday. Shared by the direct and marketplace order flows (both call this).
-    if is_closure_date(dt.astimezone(tenant_timezone(profile)).date()):
+    # After-midnight tail of an overnight window belongs to yesterday's
+    # entry, so yesterday's closure governs it (R9-12, same rule as
+    # live ordering) -- a closure today must not cut tonight's tail,
+    # and yesterday's closure must not let a tail slot through.
+    _local_dt = dt.astimezone(tenant_timezone(profile))
+    if is_closure_date(closure_check_date(
+            getattr(profile, "business_hours_schedule", None), _local_dt)):
         return None, "schedule_closed"
     return dt, None
 
@@ -2944,35 +2947,28 @@ class CheckoutIntentView(OrderHandoffView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Quote EXACTLY as checkout charges (next5-B, carried residual):
+        # happy-hour effective price + the shared per-line option helper
+        # (dedupe + option-group min/max). The old manual loop quoted
+        # full dish.price through a happy hour and accepted option
+        # picks checkout would refuse.
+        from menu.order_service import price_line_options
+        try:
+            active_happy_hours = get_active_happy_hours(_profile_now(profile))
+        except Exception:
+            active_happy_hours = []
         total = Decimal("0")
         currency = None
         for item in requested_items:
             dish = dishes_by_slug[item["slug"]]
             qty = int(item["qty"])
             unique_option_ids = list(dict.fromkeys(int(opt_id) for opt_id in item.get("option_ids", [])))
-            selected_options = []
-            invalid_option_ids = []
-            for opt_id in unique_option_ids:
-                opt = options_by_id.get(opt_id)
-                opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
-                if opt is None or opt_dish_slug != dish.slug:
-                    invalid_option_ids.append(opt_id)
-                    continue
-                selected_options.append(opt)
-
-            if invalid_option_ids:
-                return Response(
-                    {
-                        "detail": f"Some selected options are no longer valid for '{dish.name}'.",
-                        "code": "stale_options",
-                        "dish_slug": dish.slug,
-                        "invalid_option_ids": invalid_option_ids,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            option_total = sum((Decimal(opt.price_delta) for opt in selected_options), Decimal("0"))
-            unit_price = dish.price + option_total
+            base_unit_price, _ = effective_unit_price(dish, active_happy_hours)
+            unit_price, _option_snapshots, line_err = price_line_options(
+                dish, unique_option_ids, options_by_id, base_unit_price,
+            )
+            if line_err:
+                return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
             line_total = unit_price * qty
             total += line_total
             if currency is None:
@@ -4239,6 +4235,7 @@ class PlaceOrderView(APIView):
             _trusted_err = _check_trusted_cod(
                 profile, phone=_cod_phone,
                 customer_id=_linked_customer.id, total=total,
+                account_phone=getattr(_linked_customer, "phone", "") or "",
             )
             if _trusted_err is not None:
                 _trusted_status = (
@@ -4274,6 +4271,12 @@ class PlaceOrderView(APIView):
                 ip=_guest_ip,
                 total=total,
                 items=items_input,
+                customer_id=(_linked_customer.id
+                             if _confirmation_cod and _linked_customer
+                             else None),
+                account_phone=(getattr(_linked_customer, "phone", "") or ""
+                               if _confirmation_cod and _linked_customer
+                               else None),
             )
             if _guard_err is not None:
                 # Duplicate = same phone + identical cart inside the window:
@@ -4374,11 +4377,21 @@ class PlaceOrderView(APIView):
                     from menu.guest_cod import lock_guest_cod as _lock_guest_cod
                     _lock_guest_cod(
                         phone=_cod_phone, ip=_guest_ip,
+                        customer_id=(_linked_customer.id
+                                     if _confirmation_cod and _linked_customer
+                                     else None),
                     )
                     _guard_err = _recheck_guest_cod(
                         profile,
                         phone=_cod_phone,
                         ip=_guest_ip, total=total, items=items_input,
+                        customer_id=(_linked_customer.id
+                                     if _confirmation_cod and _linked_customer
+                                     else None),
+                        account_phone=(
+                            getattr(_linked_customer, "phone", "") or ""
+                            if _confirmation_cod and _linked_customer
+                            else None),
                     )
                     if _guard_err is not None:
                         raise _GuestCodRejected(_guard_err)
@@ -4392,6 +4405,8 @@ class PlaceOrderView(APIView):
                     _trusted_err = _recheck_trusted(
                         profile, phone=_cod_phone,
                         customer_id=_linked_customer.id, total=total,
+                        account_phone=(
+                            getattr(_linked_customer, "phone", "") or ""),
                     )
                     if _trusted_err is not None:
                         raise _GuestCodRejected(_trusted_err)
@@ -7214,30 +7229,19 @@ class StaffAppendOrderItemsView(APIView):
         # combo component updates: list of (component_pk, total_qty_to_decrement, component_name)
         _component_stock_updates = []
 
+        from menu.order_service import price_line_options as _append_price_line
         for p in parsed:
             dish = dishes_map[p["slug"]]
-            # Apply happy-hour discount (option price_delta added on top below).
-            unit_price, _ = effective_unit_price(dish, _staff_active_hh)
-            option_snapshots = []
-            _invalid_oids = []
-            for oid in p["option_ids"]:
-                opt = options_map.get(oid)
-                _opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
-                if opt is None or _opt_dish_slug != dish.slug:
-                    _invalid_oids.append(oid)
-                    continue
-                unit_price += Decimal(str(opt.price_delta))
-                option_snapshots.append({"id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta)})
-            if _invalid_oids:
-                return Response(
-                    {
-                        "detail": f"Some selected options are no longer valid for '{dish.name}'.",
-                        "code": "stale_options",
-                        "dish_slug": dish.slug,
-                        "invalid_option_ids": _invalid_oids,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            # Happy-hour effective price + shared option helper (next5-B):
+            # the old manual loop double-charged a repeated option id
+            # and bypassed option-group min/max that checkout enforces
+            # (a required paid option could be omitted on append).
+            _base_unit_price, _ = effective_unit_price(dish, _staff_active_hh)
+            unit_price, option_snapshots, _line_err = _append_price_line(
+                dish, p["option_ids"], options_map, _base_unit_price,
+            )
+            if _line_err:
+                return Response(_line_err, status=status.HTTP_400_BAD_REQUEST)
             qty = p["qty"]
             subtotal = unit_price * qty
             # Build combo snapshot (per-unit qty, not pre-multiplied)
@@ -9312,17 +9316,16 @@ class StaffOrderPaymentView(APIView):
         # payload is returned without creating a duplicate row.  The cache TTL
         # is 5 minutes — long enough to cover any realistic network-retry window.
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        _idem_cache_key = None
         if idempotency_key:
             from django.db import connection as _staff_pay_conn
             _idem_cache_key = f"staff_pay_idem:{_staff_pay_conn.schema_name}:{order_id}:{idempotency_key}"
-            if cache.get(_idem_cache_key):
-                # Duplicate request: reload and return the current state.
-                idem_order = (
-                    Order.objects
-                    .prefetch_related("items", "payments")
-                    .get(pk=order_id)
-                )
-                return Response(_staff_order_payload(idem_order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
+            # No cache-only replay (next5-B): it was lane-blind -- a
+            # reused key with a different method/amount returned 201
+            # with no tender recorded, and after the 5-min TTL the
+            # already_paid guard refused a true retry. The DB replay
+            # under the order lock below compares the tender and is
+            # authoritative at any age.
 
         # ── Atomic: lock order, validate, create payment row, maybe mark paid ─
         from menu.models import OrderPayment
@@ -9348,6 +9351,30 @@ class StaffOrderPaymentView(APIView):
                 _denied = _access_denied_response(request, order)
                 if _denied is not None:
                     return _denied
+                if idempotency_key:
+                    _existing_pay = OrderPayment.objects.filter(
+                        idempotency_key=idempotency_key).first()
+                    if _existing_pay is not None:
+                        if _existing_pay.order_id != order.pk:
+                            return Response(
+                                {"detail": "Idempotency key belongs to another order.",
+                                 "code": "idempotency_collision"},
+                                status=status.HTTP_409_CONFLICT,
+                            )
+                        if (_existing_pay.method != method
+                                or (requested_amount is not None
+                                    and Decimal(str(_existing_pay.amount))
+                                    != requested_amount)):
+                            return Response(
+                                {"detail": "Idempotency key was used for a different payment.",
+                                 "code": "idempotency_mismatch"},
+                                status=status.HTTP_409_CONFLICT,
+                            )
+                        return Response(
+                            _staff_order_payload(
+                                order, tenant_id=getattr(
+                                    getattr(request, "tenant", None), "id", None)),
+                            status=status.HTTP_201_CREATED)
                 if order.status in self._TERMINAL_STATUSES:
                     return Response(
                         {"detail": "Order is in a terminal state.", "code": "bad_status"},
@@ -9565,6 +9592,16 @@ class StaffOrderPaymentView(APIView):
                     _existing_pay = _OPRace.objects.filter(
                         idempotency_key=idempotency_key, order_id=order_id
                     ).first()
+                    if _existing_pay is not None and (
+                            _existing_pay.method != method
+                            or (requested_amount is not None
+                                and Decimal(str(_existing_pay.amount))
+                                != requested_amount)):
+                        return Response(
+                            {"detail": "Idempotency key was used for a different payment.",
+                             "code": "idempotency_mismatch"},
+                            status=status.HTTP_409_CONFLICT,
+                        )
                     if _existing_pay is not None:
                         _replay_order = (
                             Order.objects

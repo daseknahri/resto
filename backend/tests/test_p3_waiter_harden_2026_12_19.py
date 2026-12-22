@@ -138,7 +138,18 @@ class WaiterHardenPgTests(TransactionTestCase):
             dst = svc.attach_round(r2, staff_created=True)
             merged = svc.merge_sessions(src, dst)
             seats = svc.split_preview(merged, "seat")["seats"]
-            self.assertTrue(any(s["paid"] for s in seats))
+            # next5-B: merged seat 1 owes 70 gross (50 src + 20 dst)
+            # with 50 already collected -- paid_amount/remaining carry
+            # that truth; no seat reads fully paid while money is due,
+            # and remainings sum to the live 70 balance.
+            by_seat = {s["seat"]: s for s in seats}
+            self.assertEqual(by_seat[1]["paid_amount"], "50.00")
+            self.assertEqual(by_seat[1]["remaining"], "20.00")
+            self.assertFalse(by_seat[1]["paid"])
+            self.assertEqual(by_seat[2]["remaining"], "50.00")
+            self.assertEqual(
+                sum(Decimal(s["remaining"]) for s in seats),
+                Decimal("70.00"))
             self.assertEqual(merged.payments.count(), 1)
 
     def test_billing_reopens_and_signed_cap_exempt(self):

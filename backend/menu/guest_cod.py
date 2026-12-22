@@ -116,6 +116,23 @@ def _quota_q():
               cancel_reason__in=_RESTAURANT_CANCEL_REASONS)
 
 
+def _worst_flag(flag_model, digits_set):
+    """Most-severe GuestCodPhoneFlag among ``digits_set`` or None.
+
+    Fetched as a list (not order_by().first()) so mock harnesses that
+    stub filter() keep working and the severity pick is explicit:
+    blocked first, then highest no-show count."""
+    if not digits_set:
+        return None
+    rows = list(flag_model.objects.filter(phone_digits__in=digits_set))
+    if not rows:
+        return None
+    return max(rows, key=lambda f: (
+        bool(getattr(f, "blocked", False)),
+        int(getattr(f, "no_show_count", 0) or 0),
+    ))
+
+
 def cod_cap_error(profile, *, lane, total):
     """Value-cap error for a COD lane ("guest" | "trusted"), or None.
 
@@ -148,14 +165,19 @@ def cod_cap_error(profile, *, lane, total):
     return None
 
 
-def check_guest_cod(profile, *, phone, ip, total, items):
+def check_guest_cod(profile, *, phone, ip, total, items,
+                    customer_id=None, account_phone=None):
     """Return an error dict {detail, code, ...} or None when allowed."""
     from .models import GuestCodPhoneFlag, Order
 
     digits = phone_digits(phone)
     now = timezone.now()
 
-    flag = GuestCodPhoneFlag.objects.filter(phone_digits=digits).first() if digits else None
+    # A signed-in confirmation-COD customer must not shed a blocked
+    # account phone by typing a fresh contact number (next5-B): the
+    # blocklist binds BOTH the contact phone and the account phone.
+    _flag_digits = {d for d in (digits, phone_digits(account_phone)) if d}
+    flag = _worst_flag(GuestCodPhoneFlag, _flag_digits)
     threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0)
     if flag and (flag.blocked or (threshold > 0 and flag.no_show_count >= threshold)):
         return {
@@ -181,6 +203,22 @@ def check_guest_cod(profile, *, phone, ip, total, items):
         if count >= per_phone:
             return {
                 "detail": "Too many cash-on-delivery orders from this phone number today. Please call the restaurant.",
+                "code": "guest_cod_phone_rate_limited",
+            }
+
+    # Signed-in confirmation lane: the same daily cap also binds per
+    # ACCOUNT (next5-B) -- rotating contact phones otherwise stacks a
+    # fresh per-phone quota per number (only the IP cap bound it).
+    if per_phone > 0 and customer_id:
+        count = Order.objects.filter(
+            _quota_q(),
+            Q(is_confirmation_cod=True) | Q(is_trusted_cod=True),
+            customer_id=customer_id,
+            created_at__gte=now - timedelta(days=1),
+        ).count()
+        if count >= per_phone:
+            return {
+                "detail": "Too many cash-on-delivery orders from this account today. Please call the restaurant.",
                 "code": "guest_cod_phone_rate_limited",
             }
 
@@ -240,7 +278,8 @@ def _profile_int(profile, name, default):
         return int(default)
 
 
-def check_trusted_cod(profile, *, phone, customer_id, total):
+def check_trusted_cod(profile, *, phone, customer_id, total,
+                      account_phone=None):
     """Trusted cash-on-handover guards (21 Dec 2026 P1-next B).
 
     The trusted lane previously had NO value cap, NO rate limit and
@@ -258,7 +297,11 @@ def check_trusted_cod(profile, *, phone, customer_id, total):
     from .models import GuestCodPhoneFlag, Order
 
     digits = phone_digits(phone)
-    flag = GuestCodPhoneFlag.objects.filter(phone_digits=digits).first() if digits else None
+    # Blocklist binds the account phone too (next5-B): a trusted
+    # customer typing a fresh contact number must not shed a blocked
+    # account number.
+    _flag_digits = {d for d in (digits, phone_digits(account_phone)) if d}
+    flag = _worst_flag(GuestCodPhoneFlag, _flag_digits)
     threshold = _profile_int(profile, "guest_cod_no_show_block_threshold", 3)
     try:
         no_show_count = int(getattr(flag, "no_show_count", 0) or 0)

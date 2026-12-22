@@ -821,16 +821,30 @@ class OrderPaymentDbBackstopTests(SimpleTestCase):
         mock_order_qs.get.return_value = order
 
         mock_cache.get.return_value = None  # no cache hit
+        order.pk = order.id
 
         # OrderPayment.create raises IntegrityError (duplicate idempotency_key)
         from menu.models import OrderPayment
         existing_payment = MagicMock(spec=OrderPayment)
         existing_payment.order_id = order.id
         existing_payment.idempotency_key = "pay-key-dup"
+        existing_payment.method = "cash"
+        existing_payment.amount = Decimal("30.00")
 
         mock_op_qs.create.side_effect = IntegrityError("unique constraint")
-        # Re-fetch the existing payment by idempotency_key
-        mock_op_qs.filter.return_value.first.return_value = existing_payment
+        # next5-B: the under-lock replay lookup runs first and finds
+        # nothing (the winner commits mid-race); the collected-ledger
+        # read sees no rows; the IntegrityError re-fetch then finds
+        # the winner row, lane-checked against method/amount.
+        def _filter(*args, **kwargs):
+            qs = MagicMock()
+            if kwargs.get("idempotency_key") and "order_id" in kwargs:
+                qs.first.return_value = existing_payment
+            elif kwargs.get("idempotency_key"):
+                qs.first.return_value = None
+            qs.__iter__.return_value = iter([])
+            return qs
+        mock_op_qs.filter.side_effect = _filter
 
         req = self._post(
             body={"method": "cash", "amount": "30.00", "idempotency_key": "pay-key-dup"}
@@ -872,6 +886,9 @@ class OrderPaymentDbBackstopTests(SimpleTestCase):
         payment_mock = MagicMock()
         payment_mock.id = 55
         mock_op_qs.create.return_value = payment_mock
+        # next5-B: no prior DB row for this key.
+        mock_op_qs.filter.return_value.first.return_value = None
+        mock_op_qs.filter.return_value.__iter__.return_value = iter([])
 
         req = self._post(
             body={"method": "cash", "amount": "20.00", "idempotency_key": "cash-idem-key"}
