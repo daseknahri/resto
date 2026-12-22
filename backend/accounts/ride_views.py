@@ -260,10 +260,20 @@ def _ride_abandon_key(ride_id, driver_id) -> str:
     return f"ride-abandon-exclusion:{ride_id}:{driver_id}"
 
 
-def _ride_abandon_excluded(ride_id, driver_id) -> bool:
+def _ride_abandon_excluded(ride_id, driver_id, ride=None) -> bool:
     """True while the driver who abandoned this trip is excluded from
     re-accepting it (delivery release-exclusion parity, same window).
+    Next7-C: the durable DB stamp is authoritative when the ride row
+    is in hand (cache flush/eviction used to reopen re-accept); the
+    cache key remains for rows abandoned before the stamp existed.
     Raises CacheUnavailable on a cache outage -- accept fails closed."""
+    if ride is not None:
+        from datetime import datetime as _dt_ab
+        _until = getattr(ride, "abandon_exclusion_until", None)
+        if (getattr(ride, "abandoned_by_driver_id", None) == driver_id
+                and isinstance(_until, _dt_ab)
+                and _until > _tz.now()):
+            return True
     from django.core.cache import cache
     from .cache_fail_closed import cache_has_key
     return cache_has_key(
@@ -1085,7 +1095,7 @@ class DriverRideListView(APIView):
             # during the exclusion window (accept gate is authoritative;
             # a cache hiccup only affects list shaping here).
             try:
-                if _ride_abandon_excluded(r.id, driver.id):
+                if _ride_abandon_excluded(r.id, driver.id, ride=r):
                     continue
             except Exception:
                 pass
@@ -1222,7 +1232,8 @@ class DriverRideAcceptView(APIView):
             # immediately re-claim it (contact-harvest / grief loop);
             # other drivers are unaffected. Cache outage fails closed.
             try:
-                _abandon_excluded = _ride_abandon_excluded(ride.id, driver.id)
+                _abandon_excluded = _ride_abandon_excluded(
+                    ride.id, driver.id, ride=ride)
             except Exception:
                 logger.exception("ride abandon exclusion read failed")
                 return Response(
@@ -1342,14 +1353,71 @@ class DriverRideStatusView(APIView):
                 # trip gets a fresh 3-min re-push / 15-min auto-cancel window instead of
                 # the sweep measuring from its original dispatch time and cancelling it.
                 ride.dispatched_at = now
+                # Next7-C: durable exclusion stamp in the SAME save
+                # (cache write on commit stays as the legacy mirror).
+                try:
+                    from accounts.delivery_config import (
+                        release_exclusion_minutes as _excl_min)
+                    _excl = _excl_min()
+                except Exception:
+                    _excl = 10
+                from datetime import timedelta as _td_ab_w
+                ride.abandoned_by_driver_id = driver.id
+                ride.abandon_exclusion_until = (
+                    now + _td_ab_w(minutes=_excl) if _excl > 0 else None)
                 ride.save(update_fields=[
-                    "driver", "status", "accepted_at", "arrived_at", "dispatched_at",
+                    "driver", "status", "accepted_at", "arrived_at",
+                    "dispatched_at", "abandoned_by_driver_id",
+                    "abandon_exclusion_until",
                 ])
                 _abandoned_ride_id, _abandoning_driver_id = ride.id, driver.id
                 _tx.on_commit(lambda: _mark_ride_abandoned(
                     _abandoned_ride_id, _abandoning_driver_id))
                 return Response(_serialize_ride(
                     ride, viewer="driver", include_recipient_contact=False))
+
+            # Next7-C: arrived/completed soft GPS gate (delivery
+            # arrived parity). A judged fresh fix far from the
+            # pickup/dropoff needs an override reason; no fix
+            # soft-passes (GPS-loosened ruling) but is logged, so
+            # instant completion from anywhere is no longer silent.
+            if new_status in ("arrived", "completed") and ride.status in (
+                    "accepted", "arrived", "in_progress"):
+                from accounts.views import _transition_gps_fix as _tgf
+                _rlat, _rlng, _rrej = _tgf(driver, request.data, now)
+                if _rrej is not None:
+                    return Response(
+                        {"detail": _rrej[1], "code": _rrej[0]},
+                        status=status.HTTP_409_CONFLICT)
+                _tgt = ((ride.pickup_lat, ride.pickup_lng)
+                        if new_status == "arrived"
+                        else (ride.dropoff_lat, ride.dropoff_lng))
+                if _rlat is None or _rlng is None:
+                    logger.warning(
+                        "ride transition without GPS fix ride_id=%s "
+                        "driver_id=%s to=%s", ride.id, driver.id,
+                        new_status)
+                elif valid_coord(_tgt[0], _tgt[1]):
+                    _rdist = haversine_km(_rlat, _rlng, _tgt[0], _tgt[1])
+                    _roverride = str(
+                        request.data.get("gps_override_reason")
+                        or request.data.get("override_reason") or "").strip()
+                    if _rdist > 0.5 and not _roverride:
+                        return Response(
+                            {"detail": "You don't appear to be at the "
+                                       + ("pickup." if new_status == "arrived"
+                                          else "dropoff.")
+                                       + " Provide an override reason "
+                                         "to continue anyway.",
+                             "code": "ride_gps_too_far",
+                             "distance_km": round(_rdist, 3)},
+                            status=status.HTTP_409_CONFLICT)
+                    if _rdist > 0.5:
+                        logger.warning(
+                            "ride GPS override ride_id=%s driver_id=%s "
+                            "to=%s distance_km=%.3f reason=%s",
+                            ride.id, driver.id, new_status, _rdist,
+                            _roverride[:120])
 
             allowed = set(RideRequest.VALID_TRANSITIONS.get(ride.status, set()))
             if new_status not in allowed:
@@ -1674,13 +1742,20 @@ class DriverDocUploadView(APIView):
         # approval that landed during the upload must flip back to
         # pending — the stale in-memory status let an unvetted
         # replacement doc ride an approval it never passed.
-        with _tx.atomic():
-            _locked_doc = (
-                Customer.objects.select_for_update()
-                .filter(pk=driver.id, is_driver=True).first())
-            if _locked_doc is not None and type(_locked_doc).__name__ == "Customer":
-                driver = _locked_doc
-            return self._apply_doc(request, driver, kind, _doc_field, url)
+        try:
+            with _tx.atomic():
+                _locked_doc = (
+                    Customer.objects.select_for_update()
+                    .filter(pk=driver.id, is_driver=True).first())
+                if _locked_doc is not None and type(_locked_doc).__name__ == "Customer":
+                    driver = _locked_doc
+                return self._apply_doc(request, driver, kind, _doc_field, url)
+        except Exception:
+            # Next7-C: the file was saved before the lock -- a failed
+            # apply orphaned a private KYC file (proof-photo parity).
+            from .private_media import delete_stored_media
+            delete_stored_media(url)
+            raise
 
     def _apply_doc(self, request, driver, kind, _doc_field, url):
         _replaced_url = getattr(driver, _doc_field) or ""
@@ -1737,12 +1812,21 @@ class DriverDocUploadView(APIView):
             from .private_media import delete_stored_media
             delete_stored_media(_replaced_url)
 
-        # Notify admins when BOTH docs are now present (best-effort)
+        # Notify admins when BOTH docs are now present (best-effort).
+        # Next7-C: dedupe replacement-upload spam -- at most one
+        # notify per driver per 15 min (cache down = notify anyway).
         if driver.driver_licence_url and driver.driver_insurance_url:
             try:
-                _notify_admins_car_docs(driver)
+                from django.core.cache import cache as _cache_doc
+                _notify = _cache_doc.add(
+                    f"car-docs-notify:{driver.id}", 1, 900)
             except Exception:
-                pass
+                _notify = True
+            if _notify:
+                try:
+                    _notify_admins_car_docs(driver)
+                except Exception:
+                    pass
 
         # P0-4: no stored doc URLs in payloads — presence booleans only;
         # viewing mints a signed URL via /api/driver/docs/<kind>/view/.
@@ -2188,10 +2272,24 @@ class AdminCarApprovalView(APIView):
                             {"detail": f"{key} is in the past — expired documents cannot be approved."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                    # Next7-C: far-future sanity (9999 blessed forever).
+                    if parsed > today.replace(year=today.year + 15):
+                        return Response(
+                            {"detail": f"{key} is implausibly far in the future; check the document.",
+                             "code": "bad_expiry_date"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                     setattr(driver, field, parsed)
                     update_fields.append(field)
                 else:
                     stored = getattr(driver, field)
+                    if stored is not None and stored > today.replace(
+                            year=today.year + 15):
+                        return Response(
+                            {"detail": f"The stored {key} is implausibly far in the future; check the document.",
+                             "code": "bad_expiry_date"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                     if stored is not None and stored < today:
                         return Response(
                             {"detail": f"The stored {key} has expired — upload a renewed document first."},
@@ -2232,11 +2330,8 @@ class AdminCarApprovalView(APIView):
             action=action,
             request=request,
             target_repr=f"driver:{driver.id}:car",
-            metadata={
-                "name": driver.name or "",
-                "phone": driver.phone or "",
-                "car_approved": approve,
-            },
+            # Next7-C: no name/phone PII in audit metadata.
+            metadata={"car_approved": approve},
         )
         return Response({
             "id": driver.id,
@@ -2301,6 +2396,13 @@ class AdminRideForceResolveView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         reason = str(request.data.get("reason") or "").strip()[:300]
+        # Next7-C: a money-affecting override needs a recorded why.
+        if len(reason) < 3:
+            return Response(
+                {"detail": "A reason is required to force-resolve a trip.",
+                 "code": "reason_required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         now = _tz.now()
         with _tx.atomic():
@@ -2343,6 +2445,17 @@ class AdminRideForceResolveView(APIView):
                 ride.save(update_fields=["status", "cancelled_at"])
                 resolved = "cancelled"
 
+            # Next7-C: audit inside the transaction -- an audit
+            # failure rolls the override back instead of leaving a
+            # committed, unlogged money action (was post-commit).
+            log_admin_action(
+                action=AdminAuditLog.Actions.RIDE_PII_VIEWED,
+                request=request,
+                target_repr=f"ride:{ride.id}:force_{resolved}",
+                metadata={"action": action, "resolved": resolved,
+                          "reason": reason},
+            )
+
         # Notify the rider (best-effort, after commit). Only for a cancel — a force
         # completion surfaces via the rider's own-trip poll and there is no completed
         # push event; sending the cancel event would be misleading.
@@ -2351,15 +2464,6 @@ class AdminRideForceResolveView(APIView):
                 push_ride_event_to_rider(ride.rider_id, "no_driver_found")
             except Exception:
                 pass
-
-        # Audit the override — a money-affecting admin action. Reuses the ride audit
-        # action (the only ride-scoped one); the target_repr + metadata carry the specifics.
-        log_admin_action(
-            action=AdminAuditLog.Actions.RIDE_PII_VIEWED,
-            request=request,
-            target_repr=f"ride:{ride.id}:force_{resolved}",
-            metadata={"action": action, "resolved": resolved, "reason": reason},
-        )
 
         # A-51 (RUN8 G3b): live-update the platform-admin board (ws/admin) so the
         # AdminRides board can refresh without its 20 s poll. Best-effort — the

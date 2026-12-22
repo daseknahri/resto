@@ -2173,6 +2173,13 @@ class RideRequest(models.Model):
     # dispatch; the public no-auth track view resolves the trip by this token and
     # returns a recipient-safe projection. Empty for rides. Indexed for O(1)
     # lookup. Never exposed in driver/admin payloads.
+    # Next7-C: durable abandon exclusion (delivery declined_by /
+    # release_exclusion parity). The cache-only exclusion vanished on
+    # a flush/eviction inside the window, letting the abandoning
+    # driver re-accept (and be re-pushed) the trip they just dropped.
+    abandoned_by_driver_id = models.IntegerField(null=True, blank=True)
+    abandon_exclusion_until = models.DateTimeField(null=True, blank=True)
+
     recipient_track_token = models.CharField(
         max_length=43, blank=True, default="", db_index=True
     )

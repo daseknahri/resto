@@ -251,7 +251,7 @@
                   </label>
                   <button
                     class="ui-btn-outline ui-press disabled:opacity-50"
-                    :disabled="resolveSaving"
+                    :disabled="resolveSaving || resolveReason.trim().length < 3"
                     @click="confirmResolve(r)"
                   >{{ t('adminRides.resolveConfirm') }}</button>
                   <button
@@ -317,7 +317,7 @@
             <div class="flex gap-2">
               <button
                 class="ui-btn-outline ui-press disabled:opacity-50"
-                :disabled="resolveSaving"
+                :disabled="resolveSaving || resolveReason.trim().length < 3"
                 @click="confirmResolve(r)"
               >{{ t('adminRides.resolveConfirm') }}</button>
               <button

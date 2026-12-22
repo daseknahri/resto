@@ -171,6 +171,7 @@ def mint_proof_url(request, *, order, tenant_schema, viewer):
             path = f"/api/private-media/{token}/"
             return request.build_absolute_uri(path) if request is not None else path
     except Exception:
+        # Cache down: fall through and audit this mint directly.
         pass
     try:
         from sales.audit import log_admin_action
@@ -186,7 +187,10 @@ def mint_proof_url(request, *, order, tenant_schema, viewer):
                       "ttl_seconds": SIGNED_URL_TTL_SECONDS},
         )
     except Exception:
+        # Next7-C: audit-or-nothing, KYC parity -- a proof mint that
+        # cannot be logged hands out no URL (was swallowed).
         logger.exception("proof media audit mint failed order=%s", order.pk)
+        return None
     path = f"/api/private-media/{token}/"
     return request.build_absolute_uri(path) if request is not None else path
 

@@ -1191,7 +1191,7 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
         _kept = []
         for _cand in candidates:
             try:
-                if _abandoned(ride_id, _cand.id):
+                if _abandoned(ride_id, _cand.id, ride=ride):
                     continue
             except Exception as _abandon_exc:
                 if not _db_forbidden(_abandon_exc):
