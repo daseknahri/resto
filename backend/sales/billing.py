@@ -38,7 +38,12 @@ from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
 
 from tenancy.models import Profile, Tenant
-from tenancy.tiering import external_plan_code, plan_not_sellable_reason, plan_tier_order
+from tenancy.tiering import (
+    canonical_plan_code,
+    external_plan_code,
+    plan_not_sellable_reason,
+    plan_tier_order,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -314,8 +319,8 @@ def serialize_proration_quote(quote: dict) -> dict:
 
 
 def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today: date, plan_from: date | None = None) -> None:
-    """Point unpaid invoices at ``plan`` so recording a payment can never
-    revert a tier change (record_payment sets sub.plan = invoice.plan).
+    """Point unpaid invoices at ``plan`` so the ledger names the tier
+    each future period will actually run at.
 
     Amounts only change for periods that have not started yet (or, when
     ``amount_from`` is given, periods starting on/after it): a period
@@ -349,8 +354,11 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
 
 
 def _set_menu_only_mode(tenant_id, plan) -> None:
+    # Canonical code: an alias plan row (basic / menu_whatsapp) IS the
+    # starter product -- comparing the raw code left menu_only_mode
+    # False after a downgrade to an alias row (21 Dec next3 A).
     Profile.objects.filter(tenant_id=tenant_id).update(
-        menu_only_mode=(getattr(plan, "code", "") == "starter")
+        menu_only_mode=(canonical_plan_code(getattr(plan, "code", "")) == "starter")
     )
 
 
@@ -407,6 +415,17 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
                 # invoices -- free forever at the new tier (the upgrade
                 # path already bounds open-ended tenants the same way).
                 sub.end_date = today
+        if sub.pending_plan_id is not None and sub.pending_plan_id != target_plan.id:
+            # Re-scheduling a different downgrade: invoices already
+            # repriced to the OLD pending tier from its effective date
+            # must price back to the current tier first, or a later
+            # effective date leaves an interim period billed at the
+            # abandoned lower tier (21 Dec next3 A).
+            _reprice_unpaid_invoices(
+                tenant_obj.id, tenant_obj.plan,
+                amount_from=sub.pending_plan_effective_date, today=today,
+                plan_from=sub.pending_plan_effective_date,
+            )
         sub.pending_plan = target_plan
         sub.pending_plan_effective_date = effective
         sub.save(update_fields=["pending_plan", "pending_plan_effective_date", "end_date"])
@@ -419,10 +438,18 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
         # A renewal/trial invoice already generated for the next period
         # must bill the lower price, not the tier being left.
         _reprice_unpaid_invoices(tenant_obj.id, target_plan, amount_from=effective, today=today, plan_from=effective)
+        applied = False
+        if effective <= today:
+            # Renewal is now (expired / open-ended): apply in this same
+            # call instead of leaving the higher tier running until the
+            # next billing sync / cron happens to land (21 Dec next3 A).
+            applied = apply_pending_plan_change(tenant_obj, today=today)
+            sub.refresh_from_db()
         return {
             "tenant": tenant_obj, "subscription": sub,
             "current_plan": tenant_obj.plan, "pending_plan": target_plan,
             "effective_date": effective, "refund_amount": Decimal("0.00"),
+            "applied": applied,
         }
 
 
@@ -493,7 +520,14 @@ def apply_pending_plan_change(tenant, today: date | None = None) -> bool:
     sub.pending_plan = None
     sub.pending_plan_effective_date = None
     sub.save(update_fields=["plan", "pending_plan", "pending_plan_effective_date"])
-    _reprice_unpaid_invoices(tenant.id, target_plan, amount_from=effective, today=today)
+    # plan_from=effective: arrears invoices for periods BEFORE the
+    # downgrade keep the plan they were billed at in the ledger --
+    # relabelling them to the lower tier falsified collection history
+    # (21 Dec next3 A).
+    _reprice_unpaid_invoices(
+        tenant.id, target_plan, amount_from=effective, today=today,
+        plan_from=effective,
+    )
     return True
 
 
@@ -1074,6 +1108,14 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
                 f"Payment amount must equal the invoice amount ({invoice.amount} {invoice.currency})."
             )
         if invoice.status == SubscriptionInvoice.Status.PAID:
+            if invoice.payment_method != method:
+                # Same money, different rail: silently returning would
+                # let cash-in-hand and bank receipts reconcile wrong.
+                raise ValueError(
+                    f"This invoice is already recorded as paid by "
+                    f"{invoice.payment_method}; refusing to re-record it "
+                    f"as {method}."
+                )
             return invoice  # idempotent re-record: already in the ledger
         if invoice.status == SubscriptionInvoice.Status.VOID:
             raise ValueError("This invoice is void and cannot be paid; issue a new invoice.")
@@ -1090,13 +1132,18 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         if sub is not None:
             sub = Subscription.objects.select_for_update().get(pk=sub.pk)
             sub.status = "active"
-            sub.plan = invoice.plan
+            # Never adopt invoice.plan here (21 Dec next3 A): paying a
+            # pre-downgrade arrears invoice (billed at the old higher
+            # tier) reverted sub.plan to that tier, so sync generated
+            # every later renewal at the higher price while the tenant
+            # sat on the lower product. Tier changes move sub.plan in
+            # the upgrade/downgrade paths; a payment only extends time.
             # Paying an older invoice must never shorten a subscription
             # that a newer payment already extended.
             if sub.end_date is None or invoice.period_end > sub.end_date:
                 sub.end_date = invoice.period_end
             sub.trial_ends_at = None
-            sub.save(update_fields=["status", "plan", "end_date", "trial_ends_at"])
+            sub.save(update_fields=["status", "end_date", "trial_ends_at"])
         AdminAuditLog.objects.create(
             action=AdminAuditLog.Actions.SUBSCRIPTION_CASH_RECORDED,
             actor=actor if getattr(actor, "pk", None) else None,

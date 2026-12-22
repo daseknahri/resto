@@ -1031,6 +1031,18 @@ def create_tier_upgrade_request(
                 raise ValueError(
                     "This restaurant is canceled; reactivate it before changing plan."
                 )
+            # Sync first (21 Dec next3 A): a scheduled downgrade whose
+            # renewal date has arrived must land before the current
+            # tier is judged, or re-upgrading to the tier just left is
+            # refused as "not higher" until some other read syncs.
+            from .billing import sync_tenant_billing
+
+            sync_tenant_billing(tenant_obj)
+            tenant_obj.refresh_from_db(fields=["plan", "lifecycle_status"])
+            if tenant_obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+                raise ValueError(
+                    "This restaurant is canceled; reactivate it before changing plan."
+                )
             current_plan = tenant_obj.plan
             if current_plan is None:
                 raise ValueError("Current tenant plan is missing.")
@@ -1291,7 +1303,7 @@ def decide_tier_upgrade_request(
                 _method = (upgrade_request.payment_method or "cash").strip().lower()
                 if _method not in ("cash", "bank_transfer"):
                     _method = "cash"
-                SubscriptionInvoice.objects.get_or_create(
+                _renewal, _created = SubscriptionInvoice.objects.get_or_create(
                     tenant_id=tenant_obj.id,
                     period_start=quote["period_start"],
                     defaults={
@@ -1309,6 +1321,31 @@ def decide_tier_upgrade_request(
                         )[:500],
                     },
                 )
+                if not _created and _renewal.status != SubscriptionInvoice.Status.PAID:
+                    # A VOID (or stale unpaid) row already held this
+                    # period_start, so get_or_create returned it and
+                    # the collected renewal month had NO paid ledger
+                    # row (21 Dec next3 A). The money was collected
+                    # for exactly this period: record it on that row.
+                    _renewal.plan = target_plan
+                    _renewal.amount = quote.get("prorated_amount") or paid
+                    _renewal.currency = quote["currency"]
+                    _renewal.period_end = quote["period_end"]
+                    _renewal.due_date = quote["period_start"]
+                    _renewal.status = SubscriptionInvoice.Status.PAID
+                    _renewal.payment_method = _method
+                    _renewal.paid_at = timezone.now()
+                    _renewal.recorded_by = (
+                        actor if getattr(actor, "pk", None) else None
+                    )
+                    _renewal.payment_note = (
+                        f"Tier upgrade renewal month (request #{upgrade_request.id})"
+                    )[:500]
+                    _renewal.save(update_fields=[
+                        "plan", "amount", "currency", "period_end",
+                        "due_date", "status", "payment_method", "paid_at",
+                        "recorded_by", "payment_note", "updated_at",
+                    ])
 
             sub = quote["subscription"]
             if sub is None:

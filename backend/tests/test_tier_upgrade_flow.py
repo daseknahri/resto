@@ -18,6 +18,7 @@ def _passthrough_cm():
 
 
 class TierUpgradeServiceTests(SimpleTestCase):
+    @patch("sales.billing.sync_tenant_billing")
     @patch("sales.services.transaction.atomic")
     @patch("sales.services.schema_context")
     @patch("sales.services.TierUpgradeRequest.objects")
@@ -30,6 +31,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         upgrade_objects,
         schema_context_mock,
         atomic_mock,
+        sync_mock,
     ):
         schema_context_mock.return_value = _passthrough_cm()
         atomic_mock.return_value = _passthrough_cm()
@@ -64,6 +66,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         self.assertEqual(create_kwargs["payment_method"], "cash")
         self.assertEqual(create_kwargs["payment_reference"], "ref-1")
 
+    @patch("sales.billing.sync_tenant_billing")
     @patch("sales.services.transaction.atomic")
     @patch("sales.services.schema_context")
     @patch("sales.services.TierUpgradeRequest.objects")
@@ -76,6 +79,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
         upgrade_objects,
         schema_context_mock,
         atomic_mock,
+        sync_mock,
     ):
         schema_context_mock.return_value = _passthrough_cm()
         atomic_mock.return_value = _passthrough_cm()
