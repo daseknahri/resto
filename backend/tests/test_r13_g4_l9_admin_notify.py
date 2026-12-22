@@ -33,7 +33,10 @@ class NotifyAdminsNewDriverTests(SimpleTestCase):
             _notify_admins_new_driver(customer)
         q = mock_filter.call_args[0][0]
         self.assertNotIn("is_staff", str(q))
-        self.assertIn("is_platform_admin", str(q))
+        # P1-next A: is_platform_admin is a property, not a field; the
+        # fan-out filters on the role + is_superuser instead.
+        self.assertNotIn("is_platform_admin", str(q))
+        self.assertIn("PLATFORM_SUPERADMIN", str(q))
         self.assertIn("is_superuser", str(q))
 
 
@@ -50,5 +53,8 @@ class NotifyAdminsCarDocsTests(SimpleTestCase):
             _notify_admins_car_docs(driver)
         q = mock_filter.call_args[0][0]
         self.assertNotIn("is_staff", str(q))
-        self.assertIn("is_platform_admin", str(q))
+        # P1-next A: is_platform_admin is a property, not a field; the
+        # fan-out filters on the role + is_superuser instead.
+        self.assertNotIn("is_platform_admin", str(q))
+        self.assertIn("PLATFORM_SUPERADMIN", str(q))
         self.assertIn("is_superuser", str(q))
