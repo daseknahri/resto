@@ -97,6 +97,23 @@ describe("AdminBilling", () => {
     );
   });
 
+  it("voids an unpaid invoice with a prompted reason", async () => {
+    _rows = [invoice({ id: 1, status: "due" }), invoice({ id: 2, status: "paid" })];
+    window.prompt = vi.fn(() => "issued by mistake");
+    wrapper = shallowMount(AdminBilling);
+    await flushPromises();
+    const buttons = wrapper
+      .findAll("button")
+      .filter((b) => b.text().includes("adminBilling.voidInvoice"));
+    expect(buttons).toHaveLength(1);
+    await buttons[0].trigger("click");
+    await flushPromises();
+    expect(window.prompt).toHaveBeenCalled();
+    expect(api.post).toHaveBeenCalledWith("/admin/billing/invoices/1/void/", {
+      reason: "issued by mistake",
+    });
+  });
+
   it("surfaces the backend refusal detail", async () => {
     _rows = [invoice({ id: 1, status: "due" })];
     api.post.mockRejectedValueOnce({

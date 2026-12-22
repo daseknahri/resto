@@ -1308,6 +1308,20 @@ class AdminTenantLifecycleView(APIView):
             # concurrent-index migrations) inside this request.
             tenant.auto_create_schema = False
             tenant.save(update_fields=update_fields)
+            if action not in ("suspend", "reactivate"):
+                # Cancel clears pending tier intents (22 Dec next5 A):
+                # a pending upgrade / scheduled downgrade must not
+                # survive into a later reactivation.
+                try:
+                    from .billing import cancel_pending_tier_intents
+
+                    cancel_pending_tier_intents(tenant)
+                except Exception:
+                    logger.exception(
+                        "lifecycle cancel: clearing pending tier intents "
+                        "failed tenant_id=%s slug=%s",
+                        tenant.id, tenant.slug,
+                    )
             # All three actions flip lifecycle_status across the active<->non-active
             # line, which is the public marketplace/directory membership filter
             # (tenant__lifecycle_status="active"). Bust the GLOBAL public-list cache so

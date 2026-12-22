@@ -49,8 +49,16 @@ from .billing import (
     record_payment,
     serialize_invoice,
     sync_tenant_billing,
+    void_invoice,
 )
-from .models import AdminAuditLog, Lead, SignupPhoneClaim, Subscription, SubscriptionInvoice
+from .models import (
+    AdminAuditLog,
+    Lead,
+    SignupPhoneClaim,
+    Subscription,
+    SubscriptionInvoice,
+    account_is_activated,
+)
 from .permissions import IsPlatformAdmin, IsTenantOwner
 from .services import is_reserved_slug, provision_lead
 
@@ -235,6 +243,59 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
     return True
 
 
+def _stranded_signup_state(user, email: str, phone_e164: str):
+    """Detect a self-signup stranded by a provisioning crash (22 Dec next5 A).
+
+    provision_lead can fail outside ValueError (schema build, phase-3
+    activation, the finishing steps below): the owner account then
+    exists with a temp password nobody knows, and every retry read
+    ``email_exists`` forever -- the email and phone were both burned.
+    Signature, all required: owner-role account that has NEVER
+    activated (no login, no MFA), a self-signup lead for this email
+    whose phone matches the submitted WhatsApp number, and no
+    SELF_SIGNUP_PROVISIONED audit (a completed signup always writes
+    one, so a finished-but-never-logged-in owner is never reclaimable).
+    Returns ("tenant", tenant) when a tenant was created, ("account",
+    None) when only the account remains, else None. Caller holds the
+    public schema.
+    """
+    if user is None:
+        return None
+    from accounts.models import User as _User
+
+    if getattr(user, "role", None) != _User.Roles.TENANT_OWNER:
+        return None
+    if getattr(user, "is_staff", False) or getattr(user, "is_superuser", False):
+        return None
+    if account_is_activated(user):
+        return None
+    lead = (
+        Lead.objects.filter(email__iexact=email, source="self_signup")
+        .order_by("-id")
+        .first()
+    )
+    if lead is None:
+        return None
+    if normalize_e164(lead.phone or "", "212") != phone_e164:
+        return None
+    tenant_id = getattr(user, "tenant_id", None)
+    if tenant_id is None:
+        return ("account", None)
+    if lead.tenant_id and lead.tenant_id != tenant_id:
+        return None
+    tenant = Tenant.objects.filter(pk=tenant_id).select_related("plan").first()
+    if tenant is None:
+        return ("account", None)
+    if tenant.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+        return None
+    if AdminAuditLog.objects.filter(
+        tenant_id=tenant.id,
+        action=AdminAuditLog.Actions.SELF_SIGNUP_PROVISIONED,
+    ).exists():
+        return None
+    return ("tenant", tenant)
+
+
 class PublicSignupView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [PublicSignupThrottle]
@@ -338,14 +399,104 @@ class PublicSignupView(APIView):
                 if _heal_partial_self_signup(existing_tenant, user, email, phone_e164):
                     payload["billing"] = sync_tenant_billing(existing_tenant)
                 return Response(payload, status=status.HTTP_200_OK)
+            stranded_account = False
             if user is not None:
-                return Response(
-                    {
-                        "detail": "This email already has an account. Sign in instead.",
-                        "code": "email_exists",
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
+                stranded = _stranded_signup_state(user, email, phone_e164)
+                if stranded is not None and stranded[0] == "tenant":
+                    # Finish the stranded signup: the owner never got
+                    # access, so set their password now, restart the
+                    # trial, and write off any invoice issued for the
+                    # period they could not use.
+                    tenant = stranded[1]
+                    user.set_password(password)
+                    user.save(update_fields=["password"])
+                    Tenant.objects.filter(pk=tenant.pk).update(
+                        owner_id=user.id,
+                        lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
+                        suspended_at=None,
+                        payment_overdue_since=None,
+                    )
+                    tenant.owner_id = user.id
+                    tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
+                    for inv in SubscriptionInvoice.objects.filter(
+                        tenant_id=tenant.id
+                    ).exclude(
+                        status__in=(
+                            SubscriptionInvoice.Status.PAID,
+                            SubscriptionInvoice.Status.VOID,
+                        )
+                    ):
+                        void_invoice(
+                            inv.id,
+                            actor=user,
+                            reason="Stranded self-signup reclaim: owner never had access.",
+                        )
+                    profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
+                    profile.menu_only_mode = (
+                        canonical_plan_code(getattr(tenant.plan, "code", ""))
+                        == "starter"
+                    )
+                    profile.whatsapp = phone_e164
+                    profile.phone = phone_e164
+                    profile.language = profile.language or "fr"
+                    profile.account_required_pickup_delivery = True
+                    profile.delivery_enabled = False
+                    profile.business_type = business_type
+                    profile.save(
+                        update_fields=[
+                            "menu_only_mode", "whatsapp", "phone", "language",
+                            "business_type",
+                            "account_required_pickup_delivery",
+                            "delivery_enabled",
+                        ]
+                    )
+                    trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
+                    sub, _ = Subscription.objects.get_or_create(
+                        tenant_id=tenant.id, plan_id=tenant.plan_id
+                    )
+                    sub.status = "trialing"
+                    sub.trial_ends_at = trial_ends
+                    sub.end_date = timezone.localtime(trial_ends).date()
+                    sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+                    SignupPhoneClaim.objects.update_or_create(
+                        phone_e164=phone_e164,
+                        defaults={"tenant_id": tenant.id, "source": "self_signup"},
+                    )
+                    AdminAuditLog.objects.create(
+                        action=AdminAuditLog.Actions.SELF_SIGNUP_PROVISIONED,
+                        actor=user,
+                        tenant_id=tenant.id,
+                        target_repr=f"{tenant.slug} ({tenant.name})",
+                        metadata={
+                            "plan": external_plan_code(
+                                getattr(tenant.plan, "code", "")
+                            ),
+                            "trial_days": TRIAL_DAYS,
+                            "reclaimed_stranded_signup": True,
+                        },
+                    )
+                    logger.warning(
+                        "reclaimed stranded self-signup tenant_id=%s slug=%s",
+                        tenant.id,
+                        tenant.slug,
+                    )
+                    payload = self._payload(tenant, user, created=False)
+                    payload["billing"] = sync_tenant_billing(tenant)
+                    return Response(payload, status=status.HTTP_200_OK)
+                if stranded is not None and stranded[0] == "account":
+                    # Only the never-activated account remains (schema
+                    # build failed and the tenant was deleted): fall
+                    # through and provision onto it instead of burning
+                    # the email forever.
+                    stranded_account = True
+                else:
+                    return Response(
+                        {
+                            "detail": "This email already has an account. Sign in instead.",
+                            "code": "email_exists",
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
             # Phone uniqueness is claimed atomically below (unique
             # SignupPhoneClaim row), after the plan sellability check
             # so a refused tier never squats the number. The O(N)
@@ -370,11 +521,7 @@ class PublicSignupView(APIView):
             if _sellable_reason is not None:
                 return Response(
                     {
-                        "detail": (
-                            "This plan is not available yet. Choose another plan."
-                            if _sellable_reason == "plan_inactive"
-                            else "This plan has no price set yet. Choose another plan."
-                        ),
+                        "detail": "This plan is not available yet. Choose another plan.",
                         "code": "plan_unavailable",
                         "reason": _sellable_reason,
                     },
@@ -392,7 +539,14 @@ class PublicSignupView(APIView):
                         phone_e164=phone_e164, source="self_signup"
                     )
             except IntegrityError:
-                stale = SignupPhoneClaim.objects.filter(
+                if stranded_account:
+                    # The in-flight claim from the crashed attempt is
+                    # this owner's own; adopt it instead of making them
+                    # wait out the stale-claim hour.
+                    phone_claim = SignupPhoneClaim.objects.filter(
+                        phone_e164=phone_e164, tenant__isnull=True
+                    ).first()
+                stale = None if phone_claim is not None else SignupPhoneClaim.objects.filter(
                     phone_e164=phone_e164,
                     tenant__isnull=True,
                     created_at__lt=timezone.now() - timedelta(hours=1),
@@ -452,14 +606,50 @@ class PublicSignupView(APIView):
                 lead.status = Lead.Status.LOST
                 lead.save(update_fields=["status", "updated_at"])
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            except Exception:
+                # Non-ValueError provisioning failure (22 Dec next5 A):
+                # schema build / phase-3 activation crashes used to 500
+                # and strand the email+phone. Release the claim when no
+                # tenant survived, link it when one did, and answer a
+                # retryable 503 -- the retry reclaims the stranded
+                # account/tenant via _stranded_signup_state.
+                logger.exception(
+                    "self-signup provisioning failed lead_id=%s", lead.id
+                )
+                survivor = (
+                    Tenant.objects.filter(owner__username__iexact=email)
+                    .order_by("-id")
+                    .first()
+                )
+                if survivor is not None:
+                    SignupPhoneClaim.objects.filter(pk=phone_claim.pk).update(
+                        tenant_id=survivor.id
+                    )
+                else:
+                    SignupPhoneClaim.objects.filter(pk=phone_claim.pk).delete()
+                    lead.status = Lead.Status.LOST
+                    lead.save(update_fields=["status", "updated_at"])
+                return Response(
+                    {
+                        "detail": (
+                            "Signup could not be completed just now. "
+                            "Please retry with the same email and WhatsApp number."
+                        ),
+                        "code": "provisioning_failed",
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
             tenant = result.tenant
             owner = result.user
+            # Password first (22 Dec next5 A): if a later finishing step
+            # crashes, the idempotent retry authenticates with the
+            # owner's own password instead of reading email_exists.
+            owner.set_password(password)
+            owner.save(update_fields=["password"])
             SignupPhoneClaim.objects.filter(pk=phone_claim.pk).update(
                 tenant_id=tenant.id
             )
-            owner.set_password(password)
-            owner.save(update_fields=["password"])
             Tenant.objects.filter(pk=tenant.pk).update(owner_id=owner.id)
             tenant.owner_id = owner.id
 
@@ -546,8 +736,54 @@ class AdminBillingInvoicesView(APIView):
 
     def get(self, request):
         with schema_context(get_public_schema_name()):
-            # Sync first so statuses/invoices are current in the ledger.
-            for tenant in Tenant.objects.exclude(schema_name=get_public_schema_name()).select_related("plan"):
+            # Sync first so statuses/invoices are current in the ledger,
+            # but only tenants whose billing can actually change today
+            # (22 Dec next5 A: syncing every tenant on every ledger GET
+            # made the page O(tenants x invoices) and held row locks
+            # across the whole estate for a read). A tenant needs sync
+            # when a downgrade is due, a trial/subscription anchor is
+            # inside the renewal horizon, an unpaid invoice is due (or
+            # stored overdue/suspended), or a lifecycle/overdue marker
+            # may flip. Everyone else's ledger rows are already current.
+            from django.db.models import Q
+
+            from .billing import grace_days
+
+            _today = timezone.localdate()
+            _horizon = _today + timedelta(days=grace_days())
+            _unpaid = (
+                SubscriptionInvoice.Status.DUE,
+                SubscriptionInvoice.Status.OVERDUE,
+                SubscriptionInvoice.Status.GRACE,
+                SubscriptionInvoice.Status.SUSPENDED,
+            )
+            _needs_sync = (
+                Q(
+                    subscriptions__pending_plan__isnull=False,
+                    subscriptions__pending_plan_effective_date__lte=_today,
+                )
+                | Q(subscriptions__trial_ends_at__date__lte=_horizon)
+                | Q(subscriptions__end_date__lte=_horizon)
+                | Q(
+                    subscription_invoices__status__in=_unpaid,
+                    subscription_invoices__due_date__lte=_today,
+                )
+                | Q(
+                    subscription_invoices__status__in=(
+                        SubscriptionInvoice.Status.OVERDUE,
+                        SubscriptionInvoice.Status.GRACE,
+                        SubscriptionInvoice.Status.SUSPENDED,
+                    )
+                )
+                | Q(lifecycle_status=Tenant.LifecycleStatus.SUSPENDED)
+                | Q(payment_overdue_since__isnull=False)
+            )
+            for tenant in (
+                Tenant.objects.exclude(schema_name=get_public_schema_name())
+                .filter(_needs_sync)
+                .distinct()
+                .select_related("plan")
+            ):
                 try:
                     sync_tenant_billing(tenant)
                 except Exception:
@@ -627,6 +863,28 @@ class AdminRecordCashView(APIView):
                 note=str((request.data or {}).get("note") or ""),
                 request=request,
                 method=str((request.data or {}).get("method") or "cash"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            invoice = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by").get(pk=invoice.pk)
+            return Response({"invoice": serialize_invoice(invoice)})
+
+
+class AdminVoidInvoiceView(APIView):
+    """POST /api/admin/billing/invoices/<id>/void/ -- void an unpaid
+    invoice with a required reason (operator-error write-off, audited;
+    a paid invoice can never be voided)."""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, invoice_id):
+        try:
+            invoice = void_invoice(
+                invoice_id,
+                actor=request.user,
+                reason=str((request.data or {}).get("reason") or ""),
+                request=request,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

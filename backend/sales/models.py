@@ -525,6 +525,7 @@ class AdminAuditLog(models.Model):
         TENANT_CUSTOMER_UNLINKED = "tenant_customer_unlinked", "Tenant customer unlinked"
         # Kepoli cash subscription collection (16 Dec 2026 decisions).
         SUBSCRIPTION_CASH_RECORDED = "subscription_cash_recorded", "Subscription cash recorded"
+        SUBSCRIPTION_INVOICE_VOIDED = "subscription_invoice_voided", "Subscription invoice voided"
         SELF_SIGNUP_PROVISIONED = "self_signup_provisioned", "Self-signup provisioned"
 
     action = models.CharField(max_length=64, choices=Actions.choices)

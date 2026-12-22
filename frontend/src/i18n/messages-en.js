@@ -7427,6 +7427,10 @@ adminBilling: {
   empty: "No invoices yet.",
   filterAll: "All",
   showingTruncated: "Showing {shown} of {total} invoices (unpaid first). Filter by status to narrow the list.",
+  voidInvoice: "Void invoice",
+  voiding: "Voiding...",
+  voided: "Invoice voided.",
+  voidPrompt: "Reason for voiding this invoice (write-off, audited):",
 },
 
 thermal: {

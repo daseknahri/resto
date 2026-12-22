@@ -22,7 +22,6 @@ from django.utils.text import slugify
 from tenancy.models import Domain, Plan, Profile, Tenant
 from tenancy.tiering import (
     canonical_plan_code,
-    external_plan_code,
     is_plan_upgrade,
     plan_not_sellable_reason,
 )
@@ -525,12 +524,11 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
                     reason=_sellable_reason,
                     plan_code=getattr(plan, "code", ""),
                 )
-                if _sellable_reason == "plan_inactive":
-                    raise ValueError(
-                        f"Plan '{external_plan_code(plan.code)}' is not launched yet. Keep lead on waitlist or activate the plan first."
-                    )
+                from tenancy.tiering import plan_not_sellable_message
+
                 raise ValueError(
-                    f"Plan '{external_plan_code(plan.code)}' has no price set. Keep lead on waitlist or set price_monthly first."
+                    plan_not_sellable_message(_sellable_reason, plan.code)
+                    + " Keep the lead on the waitlist until then."
                 )
             preview = preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug)
             slug = preview["resolved_slug"]
@@ -1059,15 +1057,11 @@ def create_tier_upgrade_request(
                 raise ValueError("Target plan must be higher than current plan.")
 
             _sellable_reason = plan_not_sellable_reason(target_plan)
-            if _sellable_reason == "plan_inactive":
-                raise ValueError(
-                    f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. "
-                    "It cannot be requested until it is activated."
-                )
             if _sellable_reason is not None:
+                from tenancy.tiering import plan_not_sellable_message
+
                 raise ValueError(
-                    f"Plan '{external_plan_code(target_plan.code)}' has no price set. "
-                    "It cannot be requested until price_monthly is set."
+                    plan_not_sellable_message(_sellable_reason, target_plan.code)
                 )
 
             if TierUpgradeRequest.objects.filter(
@@ -1166,13 +1160,11 @@ def decide_tier_upgrade_request(
             # Profile.menu_only_mode is cleared so a 99 -> 149/249 owner
             # is not left product-blocked on the plan they just bought.
             _sellable_reason = plan_not_sellable_reason(target_plan)
-            if _sellable_reason == "plan_inactive":
-                raise ValueError(
-                    f"Plan '{external_plan_code(target_plan.code)}' is not launched yet. Activate this plan before approval."
-                )
             if _sellable_reason is not None:
+                from tenancy.tiering import plan_not_sellable_message
+
                 raise ValueError(
-                    f"Plan '{external_plan_code(target_plan.code)}' has no price set. Set price_monthly before approval."
+                    plan_not_sellable_message(_sellable_reason, target_plan.code)
                 )
 
             # Materialise catch-up arrears at the CURRENT tier before
@@ -1239,6 +1231,55 @@ def decide_tier_upgrade_request(
                     f"Prorated upgrade payment currency must be {quote['currency']}."
                 )
 
+            # Revalidate the quoted arrears under lock (22 Dec next5 A):
+            # the quote above read the base invoices unlocked, so a
+            # payment recorded concurrently (record_payment) could have
+            # settled one of them -- settling it again here would
+            # double-collect that invoice. Lock every quoted base row
+            # (paid ones included, so the check can see them), require
+            # the exact quoted set still unpaid at the quoted amounts,
+            # and refuse if new due arrears appeared since the quote.
+            _quoted_base_ids = list(quote.get("base_invoice_ids") or [])
+            _locked_base = list(
+                SubscriptionInvoice.objects.select_for_update()
+                .filter(pk__in=_quoted_base_ids)
+                .order_by("due_date", "id")
+            )
+            _still_unpaid = [
+                inv
+                for inv in _locked_base
+                if inv.status
+                not in (
+                    SubscriptionInvoice.Status.PAID,
+                    SubscriptionInvoice.Status.VOID,
+                )
+            ]
+            _new_arrears = (
+                SubscriptionInvoice.objects.filter(
+                    tenant_id=tenant_obj.id, due_date__lte=today
+                )
+                .exclude(
+                    status__in=(
+                        SubscriptionInvoice.Status.PAID,
+                        SubscriptionInvoice.Status.VOID,
+                    )
+                )
+                .exclude(pk__in=_quoted_base_ids)
+                .exists()
+            )
+            if (
+                len(_still_unpaid) != len(_quoted_base_ids)
+                or sum((inv.amount for inv in _still_unpaid), quote["amount"] * 0)
+                != (quote.get("base_amount_due") or 0)
+                or _new_arrears
+            ):
+                raise ValueError(
+                    "Subscription arrears changed since this upgrade was "
+                    "quoted (a payment may have just been recorded). "
+                    "Re-open the request to re-quote the exact amount; "
+                    "the request stays pending."
+                )
+
             # QuerySet update, not tenant_obj.save(): a freshly fetched
             # Tenant has auto_create_schema=True, so save() would try to
             # (re)build the tenant schema inside this transaction --
@@ -1257,15 +1298,7 @@ def decide_tier_upgrade_request(
                 if _method not in ("cash", "bank_transfer"):
                     _method = "cash"
                 _now = timezone.now()
-                for _inv in (
-                    SubscriptionInvoice.objects.select_for_update()
-                    .filter(pk__in=_base_ids)
-                    .exclude(status__in=(
-                        SubscriptionInvoice.Status.PAID,
-                        SubscriptionInvoice.Status.VOID,
-                    ))
-                    .order_by("due_date", "id")
-                ):
+                for _inv in _locked_base:
                     _inv.status = SubscriptionInvoice.Status.PAID
                     _inv.payment_method = _method
                     _inv.paid_at = _now

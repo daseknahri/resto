@@ -66,6 +66,14 @@
           >
             {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
           </button>
+          <button
+            type="button"
+            class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="voidingId === inv.id"
+            @click="voidInvoice(inv)"
+          >
+            {{ voidingId === inv.id ? t("adminBilling.voiding") : t("adminBilling.voidInvoice") }}
+          </button>
         </div>
       </article>
     </div>
@@ -85,6 +93,7 @@ const filters = ["", "due", "overdue", "grace", "suspended", "paid", "void"];
 const notes = reactive({});
 const methods = reactive({});
 const recordingId = ref(null);
+const voidingId = ref(null);
 const message = ref("");
 const error = ref("");
 
@@ -147,6 +156,32 @@ const recordCash = async (inv) => {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
     recordingId.value = null;
+  }
+};
+
+const voidInvoice = async (inv) => {
+  // Voiding writes off the period (audited, reason required by the
+  // backend): prompt for the reason, which doubles as confirmation.
+  const reason =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.voidPrompt")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`
+        )
+      : "";
+  if (!reason || !reason.trim()) return;
+  voidingId.value = inv.id;
+  message.value = "";
+  error.value = "";
+  try {
+    await api.post(`/admin/billing/invoices/${inv.id}/void/`, {
+      reason: reason.trim(),
+    });
+    message.value = t("adminBilling.voided");
+    await load();
+  } catch (err) {
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
+  } finally {
+    voidingId.value = null;
   }
 };
 
