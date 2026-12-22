@@ -484,6 +484,13 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             raise CashoutError(f"You need at least {CASHOUT_MIN} to cash out", code="below_min")
         if amount <= 0 or amount > balance:
             raise CashoutError("Enter an amount up to your balance", code="bad_amount")
+        # Next5-C: the AMOUNT itself has the same minimum as the
+        # balance gate -- a 0.01 cash-out minted a live code and a
+        # restaurant trip for dust, repeatable against one balance.
+        if amount < CASHOUT_MIN:
+            raise CashoutError(
+                f"Cash-out amount must be at least {CASHOUT_MIN}",
+                code="below_min")
         _raise_if_cashout_exceeds_net(driver_id, amount, balance)
         # One live request at a time, so a driver can't hand out several codes against one balance.
         if DriverCashoutRequest.objects.filter(

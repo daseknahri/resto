@@ -9330,6 +9330,55 @@ def _serialize_driver_active_job(job, business_type: str = "restaurant") -> dict
     return d
 
 
+def _terminal_contact_expired(job, now=None) -> bool:
+    """Next5-C: customer contact/address on a terminal job is only
+    replayable through the same 2h grace tracking uses. An offline-
+    queue replay days later must not become a permanent exact-
+    address + phone lookup for an old delivery."""
+    if not getattr(job, "is_terminal", False):
+        return False
+    from datetime import datetime as _dt_exp
+    ended = None
+    for _f in ("delivered_at", "failed_at", "returned_at"):
+        _cand = getattr(job, _f, None)
+        if isinstance(_cand, _dt_exp):
+            ended = _cand
+            break
+    if ended is None:
+        return True
+    from django.utils import timezone as _tz_exp
+    return ((now or _tz_exp.now()) - ended).total_seconds() > 7200
+
+
+def _serialize_driver_replay_job(job, business_type: str = "restaurant") -> dict:
+    """Accept/status idempotency replay payload: full active-job shape
+    while live (or inside the terminal grace), pool-minimized after."""
+    d = _serialize_driver_active_job(job, business_type=business_type)
+    if _terminal_contact_expired(job):
+        d = _minimize_pool_payload(d)
+        d["contact_expired"] = True
+    return d
+
+
+def _driver_history_address(job, now=None) -> str:
+    """Next5-C: exact delivery address in driver history expires
+    after 30 days (quarter/payout/status stay). No terminal stamp
+    falls back to created_at; unreadable stamps blank the address."""
+    from datetime import datetime as _dt_hist
+    ended = None
+    for _f in ("delivered_at", "failed_at", "created_at"):
+        _cand = getattr(job, _f, None)
+        if isinstance(_cand, _dt_hist):
+            ended = _cand
+            break
+    if ended is None:
+        return ""
+    from django.utils import timezone as _tz_hist
+    if ((now or _tz_hist.now()) - ended).total_seconds() > 30 * 86400:
+        return ""
+    return getattr(job, "delivery_address", "") or ""
+
+
 def _validate_fee_tiers(tiers):
     """Validate a fee_tiers payload — shared by zone POST + PATCH (Run 8 G3a A2-11).
 
@@ -10577,7 +10626,7 @@ class DriverJobAcceptView(APIView):
                 _bt = _mine.business_type or "restaurant"
                 return Response(
                     {
-                        **_serialize_driver_active_job(_mine, business_type=_bt),
+                        **_serialize_driver_replay_job(_mine, business_type=_bt),
                         "already_applied": True,
                         "assigned_to_me": True,
                     },
@@ -12509,7 +12558,7 @@ class DriverJobStatusUpdateView(APIView):
                     _bt = job.business_type or "restaurant"
                     return Response(
                         {
-                            **_serialize_driver_active_job(job, business_type=_bt),
+                            **_serialize_driver_replay_job(job, business_type=_bt),
                             "already_applied": True,
                             "assigned_to_me": True,
                             "cash_reconciled": _reconciled,
@@ -14246,7 +14295,9 @@ class AdminDriverApprovalView(APIView):
                  "code": "account_suspended"}, status=409)
         if approve:
             from django.conf import settings as _cfg
-            if getattr(_cfg, "DRIVER_PAPERS_REQUIRED", False):
+            # Next5-C: default True like driver_gates/car-approve --
+            # a missing setting must never approve without papers.
+            if getattr(_cfg, "DRIVER_PAPERS_REQUIRED", True):
                 papers = _driver_papers_state(driver)
                 missing = [k for k, v in papers.items() if not v]
                 if missing:
@@ -14693,7 +14744,9 @@ class DriverCashoutHistoryView(APIView):
         from .models import DriverCashoutRequest
         PAGE_SIZE = 20
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            # Next5-C: cap page so a huge ?page= cannot overflow the
+            # DB OFFSET (500) -- 1000 pages is beyond any history.
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (ValueError, TypeError):
             page = 1
         offset = (page - 1) * PAGE_SIZE
@@ -14980,7 +15033,7 @@ class DriverDeliveriesView(APIView):
         from .models import DeliveryJob
         PAGE_SIZE = 20
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (ValueError, TypeError):
             page = 1
         offset = (page - 1) * PAGE_SIZE
@@ -14999,7 +15052,7 @@ class DriverDeliveriesView(APIView):
             "order_number": j.order_number,
             "status": j.status,
             "restaurant_name": _names.get(j.tenant_id, ""),
-            "delivery_address": j.delivery_address,
+            "delivery_address": _driver_history_address(j),
             "driver_payout": str(j.driver_payout),
             "delivered_at": j.delivered_at.isoformat() if j.delivered_at else None,
             "failed_at": j.failed_at.isoformat() if j.failed_at else None,
@@ -15827,7 +15880,7 @@ class AdminDeliveryJobListView(APIView):
         # page_size}; ?page= (1-based, default 1) and ?page_size= (default 100,
         # clamped to 1..200) page through the full set.
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (TypeError, ValueError):
             page = 1
         try:

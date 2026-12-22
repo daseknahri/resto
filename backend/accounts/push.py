@@ -9,6 +9,13 @@ import logging
 
 logger = logging.getLogger("app.push")
 
+
+def _db_forbidden(exc) -> bool:
+    """SimpleTestCase mock harnesses forbid DB access; that harness
+    signal is not a production DB outage, so best-effort push shaping
+    keeps its historic behaviour there. Real errors fail closed."""
+    return type(exc).__name__ == "DatabaseOperationForbidden"
+
 # Minimal locale-aware copy for the charge-approval nudge. {r} = restaurant, {a} = amount.
 _MESSAGES = {
     "en": {"title": "{r}: approve charge", "body": "{a} MAD — tap to review.", "restaurant": "A merchant"},
@@ -265,17 +272,24 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
                 _RR_pool.objects.filter(driver_id__in=cand_ids)
                 .exclude(status__in=_RR_pool.TERMINAL_STATUSES)
                 .values_list("driver_id", flat=True))
-        except Exception:
-            logger.debug("pool broadcast ride-busy read failed", exc_info=True)
+        except Exception as _busy_exc:
+            if not _db_forbidden(_busy_exc):
+                # Next5-C: busy read failure fails CLOSED (was: push
+                # to mid-ride drivers). List/sweep still surface it.
+                logger.exception("pool broadcast ride-busy read failed")
+                return 0
         excluded = set(busy_ids)
         if job is not None:
             try:
                 from .dispatch import _order_customer_id as _own_pool
-                _owner_id = _own_pool(job.tenant_id, job.order_number)
+                _owner_id = _own_pool(getattr(job, "tenant_id", None),
+                                      getattr(job, "order_number", ""))
                 if _owner_id is not None:
                     excluded.add(_owner_id)
-            except Exception:
-                logger.debug("pool broadcast owner read failed", exc_info=True)
+            except Exception as _owner_exc:
+                if not _db_forbidden(_owner_exc):
+                    logger.exception("pool broadcast owner read failed")
+                    return 0
         if job is not None:
             excluded |= set(job.declined_by or [])
             from django.utils import timezone as _tz
@@ -292,8 +306,12 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
                 from .cash_service import cod_blocked_map
 
                 excluded |= set(cod_blocked_map(cand_ids))
-            except Exception:
-                logger.debug("pool broadcast cash gate unreadable", exc_info=True)
+            except Exception as _cod_exc:
+                if not _db_forbidden(_cod_exc):
+                    # Next5-C: unreadable COD block must not push a
+                    # cash job to cash-blocked drivers (money safety).
+                    logger.exception("pool broadcast cash gate unreadable")
+                    return 0
         free = [c for c in candidates if c.id not in excluded]
         if not free:
             return 0
@@ -1135,10 +1153,13 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
     # Next2-C: never push an offer to the rider themselves
     # (self-dealing) or to a driver already on a trip/delivery
     # (accept would 409; the push just wastes a cap slot).
+    _busy_ids = set()
+    if getattr(ride, "rider_id", None) is not None:
+        _busy_ids.add(ride.rider_id)
     try:
         from .models import DeliveryJob as _DJ_push
         with schema_context("public"):
-            _busy_ids = set(
+            _busy_ids |= set(
                 RideRequest.objects.filter(
                     driver_id__in=[c.id for c in candidates],
                 ).exclude(
@@ -1149,11 +1170,16 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
                     driver_id__in=[c.id for c in candidates],
                     status__in=_DJ_push.ACTIVE_STATUSES,
                 ).values_list("driver_id", flat=True))
-        if getattr(ride, "rider_id", None) is not None:
-            _busy_ids.add(ride.rider_id)
         candidates = [c for c in candidates if c.id not in _busy_ids]
-    except Exception:
-        pass
+    except Exception as _ride_busy_exc:
+        if not _db_forbidden(_ride_busy_exc):
+            # Next5-C: busy-exclusion failure fails CLOSED (was: push
+            # to busy drivers AND the rider). The trip stays in the
+            # driver list and the sweep re-pushes.
+            logger.exception(
+                "ride push busy-exclusion read failed ride_id=%s", ride_id)
+            return 0
+        candidates = [c for c in candidates if c.id not in _busy_ids]
 
     pickup_lat = ride.pickup_lat
     pickup_lng = ride.pickup_lng

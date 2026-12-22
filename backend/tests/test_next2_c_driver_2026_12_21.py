@@ -53,9 +53,11 @@ def _customer(**over):
     c.is_driver_online = True
     c.driver_vehicle_type = "motorbike"
     c.driver_car_approved = False
-    c.driver_lat = None
-    c.driver_lng = None
-    c.driver_position_updated_at = None
+    # Next5-C: online driver fixture carries a fresh GPS fix
+    # (ride accept freshness gate).
+    c.driver_lat = 33.5
+    c.driver_lng = -7.6
+    c.driver_position_updated_at = timezone.now()
     c.driver_verification_status = "approved"
     c.driver_id_doc_url = "id.jpg"
     c.driver_licence_url = "lic.jpg"

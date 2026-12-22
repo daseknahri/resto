@@ -68,9 +68,15 @@ def _make_customer(pk=1, is_driver=False, driver_approved=False, is_driver_onlin
     c.name = name
     c.phone = phone
     c.driver_vehicle = ""
-    c.driver_lat = driver_lat
-    c.driver_lng = driver_lng
-    c.driver_position_updated_at = None
+    # Next5-C: ride/package accept requires a fresh GPS fix; an
+    # online driver fixture carries one unless explicitly placed.
+    from django.utils import timezone as _tz_fix
+    c.driver_lat = driver_lat if driver_lat is not None else (
+        33.5 if is_driver_online else None)
+    c.driver_lng = driver_lng if driver_lng is not None else (
+        -7.6 if is_driver_online else None)
+    c.driver_position_updated_at = (
+        _tz_fix.now() if is_driver_online else None)
     c.driver_car_approved = driver_car_approved
     c.driver_licence_url = driver_licence_url
     c.driver_insurance_url = driver_insurance_url
@@ -1115,7 +1121,9 @@ class AdminCarApprovalViewTests(SimpleTestCase):
     @patch("sales.audit.log_admin_action")
     @patch("accounts.models.Customer.objects")
     def test_car_approve_sets_flag(self, mock_cust_objs, mock_audit, _perm):
-        driver = _make_customer(pk=5, is_driver=True, driver_car_approved=False,
+        # Next5-C: car approval requires an approved driver account.
+        driver = _make_customer(pk=5, is_driver=True, driver_approved=True,
+                                driver_car_approved=False,
                                 driver_vehicle_type="car")  # next3-C car gate
         import datetime
         # Run 8 G3a A2-10: approve validates the STORED doc expiries when no
