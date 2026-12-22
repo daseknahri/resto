@@ -80,8 +80,12 @@ class DailyReadinessPgTests(TransactionTestCase):
         with connection.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
         Tenant.objects.filter(schema_name=SCHEMA).delete()
-        cls._plan = Plan.objects.create(
-            name="Daily BE plan", code="daily-be-20261213")
+        # Next9-C pin: unknown plan codes fail closed to P1
+        # (menu+WhatsApp, no platform delivery), which now refuses
+        # confirm-return redispatch. This fixture exercises delivery,
+        # so it needs a real P3 plan code.
+        cls._plan, _ = Plan.objects.get_or_create(
+            code="full_pos", defaults={"name": "Daily BE plan"})
         tenant = Tenant(
             schema_name=SCHEMA, name="Daily BE Tenant",
             slug="daily-be-20261213", plan=cls._plan,
@@ -121,7 +125,6 @@ class DailyReadinessPgTests(TransactionTestCase):
             with connection.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
             cls.tenant_row.delete()
-            Plan.objects.filter(code="daily-be-20261213").delete()
         finally:
             super().tearDownClass()
 
