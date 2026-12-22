@@ -12044,6 +12044,42 @@ def _serialize_promotion(p) -> dict:
     }
 
 
+def _strict_promo_decimal(raw):
+    """Decimal or None when unparseable/non-finite/bool/list.
+
+    Next13 B fresh: an unparseable min_order_amount silently became
+    0 (the promo then discounted every small order) and an
+    unparseable discount became a useless 0 promo. Money fields the
+    owner typed must parse or 400, never silently reprice."""
+    from decimal import Decimal as _Dec, InvalidOperation
+
+    if isinstance(raw, bool) or isinstance(raw, (list, dict)):
+        return None
+    try:
+        val = _Dec(str(raw)).quantize(_Dec("0.01"))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return val if val.is_finite() else None
+
+
+def _strict_promo_max_uses(raw):
+    """(value, ok): None/"" -> (None, True) unlimited; a positive int
+    or digit string parses; anything else is not ok. Next13 B fresh:
+    1.9/True int()-truncated to 1 and "abc" silently became
+    UNLIMITED uses."""
+    if raw is None or raw == "":
+        return None, True
+    if isinstance(raw, bool):
+        return None, False
+    if isinstance(raw, int):
+        return (raw, True) if raw >= 1 else (None, False)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isascii() and text.isdigit() and int(text) >= 1:
+            return int(text), True
+    return None, False
+
+
 class OwnerPromotionListCreateView(APIView):
     """GET /api/owner/promotions/ — list promotions.
        POST /api/owner/promotions/ — create a promotion."""
@@ -12056,26 +12092,35 @@ class OwnerPromotionListCreateView(APIView):
         return Response([_serialize_promotion(p) for p in promos])
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from datetime import date as _date
 
-        name = str(request.data.get("name") or "").strip()[:100]
+        # Next13 B fresh: strict types -- bool("false") put a promo
+        # the owner meant to keep off LIVE, list name/code stored as
+        # "['x']", unparseable money silently repriced to 0.
+        for _field in ("name", "promo_type", "description", "code"):
+            _val = request.data.get(_field)
+            if _val is not None and not isinstance(_val, str):
+                return Response({"detail": f"{_field} must be text.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
+        if ("is_active" in request.data
+                and not isinstance(request.data.get("is_active"), bool)):
+            return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
+        name = (request.data.get("name") or "").strip()[:100]
         if not name:
             return Response({"detail": "name is required.", "code": "missing_name"}, status=status.HTTP_400_BAD_REQUEST)
 
-        promo_type = str(request.data.get("promo_type") or "percentage").strip()
+        promo_type = (request.data.get("promo_type") or "percentage").strip()
         if promo_type not in ("percentage", "fixed", "free_delivery"):
             return Response({"detail": "Invalid promo_type.", "code": "invalid_type"}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            discount_value = _Dec(str(request.data.get("discount_value") or "0")).quantize(_Dec("0.01"))
-        except (InvalidOperation, TypeError, ValueError):
-            discount_value = _Dec("0")
-
-        try:
-            min_order_amount = _Dec(str(request.data.get("min_order_amount") or "0")).quantize(_Dec("0.01"))
-        except (InvalidOperation, TypeError, ValueError):
-            min_order_amount = _Dec("0")
+        discount_value = _strict_promo_decimal(
+            request.data.get("discount_value") or "0")
+        if discount_value is None:
+            return Response({"detail": "discount_value must be a number.", "code": "invalid_discount"}, status=status.HTTP_400_BAD_REQUEST)
+        min_order_amount = _strict_promo_decimal(
+            request.data.get("min_order_amount") or "0")
+        if min_order_amount is None:
+            return Response({"detail": "min_order_amount must be a number.", "code": "invalid_discount"}, status=status.HTTP_400_BAD_REQUEST)
 
         _VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
         raw_days = request.data.get("days") or []
@@ -12099,15 +12144,12 @@ class OwnerPromotionListCreateView(APIView):
         active_from = _parse_date(request.data.get("active_from"))
         active_until = _parse_date(request.data.get("active_until"))
 
-        max_uses_raw = request.data.get("max_uses")
-        max_uses = None
-        if max_uses_raw is not None:
-            try:
-                max_uses = max(1, int(max_uses_raw))
-            except (TypeError, ValueError):
-                max_uses = None
+        max_uses, _max_ok = _strict_promo_max_uses(
+            request.data.get("max_uses"))
+        if not _max_ok:
+            return Response({"detail": "max_uses must be a positive integer.", "code": "invalid_max_uses"}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_code = str(request.data.get("code") or "").strip().upper()[:20]
+        raw_code = (request.data.get("code") or "").strip().upper()[:20]
 
         # Gap round c: money/time validation — a negative fixed discount
         # raised the checkout total, a >100% promo stored nonsense, and
@@ -12135,7 +12177,7 @@ class OwnerPromotionListCreateView(APIView):
         # ACTIVE promotions share the same code (case-insensitively), that .get()
         # raises MultipleObjectsReturned and checkout 500s. Reject the duplicate here
         # instead, before it can ever reach checkout.
-        if raw_code and bool(request.data.get("is_active", True)):
+        if raw_code and request.data.get("is_active", True):
             if Promotion.objects.filter(code__iexact=raw_code, is_active=True).exists():
                 return Response(
                     {"detail": "Another active promotion already uses this code.", "code": "duplicate_code"},
@@ -12144,7 +12186,7 @@ class OwnerPromotionListCreateView(APIView):
 
         promo = Promotion.objects.create(
             name=name,
-            description=str(request.data.get("description") or "").strip()[:200],
+            description=(request.data.get("description") or "").strip()[:200],
             promo_type=promo_type,
             discount_value=discount_value,
             min_order_amount=min_order_amount,
@@ -12153,7 +12195,7 @@ class OwnerPromotionListCreateView(APIView):
             time_end=time_end,
             active_from=active_from,
             active_until=active_until,
-            is_active=bool(request.data.get("is_active", True)),
+            is_active=request.data.get("is_active", True),
             max_uses=max_uses,
             code=raw_code,
         )
@@ -12182,7 +12224,6 @@ class OwnerPromotionDetailView(APIView):
         return Response(_serialize_promotion(p))
 
     def patch(self, request, promo_id, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
         from datetime import date as _date
 
         p, err = self._get_promo(promo_id)
@@ -12190,24 +12231,34 @@ class OwnerPromotionDetailView(APIView):
             return err
 
         data = request.data
+        # Next13 B fresh: strict types (create parity) -- validated
+        # before any field is applied, so a refused patch saves
+        # nothing and mutates nothing.
+        for _field in ("name", "description", "promo_type", "code"):
+            if (_field in data and data[_field] is not None
+                    and not isinstance(data[_field], str)):
+                return Response({"detail": f"{_field} must be text.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
+        if "is_active" in data and not isinstance(data["is_active"], bool):
+            return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("discount_value", "min_order_amount"):
+            if _field in data and _strict_promo_decimal(data[_field]) is None:
+                return Response({"detail": f"{_field} must be a number.", "code": "invalid_discount"}, status=status.HTTP_400_BAD_REQUEST)
+        if "max_uses" in data and data["max_uses"] not in (None, ""):
+            _mu, _mu_ok = _strict_promo_max_uses(data["max_uses"])
+            if not _mu_ok:
+                return Response({"detail": "max_uses must be a positive integer.", "code": "invalid_max_uses"}, status=status.HTTP_400_BAD_REQUEST)
         if "name" in data:
-            p.name = str(data["name"] or "").strip()[:100]
+            p.name = (data["name"] or "").strip()[:100]
         if "description" in data:
-            p.description = str(data["description"] or "").strip()[:200]
+            p.description = (data["description"] or "").strip()[:200]
         if "promo_type" in data:
-            pt = str(data["promo_type"]).strip()
+            pt = (data["promo_type"] or "").strip()
             if pt in ("percentage", "fixed", "free_delivery"):
                 p.promo_type = pt
         if "discount_value" in data:
-            try:
-                p.discount_value = _Dec(str(data["discount_value"])).quantize(_Dec("0.01"))
-            except (InvalidOperation, TypeError, ValueError):
-                pass
+            p.discount_value = _strict_promo_decimal(data["discount_value"])
         if "min_order_amount" in data:
-            try:
-                p.min_order_amount = _Dec(str(data["min_order_amount"])).quantize(_Dec("0.01"))
-            except (InvalidOperation, TypeError, ValueError):
-                pass
+            p.min_order_amount = _strict_promo_decimal(data["min_order_amount"])
         _VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
         if "days" in data:
             raw = data["days"] or []
@@ -12233,17 +12284,18 @@ class OwnerPromotionDetailView(APIView):
             except (ValueError, TypeError):
                 pass
         if "is_active" in data:
-            p.is_active = bool(data["is_active"])
+            p.is_active = data["is_active"]
         if "max_uses" in data:
             raw = data["max_uses"]
-            # A cleared ("") or non-numeric max_uses would raise ValueError on int() → 500. Match the
-            # create path (which guards the same parse); leave the field unchanged on bad input.
-            try:
-                p.max_uses = max(1, int(raw)) if raw is not None else None
-            except (TypeError, ValueError):
-                pass
+            # Cleared ("") leaves the cap unchanged (pinned); None
+            # clears it to unlimited; strict positive int otherwise
+            # (validated above, next13 B).
+            if raw is None:
+                p.max_uses = None
+            elif raw != "":
+                p.max_uses = _strict_promo_max_uses(raw)[0]
         if "code" in data:
-            p.code = str(data["code"] or "").strip().upper()[:20]
+            p.code = (data["code"] or "").strip().upper()[:20]
 
         # Gap round c: same money/time/name validation as create, checked
         # on the post-patch state BEFORE save (a refused patch mutates
