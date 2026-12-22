@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import api from "../lib/api";
-import { newIdempotencyKey } from "../lib/idempotency";
+import { afterFailedCheckout, keyForCheckoutSnapshot } from "../lib/checkoutIdempotency";
 import { useI18n } from "../composables/useI18n";
 import { useCartStore } from "../stores/cart";
 
@@ -61,7 +61,7 @@ async function load() {
   }
 }
 
-async function act(action, body = {}) {
+async function act(action, body = {}, hooks = {}) {
   if (busy.value || !props.tableSlug) return;
   busy.value = true;
   errorKey.value = "";
@@ -73,7 +73,9 @@ async function act(action, body = {}) {
     );
     if (data?.bill) session.value = data;
     else await load();
+    hooks.onSuccess?.();
   } catch (err) {
+    hooks.onError?.(err);
     const code = err?.response?.data?.code || "";
     errorKey.value = code === "sign_in_required"
       ? "tableSession.guestSignInToPay"
@@ -87,10 +89,26 @@ async function act(action, body = {}) {
 }
 
 const askBill = () => act("ask-bill");
-const payWallet = () => act("pay-wallet", {
-  amount: payAmount.value.toFixed(2),
-  idempotency_key: newIdempotencyKey(),
-});
+// Stable wallet-pay idempotency (next11 B, carried checkout
+// fingerprint): a fresh key per tap double-debited on a timeout
+// retry. Same amount+table retry reuses the key, an unknown outcome
+// stays sticky, success clears it (lib/checkoutIdempotency rules).
+let payIdem = null;
+const payWallet = () => {
+  const snapshot = {
+    table_slug: props.tableSlug,
+    amount: payAmount.value.toFixed(2),
+  };
+  payIdem = keyForCheckoutSnapshot(payIdem, snapshot);
+  return act(
+    "pay-wallet",
+    { amount: snapshot.amount, idempotency_key: payIdem.key },
+    {
+      onSuccess: () => { payIdem = null; },
+      onError: (err) => { payIdem = afterFailedCheckout(payIdem, err); },
+    },
+  );
+};
 
 onMounted(() => {
   load();
