@@ -247,6 +247,8 @@ class BackfillDecidedResolutionsTests(SimpleTestCase):
                 patch("menu.models.Order") as OrderM, \
                 patch("tenancy.delivery_pricing.split_delivery_fee") as split_fee, \
                 patch("accounts.dispatch.start_dispatch") as dispatch, \
+                patch("accounts.delivery_service.tenant_is_p1",
+                      return_value=False), \
                 patch("django_tenants.utils.schema_context", _noop_cm):
             TenantM.LifecycleStatus.ACTIVE = "active"
             (TenantM.objects.filter.return_value.exclude.return_value

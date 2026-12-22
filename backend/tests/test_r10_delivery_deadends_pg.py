@@ -63,7 +63,11 @@ class DeliveryDeadendsPgTests(TransactionTestCase):
         with connection.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
         Tenant.objects.filter(schema_name=SCHEMA).delete()
-        cls._plan = Plan.objects.create(name="R10 delivery deadends plan", code="r10-delivery-deadends")
+        # Next10-C pin: unknown plan code reads as P1 fail-closed, so
+        # sweep backfill (correctly) skips this tenant. Platform
+        # delivery fixture must sit on a delivery plan.
+        cls._plan, _ = Plan.objects.get_or_create(
+            code="full_pos", defaults={"name": "R10 delivery deadends plan"})
         tenant = Tenant(
             schema_name=SCHEMA,
             name="R10 Delivery Deadends Tenant",
@@ -88,7 +92,7 @@ class DeliveryDeadendsPgTests(TransactionTestCase):
             with connection.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
             cls.tenant_row.delete()
-            Plan.objects.filter(code="r10-delivery-deadends").delete()
+            pass  # full_pos is a seeded plan; never delete it
         finally:
             super().tearDownClass()
 
