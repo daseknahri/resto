@@ -7425,6 +7425,7 @@ adminBilling: {
   failed: "Could not record cash.",
   empty: "No invoices yet.",
   filterAll: "All",
+  showingTruncated: "Showing {shown} of {total} invoices (unpaid first). Filter by status to narrow the list.",
 },
 
 thermal: {

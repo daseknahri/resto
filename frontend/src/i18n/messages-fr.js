@@ -7413,6 +7413,7 @@ adminBilling: {
   failed: "Impossible d'enregistrer les especes.",
   empty: "Pas encore de factures.",
   filterAll: "Toutes",
+  showingTruncated: "Affichage de {shown} factures sur {total} (impayees d'abord). Filtrez par statut pour reduire la liste.",
 },
 
 thermal: {

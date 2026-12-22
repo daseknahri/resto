@@ -12,7 +12,7 @@
         type="button"
         class="ui-pill-nav"
         :data-active="filter === f"
-        @click="filter = f"
+        @click="setFilter(f)"
       >
         {{ f === "" ? t("adminBilling.filterAll") : f }}
       </button>
@@ -21,9 +21,10 @@
     <p v-if="message" role="status" class="text-sm text-emerald-300">{{ message }}</p>
     <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
     <p v-if="!loading && !visible.length" class="text-sm text-slate-400">{{ t("adminBilling.empty") }}</p>
+    <p v-if="hasMore" class="text-xs text-slate-400">{{ t("adminBilling.showingTruncated", { shown: invoices.length, total }) }}</p>
 
     <div class="space-y-3">
-      <article v-for="inv in visible" :key="inv.id" class="ui-panel-soft space-y-3 p-4">
+      <article v-for="inv in invoices" :key="inv.id" class="ui-panel-soft space-y-3 p-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p class="font-semibold text-white">{{ inv.tenant_name }} <span class="text-slate-400">({{ inv.tenant_slug }})</span></p>
@@ -72,7 +73,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 
@@ -87,21 +88,33 @@ const recordingId = ref(null);
 const message = ref("");
 const error = ref("");
 
-const visible = computed(() =>
-  filter.value ? invoices.value.filter((i) => i.status === filter.value) : invoices.value,
-);
+const total = ref(0);
+const hasMore = ref(false);
 
+// Server-side status filter + explicit limit (21 Dec next2 A): the
+// ledger endpoint returns unpaid-oldest-first and pages; filtering a
+// flat latest-200 client-side hid the oldest suspended arrears once
+// the ledger grew past one page.
 const load = async () => {
   loading.value = true;
   error.value = "";
   try {
-    const { data } = await api.get("/admin/billing/invoices/");
+    const params = { limit: 500 };
+    if (filter.value) params.status = filter.value;
+    const { data } = await api.get("/admin/billing/invoices/", { params });
     invoices.value = data.invoices || [];
+    total.value = data.total ?? invoices.value.length;
+    hasMore.value = Boolean(data.has_more);
   } catch {
     error.value = t("adminBilling.failed");
   } finally {
     loading.value = false;
   }
+};
+
+const setFilter = (f) => {
+  filter.value = f;
+  load();
 };
 
 const recordCash = async (inv) => {

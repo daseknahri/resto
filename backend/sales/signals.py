@@ -31,12 +31,21 @@ def claim_profile_phone(sender, instance, update_fields=None, **kwargs):
         phone = normalize_e164(raw or "", "212")
         if phone and phone not in numbers:
             numbers.append(phone)
-    if not numbers or not getattr(instance, "tenant_id", None):
+    if not getattr(instance, "tenant_id", None):
         return
     from .models import SignupPhoneClaim
 
     try:
         with schema_context(get_public_schema_name()):
+            # Release this tenant's PROFILE-sourced claims for numbers
+            # no longer on the profile (21 Dec next2 A): without this,
+            # typing any WhatsApp number into a profile squatted it
+            # forever -- the victim could never sign up, even after the
+            # number was removed. Self-signup claims are NOT released
+            # here (anti trial-abuse: the signup number stays claimed).
+            SignupPhoneClaim.objects.filter(
+                tenant_id=instance.tenant_id, source="profile"
+            ).exclude(phone_e164__in=numbers).delete()
             for phone in numbers:
                 try:
                     with transaction.atomic():

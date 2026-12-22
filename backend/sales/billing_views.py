@@ -46,7 +46,7 @@ from .billing import (
     sync_tenant_billing,
 )
 from .models import AdminAuditLog, Lead, SignupPhoneClaim, Subscription, SubscriptionInvoice
-from .permissions import IsPlatformAdmin, IsTenantEditor
+from .permissions import IsPlatformAdmin, IsTenantOwner
 from .services import is_reserved_slug, provision_lead
 
 SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "menu_whatsapp": "starter",
@@ -465,7 +465,10 @@ class PublicSignupView(APIView):
 
 
 class OwnerBillingView(APIView):
-    permission_classes = [IsAuthenticated, IsTenantEditor]
+    # Owner-only (21 Dec next2 A): billing state carries amounts due,
+    # cash WhatsApp and bank RIB instructions -- TENANT_STAFF (included
+    # in IsTenantEditor) must not read it.
+    permission_classes = [IsAuthenticated, IsTenantOwner]
 
     def get(self, request):
         tenant = getattr(request, "tenant", None)
@@ -502,8 +505,49 @@ class AdminBillingInvoicesView(APIView):
             status_filter = (request.query_params.get("status") or "").strip().lower()
             if status_filter:
                 qs = qs.filter(status=status_filter)
-            rows = [serialize_invoice(i) for i in qs.order_by("-period_start", "-id")[:200]]
-        return Response({"invoices": rows})
+            # Collection ledger (21 Dec next2 A): unpaid invoices first,
+            # oldest due first, so the rows an admin must collect never
+            # fall off the page behind paid history (the old flat
+            # latest-200 hid the oldest suspended arrears once the
+            # ledger grew). limit/offset page through the rest; total
+            # lets the UI say when it is showing a truncated list.
+            from django.db.models import Case, IntegerField, Value, When
+
+            qs = qs.annotate(
+                _unpaid_rank=Case(
+                    When(
+                        status__in=(
+                            SubscriptionInvoice.Status.DUE,
+                            SubscriptionInvoice.Status.OVERDUE,
+                            SubscriptionInvoice.Status.SUSPENDED,
+                        ),
+                        then=Value(0),
+                    ),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            ).order_by("_unpaid_rank", "due_date", "-period_start", "-id")
+            total = qs.count()
+            try:
+                limit = int(request.query_params.get("limit") or 200)
+            except (TypeError, ValueError):
+                limit = 200
+            try:
+                offset = int(request.query_params.get("offset") or 0)
+            except (TypeError, ValueError):
+                offset = 0
+            limit = max(1, min(limit, 1000))
+            offset = max(0, offset)
+            rows = [serialize_invoice(i) for i in qs[offset : offset + limit]]
+        return Response(
+            {
+                "invoices": rows,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "has_more": offset + len(rows) < total,
+            }
+        )
 
 
 class AdminRecordCashView(APIView):

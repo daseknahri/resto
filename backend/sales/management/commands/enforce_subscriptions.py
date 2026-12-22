@@ -126,16 +126,46 @@ class Command(BaseCommand):
         any_sub_tenant_ids = set(
             Subscription.objects.values_list("tenant_id", flat=True)
         )
+        # Tenants WITH invoices are owned by sync_tenant_billing above
+        # (21 Dec next2 A): the legacy loops below must not second-guess
+        # it. They did: paying only the NEWEST invoice made the sub
+        # "valid" (end_date future) so REACTIVATE undid the arrears
+        # suspension sync had just applied; a paid tenant whose sub
+        # status/end_date missed valid_filter got FLAGged + emailed
+        # every run while sync kept clearing the flag. Legacy handling
+        # remains for no-invoice tenants only.
+        from sales.models import SubscriptionInvoice
+
+        invoice_tenant_ids = set(
+            SubscriptionInvoice.objects.values_list("tenant_id", flat=True)
+        )
+        unpaid_due_tenant_ids = set(
+            SubscriptionInvoice.objects.filter(due_date__lte=today)
+            .exclude(status__in=("paid", "void"))
+            .values_list("tenant_id", flat=True)
+        )
 
         recovered, flagged, suspended = [], [], []
 
         # Consider only active tenants — suspended/canceled ones are out of this loop.
         active_tenants = Tenant.objects.filter(lifecycle_status=Active)
         for tenant in active_tenants:
+            if tenant.id in invoice_tenant_ids and not (
+                tenant.id in unpaid_due_tenant_ids
+                and tenant.payment_overdue_since is not None
+                and tenant.payment_overdue_since <= suspend_cutoff
+            ):
+                # Billing sync owns invoice tenants (above); the one
+                # legacy transition kept is SUSPEND for a tenant with
+                # an unpaid due invoice whose overdue flag has aged
+                # past grace (sync suspends on the same rule keyed to
+                # the due date; this covers flags set before the
+                # invoice materialised).
+                continue
             valid = tenant.id in valid_tenant_ids
             overdue = tenant.payment_overdue_since is not None
 
-            if valid and overdue:
+            if valid and overdue and tenant.id not in invoice_tenant_ids:
                 recovered.append(tenant)
                 if apply:
                     with transaction.atomic():
@@ -143,7 +173,7 @@ class Command(BaseCommand):
                 continue
 
             if valid:
-                continue  # healthy, nothing to do
+                continue  # healthy (or invoice tenant sync owns), nothing to do
 
             # No valid subscription from here on.
             has_any_sub = tenant.id in any_sub_tenant_ids
@@ -187,6 +217,8 @@ class Command(BaseCommand):
             lifecycle_status=Suspended, is_active=True, payment_overdue_since__isnull=False
         )
         for tenant in billing_suspended:
+            if tenant.id in invoice_tenant_ids:
+                continue  # sync reactivates only when arrears clear
             if tenant.id not in valid_tenant_ids:
                 continue
             reactivated.append(tenant)

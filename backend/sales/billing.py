@@ -104,7 +104,13 @@ def latest_subscription(tenant):
 
 
 def ensure_invoice_for_period(tenant, plan, period_start: date) -> SubscriptionInvoice:
-    """Idempotent: unique (tenant, period_start) — retries never double-bill."""
+    invoice, _created = _get_or_create_invoice_for_period(tenant, plan, period_start)
+    return invoice
+
+
+def _get_or_create_invoice_for_period(tenant, plan, period_start: date):
+    """Idempotent: unique (tenant, period_start) — retries never double-bill.
+    Returns (invoice, created) so catch-up can cap NEW rows only."""
     amount = plan_amount(plan)
     if amount <= 0:
         raise ValueError(
@@ -124,7 +130,7 @@ def ensure_invoice_for_period(tenant, plan, period_start: date) -> SubscriptionI
             "payment_method": "cash",
         },
     )
-    return invoice
+    return invoice, _created
 
 
 
@@ -356,7 +362,17 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
     """
     today = today or timezone.localdate()
     with schema_context(get_public_schema_name()), transaction.atomic():
+        # Materialise catch-up arrears at the CURRENT tier first (same
+        # rule as upgrade approval): without this, elapsed periods not
+        # yet invoiced would be generated after the downgrade applies
+        # and bill retroactively at the lower price. Sync also applies
+        # a due previously-scheduled downgrade before we re-read state.
+        sync_tenant_billing(tenant, today=today)
         tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+        if tenant_obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+            raise ValueError(
+                "This restaurant is canceled; reactivate it before changing plan."
+            )
         from tenancy.menu_only import tenant_menu_only_mode
         current_code = "starter" if tenant_menu_only_mode(tenant_obj) else getattr(tenant_obj.plan, "code", "")
         _reason = plan_not_sellable_reason(target_plan)
@@ -384,9 +400,16 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
         else:
             # No paid period remains (expired / open-ended): renewal is now.
             effective = today
+            if sub.end_date is None and sub.trial_ends_at is None:
+                # Open-ended / legacy subscription: bound it at today so
+                # the lower tier bills from now. Without an anchor the
+                # downgrade applied into a subscription sync never
+                # invoices -- free forever at the new tier (the upgrade
+                # path already bounds open-ended tenants the same way).
+                sub.end_date = today
         sub.pending_plan = target_plan
         sub.pending_plan_effective_date = effective
-        sub.save(update_fields=["pending_plan", "pending_plan_effective_date"])
+        sub.save(update_fields=["pending_plan", "pending_plan_effective_date", "end_date"])
         # Latest owner intent wins: a scheduled downgrade cancels any
         # still-pending upgrade request instead of trapping the owner
         # behind a request there is no cancel endpoint for.
@@ -505,13 +528,25 @@ def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include
     """
     period_start = anchor
     created = 0
-    while period_start <= today and created < MAX_CATCHUP_INVOICES:
-        ensure_invoice_for_period(tenant, plan, period_start)
-        created += 1
+    # The cap counts NEW invoices only (21 Dec next2 A): counting rows
+    # that already existed meant a tenant >36 periods behind could pay
+    # every materialised invoice and then never be billed again -- each
+    # later sync re-walked the same first 36 periods, hit the cap, and
+    # returned before reaching today (free forever). Existing periods
+    # are walked (bounded, so a bogus ancient anchor cannot loop
+    # forever); at most MAX_CATCHUP_INVOICES new rows mint per sync, so
+    # a deep backlog still materialises progressively across syncs.
+    walked = 0
+    while period_start <= today and created < MAX_CATCHUP_INVOICES and walked < 600:
+        _invoice, was_created = _get_or_create_invoice_for_period(
+            tenant, plan, period_start
+        )
+        created += 1 if was_created else 0
+        walked += 1
         period_start = add_one_month(period_start)
     if period_start <= today:
         logger.warning(
-            "billing catch-up capped at %s invoices tenant_id=%s anchor=%s",
+            "billing catch-up capped at %s new invoices tenant_id=%s anchor=%s",
             MAX_CATCHUP_INVOICES, tenant.id, anchor,
         )
         return
@@ -523,6 +558,33 @@ def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include
         ensure_invoice_for_period(tenant, plan, period_start)
 
 
+def shift_billing_anchor_after_cancel(tenant, today: date | None = None) -> None:
+    """Reactivation after cancel: never back-bill the canceled gap.
+
+    Billing stops accruing while canceled (sync skips canceled
+    tenants), but the subscription anchor still points at the
+    pre-cancel period end -- without this shift, the first sync after
+    reactivation catch-up-bills every canceled month. Pre-cancel
+    arrears invoices stay due; a paid period still in the future is
+    kept. Caller holds the public schema.
+    """
+    today = today or timezone.localdate()
+    sub = latest_subscription(tenant)
+    if sub is None:
+        return
+    updates = {}
+    if sub.trial_ends_at is not None and timezone.localtime(
+        sub.trial_ends_at
+    ).date() <= today:
+        updates["trial_ends_at"] = None
+        if sub.status == "trialing":
+            updates["status"] = "active"
+    if sub.end_date is None or sub.end_date <= today:
+        updates["end_date"] = today
+    if updates:
+        Subscription.objects.filter(pk=sub.pk).update(**updates)
+
+
 def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     """Generate due invoices + apply grace/suspend/reactivate transitions.
 
@@ -532,11 +594,23 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     """
     today = today or timezone.localdate()
     now = timezone.now()
-    # Scheduled downgrade lands at renewal, before the renewal invoice
-    # for the new period is generated below (20 Dec proration ruling).
-    apply_pending_plan_change(tenant, today=today)
+    # A canceled tenant stops accruing (21 Dec next2 A): no new
+    # invoices, no downgrade application, no lifecycle flips -- the
+    # ledger stays readable and pre-cancel arrears stay due, but the
+    # daily cron / admin-ledger sync must not keep billing (and
+    # reminding) a restaurant that has left. Reactivation shifts the
+    # billing anchor so the canceled gap is never back-billed
+    # (AdminTenantLifecycleView).
+    _lifecycle = Tenant.objects.filter(pk=tenant.id).values_list(
+        "lifecycle_status", flat=True
+    ).first()
+    canceled = _lifecycle == Tenant.LifecycleStatus.CANCELED
+    if not canceled:
+        # Scheduled downgrade lands at renewal, before the renewal invoice
+        # for the new period is generated below (20 Dec proration ruling).
+        apply_pending_plan_change(tenant, today=today)
     sub = latest_subscription(tenant)
-    if sub is not None:
+    if sub is not None and not canceled:
         plan = sub.plan
         if plan_amount(plan) <= 0:
             # Operator cleared the price on a plan existing tenants sit
@@ -589,7 +663,7 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     )
 
     tenant_row = Tenant.objects.filter(pk=tenant.id).first()
-    if tenant_row is not None:
+    if tenant_row is not None and not canceled:
         if suspended_invoice is not None and tenant_row.lifecycle_status == Tenant.LifecycleStatus.ACTIVE:
             Tenant.objects.filter(pk=tenant.id).update(
                 lifecycle_status=Tenant.LifecycleStatus.SUSPENDED,
@@ -700,6 +774,8 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
     nothing, so the next cron run retries instead of marking it sent.
     Caller holds the public schema (enforce_subscriptions sync loop).
     """
+    if getattr(tenant, "lifecycle_status", None) == Tenant.LifecycleStatus.CANCELED:
+        return False
     arrears = (state or {}).get("arrears") or {}
     # Trial-ending reminders (21 Dec P1-next A): the generic due_soon
     # stage fired once, worded as a payment reminder, inside the trial.

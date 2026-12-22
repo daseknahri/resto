@@ -46,7 +46,7 @@ from .messaging import build_onboarding_url, build_owner_checklist, build_public
 
 from .audit import log_admin_action
 from .models import AdminAuditLog, Lead, ProvisioningJob, ReservationReminder, ReservationTimelineEvent, TierUpgradeRequest
-from .permissions import IsPlatformAdmin, IsTenantEditor
+from .permissions import IsPlatformAdmin, IsTenantEditor, IsTenantOwner
 from .serializers import (
     AdminTenantSerializer,
     AdminPlanFeatureFlagPlanSerializer,
@@ -1255,6 +1255,13 @@ class AdminTenantLifecycleView(APIView):
                 detail = "Tenant suspended."
                 audit_action = AdminAuditLog.Actions.TENANT_DEACTIVATED
             elif action == "reactivate":
+                if tenant.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+                    # Billing stopped accruing while canceled; shift
+                    # the anchor so reactivation never back-bills the
+                    # canceled gap (pre-cancel arrears stay due).
+                    from .billing import shift_billing_anchor_after_cancel
+
+                    shift_billing_anchor_after_cancel(tenant)
                 tenant.is_active = True
                 tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
                 tenant.suspended_at = None
@@ -2729,7 +2736,10 @@ class OwnerReservationExportView(APIView):
 
 
 class TierUpgradeRequestListCreateView(APIView):
-    permission_classes = [IsAuthenticated, IsTenantEditor]
+    # Owner-only (21 Dec next2 A): IsTenantEditor includes TENANT_STAFF,
+    # so any staff account could view billing, request/cancel upgrades
+    # and schedule a downgrade that kills the POS at renewal.
+    permission_classes = [IsAuthenticated, IsTenantOwner]
 
     def get(self, request):
         tenant = getattr(request, "tenant", None)
@@ -2788,7 +2798,8 @@ class TierUpgradeRequestListCreateView(APIView):
 class TierUpgradeRequestCancelView(APIView):
     """POST /api/tier-upgrade-requests/<id>/cancel/ -- owner cancels a
     still-pending upgrade request (21 Dec P1 fix A)."""
-    permission_classes = [IsAuthenticated, IsTenantEditor]
+    # Owner-only (21 Dec next2 A): staff must not cancel the owner's request.
+    permission_classes = [IsAuthenticated, IsTenantOwner]
 
     def post(self, request, request_id):
         tenant = getattr(request, "tenant", None)
@@ -2815,7 +2826,10 @@ class TierUpgradeRequestCancelView(APIView):
 
 
 class TierUpgradeTargetsView(APIView):
-    permission_classes = [IsAuthenticated, IsTenantEditor]
+    # Owner-only (21 Dec next2 A): IsTenantEditor includes TENANT_STAFF,
+    # so any staff account could view billing, request/cancel upgrades
+    # and schedule a downgrade that kills the POS at renewal.
+    permission_classes = [IsAuthenticated, IsTenantOwner]
 
     def get(self, request):
         tenant = getattr(request, "tenant", None)
@@ -2940,7 +2954,8 @@ class TierDowngradeView(APIView):
     never refunded; the current tier runs to the end of the paid
     period, then the lower tier applies and renewal bills its price.
     """
-    permission_classes = [IsAuthenticated, IsTenantEditor]
+    # Owner-only (21 Dec next2 A): staff must not schedule/cancel a downgrade.
+    permission_classes = [IsAuthenticated, IsTenantOwner]
 
     def post(self, request):
         tenant = getattr(request, "tenant", None)
