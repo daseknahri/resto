@@ -179,12 +179,14 @@ class AdminTenantLifecycleTests(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         bust_mock.assert_called_once_with()
 
+    @patch("sales.billing.shift_billing_anchor_after_cancel")
     @patch("accounts.views._bust_public_list_cache")
     @patch("sales.views.log_admin_action")
     @patch("sales.views.get_object_or_404")
     @patch("sales.views.schema_context")
     def test_reactivate_busts_public_list_cache(
-        self, schema_context_mock, get_object_or_404_mock, log_admin_action_mock, bust_mock
+        self, schema_context_mock, get_object_or_404_mock, log_admin_action_mock, bust_mock,
+        shift_mock,
     ):
         """Reactivating returns a tenant to the active listing → must bust the cache."""
         schema_context_mock.return_value = _passthrough_cm()
@@ -262,10 +264,11 @@ class AdminTenantLifecycleTests(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("reason", response.data)
 
+    @patch("sales.billing.shift_billing_anchor_after_cancel")
     @patch("sales.views.log_admin_action")
     @patch("sales.views.get_object_or_404")
     @patch("sales.views.schema_context")
-    def test_reactivate_tenant(self, schema_context_mock, get_object_or_404_mock, log_admin_action_mock):
+    def test_reactivate_tenant(self, schema_context_mock, get_object_or_404_mock, log_admin_action_mock, shift_mock):
         schema_context_mock.return_value = _passthrough_cm()
         tenant = _tenant_stub(lifecycle_status="suspended", is_active=False)
         tenant.suspended_at = datetime(2026, 3, 7, 12, 0, tzinfo=timezone.utc)
@@ -281,6 +284,7 @@ class AdminTenantLifecycleTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["detail"], "Tenant reactivated.")
+        shift_mock.assert_called_once()
         self.assertTrue(tenant.is_active)
         self.assertEqual(tenant.lifecycle_status, "active")
         self.assertIsNone(tenant.suspended_at)

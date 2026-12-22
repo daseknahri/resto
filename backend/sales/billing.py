@@ -826,16 +826,26 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     # reminding) a restaurant that has left. Reactivation shifts the
     # billing anchor so the canceled gap is never back-billed
     # (AdminTenantLifecycleView).
-    _lifecycle = Tenant.objects.filter(pk=tenant.id).values_list(
-        "lifecycle_status", flat=True
+    _row = Tenant.objects.filter(pk=tenant.id).values_list(
+        "lifecycle_status", "is_active"
     ).first()
+    _lifecycle, _is_active = _row if _row else (None, True)
     canceled = _lifecycle == Tenant.LifecycleStatus.CANCELED
-    if not canceled:
+    # Hard-suspend accrual (22 Dec next12 A, carried): an admin hard
+    # stop (is_active=False + SUSPENDED, e.g. ToS) cannot trade, yet
+    # sync kept minting monthly invoices and reactivate back-billed
+    # the gap. Like cancel, accrual stops and reactivation shifts
+    # the anchor; pre-suspend arrears stay due. A BILLING suspension
+    # (unpaid, is_active=True) keeps accruing.
+    hard_suspended = (
+        _lifecycle == Tenant.LifecycleStatus.SUSPENDED and not _is_active)
+    accrual_blocked = canceled or hard_suspended
+    if not accrual_blocked:
         # Scheduled downgrade lands at renewal, before the renewal invoice
         # for the new period is generated below (20 Dec proration ruling).
         apply_pending_plan_change(tenant, today=today)
     sub = latest_subscription(tenant)
-    if sub is not None and not canceled:
+    if sub is not None and not accrual_blocked:
         plan = sub.plan
         if plan_not_sellable_reason(plan) in (
             "plan_currency_unsupported",
@@ -917,7 +927,7 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     )
 
     tenant_row = Tenant.objects.filter(pk=tenant.id).first()
-    if tenant_row is not None and not canceled:
+    if tenant_row is not None and not accrual_blocked:
         if suspended_invoice is not None and tenant_row.lifecycle_status == Tenant.LifecycleStatus.ACTIVE:
             Tenant.objects.filter(pk=tenant.id).update(
                 lifecycle_status=Tenant.LifecycleStatus.SUSPENDED,
@@ -1058,6 +1068,11 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
     Caller holds the public schema (enforce_subscriptions sync loop).
     """
     if getattr(tenant, "lifecycle_status", None) == Tenant.LifecycleStatus.CANCELED:
+        return False
+    # Next12 A: no payment reminders into a hard stop either.
+    if (getattr(tenant, "lifecycle_status", None)
+            == Tenant.LifecycleStatus.SUSPENDED
+            and getattr(tenant, "is_active", True) is False):
         return False
     arrears = (state or {}).get("arrears") or {}
     # Trial-ending reminders (21 Dec P1-next A): the generic due_soon
