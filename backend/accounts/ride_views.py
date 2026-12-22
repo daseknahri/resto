@@ -110,12 +110,37 @@ def _generate_track_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=False):
+def _strict_rating(raw):
+    """Strict integer 1-5 (bool/float/string-float rejected, no
+    truncation); digit strings from multipart clients still parse.
+    Returns 0 when invalid."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        try:
+            text = str(raw).strip()
+            rating = int(text)
+            if text not in (str(rating), f"+{rating}"):
+                return 0
+            return rating
+        except (TypeError, ValueError):
+            return 0
+    return raw
+
+
+def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=False,
+                    viewer=None, include_recipient_contact=True):
     """Serialize a RideRequest.
 
     include_driver_pii     — expose driver phone + GPS (own active trip only).
     include_delivery_code  — expose the package handover code (rider's own trip only;
                              NEVER set this for driver offer/active payloads or admin).
+    viewer                 — "rider" | "driver" | None (legacy/internal).
+                             Next3-C blind parity with delivery: the
+                             counterpart rating stays hidden until the
+                             viewer has rated too, or 7 days after
+                             completion (retaliation guard).
+    include_recipient_contact — False blanks recipient name/phone/note
+                             (driver-abandon response: the trip is no
+                             longer theirs to contact).
     """
     driver = None
     if ride.driver_id:
@@ -162,6 +187,7 @@ def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=Fal
         "cancelled_at": _ts(ride.cancelled_at),
         "rider_driver_rating": ride.rider_driver_rating,
         "driver_rider_rating": ride.driver_rider_rating,
+        # blind-applied below when viewer is set
         "driver": driver,
         # Package-specific fields (always present; empty string for rides)
         "recipient_name": ride.recipient_name or "",
@@ -180,6 +206,22 @@ def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=Fal
             getattr(ride.rider, "package_handover_milestone", False)
         ),
     }
+    if viewer in ("rider", "driver"):
+        from datetime import timedelta as _td_blind
+        _own_key = ("rider_driver_rating" if viewer == "rider"
+                    else "driver_rider_rating")
+        _other_key = ("driver_rider_rating" if viewer == "rider"
+                      else "rider_driver_rating")
+        _completed = getattr(ride, "completed_at", None)
+        _revealed = data[_own_key] is not None or (
+            _completed is not None
+            and _tz.now() >= _completed + _td_blind(days=7))
+        if not _revealed:
+            data[_other_key] = None
+    if not include_recipient_contact:
+        data["recipient_name"] = ""
+        data["recipient_phone"] = ""
+        data["package_note"] = ""
     # Handover code + recipient track token: only when the caller explicitly opts in
     # (rider's own trip only). NEVER included in driver offer lists, driver
     # active-trip, or admin payloads.
@@ -317,7 +359,8 @@ class RideCreateView(APIView):
         from .ride_service import estimate_ride
 
         # Resolve kind early so the gate can be kind-specific.
-        _raw_kind = (request.data.get("kind") or "ride").strip().lower()
+        _kind_raw = request.data.get("kind") or "ride"
+        _raw_kind = _kind_raw.strip().lower() if isinstance(_kind_raw, str) else ""
         if _raw_kind not in ("ride", "package"):
             return Response(
                 {"detail": "kind must be 'ride' or 'package'.", "code": "bad_kind"},
@@ -346,8 +389,8 @@ class RideCreateView(APIView):
         recipient_phone = ""
         package_note = ""
         if kind == "package":
-            recipient_name = str(request.data.get("recipient_name") or "").strip()
-            recipient_phone = str(request.data.get("recipient_phone") or "").strip()
+            recipient_name = str(request.data.get("recipient_name") or "").strip()[:80]
+            recipient_phone = str(request.data.get("recipient_phone") or "").strip()[:50]
             if not recipient_name:
                 return Response(
                     {"detail": "recipient_name is required for package trips.", "code": "missing_field"},
@@ -356,6 +399,16 @@ class RideCreateView(APIView):
             if not recipient_phone:
                 return Response(
                     {"detail": "recipient_phone is required for package trips.", "code": "missing_field"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # Next3-C: the recipient number receives a tracking SMS --
+            # refuse implausible numbers at create (SMS-bomb / typo
+            # guard) instead of texting arbitrary digit strings.
+            from .phone import whatsapp_digits as _wa_digits
+            if not _wa_digits(recipient_phone):
+                return Response(
+                    {"detail": "recipient_phone is not a valid phone number.",
+                     "code": "bad_recipient_phone"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             package_note = str(request.data.get("package_note") or "").strip()[:200]
@@ -496,7 +549,7 @@ class RideCreateView(APIView):
                 except Exception:
                     pass
 
-        return Response(_serialize_ride(ride), status=status.HTTP_201_CREATED)
+        return Response(_serialize_ride(ride, viewer="rider"), status=status.HTTP_201_CREATED)
 
 
 class RideActiveView(APIView):
@@ -554,7 +607,7 @@ class RideActiveView(APIView):
             )
             .order_by("scheduled_for")[:3]
         )
-        scheduled_list = [_serialize_ride(r) for r in scheduled_qs]
+        scheduled_list = [_serialize_ride(r, viewer="rider") for r in scheduled_qs]
 
         ride_data = None
         if ride is not None:
@@ -563,7 +616,8 @@ class RideActiveView(APIView):
             # they can share it with the recipient (it is absent from driver payloads).
             pii_ok = ride.status not in (RideRequest.Status.SEARCHING,)
             ride_data = _serialize_ride(
-                ride, include_driver_pii=pii_ok, include_delivery_code=True
+                ride, include_driver_pii=pii_ok, include_delivery_code=True,
+                viewer="rider",
             )
 
         return Response({"ride": ride_data, "scheduled": scheduled_list})
@@ -621,7 +675,7 @@ class RideCancelView(APIView):
             except Exception:
                 pass
 
-        return Response(_serialize_ride(ride))
+        return Response(_serialize_ride(ride, viewer="rider"))
 
 
 class RideRateView(APIView):
@@ -639,10 +693,9 @@ class RideRateView(APIView):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         rider = request.user
 
-        try:
-            rating = int(request.data.get("rating", 0))
-        except (TypeError, ValueError):
-            rating = 0
+        # Next3-C: strict integer parity with the driver leg --
+        # int(4.5)=4 / int(True)=1 must not truncate into a score.
+        rating = _strict_rating(request.data.get("rating", 0))
         if rating < 1 or rating > 5:
             return Response(
                 {"detail": "Rating must be an integer between 1 and 5."},
@@ -902,9 +955,23 @@ class DriverRideListView(APIView):
         # No select_related("rider") here: the loop below builds each offer dict from
         # plain RideRequest fields only (never r.rider) — recipient_phone/PII comes
         # from _serialize_ride on own_ride, not from these open-offer items.
-        qs = list(
+        # Next3-C: a driver already on a trip/delivery cannot accept
+        # (409 busy) -- do not surface open offers to them. Newest
+        # first explicitly (unordered [:40] starved fresh trips).
+        _busy_ride = own_ride is not None
+        if not _busy_ride:
+            try:
+                from .models import DeliveryJob as _DJ_list
+                _busy_ride = _DJ_list.objects.filter(
+                    driver_id=driver.id,
+                    status__in=_DJ_list.ACTIVE_STATUSES).exists() is True
+            except Exception:
+                # List shaping only -- accept gate is authoritative.
+                logger.exception("ride list busy read failed")
+                _busy_ride = False
+        qs = [] if _busy_ride else list(
             RideRequest.objects.filter(status=RideRequest.Status.SEARCHING)
-            .filter(kind_filter)[:40]
+            .filter(kind_filter).order_by("-created_at")[:40]
         )
         for r in qs:
             # Per-kind visibility gate (redundant after DB filter, kept as safety assertion)
@@ -949,7 +1016,7 @@ class DriverRideListView(APIView):
 
         return Response({
             "open_rides": open_rides,
-            "active_ride": _serialize_ride(own_ride, include_driver_pii=True) if own_ride else None,
+            "active_ride": _serialize_ride(own_ride, include_driver_pii=True, viewer="driver") if own_ride else None,
             "last_completed": last_completed,
         })
 
@@ -1058,7 +1125,7 @@ class DriverRideAcceptView(APIView):
         except Exception:
             pass
 
-        return Response(_serialize_ride(ride, include_driver_pii=True), status=status.HTTP_200_OK)
+        return Response(_serialize_ride(ride, include_driver_pii=True, viewer="driver"), status=status.HTTP_200_OK)
 
 
 class DriverRideStatusView(APIView):
@@ -1131,7 +1198,8 @@ class DriverRideStatusView(APIView):
                 ride.save(update_fields=[
                     "driver", "status", "accepted_at", "arrived_at", "dispatched_at",
                 ])
-                return Response(_serialize_ride(ride))
+                return Response(_serialize_ride(
+                    ride, viewer="driver", include_recipient_contact=False))
 
             allowed = set(RideRequest.VALID_TRANSITIONS.get(ride.status, set()))
             if new_status not in allowed:
@@ -1214,7 +1282,7 @@ class DriverRideStatusView(APIView):
             except Exception:
                 pass
 
-        return Response(_serialize_ride(ride, include_driver_pii=True))
+        return Response(_serialize_ride(ride, include_driver_pii=True, viewer="driver"))
 
 
 # ── Public recipient package tracking ─────────────────────────────────────────────
@@ -1245,9 +1313,16 @@ def _serialize_recipient_track(ride):
             "first_name": first_name,
             "vehicle": (drv.driver_vehicle or "") if drv else "",
         }
-        # Live GPS only while the trip is in flight (not after completion).
+        # Live GPS only while the trip is in flight (not after completion),
+        # and only a FRESH fix (Next3-C: a stale last-known position
+        # presented as live misleads the recipient and leaks where the
+        # courier was hours ago).
         if drv and status_val in ("accepted", "arrived", "in_progress"):
-            if valid_coord(drv.driver_lat, drv.driver_lng):
+            from datetime import timedelta as _td_track
+            _pos_at = getattr(drv, "driver_position_updated_at", None)
+            if (_pos_at is not None
+                    and _pos_at >= _tz.now() - _td_track(seconds=300)
+                    and valid_coord(drv.driver_lat, drv.driver_lng)):
                 driver_lat = drv.driver_lat
                 driver_lng = drv.driver_lng
 
@@ -1317,6 +1392,17 @@ class RecipientTrackView(APIView):
         )
         if ride is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Next3-C: terminal grace (guest-tracking parity, 2h) -- the
+        # token otherwise exposed pickup/dropoff addresses + recipient
+        # name forever to anyone holding the SMS link.
+        if ride.status in ("completed", "cancelled"):
+            from datetime import timedelta as _td_grace
+            _ended = ride.completed_at or ride.cancelled_at
+            if _ended is None or _tz.now() - _ended > _td_grace(hours=2):
+                return Response(
+                    {"detail": "This tracking link has expired.",
+                     "code": "track_link_expired"},
+                    status=status.HTTP_403_FORBIDDEN)
         return Response(_serialize_recipient_track(ride))
 
 
@@ -1605,20 +1691,7 @@ class DriverRateRideView(APIView):
         if _guard_err is not None:
             return _guard_err
 
-        _raw_rating = request.data.get("rating", 0)
-        if isinstance(_raw_rating, bool) or not isinstance(_raw_rating, int):
-            # Strict integer (parity with delivery ratings): 4.5/True
-            # must not truncate into a score. Digit strings from
-            # multipart clients still parse.
-            try:
-                rating = int(str(_raw_rating).strip())
-                if str(_raw_rating).strip() not in (
-                        str(rating), f"+{rating}"):
-                    rating = 0
-            except (TypeError, ValueError):
-                rating = 0
-        else:
-            rating = _raw_rating
+        rating = _strict_rating(request.data.get("rating", 0))
         if rating < 1 or rating > 5:
             return Response(
                 {"detail": "Rating must be an integer between 1 and 5."},
@@ -1898,6 +1971,21 @@ class AdminCarApprovalView(APIView):
             .filter(pk=driver_id).first())
         if _locked_car is not None and type(_locked_car).__name__ == "Customer":
             driver = _locked_car
+        # Next3-C: car approval must not bless a suspended/rejected
+        # account (admin-approve parity) or a non-car vehicle (a
+        # motorbike pre-approval would ride a later switch to car).
+        if approve and (getattr(driver, "is_suspended", False)
+                        or driver.driver_verification_status in (
+                            "suspended", "rejected")):
+            return Response(
+                {"detail": "Suspended/rejected drivers cannot be car-approved.",
+                 "code": "driver_suspended"},
+                status=status.HTTP_409_CONFLICT)
+        if approve and driver.driver_vehicle_type != Customer.VEHICLE_TYPE_CAR:
+            return Response(
+                {"detail": "Only car drivers can be car-approved.",
+                 "code": "not_car_driver"},
+                status=status.HTTP_409_CONFLICT)
 
         driver.driver_car_approved = approve
         update_fields = ["driver_car_approved", "updated_at"]
@@ -2033,7 +2121,8 @@ class AdminRideForceResolveView(APIView):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
 
-        action = (request.data.get("action") or "cancel").strip().lower()
+        _action_raw = request.data.get("action") or "cancel"
+        action = _action_raw.strip().lower() if isinstance(_action_raw, str) else ""
         if action not in ("cancel", "complete"):
             return Response(
                 {"detail": "action must be 'cancel' or 'complete'.", "code": "bad_action"},

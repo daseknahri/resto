@@ -71,6 +71,7 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
             await self.close(code=4403)  # unauthorized / wrong tenant
             return
         self.tenant = tenant
+        self.user = user
         self.product_code = await _tenant_product_code(tenant)
         self.group = tenant_group(tenant.schema_name, "owner")
         await self.channel_layer.group_add(self.group, self.channel_name)
@@ -87,6 +88,12 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
         # P3 events re-check the product live so a downgrade revokes an
         # already-open socket instead of leaking until reconnect.
         event = message.get("event")
+        # Next3-C: staff membership re-checked live too -- a staffer
+        # removed/deactivated after connect must stop receiving owner
+        # pings on the stale socket (product re-check alone kept them).
+        if not await _is_tenant_staff(
+                getattr(self, "user", None), getattr(self, "tenant", None)):
+            return
         # Product re-checked live on every event: a downgrade (incl. to
         # P1, which gets no pings) revokes an already-open socket.
         self.product_code = await _tenant_product_code(
@@ -135,6 +142,7 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
         if not await _is_platform_admin(user):
             await self.close(code=4403)  # unauthorized / not a platform admin
             return
+        self.user = user
         self.group = ADMIN_GROUP
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
@@ -145,6 +153,10 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(group, self.channel_name)
 
     async def broadcast_message(self, message):
+        # Next3-C: admin flag re-checked live -- a demoted/deactivated
+        # admin's stale socket must stop receiving platform pings.
+        if not await _is_platform_admin(getattr(self, "user", None)):
+            return
         # Group → socket. Only forward the server-authored event + payload.
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
 
@@ -360,6 +372,27 @@ def _driver_is_online(driver_id):
         return False
 
 
+@database_sync_to_async
+def _driver_not_suspended(driver_id):
+    """Identity-only check for stand-down frames (job/offer cancelled,
+    hand-in confirmed): a revoked-but-not-suspended driver holding a
+    job must still learn to stand down / that cash landed, while a
+    suspended account holds no session anywhere. Fail closed."""
+    if not driver_id:
+        return False
+    try:
+        from django_tenants.utils import schema_context
+
+        from accounts.models import Customer
+
+        with schema_context("public"):
+            row = (Customer.objects.filter(pk=driver_id, is_driver=True)
+                   .values_list("is_suspended", flat=True).first())
+        return row is False
+    except Exception:
+        return False
+
+
 class DriverConsumer(AsyncJsonWebsocketConsumer):
     """Per-driver channel (``ws/driver/``) — Wave D-A screen-off offer delivery.
 
@@ -412,12 +445,24 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
         # revoked/pending/offline after connect must stop receiving
         # pool offers on the stale socket (HTTP gates stay
         # authoritative; this closes the information leak).
-        if message.get("event") == "offer_new":
+        # Next3-C: the stale-socket leak applied to every frame, not
+        # just offer_new. shift_reminder needs eligibility but not
+        # online (it fires BEFORE the shift, while offline);
+        # stand-down/money frames need only a non-suspended identity
+        # (a revoked driver holding a job must still stand down);
+        # unknown events fail closed on full eligibility + online.
+        event = message.get("event")
+        if event in ("offer_cancelled", "job_cancelled",
+                     "hand_in_confirmed"):
+            if not await _driver_not_suspended(
+                    getattr(self, "driver_id", None)):
+                return
+        else:
             driver_id = await _resolve_driver_id(
                 getattr(self, "driver_id", None))
             if driver_id is None:
                 return
-            if not await _driver_is_online(driver_id):
+            if event != "shift_reminder" and not await _driver_is_online(driver_id):
                 return
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
 

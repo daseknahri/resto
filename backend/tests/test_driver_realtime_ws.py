@@ -294,7 +294,13 @@ class OfferPushTests(SimpleTestCase):
         from accounts import push as push_mod
 
         sub = SimpleNamespace(id=1, customer_id=7, endpoint="https://push.example/x", p256dh="k", auth="a")
-        cust = SimpleNamespace(id=7, locale="en")
+        cust = SimpleNamespace(
+            id=7, locale="en", is_driver=True, is_suspended=False,
+            driver_approved=True, is_driver_online=True,
+            driver_verification_status="approved",
+            driver_id_doc_url="id", driver_licence_url="lic",
+            driver_insurance_url="ins", driver_registration_url="reg",
+            driver_licence_expiry=None, driver_insurance_expiry=None)
         sent = {}
 
         def fake_send_one(endpoint, p256dh, auth, title, body, url, extra=None, ttl=120):
@@ -305,9 +311,14 @@ class OfferPushTests(SimpleTestCase):
         mock_customer.objects.filter.return_value.first.return_value = cust
         mock_subs = MagicMock()
         mock_subs.objects.filter.return_value = [sub]
+        mock_job = MagicMock()
+        mock_job.Status.SEARCHING = "searching"
+        mock_job.objects.filter.return_value.first.return_value = SimpleNamespace(
+            status="searching", offered_to_id=7, driver_id=None)
         with patch("accounts.models.Customer", mock_customer), patch(
             "accounts.models.CustomerPushSubscription", mock_subs
-        ), patch("menu.push._send_one", fake_send_one), patch(
+        ), patch("accounts.models.DeliveryJob", mock_job), patch(
+            "menu.push._send_one", fake_send_one), patch(
             "django_tenants.utils.schema_context", MagicMock()
         ), patch("accounts.notifications.record_notification", MagicMock()):
             result = push_mod.notify_driver_job_offer_sync(7, "Chez Test", offer=offer)

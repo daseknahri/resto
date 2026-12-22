@@ -20466,12 +20466,16 @@ class OwnerDriverListView(APIView):
 
         search = (request.query_params.get("search") or "").strip()
         try:
-            page = max(1, int(request.query_params.get("page") or 1))
+            page = min(1000, max(1, int(request.query_params.get("page") or 1)))
             page_size = min(100, max(1, int(request.query_params.get("page_size") or 50)))
         except (ValueError, TypeError):
             page, page_size = 1, 50
 
-        qs = Customer.objects.filter(is_driver=True, driver_approved=True).order_by("name", "id")
+        # Next3-C: directory = drivers who can actually work (papers/
+        # expiry/pending-revet/suspended excluded), not merely the
+        # legacy approved flag.
+        from accounts.driver_gates import can_work_qs as _can_work_owner
+        qs = _can_work_owner(Customer.objects.all()).order_by("name", "id")
         if search:
             qs = qs.filter(name__icontains=search)
         total = qs.count()
@@ -20525,6 +20529,24 @@ class OwnerDriverListView(APIView):
             _cash_cap = _cash_cap_fn()
         except Exception:
             _cash_cap = None
+        # Next3-C: assignable must also exclude mid-ride drivers and
+        # COD-blocked (cap/overdue) drivers -- manual assign 409s both.
+        _ride_busy_ids = set()
+        _cod_blocked_ids = set()
+        if ids:
+            try:
+                from accounts.models import RideRequest as _RR_owner
+                _ride_busy_ids = set(
+                    _RR_owner.objects.filter(driver_id__in=ids)
+                    .exclude(status__in=_RR_owner.TERMINAL_STATUSES)
+                    .values_list("driver_id", flat=True))
+            except Exception:
+                _ride_busy_ids = set()
+            try:
+                from accounts.cash_service import cod_blocked_map as _cbm_owner
+                _cod_blocked_ids = set(_cbm_owner(ids))
+            except Exception:
+                _cod_blocked_ids = set()
         return Response({
             "total": total,
             "page": page,
@@ -20554,6 +20576,8 @@ class OwnerDriverListView(APIView):
                         and getattr(d, "driver_position_updated_at", None)
                         and getattr(d, "driver_position_updated_at", None) >= _fresh_cutoff
                         and _active_counts.get(d.id, 0) < _max_active
+                        and d.id not in _ride_busy_ids
+                        and d.id not in _cod_blocked_ids
                     ),
                 }
                 for d in drivers

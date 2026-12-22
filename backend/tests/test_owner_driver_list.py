@@ -72,9 +72,12 @@ class OwnerDriverListViewTests(SimpleTestCase):
         qs = MagicMock()
         qs.order_by.return_value = qs
         qs.filter.return_value = qs
+        qs.exclude.return_value = qs
         qs.count.return_value = len(drivers) if total is None else total
         qs.__getitem__.return_value = drivers
         mock_customer_objs.filter.return_value = qs
+        # Next3-C: base is can_work_qs(Customer.objects.all()).
+        mock_customer_objs.all.return_value = qs
         return qs
 
     def _no_jobs(self, mock_job_objs, counts=None):
@@ -130,11 +133,12 @@ class OwnerDriverListViewTests(SimpleTestCase):
     def test_only_approved_drivers_listed(self, mock_customer_objs, mock_job_objs):
         """The base filter admits approved drivers only — applicants and
         rejected drivers never appear in the directory."""
-        self._qs(mock_customer_objs, [])
+        qs = self._qs(mock_customer_objs, [])
         self._no_jobs(mock_job_objs)
         resp = self._get()
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        _, kwargs = mock_customer_objs.filter.call_args
+        # can_work_qs filter carries the approved-driver gate.
+        _, kwargs = qs.filter.call_args_list[0]
         self.assertTrue(kwargs.get("is_driver"))
         self.assertTrue(kwargs.get("driver_approved"))
 

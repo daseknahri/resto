@@ -8677,6 +8677,9 @@ def _order_summary_dict(o, include_contact: bool = False, tenant_id=None) -> dic
     # its next-action button. Order status rides as order_status, the
     # same key the admin board already uses.
     out["order_status"] = str(getattr(o, "status", "") or "")
+    # Internal only (Next3-C own-order pool hide): callers pop this
+    # before serializing -- never a payload field.
+    out["_customer_id"] = getattr(o, "customer_id", None)
     _note = getattr(o, "delivery_address", "") or ""
     if _note:
         out["delivery_address"] = _note
@@ -9449,13 +9452,16 @@ class DriverRegisterView(APIView):
 
         # Identity: platform driver needs a name + phone on the account.
         name = str(request.data.get("name") or "").strip()[:80]
-        if name and name != (customer.name or ""):
+        _name_changed = bool(name and name != (customer.name or ""))
+        if _name_changed:
             customer.name = name
         if not (customer.name or "").strip() or not (customer.phone or "").strip():
             return Response(
                 {"detail": "Name and phone are required to apply as a driver.",
                  "code": "driver_identity_required"}, status=400)
-        fields = ["name"] if name else []
+        # Next3-C: re-registering with the SAME name is not an identity
+        # change (it demoted approved drivers to pending).
+        fields = ["name"] if _name_changed else []
         vehicle = str(request.data.get("vehicle") or "").strip()[:120]
         if vehicle and vehicle != (customer.driver_vehicle or ""):
             customer.driver_vehicle = vehicle
@@ -9483,6 +9489,14 @@ class DriverRegisterView(APIView):
         _identity_changed = any(
             f in fields for f in ("name", "driver_vehicle", "driver_plate",
                                   "driver_vehicle_type"))
+        # Next3-C: a vehicle/plate/type change also voids car approval
+        # (status-PATCH parity) -- a stale car_approved must not ride
+        # a different car/plate past re-vetting.
+        if any(f in fields for f in ("driver_vehicle", "driver_plate",
+                                     "driver_vehicle_type")):
+            if customer.driver_car_approved:
+                customer.driver_car_approved = False
+                fields.append("driver_car_approved")
         if (_identity_changed and customer.driver_approved
                 and customer.driver_verification_status == "approved"):
             customer.driver_verification_status = "pending"
@@ -9963,17 +9977,35 @@ class DriverPositionUpdateView(APIView):
         is_mock = _mock_raw is True or str(_mock_raw or "").strip().lower() in ("1", "true", "yes")
 
         now = _tz.now()
-        _rej = _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now)
-        if _rej is not None:
-            logger.warning(
-                "gps fix rejected driver_id=%s code=%s", customer.id, _rej[0])
-            return Response({"detail": _rej[1], "code": _rej[0]},
-                            status=status.HTTP_409_CONFLICT)
-        customer.driver_lat = lat
-        customer.driver_lng = lng
-        customer.driver_position_updated_at = now
-        customer.driver_position_accuracy_m = accuracy_m
-        customer.save(update_fields=["driver_lat", "driver_lng", "driver_position_updated_at", "driver_position_accuracy_m", "updated_at"])
+        # Next3-C: judge + store under the driver row lock against the
+        # LOCKED anchor -- concurrent fixes judged against the same
+        # stale principal could each pass and walk the anchor, and a
+        # revoke racing the write could plant a fresh fix.
+        from django.db import transaction as _tx_pos
+        with _tx_pos.atomic():
+            _locked_pos = (
+                Customer.objects.select_for_update()
+                .filter(pk=customer.id).first())
+            if _locked_pos is not None and type(_locked_pos).__name__ == "Customer":
+                _ok_l, _code_l, _extra_l = _can_work_pos(
+                    _locked_pos, require_online=True)
+                if not _ok_l:
+                    return Response(
+                        {"detail": "Only an approved, online driver can share "
+                                   "position.", "code": _code_l, **_extra_l},
+                        status=status.HTTP_403_FORBIDDEN)
+                customer = _locked_pos
+            _rej = _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now)
+            if _rej is not None:
+                logger.warning(
+                    "gps fix rejected driver_id=%s code=%s", customer.id, _rej[0])
+                return Response({"detail": _rej[1], "code": _rej[0]},
+                                status=status.HTTP_409_CONFLICT)
+            customer.driver_lat = lat
+            customer.driver_lng = lng
+            customer.driver_position_updated_at = now
+            customer.driver_position_accuracy_m = accuracy_m
+            customer.save(update_fields=["driver_lat", "driver_lng", "driver_position_updated_at", "driver_position_accuracy_m", "updated_at"])
 
         # Best-effort one-time "driver arriving" ping to the restaurant. Fully guarded
         # inside the helper so it can never affect this endpoint's response.
@@ -10160,6 +10192,8 @@ class DriverJobListView(APIView):
 
         # Active job(s): include customer contact (the driver's own job).
         _active_sum = _summaries_by_tenant(active_jobs, True)
+        for _summ_active in _active_sum.values():
+            _summ_active.pop("_customer_id", None)
         active_serialized = []
         for j in active_jobs:
             _bt = _biz_types.get(j.tenant_id, "restaurant")
@@ -10198,7 +10232,12 @@ class DriverJobListView(APIView):
             # missing/unreadable summary (no status) keeps it listed —
             # fail-open toward the live behaviour, mirroring rule (d).
             # Active jobs are untouched: an assigned driver keeps their own job.
-            _summ = _pending_sum.get((j.tenant_id, j.order_number), {})
+            _summ = dict(_pending_sum.get((j.tenant_id, j.order_number), {}))
+            # Next3-C: never list the driver's OWN order in the pool
+            # (accept already blocks it; listing wastes a slot and
+            # confirms dispatch state to the self-dealer).
+            if _summ.pop("_customer_id", None) == customer.id:
+                continue
             if str(_summ.get("order_status") or "") == "scheduled":  # Order.Status.SCHEDULED
                 continue
             # Wave D-B dispatch-after-confirm: an unconfirmed (PENDING)
@@ -10868,15 +10907,17 @@ class DriverJobReleaseView(APIView):
                 ):
                     return Response({
                         "ok": True, "released": True, "already_applied": True,
-                        "job": _serialize_delivery_job(
-                            _job, business_type=_job.business_type or "restaurant"),
+                        "job": _minimize_pool_payload(_serialize_delivery_job(
+                            _job, business_type=_job.business_type or "restaurant",
+                            ratings_viewer="driver")),
                     })
             return Response({"detail": str(e), "code": e.code}, status=e.http_status)
         _offer_next_best_effort(job.id)
         return Response({
             "ok": True, "released": True,
-            "job": _serialize_delivery_job(
-                job, business_type=job.business_type or "restaurant"),
+            "job": _minimize_pool_payload(_serialize_delivery_job(
+                job, business_type=job.business_type or "restaurant",
+                ratings_viewer="driver")),
         })
 
 
@@ -11000,6 +11041,8 @@ class DriverDestinationView(APIView):
                 update_fields.append("driver_destination_label")
             if "radius_km" in data:
                 try:
+                    if isinstance(data.get("radius_km"), bool):
+                        raise ValueError("bool radius")
                     radius = float(data.get("radius_km"))
                 except (TypeError, ValueError):
                     return Response(
@@ -11014,7 +11057,19 @@ class DriverDestinationView(APIView):
                 customer.driver_destination_radius_km = radius
                 update_fields.append("driver_destination_radius_km")
             if "filter_enabled" in data:
-                enabled = bool(data.get("filter_enabled"))
+                # Next3-C strict parse: "false" must not enable.
+                _raw_enabled = data.get("filter_enabled")
+                if isinstance(_raw_enabled, bool):
+                    enabled = _raw_enabled
+                elif str(_raw_enabled).strip().lower() in ("1", "true", "yes"):
+                    enabled = True
+                elif str(_raw_enabled).strip().lower() in ("0", "false", "no", ""):
+                    enabled = False
+                else:
+                    return Response(
+                        {"detail": "filter_enabled must be a boolean.",
+                         "code": "bad_filter_enabled"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 if enabled and customer.driver_destination_lat is None:
                     return Response(
                         {"detail": "Pin a destination before enabling the filter.",
@@ -11030,10 +11085,18 @@ def _validate_shift_payload(data):
     """Returns (cleaned dict, error Response|None)."""
     from accounts.delivery_scale import parse_time_value
 
-    try:
-        weekday = int(data.get("weekday"))
-    except (TypeError, ValueError):
+    _raw_weekday = data.get("weekday")
+    if isinstance(_raw_weekday, bool) or (
+            isinstance(_raw_weekday, float)
+            and not _raw_weekday.is_integer()):
         weekday = -1
+    else:
+        try:
+            weekday = int(str(_raw_weekday).strip())
+            if str(_raw_weekday).strip() not in (str(weekday), f"+{weekday}"):
+                weekday = -1
+        except (TypeError, ValueError):
+            weekday = -1
     if not 0 <= weekday <= 6:
         return None, Response(
             {"detail": "weekday must be 0 (Monday) to 6 (Sunday).",
@@ -11182,6 +11245,11 @@ class DriverSupportView(APIView):
             lat, lng = customer.driver_lat, customer.driver_lng
         job = None
         job_id = data.get("job_id")
+        if job_id and (isinstance(job_id, bool)
+                       or not str(job_id).strip().isdigit()):
+            return Response(
+                {"detail": "job_id must be an integer.", "code": "bad_job_id"},
+                status=status.HTTP_400_BAD_REQUEST)
         if job_id:
             job = DeliveryJob.objects.filter(
                 pk=job_id, driver=customer).first()
@@ -12229,9 +12297,10 @@ class DriverJobStatusUpdateView(APIView):
                     lambda: _offer_next_best_effort(_released_id))
                 return Response({
                     "ok": True, "released": True,
-                    "job": _serialize_delivery_job(
+                    "job": _minimize_pool_payload(_serialize_delivery_job(
                         _released,
-                        business_type=_released.business_type or "restaurant"),
+                        business_type=_released.business_type or "restaurant",
+                        ratings_viewer="driver")),
                 })
 
             # ── Wave D-B: pickup gate (ready + handover code + GPS) ──────
@@ -13017,6 +13086,24 @@ class OrderTrackingView(APIView):
                 job, include_driver_position=True, business_type=_tracking_bt,
                 ratings_viewer="customer",
             )
+            # Next3-C: internal ops fields never ride the customer
+            # tracking payload (commission/cash/freeze/override/review
+            # evidence is owner/admin territory).
+            for _internal_key in (
+                    "platform_commission", "delivery_commission_rate_applied",
+                    "delivery_commission_captured", "cash_collected",
+                    "cash_short_amount", "cash_short_reason",
+                    "delivery_review_flags", "freeze_reason",
+                    "food_transfer_note", "pickup_override_reason",
+                    "manual_assign_override_reason", "manually_assigned_by_role",
+                    "manually_assigned_at", "failure_note", "release_reason",
+                    "return_reason", "proof_gps_distance_km",
+                    "pickup_gps_distance_km", "earnings_hold_until",
+                    "earnings_released_at", "earnings_held"):
+                _payload.pop(_internal_key, None)
+            _fee = dict(_payload.get("fee_breakdown") or {})
+            _fee.pop("platform_cut", None)
+            _payload["fee_breakdown"] = _fee
             # Only the owner mints/shares the guest link.
             _payload["guest_tracking_token"] = make_guest_tracking_token(
                 tenant.id, order_number)
@@ -13043,8 +13130,11 @@ class OrderTrackingView(APIView):
         _coarse = None
         if _driver is not None:
             _first = (getattr(_driver, "name", "") or "").strip().split(" ")[0]
+            _pos_at_guest = getattr(_driver, "driver_position_updated_at", None)
             if (
                 not job.is_terminal
+                and _pos_at_guest is not None
+                and (_tz_guest.now() - _pos_at_guest).total_seconds() <= 300
                 and getattr(_driver, "driver_lat", None) is not None
                 and getattr(_driver, "driver_lng", None) is not None
             ):
@@ -14197,8 +14287,18 @@ class DriverEarningsView(APIView):
         _perf = DeliveryJob.objects.filter(driver=cust).aggregate(
             total=Count("id"),
             completed=Count("id", filter=_Q(status=DeliveryJob.Status.DELIVERED)),
-            avg_rating=Avg("customer_driver_rating"),
         )
+        # Next3-C blind parity: the lifetime average must not reveal a
+        # rating the driver has not earned sight of yet (one fresh
+        # 1-star moved the average exactly). Blind-safe legs only:
+        # driver already rated, or delivered 7+ days ago.
+        from datetime import timedelta as _td_earn
+        from django.utils import timezone as _tz_earn
+        _blind_avg = DeliveryJob.objects.filter(driver=cust).filter(
+            _Q(driver_customer_rating__isnull=False)
+            | _Q(delivered_at__lte=_tz_earn.now() - _td_earn(days=7))
+        ).aggregate(avg_rating=Avg("customer_driver_rating"))
+        _perf["avg_rating"] = _blind_avg["avg_rating"]
         _accepted = _perf["total"] or 0
         _completed = _perf["completed"] or 0
         _declined = DeliveryJob.objects.filter(declined_by__contains=[cust.id]).count()
@@ -14241,6 +14341,7 @@ class DriverEarningsView(APIView):
 
 
 class DriverCashoutView(APIView):
+    throttle_classes = [DriverStatusUpdateThrottle]
     """GET  /api/driver/cashout/  → the driver's current PENDING cash-out (or null).
     POST /api/driver/cashout/  → create a cash-out request {amount} (wallet ≥ min)."""
 
@@ -14377,6 +14478,7 @@ class DriverCashoutHistoryView(APIView):
 
 
 class DriverCashHandInView(APIView):
+    throttle_classes = [DriverStatusUpdateThrottle]
     """GET  /api/driver/cash-handin/ — cash-held summary + my hand-ins.
        POST /api/driver/cash-handin/ — initiate a hand-in {amount, tenant_id?,
        idempotency_key?, note?}; returns the pending hand-in + its code to
@@ -14524,7 +14626,8 @@ class AdminDriverCashHandInActionView(APIView):
             resolve_handin,
         )
 
-        action = (request.data.get("action") or "").strip()
+        _action_raw = request.data.get("action") or ""
+        action = _action_raw.strip() if isinstance(_action_raw, str) else ""
         if action not in ("confirm", "reject"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -14570,7 +14673,8 @@ class AdminResolveFrozenJobView(APIView):
             resolve_frozen_job,
         )
 
-        action = (request.data.get("action") or "").strip()
+        _action_raw = request.data.get("action") or ""
+        action = _action_raw.strip() if isinstance(_action_raw, str) else ""
         try:
             job = resolve_frozen_job(
                 job_id,

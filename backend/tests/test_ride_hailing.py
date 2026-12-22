@@ -1115,7 +1115,8 @@ class AdminCarApprovalViewTests(SimpleTestCase):
     @patch("sales.audit.log_admin_action")
     @patch("accounts.models.Customer.objects")
     def test_car_approve_sets_flag(self, mock_cust_objs, mock_audit, _perm):
-        driver = _make_customer(pk=5, is_driver=True, driver_car_approved=False)
+        driver = _make_customer(pk=5, is_driver=True, driver_car_approved=False,
+                                driver_vehicle_type="car")  # next3-C car gate
         import datetime
         # Run 8 G3a A2-10: approve validates the STORED doc expiries when no
         # dates are supplied — the mock needs real dates (MagicMock < date
@@ -2810,7 +2811,7 @@ class PackageOfferVisibilityTests(SimpleTestCase):
         # The view chains .filter(status=SEARCHING).filter(kind_filter)[:40] — no
         # select_related on this open-offers path (perf fix: the loop never reads
         # r.rider, only own_ride's serialization does).
-        open_qs.filter.return_value.__getitem__ = (
+        open_qs.filter.return_value.order_by.return_value.__getitem__ = (  # next3-C newest-first
             lambda self, sl: [package_ride]
         )
 
@@ -3004,7 +3005,7 @@ class PackagePIIGatingTests(SimpleTestCase):
         # select_related on this open-offers path (perf fix: the loop never reads
         # r.rider, only own_ride's serialization does); wire the chained filter so
         # the slice returns our ride.
-        open_qs.filter.return_value.__getitem__ = (
+        open_qs.filter.return_value.order_by.return_value.__getitem__ = (  # next3-C newest-first
             lambda self, sl: [package_ride]
         )
 
