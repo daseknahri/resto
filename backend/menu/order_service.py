@@ -11,6 +11,10 @@ Slice 1: delivery-fee computation — a pre-atomic, side-effect-free sub-phase t
 delegated to the tested `tenancy` pricing/routing helpers, so moving it changes no behavior and
 breaks no existing mock (no test patched these via `menu.views.*`).
 """
+import hashlib
+import json
+import re
+from datetime import datetime, timezone as _dt_timezone
 from decimal import Decimal
 
 
@@ -564,3 +568,137 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
     if Branch.objects.exists():
         raise BranchUnavailableError("no-active-branch")
     return None
+
+
+def _idem_norm_int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _idem_norm_money(value) -> str:
+    try:
+        return str(Decimal(str(value or "0")).quantize(Decimal("0.01")))
+    except Exception:
+        return str(value or "")
+
+
+def _idem_norm_text(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _idem_norm_phone(value) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits[-9:] if len(digits) >= 9 else digits
+
+
+def _idem_norm_schedule(value) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_dt_timezone.utc)
+    return parsed.astimezone(_dt_timezone.utc).isoformat()
+
+
+def checkout_idempotency_fingerprint(data, *, customer_id=None,
+                                     source="direct") -> str:
+    """Canonical fingerprint of a checkout request (next6-B).
+
+    Checkout idempotency replay was lane-blind: the same key with a
+    changed cart / customer / channel returned the first order (and,
+    on the direct lane, its tracking token). The fingerprint is
+    stamped on the order at placement (Order.idempotency_fingerprint)
+    and a replay whose canonical request differs is refused as
+    idempotency_mismatch instead of silently returning another
+    checkout's order. Canonicalisation absorbs the harmless retry
+    variations (item order, qty "1" vs 1, tip "10" vs "10.00",
+    scheduled_for offset spelling, option-id repeats the pricing
+    helper dedupes); anything that changes what the kitchen makes,
+    who pays, where it goes or what it costs changes the hash.
+    """
+    data = data if isinstance(data, dict) else {}
+    items = []
+    for entry in data.get("items") or []:
+        if not isinstance(entry, dict):
+            items.append([str(entry)])
+            continue
+        option_ids = sorted({
+            _idem_norm_int(o, -1) for o in (entry.get("option_ids") or [])
+            if _idem_norm_int(o, -1) >= 0
+        })
+        items.append([
+            str(entry.get("slug") or entry.get("dish_slug") or "").strip(),
+            _idem_norm_int(entry.get("qty"), 1),
+            option_ids,
+            _idem_norm_text(entry.get("note")),
+            _idem_norm_int(entry.get("seat"), 0),
+            entry.get("course") if isinstance(entry.get("course"), int)
+            and not isinstance(entry.get("course"), bool) else None,
+        ])
+    items.sort(key=lambda row: json.dumps(row, sort_keys=True))
+    canonical = {
+        "source": str(source or "direct"),
+        "customer_id": customer_id or None,
+        "restaurant": _idem_norm_text(data.get("restaurant")),
+        "items": items,
+        "fulfillment_type": _idem_norm_text(data.get("fulfillment_type")),
+        "table_slug": _idem_norm_text(data.get("table_slug")),
+        "branch": _idem_norm_text(data.get("branch")),
+        "customer_name": _idem_norm_text(data.get("customer_name")),
+        "customer_phone": _idem_norm_phone(data.get("customer_phone")),
+        "delivery_address": _idem_norm_text(data.get("delivery_address")),
+        "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
+        "payment_method": _idem_norm_text(data.get("payment_method")),
+        "guest_cod": data.get("guest_cod") in (True, "true", "1", 1),
+        "use_wallet": bool(data.get("use_wallet")),
+        "tip_amount": _idem_norm_money(data.get("tip_amount")),
+        "promo_code": str(data.get("promo_code") or "").strip().upper(),
+        "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def checkout_replay_mismatch(existing, fingerprint, *, customer_id=None,
+                             phone="", fulfillment_type="") -> bool:
+    """True when a replay must be refused (next6-B).
+
+    Fingerprinted orders compare hashes exactly. Legacy orders
+    (placed before the stamp, fingerprint blank) fall back to the
+    lane fields that cannot drift after placement: a signed order
+    never replays to a guest or another account, and a supplied
+    contact phone / fulfillment type that contradicts the stored
+    order refuses. Missing request fields stay unknown (the stale-
+    body retry contract), and non-string stored values (mock
+    harnesses) read as unknown rather than mismatch.
+    """
+    stored = getattr(existing, "idempotency_fingerprint", "")
+    if isinstance(stored, str) and stored:
+        return stored != fingerprint
+    existing_customer = getattr(existing, "customer_id", None)
+    if isinstance(existing_customer, int)             and not isinstance(existing_customer, bool):
+        if not customer_id or int(customer_id) != existing_customer:
+            return True
+    elif customer_id and existing_customer is None:
+        # Guest order, signed replay: a different lane than placement.
+        # (Staff-preview orders also land customer-less; a signed
+        # customer replaying a staff key is refused, staff retry with
+        # no linked customer still replays.)
+        return True
+    existing_phone = getattr(existing, "customer_phone", "")
+    if isinstance(existing_phone, str) and existing_phone and phone:
+        if _idem_norm_phone(existing_phone) != _idem_norm_phone(phone):
+            return True
+    existing_fulfillment = getattr(existing, "fulfillment_type", "")
+    if isinstance(existing_fulfillment, str) and existing_fulfillment             and fulfillment_type:
+        if _idem_norm_text(existing_fulfillment) !=                 _idem_norm_text(fulfillment_type):
+            return True
+    return False

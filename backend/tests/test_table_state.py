@@ -521,9 +521,10 @@ class StaffTransferItemsViewTests(SimpleTestCase):
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
     def test_partial_transfer_keeps_redeemed_discount_on_source(self, payload_mock, broadcast_mock):
-        """R9-05 control: a partial transfer moves no redeemed side - the source
-        keeps its discount (40) and redeemed figure; dest gains none. (Earned
-        points DO split pro-rata per R9-18: 10 -> 5/5.)"""
+        """next6-B: a partial transfer splits the redeemed side pro-rata
+        with the moved food (discount 40 -> 20/20, redeemed 40 -> 20/20),
+        like earned points (R9-18: 10 -> 5/5). Keeping it whole floored
+        the source and re-charged moved food full-price."""
         item1 = _make_item(pk=10, subtotal=Decimal("50.00"), order_id=1)
         item2 = _make_item(pk=11, subtotal=Decimal("50.00"), order_id=1)
         src = _make_order(pk=1, items=[item1, item2])
@@ -543,8 +544,8 @@ class StaffTransferItemsViewTests(SimpleTestCase):
         dest.birthday_bonus_points_granted = 0
         dest.referral_reward_points_granted = 0
         dest.items.all = MagicMock(return_value=[item1])
-        # src.items.all: validation [item1, item2], _recompute(src) [item2], remaining [item2].
-        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2]])
+        # src.items.all: validation, _recompute(src), remaining, pro-rata _recompute(src).
+        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2], [item2]])
         with patch("django.db.transaction.atomic") as tx_mock, \
              patch("menu.views.Order.objects") as om, \
              patch("menu.models.OrderItem") as oi_model:
@@ -557,16 +558,16 @@ class StaffTransferItemsViewTests(SimpleTestCase):
             resp = self._post(1, {"item_ids": [10], "dest_order_id": 2})
         self.assertNotIn(resp.status_code, [400, 403, 409])
         self.assertNotEqual(src.status, Order.Status.CANCELLED)
-        self.assertEqual(src.loyalty_discount, Decimal("40.00"))
-        self.assertEqual(src.redeemed_loyalty_points, 40)
-        self.assertEqual(dest.loyalty_discount, Decimal("0"))
-        self.assertEqual(dest.redeemed_loyalty_points, None)
-        self.assertEqual(src.total, Decimal("10.00"))  # remaining food 50 - discount 40
-        self.assertEqual(dest.total, Decimal("50.00"))
+        self.assertEqual(src.loyalty_discount, Decimal("20.00"))
+        self.assertEqual(src.redeemed_loyalty_points, 20)
+        self.assertEqual(dest.loyalty_discount, Decimal("20.00"))
+        self.assertEqual(dest.redeemed_loyalty_points, 20)
+        self.assertEqual(src.total, Decimal("30.00"))  # food 50 - discount 20
+        self.assertEqual(dest.total, Decimal("30.00"))
         self.assertEqual(src.points_earned, 5)
         self.assertEqual(dest.points_earned, 5)
-        self.assertNotIn("loyalty_discount", src.save.call_args.kwargs["update_fields"])
-        self.assertNotIn("redeemed_loyalty_points", dest.save.call_args.kwargs["update_fields"])
+        self.assertIn("loyalty_discount", src.save.call_args.kwargs["update_fields"])
+        self.assertIn("redeemed_loyalty_points", dest.save.call_args.kwargs["update_fields"])
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._staff_order_payload", return_value={"id": 1, "order_number": "ORD-001"})
@@ -588,8 +589,8 @@ class StaffTransferItemsViewTests(SimpleTestCase):
         dest.birthday_bonus_points_granted = 0
         dest.referral_reward_points_granted = 0
         dest.items.all = MagicMock(return_value=[item1])
-        # src.items.all: validation [item1, item2], _recompute(src) [item2], remaining [item2].
-        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2]])
+        # src.items.all: validation, _recompute(src), remaining, pro-rata _recompute(src).
+        src.items.all = MagicMock(side_effect=[[item1, item2], [item2], [item2], [item2]])
         with patch("django.db.transaction.atomic") as tx_mock, \
              patch("menu.views.Order.objects") as om, \
              patch("menu.models.OrderItem") as oi_model:

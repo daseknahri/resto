@@ -1110,9 +1110,24 @@ def force_close(session, *, manager_user_id, reason, note="",
 
 @transaction.atomic
 def merge_sessions(source, target):
-    from .models import Order, TableSession
+    from .models import Order, TableLink, TableSession
 
     ids = sorted([source.pk, target.pk])
+    # Lock order tables -> sessions (next6-B): open_session/attach_round
+    # hold the TableLink row and then take the session row, while merge
+    # held both sessions and then updated both tables in
+    # _sync_table_status -- a merge racing a QR round on either table
+    # deadlocked (PG aborted one side as a 500). Peek the table ids
+    # unlocked, lock the tables in id order, then the sessions in id
+    # order; a session that moved tables meanwhile is a clean
+    # retryable refusal.
+    _peek_tables = dict(
+        TableSession.objects.filter(pk__in=ids)
+        .values_list("pk", "table_id"))
+    _table_ids = sorted({t for t in _peek_tables.values() if t})
+    if _table_ids:
+        list(TableLink.objects.select_for_update()
+             .filter(pk__in=_table_ids).order_by("id"))
     # No select_related on the locked query: table__section is nullable,
     # and FOR UPDATE cannot apply to the nullable side of an outer join.
     locked = {
@@ -1120,6 +1135,11 @@ def merge_sessions(source, target):
         .filter(pk__in=ids).order_by("id")
     }
     src, dst = locked[source.pk], locked[target.pk]
+    if _peek_tables.get(src.pk) != src.table_id \
+            or _peek_tables.get(dst.pk) != dst.table_id:
+        raise SessionError(
+            "session_moved",
+            "A session moved tables; refresh and retry.")
     if src.pk == dst.pk:
         raise SessionError("same_session", "Cannot merge a session into itself.", 400)
     # P0-5: never merge across branches (even for owners) — bills,
@@ -1207,14 +1227,34 @@ def merge_sessions(source, target):
 def move_session(session, new_table):
     from .models import Order, TableLink, TableSession
 
+    # Lock order tables -> session (next6-B, carried residual):
+    # open_session/attach_round hold the TableLink row then take the
+    # session row; move held the session then the destination table,
+    # so a move racing a QR round/open on either table deadlocked.
+    # Peek the current table unlocked, lock both tables in id order
+    # (destination lock also stops two moves both passing the
+    # occupant check), then lock the session; a session that moved
+    # meanwhile is a clean retryable refusal.
+    _peek_table_id = (TableSession.objects.filter(pk=session.pk)
+                      .values_list("table_id", flat=True).first())
+    if _peek_table_id is None:
+        session = TableSession.objects.select_for_update().get(pk=session.pk)
+    _locked_tables = {
+        t.pk: t for t in TableLink.objects.select_for_update()
+        .filter(pk__in=sorted({_peek_table_id, new_table.pk}))
+        .order_by("id")
+    }
+    new_table = _locked_tables.get(new_table.pk) or TableLink.objects.select_for_update().get(pk=new_table.pk)
     session = TableSession.objects.select_for_update().get(pk=session.pk)
+    if session.table_id != _peek_table_id:
+        raise SessionError(
+            "session_moved",
+            "Session moved tables; refresh and retry.")
     if session.status not in (TableSession.Status.OPEN, TableSession.Status.DINING,
                               TableSession.Status.BILLING):
         raise SessionError("session_not_movable", f"Session is {session.status}.")
     if new_table.pk == session.table_id:
         raise SessionError("same_table", "Session is already on that table.", 400)
-    # Lock destination row so two moves cannot both pass the occupant check.
-    new_table = TableLink.objects.select_for_update().get(pk=new_table.pk)
     # P0-5: never move a session across branches (even for owners).
     _branches = dict(TableLink.objects.filter(
         pk__in=[session.table_id, new_table.pk])
