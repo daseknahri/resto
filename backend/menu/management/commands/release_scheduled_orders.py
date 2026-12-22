@@ -305,10 +305,18 @@ class Command(BaseCommand):
                             logger.exception("release: web push failed for %s", order.order_number)
 
                         # Platform delivery: spawn the searching driver job now (opt-in).
+                        # Next10 C (fresh): profile flag can outlive a
+                        # downgrade to P1 -- never spawn/reset a SEARCHING
+                        # platform job for a menu+WhatsApp tenant.
+                        from accounts.delivery_service import (
+                            tenant_is_p1 as _is_p1_release,
+                        )
+
                         if (
                             order.fulfillment_type == Order.FulfillmentType.DELIVERY
                             and profile is not None
                             and getattr(profile, "platform_delivery_enabled", False)
+                            and not _is_p1_release(tenant.id)
                         ):
                             try:
                                 from accounts.models import DeliveryJob as _DJob

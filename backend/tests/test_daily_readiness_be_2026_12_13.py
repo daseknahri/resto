@@ -120,7 +120,6 @@ class DailyReadinessPgTests(TransactionTestCase):
     def tearDownClass(cls):
         try:
             from django.db import connection
-            from tenancy.models import Plan
 
             with connection.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')

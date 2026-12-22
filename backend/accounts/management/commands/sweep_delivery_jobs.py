@@ -100,6 +100,37 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+
+def _sweep_p1_stand_down(j, now, note):
+    """Next10 C: a stale assigned P1 (menu+WhatsApp) job must never
+    re-enter SEARCHING from the sweep -- offer/pool/accept refuse it
+    (next8/9-C), so it cycled with owner alerts until refund-cancel.
+    The driver still stands down; the job lands FAILED awaiting the
+    owner decision (refund_cancel / confirm_noshow), exactly like a
+    driver release. Caller saves + alerts + tells the driver."""
+    from accounts.models import DeliveryJob
+
+    j.driver = None
+    j.status = DeliveryJob.Status.FAILED
+    j.failed_at = now
+    j.failure_reason = DeliveryJob.FailureReason.OTHER
+    j.failure_note = note
+    j.assigned_at = None
+    j.at_restaurant_at = None
+    j.owner_alerted_at = now
+    j.pickup_arrival_notified = False
+    j.offered_to = None
+    j.offer_expires_at = None
+    j.declined_by = []
+    j.offer_round = 0
+    j.is_open_pool = False
+    j.save(update_fields=[
+        "driver", "status", "failed_at", "failure_reason", "failure_note",
+        "assigned_at", "at_restaurant_at", "owner_alerted_at",
+        "offered_to", "offer_expires_at", "declined_by", "offer_round",
+        "is_open_pool", "pickup_arrival_notified",
+    ])
+
 REDISPATCH_AFTER = timedelta(minutes=3)
 OWNER_ALERT_AFTER = timedelta(minutes=10)
 STALE_DRIVER_AFTER = timedelta(minutes=10)
@@ -377,9 +408,18 @@ class Command(BaseCommand):
                 # Cap auto-redispatch: after MAX_AUTO_REDISPATCH cycles, stop re-offering
                 # forever (driver-push spam + churn) and escalate to the owner ONCE for a
                 # manual reassign/refund instead.
+                from accounts.delivery_service import tenant_is_p1 as _is_p1_c
+
+                _p1_failed = _is_p1_c(j.tenant_id)
                 capped = (j.redispatch_count or 0) >= MAX_AUTO_REDISPATCH
                 first_escalation = False
-                if capped:
+                if _p1_failed:
+                    _prev_driver_id = j.driver_id
+                    _sweep_p1_stand_down(
+                        j, now,
+                        "Sweep released a stale menu + WhatsApp (P1) job; "
+                        "platform delivery is not included.")
+                elif capped:
                     if j.owner_alerted_at is None:
                         j.owner_alerted_at = now
                         j.save(update_fields=["owner_alerted_at"])
@@ -405,6 +445,18 @@ class Command(BaseCommand):
                         "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
                         "pickup_arrival_notified",
                     ])
+            if _p1_failed:
+                alert_owner(job.tenant_id, job.order_number, "Delivery needs your decision",
+                            f"Order #{job.order_number}'s driver was stood down; "
+                            "platform delivery is not included in your plan — "
+                            "please refund or confirm no-show from Orders.")
+                if _prev_driver_id:
+                    try:
+                        enqueue(driver_job_cancelled, _prev_driver_id, job.order_number)
+                    except Exception:
+                        pass
+                released += 1
+                continue
             if capped:
                 if first_escalation:
                     alert_owner(job.tenant_id, job.order_number, "Delivery needs manual attention",
@@ -630,8 +682,17 @@ class Command(BaseCommand):
                     _sla = allowance
                 if sla_start is None or sla_start > now - _sla:
                     continue
+                from accounts.delivery_service import tenant_is_p1 as _is_p1_c2
+
+                _p1_failed = _is_p1_c2(j.tenant_id)
                 capped = (j.redispatch_count or 0) >= MAX_AUTO_REDISPATCH
-                if capped:
+                if _p1_failed:
+                    _prev_driver_id = j.driver_id
+                    _sweep_p1_stand_down(
+                        j, now,
+                        "Sweep released an idle menu + WhatsApp (P1) job; "
+                        "platform delivery is not included.")
+                elif capped:
                     if j.owner_alerted_at is None:
                         j.owner_alerted_at = now
                         j.save(update_fields=["owner_alerted_at"])
@@ -641,30 +702,37 @@ class Command(BaseCommand):
                                     f"SLA after {MAX_AUTO_REDISPATCH} tries — please reassign or refund "
                                     f"from Orders.")
                     continue
-                _prev_driver_id = j.driver_id
-                j.driver = None
-                j.status = DeliveryJob.Status.SEARCHING
-                j.assigned_at = None
-                j.owner_alerted_at = None
-                j.redispatch_count = (j.redispatch_count or 0) + 1
-                # R7-29: re-entering the pool resets the arrival flag — the
-                # next driver's approach must notify the kitchen again.
-                j.pickup_arrival_notified = False
-                # Fresh ranked-offer cascade for the re-opened job (any driver eligible again).
-                j.offered_to = None
-                j.offer_expires_at = None
-                j.declined_by = []
-                j.offer_round = 0
-                j.is_open_pool = False
-                j.save(update_fields=[
-                    "driver", "status", "assigned_at", "owner_alerted_at", "redispatch_count",
-                    "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
-                    "pickup_arrival_notified",
-                ])
-            offer_to_next_driver(job.id)
-            alert_owner(job.tenant_id, job.order_number, "Driver idle — re-assigning",
-                        f"Order #{job.order_number}'s driver was idle past the pickup SLA; "
-                        f"finding another.")
+                if not _p1_failed:
+                    _prev_driver_id = j.driver_id
+                    j.driver = None
+                    j.status = DeliveryJob.Status.SEARCHING
+                    j.assigned_at = None
+                    j.owner_alerted_at = None
+                    j.redispatch_count = (j.redispatch_count or 0) + 1
+                    # R7-29: re-entering the pool resets the arrival flag — the
+                    # next driver's approach must notify the kitchen again.
+                    j.pickup_arrival_notified = False
+                    # Fresh ranked-offer cascade for the re-opened job (any driver eligible again).
+                    j.offered_to = None
+                    j.offer_expires_at = None
+                    j.declined_by = []
+                    j.offer_round = 0
+                    j.is_open_pool = False
+                    j.save(update_fields=[
+                        "driver", "status", "assigned_at", "owner_alerted_at", "redispatch_count",
+                        "offered_to", "offer_expires_at", "declined_by", "offer_round", "is_open_pool",
+                        "pickup_arrival_notified",
+                    ])
+            if _p1_failed:
+                alert_owner(job.tenant_id, job.order_number, "Delivery needs your decision",
+                            f"Order #{job.order_number}'s driver was stood down; "
+                            "platform delivery is not included in your plan — "
+                            "please refund or confirm no-show from Orders.")
+            else:
+                offer_to_next_driver(job.id)
+                alert_owner(job.tenant_id, job.order_number, "Driver idle — re-assigning",
+                            f"Order #{job.order_number}'s driver was idle past the pickup SLA; "
+                            f"finding another.")
             # R12-D09: tell the stood-down driver — same push
             # cancel_delivery_job_for_order already sends.
             if _prev_driver_id:
@@ -1237,6 +1305,14 @@ class Command(BaseCommand):
         for tenant in tenants:
             profile = getattr(tenant, "profile", None)
             if profile is None or not getattr(profile, "platform_delivery_enabled", False):
+                continue
+            # Next10 C (fresh): the profile flag can stay on after a
+            # downgrade to P1 -- backfill then created/resurrected a
+            # SEARCHING job dispatch refuses. P1 has no platform
+            # delivery; never mint its job here.
+            from accounts.delivery_service import tenant_is_p1 as _is_p1_bf
+
+            if _is_p1_bf(tenant.id):
                 continue
             schema = getattr(tenant, "schema_name", "")
             if not schema:
