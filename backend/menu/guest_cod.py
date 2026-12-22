@@ -165,6 +165,58 @@ def cod_cap_error(profile, *, lane, total):
     return None
 
 
+
+def _cod_duplicate_error(profile, *, phone, customer_id, total, items, lane):
+    """Duplicate-cart guard shared by both COD lanes (next7-B).
+
+    The confirmation lane had this guard; the trusted lane never did,
+    so a trusted customer double-tap (fresh idempotency key) placed
+    two identical cash orders and double-fired the kitchen. The guard
+    now binds phone OR account across confirmation+trusted lanes on
+    both doors. The recent scan was capped at 5 rows: five different
+    carts inside the window shed the duplicate of the first (trusted
+    quota is 10/day, so that was reachable); 50 covers every quota
+    the profile can be configured with inside a duplicate window.
+    """
+    from .models import Order
+
+    window = int(getattr(profile, "guest_cod_duplicate_window_minutes", 10) or 0)
+    digits = phone_digits(phone)
+    if window <= 0 or not items or not (digits or customer_id):
+        return None
+    _dup_lane = Q(is_confirmation_cod=True) | Q(is_trusted_cod=True)
+    _dup_who = Q(customer_phone_digits=digits) if digits else Q()
+    if customer_id:
+        _dup_who = _dup_who | Q(customer_id=customer_id)
+    recent = (
+        Order.objects.filter(
+            _dup_lane,
+            _dup_who,
+            created_at__gte=timezone.now() - timedelta(minutes=window),
+        )
+        .exclude(status=Order.Status.CANCELLED)
+        .prefetch_related("items")
+        .order_by("-created_at")[:50]
+    )
+    fingerprint = _items_fingerprint(items)
+    for prev in recent:
+        if Decimal(str(prev.total)) == Decimal(str(total)) and \
+                _items_fingerprint(list(prev.items.all())) == fingerprint:
+            detail = (
+                "This looks like the same order you just placed. "
+                "We will call you to confirm it."
+                if lane == "guest" else
+                "This looks like the same order you just placed. "
+                "Please wait a few minutes before ordering it again."
+            )
+            return {
+                "detail": detail,
+                "code": "guest_cod_duplicate",
+                "order_number": prev.order_number,
+            }
+    return None
+
+
 def check_guest_cod(profile, *, phone, ip, total, items,
                     customer_id=None, account_phone=None):
     """Return an error dict {detail, code, ...} or None when allowed."""
@@ -236,39 +288,9 @@ def check_guest_cod(profile, *, phone, ip, total, items,
                 "code": "guest_cod_ip_rate_limited",
             }
 
-    window = int(getattr(profile, "guest_cod_duplicate_window_minutes", 10) or 0)
-    if window > 0 and (digits or customer_id):
-        # Duplicate guard binds the ACCOUNT too (next6-B): a signed-in
-        # confirmation-COD customer rotating contact phones shed the
-        # phone-keyed duplicate check exactly as they shed the quota
-        # before next5-B, and a trusted-lane first order never counted
-        # as the duplicate of a confirmation-lane repeat (lane-switch
-        # double kitchen ticket). Same cart + same total inside the
-        # window on either COD lane, matched by phone OR account.
-        _dup_lane = Q(is_confirmation_cod=True) | Q(is_trusted_cod=True)
-        _dup_who = Q(customer_phone_digits=digits) if digits else Q()
-        if customer_id:
-            _dup_who = _dup_who | Q(customer_id=customer_id)
-        recent = (
-            Order.objects.filter(
-                _dup_lane,
-                _dup_who,
-                created_at__gte=now - timedelta(minutes=window),
-            )
-            .exclude(status=Order.Status.CANCELLED)
-            .prefetch_related("items")
-            .order_by("-created_at")[:5]
-        )
-        fingerprint = _items_fingerprint(items)
-        for prev in recent:
-            if Decimal(str(prev.total)) == Decimal(str(total)) and \
-                    _items_fingerprint(list(prev.items.all())) == fingerprint:
-                return {
-                    "detail": "This looks like the same order you just placed. We will call you to confirm it.",
-                    "code": "guest_cod_duplicate",
-                    "order_number": prev.order_number,
-                }
-    return None
+    return _cod_duplicate_error(
+        profile, phone=phone, customer_id=customer_id, total=total,
+        items=items, lane="guest")
 
 
 def _profile_decimal(profile, name, default):
@@ -290,7 +312,7 @@ def _profile_int(profile, name, default):
 
 
 def check_trusted_cod(profile, *, phone, customer_id, total,
-                      account_phone=None):
+                      account_phone=None, items=None):
     """Trusted cash-on-handover guards (21 Dec 2026 P1-next B).
 
     The trusted lane previously had NO value cap, NO rate limit and
@@ -350,7 +372,12 @@ def check_trusted_cod(profile, *, phone, customer_id, total,
                 "detail": "Too many cash-on-handover orders today. Please call the restaurant.",
                 "code": "trusted_cod_rate_limited",
             }
-    return None
+    # Duplicate guard parity (next7-B): trusted repeats of the same
+    # cart inside the window refuse exactly like confirmation repeats.
+    # items=None (legacy/mock callers) keeps the old no-check contract.
+    return _cod_duplicate_error(
+        profile, phone=phone, customer_id=customer_id, total=total,
+        items=items, lane="trusted")
 
 
 def record_guest_no_show(profile, *, phone, reason=""):

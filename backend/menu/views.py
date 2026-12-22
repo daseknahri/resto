@@ -4260,14 +4260,23 @@ class PlaceOrderView(APIView):
             _trusted_err = _check_trusted_cod(
                 profile, phone=_cod_phone,
                 customer_id=_linked_customer.id, total=total,
+                items=items_input,
                 account_phone=getattr(_linked_customer, "phone", "") or "",
             )
             if _trusted_err is not None:
+                if _trusted_err.get("code") == "guest_cod_duplicate" \
+                        and _trusted_err.get("order_number"):
+                    _trusted_err = {
+                        **_trusted_err,
+                        "tracking_token": _tracking_token_for(
+                            tenant, _trusted_err["order_number"])}
                 _trusted_status = (
                     status.HTTP_403_FORBIDDEN
                     if _trusted_err.get("code") == "guest_cod_blocked"
                     else status.HTTP_429_TOO_MANY_REQUESTS
                     if "rate_limited" in str(_trusted_err.get("code"))
+                    else status.HTTP_409_CONFLICT
+                    if _trusted_err.get("code") == "guest_cod_duplicate"
                     else status.HTTP_400_BAD_REQUEST
                 )
                 return Response(_trusted_err, status=_trusted_status)
@@ -4430,6 +4439,7 @@ class PlaceOrderView(APIView):
                     _trusted_err = _recheck_trusted(
                         profile, phone=_cod_phone,
                         customer_id=_linked_customer.id, total=total,
+                        items=items_input,
                         account_phone=(
                             getattr(_linked_customer, "phone", "") or ""),
                     )
@@ -7797,6 +7807,10 @@ class StaffVoidOrderItemView(APIView):
                 )
             # Capture pre-void food subtotal from the item being voided (already saved
             # as voided, so non-voided list won't include it after recompute).
+            # next7-B: emptied-order discount restore runs BEFORE the
+            # recompute/refund below (see helper docstring).
+            _emptied_discount_cleared = (
+                _restore_discounts_for_emptied_order(order))
             _voided_item_subtotal = Decimal(str(item.subtotal or "0"))
             # R11-M5: _recompute_order_totals returns the non-voided/non-comped
             # food subtotal -- reuse it as the commission base instead of
@@ -7946,7 +7960,13 @@ class StaffVoidOrderItemView(APIView):
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order void
                 line_total = Decimal(str(item.subtotal))
-                refund_amount = min(line_total, wallet_paid)
+                if _emptied_discount_cleared:
+                    # next7-B: the discount was restored, so the refund
+                    # is the reconciled overpay (collected - tip/fee
+                    # still due), never the gross line subtotal.
+                    refund_amount = min(_overpay_total, wallet_paid)
+                else:
+                    refund_amount = min(line_total, wallet_paid)
                 if refund_amount > Decimal("0"):
                     _refunded = refund_amount
                     order.wallet_amount_paid = wallet_paid - _refunded
@@ -8001,7 +8021,7 @@ class StaffVoidOrderItemView(APIView):
             # discount (points back, discount zeroed) — otherwise the points
             # stay debited on a zero-total order that settles PAID and is
             # never cancelled. No-op unless this was the last live item.
-            _restore_redeemed_loyalty_for_emptied_order(order)
+            # (emptied-order discounts already restored above, next7-B)
 
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
@@ -8225,6 +8245,10 @@ class StaffCompOrderItemView(APIView):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # next7-B: emptied-order discount restore runs BEFORE the
+            # recompute/refund below (see helper docstring).
+            _emptied_discount_cleared = (
+                _restore_discounts_for_emptied_order(order))
             _comped_item_subtotal = Decimal(str(item.subtotal or "0"))
             # R11-M5: same shared base as the void path -- _recompute_order_totals
             # returns the non-voided/non-comped food subtotal; the commission
@@ -8295,7 +8319,13 @@ class StaffCompOrderItemView(APIView):
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order comp
                 line_total = Decimal(str(item.subtotal))
-                refund_amount = min(line_total, wallet_paid)
+                if _emptied_discount_cleared:
+                    # next7-B: the discount was restored, so the refund
+                    # is the reconciled overpay (collected - tip/fee
+                    # still due), never the gross line subtotal.
+                    refund_amount = min(_overpay_total, wallet_paid)
+                else:
+                    refund_amount = min(line_total, wallet_paid)
                 if refund_amount > Decimal("0"):
                     _refunded = refund_amount
                     order.wallet_amount_paid = wallet_paid - _refunded
@@ -8343,7 +8373,7 @@ class StaffCompOrderItemView(APIView):
             # R10 M5: a comp that empties the order restores a redeemed loyalty
             # discount too — the customer paid points for a discount on a meal
             # that ended up free. No-op unless this was the last live item.
-            _restore_redeemed_loyalty_for_emptied_order(order)
+            # (emptied-order discounts already restored above, next7-B)
 
             if _refunded > Decimal("0"):
                 from accounts.wallet_service import credit_wallet
@@ -12728,6 +12758,68 @@ def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
     order.loyalty_discount = Decimal("0")
     order.save(update_fields=["redeemed_loyalty_points", "loyalty_discount", "updated_at"])
     return True
+
+
+
+def _restore_discounts_for_emptied_order(order) -> bool:
+    """Restore promo/flash + redeemed loyalty when a void/comp empties
+    the order (next7-B). Returns True when a discount figure was
+    cleared (the caller then refunds the reconciled overpay, not the
+    line subtotal).
+
+    R10 M5 restored redeemed loyalty on void/comp-all, but the
+    promotion slot stayed burned: the emptied order settles PAID on
+    tip/fee (or 0) and is never cancelled, so no cancel path ever
+    gave the use back -- a capped promo/flash exhausted itself on
+    food nobody ate. Worse, the surviving discount offset the tip
+    in _recompute_order_totals while the loyalty points came back:
+    food 100, promo 50, tip 20, paid 70, void the line and the old
+    math refunded min(line, wallet) = 70, total floored at 0, tip
+    never collected AND promo burned. Clearing both discounts
+    BEFORE the recompute/refund makes the remaining total exactly
+    tip + delivery fee and the refund exactly the overpay.
+
+    A partial void/comp (live items remain) is a no-op: the discount
+    still applies to the remaining food and the use stays consumed.
+    Idempotent: ids/discount/points are cleared in the same call, so
+    a later cancel restores nothing twice.
+    """
+    try:
+        _live = [
+            i for i in order.items.all()
+            if not getattr(i, "is_voided", False)
+            and not getattr(i, "is_comped", False)
+        ]
+    except Exception:
+        _live = []
+    if _live:
+        return False
+    _cleared = False
+    try:
+        _promo_discount = Decimal(
+            str(getattr(order, "promotion_discount", 0) or "0"))
+    except Exception:
+        _promo_discount = Decimal("0")
+    _merged = getattr(order, "merged_promotion_ids", None)
+    _has_promo_ids = (
+        (isinstance(getattr(order, "applied_promotion_id", None), int)
+         and not isinstance(getattr(order, "applied_promotion_id", None), bool))
+        or (isinstance(getattr(order, "applied_flash_sale_id", None), int)
+            and not isinstance(
+                getattr(order, "applied_flash_sale_id", None), bool))
+        or (isinstance(_merged, (list, tuple)) and any(
+            isinstance(i, int) and not isinstance(i, bool) for i in _merged))
+    )
+    if _promo_discount > 0 or _has_promo_ids:
+        _restore_promotion_for_cancelled_order(order)
+        order.promotion_discount = Decimal("0")
+        order.applied_promotion_name = ""
+        order.save(update_fields=[
+            "promotion_discount", "applied_promotion_name", "updated_at"])
+        _cleared = _cleared or _promo_discount > 0
+    if _restore_redeemed_loyalty_for_emptied_order(order):
+        _cleared = True
+    return _cleared
 
 
 def _restock_cancelled_order(order) -> None:
