@@ -136,6 +136,19 @@ def _get_or_create_invoice_for_period(
             "Plan price is not configured; refusing to issue a zero-amount "
             "subscription invoice."
         )
+    # Collection is MAD monthly only (22 Dec next7 A): sellability
+    # guards stop NEW sales of a EUR/annual plan, but sync kept
+    # minting monthly invoices in that currency/period for tenants
+    # already on the plan after an operator edit -- mixed-currency
+    # arrears and a 10 MAD proration floor applied to euros. Refuse
+    # to issue; sync skips generation until the plan is restored.
+    _reason = plan_not_sellable_reason(plan)
+    if _reason in ("plan_currency_unsupported", "plan_period_unsupported"):
+        raise ValueError(
+            "Plan currency/billing period is not supported for "
+            "subscription invoicing (MAD monthly only); refusing to "
+            "issue an invoice."
+        )
     invoice, _created = SubscriptionInvoice.objects.get_or_create(
         tenant_id=tenant.id,
         period_start=period_start,
@@ -164,11 +177,11 @@ def _get_or_create_invoice_for_period(
 MIN_PRORATED_UPGRADE_MAD = Decimal("10")
 
 
-def subtract_one_month(d: date) -> date:
+def subtract_one_month(d: date, anchor_day: int | None = None) -> date:
     month = d.month - 1
     year = d.year + (month - 1) // 12
     month = (month - 1) % 12 + 1
-    day = min(d.day, calendar.monthrange(year, month)[1])
+    day = min(anchor_day or d.day, calendar.monthrange(year, month)[1])
     return date(year, month, day)
 
 
@@ -295,7 +308,12 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
         )
     if sub is not None and sub.end_date is not None and sub.end_date > today:
         period_end = sub.end_date
-        period_start = subtract_one_month(period_end)
+        # Anchored period start (22 Dec next7 A): an Apr 30 end on a
+        # 31 anchor started Mar 31, not Mar 30 -- the unanchored
+        # subtraction overstated period/remaining days and the quote.
+        period_start = subtract_one_month(
+            period_end, _subscription_anchor_day(sub, period_end)
+        )
         quote.update(
             basis="subscription_period", period_start=period_start, period_end=period_end,
             remaining_days=(period_end - today).days,
@@ -423,7 +441,16 @@ def catchup_blocked_by_cleared_price(tenant, today: date | None = None) -> bool:
     """
     today = today or timezone.localdate()
     sub = latest_subscription(tenant)
-    if sub is None or plan_amount(sub.plan) > 0:
+    if sub is None:
+        return False
+    # Unsupported currency/period blocks catch-up exactly like a
+    # cleared price (22 Dec next7 A): sync mints nothing while the
+    # plan is EUR/annual, so a downgrade would bill the elapsed
+    # periods at the lower tier once it applies.
+    if plan_amount(sub.plan) > 0 and plan_not_sellable_reason(sub.plan) not in (
+        "plan_currency_unsupported",
+        "plan_period_unsupported",
+    ):
         return False
     if sub.trial_ends_at is not None:
         anchor = timezone.localtime(sub.trial_ends_at).date()
@@ -809,7 +836,23 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     sub = latest_subscription(tenant)
     if sub is not None and not canceled:
         plan = sub.plan
-        if plan_amount(plan) <= 0:
+        if plan_not_sellable_reason(plan) in (
+            "plan_currency_unsupported",
+            "plan_period_unsupported",
+        ):
+            # MAD monthly only (22 Dec next7 A): never mint a
+            # EUR/annual invoice for an existing tenant after an
+            # operator plan edit. Elapsed periods catch up once the
+            # plan is restored; lifecycle below still judges the
+            # invoices already on the ledger. An inactive (paused)
+            # tier still bills its existing tenants -- pausing stops
+            # new sales, not current subscriptions.
+            logger.warning(
+                "billing sync skipped invoice generation: plan %s has "
+                "unsupported currency/billing period",
+                getattr(plan, "code", ""),
+            )
+        elif plan_amount(plan) <= 0:
             # Operator cleared the price on a plan existing tenants sit
             # on: the tier is not sellable and must not be billed at a
             # founding fallback, but a billing read/cron must not crash
@@ -1131,8 +1174,16 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
                 SubscriptionInvoice.Status.SUSPENDED,
             )
         invoice_payloads.append(payload)
+    # Paid/void latest invoice is history, not a payment target
+    # (22 Dec next7 A): current_invoice drove the owner page's
+    # "amount due" + cash/wire + WhatsApp-pay block, so a paid-up
+    # owner was invited to pay the same month again.
+    _current_is_payable = current is not None and current.status not in (
+        SubscriptionInvoice.Status.PAID,
+        SubscriptionInvoice.Status.VOID,
+    )
     current_payload = next(
-        (p for p in invoice_payloads if current is not None and p["id"] == current.id),
+        (p for p in invoice_payloads if _current_is_payable and p["id"] == current.id),
         None,
     )
 
@@ -1176,10 +1227,18 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         # above stays the oldest invoice (exact-amount payment target).
         "total_amount_due": arrears["total_unpaid"] if arrears["unpaid_count"] else None,
         "arrears": arrears,
-        "cash_instructions": cash_instructions(tenant, current),
-        "bank_instructions": bank_instructions(tenant, current),
+        "cash_instructions": cash_instructions(
+            tenant, current if _current_is_payable else None
+        ),
+        "bank_instructions": bank_instructions(
+            tenant, current if _current_is_payable else None
+        ),
         "payment_methods": ["cash", "bank_transfer"],
-        "whatsapp_reminder": whatsapp_reminder(tenant, current, arrears=arrears),
+        "whatsapp_reminder": (
+            whatsapp_reminder(tenant, current, arrears=arrears)
+            if _current_is_payable
+            else None
+        ),
     }
 
 
@@ -1288,7 +1347,10 @@ def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | No
     """wa.me link + message the owner (or admin) can send about cash due."""
     info = cash_instructions(tenant, invoice)
     number = "".join(ch for ch in (info["whatsapp_number"] or "") if ch.isdigit())
-    if invoice is None:
+    if invoice is None or invoice.status in (
+        SubscriptionInvoice.Status.PAID,
+        SubscriptionInvoice.Status.VOID,
+    ):
         return None
     arrears_note = ""
     if arrears and arrears.get("arrears_count", 0) > 1:
@@ -1366,7 +1428,22 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         sub = latest_subscription(invoice.tenant)
         if sub is not None:
             sub = Subscription.objects.select_for_update().get(pk=sub.pk)
-            sub.status = "active"
+            # Paying PRE-trial arrears must not cancel a running
+            # trial (22 Dec next7 A): clearing trial_ends_at turned
+            # the remaining free days into a prorated-charge basis
+            # and killed the trial reminders. Only paying the
+            # trial-end (or later) invoice ends the trial early.
+            _trial_end = (
+                timezone.localtime(sub.trial_ends_at).date()
+                if sub.trial_ends_at is not None
+                else None
+            )
+            _keep_trial = (
+                _trial_end is not None
+                and _trial_end > timezone.localdate()
+                and invoice.period_start < _trial_end
+            )
+            sub.status = "trialing" if _keep_trial else "active"
             # Never adopt invoice.plan here (21 Dec next3 A): paying a
             # pre-downgrade arrears invoice (billed at the old higher
             # tier) reverted sub.plan to that tier, so sync generated
@@ -1375,9 +1452,12 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
             # the upgrade/downgrade paths; a payment only extends time.
             # Paying an older invoice must never shorten a subscription
             # that a newer payment already extended.
-            if sub.end_date is None or invoice.period_end > sub.end_date:
+            if not _keep_trial and (
+                sub.end_date is None or invoice.period_end > sub.end_date
+            ):
                 sub.end_date = invoice.period_end
-            sub.trial_ends_at = None
+            if not _keep_trial:
+                sub.trial_ends_at = None
             sub.save(update_fields=["status", "end_date", "trial_ends_at"])
         AdminAuditLog.objects.create(
             action=AdminAuditLog.Actions.SUBSCRIPTION_CASH_RECORDED,

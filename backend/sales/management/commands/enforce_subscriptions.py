@@ -72,23 +72,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         from datetime import timedelta
 
-        from django.db.models import Q
-
         from tenancy.models import Tenant
         from sales.models import AdminAuditLog, Subscription
-
-        # A subscription is "currently valid" if it's active and either open-ended
-        # (no end_date) or ends today or later.
-        def valid_filter(as_of_date):
-            # Active paid subscription, or a self-signup trial still running
-            # (16 Dec 2026: 14-day trial, then cash invoice + 7-day grace).
-            return (
-                Q(status="active") & (Q(end_date__isnull=True) | Q(end_date__gte=as_of_date))
-            ) | (
-                Q(status="trialing")
-                & Q(trial_ends_at__isnull=False)
-                & Q(trial_ends_at__date__gte=as_of_date)
-            )
 
         apply = options["apply"]
         # Validate BEFORE the apply block: sync + reminder emails are
@@ -140,9 +125,29 @@ class Command(BaseCommand):
         #   any_sub_tenant_ids — tenants that have ANY subscription row at all
         # Membership (`tenant.id in <set>`) is equivalent to the old per-tenant existence
         # checks and reuses the same `today` snapshot across every tenant.
-        valid_tenant_ids = set(
-            Subscription.objects.filter(valid_filter(today)).values_list("tenant_id", flat=True)
-        )
+        # Only the LATEST subscription defines validity (22 Dec
+        # next7 A): any-row validity let an old open-ended active
+        # subscription under a newer lapsed one keep a legacy
+        # tenant "valid" forever -- never flagged, never suspended.
+        # (heal_open_ended_subscriptions already judges latest-only.)
+        _latest_subs = {}
+        for _sub in Subscription.objects.order_by(
+            "tenant_id", "-created_at", "-id"
+        ).only("tenant_id", "status", "end_date", "trial_ends_at"):
+            _latest_subs.setdefault(_sub.tenant_id, _sub)
+
+        def _is_valid(_sub):
+            if _sub is None:
+                return False
+            if _sub.status == "active":
+                return _sub.end_date is None or _sub.end_date >= today
+            if _sub.status == "trialing" and _sub.trial_ends_at is not None:
+                return _sub.trial_ends_at.date() >= today
+            return False
+
+        valid_tenant_ids = {
+            _tid for _tid, _sub in _latest_subs.items() if _is_valid(_sub)
+        }
         any_sub_tenant_ids = set(
             Subscription.objects.values_list("tenant_id", flat=True)
         )
