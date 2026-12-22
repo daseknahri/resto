@@ -16096,8 +16096,24 @@ class DishBulkPriceUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next10 B: strict input shapes (next9-B residual). Float/bool
+        # category_id/round_to/offset truncated silently (1.9 -> 1:
+        # wrong category repriced, wrong page skipped), bool value
+        # stringified, garbage round_to silently meant "no rounding".
+        def _strict_int(raw):
+            if isinstance(raw, bool):
+                return None
+            if isinstance(raw, int):
+                return raw
+            if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
+                return int(raw.strip())
+            return None
+
+        _raw_value = request.data.get("value", "0")
+        if isinstance(_raw_value, bool):
+            return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            value = Decimal(str(request.data.get("value", "0"))).quantize(Decimal("0.0001"))
+            value = Decimal(str(_raw_value)).quantize(Decimal("0.0001"))
         except Exception:
             return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -16116,31 +16132,36 @@ class DishBulkPriceUpdateView(APIView):
 
         category_id = request.data.get("category_id")
         if category_id is not None:
-            try:
-                category_id = int(category_id)
-            except (ValueError, TypeError):
-                return Response({"detail": "category_id must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+            category_id = _strict_int(category_id)
+            if category_id is None or category_id <= 0:
+                return Response({"detail": "category_id must be a positive integer."}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            round_to = int(request.data.get("round_to") or 0)
-        except (ValueError, TypeError):
-            round_to = 0
+        _raw_round_to = request.data.get("round_to")
+        round_to = 0 if _raw_round_to is None else _strict_int(_raw_round_to)
+        if round_to not in (0, 50, 100, 500):
+            return Response(
+                {"detail": "round_to must be one of 0, 50, 100, 500.",
+                 "code": "invalid_round_to"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # R7-34: paging offset into the (id-ordered) matching dishes.
-        try:
-            offset = int(request.data.get("offset") or 0)
-        except (ValueError, TypeError):
-            return Response(
-                {"detail": "offset must be a non-negative integer.", "code": "invalid_offset"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if offset < 0:
+        _raw_offset = request.data.get("offset")
+        offset = 0 if _raw_offset is None else _strict_int(_raw_offset)
+        if offset is None or offset < 0:
             return Response(
                 {"detail": "offset must be a non-negative integer.", "code": "invalid_offset"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        dry_run = bool(request.data.get("dry_run", False))
+        # dry_run="false" (string) used to preview instead of apply.
+        _raw_dry_run = request.data.get("dry_run", False)
+        if not isinstance(_raw_dry_run, bool):
+            return Response(
+                {"detail": "dry_run must be a boolean.", "code": "invalid_dry_run"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        dry_run = _raw_dry_run
 
         # ── Fetch dishes ──────────────────────────────────────────────────────
         qs = Dish.objects.filter(is_published=True).select_related("category")
@@ -16192,6 +16213,10 @@ class DishBulkPriceUpdateView(APIView):
                 new = (new / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step
 
             new = new.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            # Next10 B: the one-cent floor ran BEFORE rounding, so a
+            # 100% decrease + round_to=500 rounded 0.01 to 0.00 and
+            # persisted a free dish. Re-apply the floor after rounding.
+            new = max(new, Decimal("0.01"))
             if new > Decimal("999999.99"):
                 return Response(
                     {"detail": "Resulting price is too large.", "code": "price_too_large"},
