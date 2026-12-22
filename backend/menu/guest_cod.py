@@ -116,6 +116,38 @@ def _quota_q():
               cancel_reason__in=_RESTAURANT_CANCEL_REASONS)
 
 
+def cod_cap_error(profile, *, lane, total):
+    """Value-cap error for a COD lane ("guest" | "trusted"), or None.
+
+    Single source for the caps check_guest_cod / check_trusted_cod
+    enforce at placement AND the re-check both checkouts run when a
+    promo/flash cap-hit strips the discount mid-checkout (21 Dec 2026
+    next3-B): the guards ran on the discounted total, so a strip could
+    place a COD order above the cap the lane was approved under.
+    0 = off, same convention as the guards."""
+    if lane == "trusted":
+        cap = _profile_decimal(profile, "cod_max_total", "1000.00")
+        if cap > 0 and Decimal(str(total)) > cap:
+            return {
+                "detail": f"Cash-on-handover orders are limited to {cap}. Please reduce the order or call the restaurant.",
+                "code": "trusted_cod_cap_exceeded",
+                "cap": str(cap),
+                "total": str(total),
+            }
+        return None
+    if getattr(profile, "guest_cod_max_total", "300") is None:
+        return None  # legacy explicit-None = cap off (pre-helper semantics)
+    cap = _profile_decimal(profile, "guest_cod_max_total", "300")
+    if cap > 0 and Decimal(str(total)) > cap:
+        return {
+            "detail": f"Guest cash-on-delivery orders are limited to {cap}. Please sign in or reduce the order.",
+            "code": "guest_cod_cap_exceeded",
+            "cap": str(cap),
+            "total": str(total),
+        }
+    return None
+
+
 def check_guest_cod(profile, *, phone, ip, total, items):
     """Return an error dict {detail, code, ...} or None when allowed."""
     from .models import GuestCodPhoneFlag, Order
@@ -131,14 +163,9 @@ def check_guest_cod(profile, *, phone, ip, total, items):
             "code": "guest_cod_blocked",
         }
 
-    cap = Decimal(str(getattr(profile, "guest_cod_max_total", "300") or "0"))
-    if cap > 0 and Decimal(str(total)) > cap:
-        return {
-            "detail": f"Guest cash-on-delivery orders are limited to {cap}. Please sign in or reduce the order.",
-            "code": "guest_cod_cap_exceeded",
-            "cap": str(cap),
-            "total": str(total),
-        }
+    _cap_err = cod_cap_error(profile, lane="guest", total=total)
+    if _cap_err is not None:
+        return _cap_err
 
     per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
     if per_phone > 0 and digits:
@@ -241,14 +268,9 @@ def check_trusted_cod(profile, *, phone, customer_id, total):
             "code": "guest_cod_blocked",
         }
 
-    cap = _profile_decimal(profile, "cod_max_total", "1000.00")
-    if cap > 0 and Decimal(str(total)) > cap:
-        return {
-            "detail": f"Cash-on-handover orders are limited to {cap}. Please reduce the order or call the restaurant.",
-            "code": "trusted_cod_cap_exceeded",
-            "cap": str(cap),
-            "total": str(total),
-        }
+    _cap_err = cod_cap_error(profile, lane="trusted", total=total)
+    if _cap_err is not None:
+        return _cap_err
 
     per_day = _profile_int(profile, "cod_max_orders_per_customer_per_day", 10)
     if per_day > 0 and customer_id:
