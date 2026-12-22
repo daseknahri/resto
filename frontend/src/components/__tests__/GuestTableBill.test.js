@@ -94,6 +94,34 @@ describe("GuestTableBill", () => {
   });
 });
 
+describe("GuestTableBill wallet-pay idempotency (next11 B)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    get.mockReset();
+    post.mockReset();
+  });
+
+  it("timeout retry reuses the key; success mints a fresh one", async () => {
+    get.mockResolvedValue({ data: payload });
+    post
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValue({ data: { ...payload, status: "billing" } });
+    const w = mount(GuestTableBill, { props: { tableSlug: "t7" } });
+    await flushPromises();
+    await w.find('[data-testid="guest-pay-wallet"]').trigger("click");
+    await flushPromises();
+    await w.find('[data-testid="guest-pay-wallet"]').trigger("click");
+    await flushPromises();
+    await w.find('[data-testid="guest-pay-wallet"]').trigger("click");
+    await flushPromises();
+    const keys = post.mock.calls.map(([, body]) => body.idempotency_key);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+});
+
 describe("cart participant token lifecycle", () => {
   beforeEach(() => {
     localStorage.clear();

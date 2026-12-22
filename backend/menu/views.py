@@ -8823,7 +8823,8 @@ class StaffTableStatusView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        new_status = (request.data.get("status") or "").strip().lower()
+        _status_raw = request.data.get("status")
+        new_status = _status_raw.strip().lower() if isinstance(_status_raw, str) else ""
         if new_status not in self._ALLOWED:
             return Response(
                 {"detail": "status must be one of: open, dirty, reserved.", "code": "invalid_status"},
@@ -13279,7 +13280,8 @@ class OwnerOrderStatusUpdateView(APIView):
                 _o.save(update_fields=["scheduled_for", "updated_at"])
             return Response({"id": _o.id, "order_number": _o.order_number, "status": _o.status, "scheduled_for": _o.scheduled_for.isoformat(), "payment_status": _o.payment_status})
 
-        new_status = (request.data.get("status") or "").strip().lower()
+        _status_raw = request.data.get("status")
+        new_status = _status_raw.strip().lower() if isinstance(_status_raw, str) else ""
         owner_note = request.data.get("owner_note")
         estimated_ready_minutes = request.data.get("estimated_ready_minutes")
         # K-8: optional canned cancel-reason code (+ free-text note for "other").
@@ -13847,6 +13849,32 @@ class OwnerOrderStatusUpdateView(APIView):
         return Response(resp)
 
 
+def _strict_bulk_ids(raw):
+    """Deduped positive-int id list or None (next11 B).
+
+    int() truncated 1.9 -> 1 and True -> 1, so a malformed bulk call
+    confirmed / re-enabled the WRONG order/dish. Digit strings still
+    parse (form clients); duplicates count once so requested/skipped
+    accounting stays honest."""
+    out = []
+    seen = set()
+    for item in raw:
+        if isinstance(item, bool):
+            return None
+        if isinstance(item, int):
+            value = item
+        elif isinstance(item, str) and item.strip().isdigit():
+            value = int(item.strip())
+        else:
+            return None
+        if value < 1:
+            return None
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
 class OwnerOrderBulkStatusView(APIView):
     """POST /api/owner/orders/bulk-status/
     Batch-confirm (PENDING → CONFIRMED) up to 50 orders in one request.
@@ -13874,7 +13902,8 @@ class OwnerOrderBulkStatusView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        new_status = (request.data.get("status") or "").strip().lower()
+        _status_raw = request.data.get("status")
+        new_status = _status_raw.strip().lower() if isinstance(_status_raw, str) else ""
         if new_status != "confirmed":
             return Response(
                 {"detail": "Bulk status update only supports 'confirmed'.", "code": "unsupported_bulk_status"},
@@ -13889,9 +13918,8 @@ class OwnerOrderBulkStatusView(APIView):
                 {"detail": f"At most {self._MAX} orders per bulk request."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        try:
-            order_ids = [int(i) for i in order_ids]
-        except (TypeError, ValueError):
+        order_ids = _strict_bulk_ids(order_ids)
+        if order_ids is None:
             return Response({"detail": "'order_ids' must be a list of integers."}, status=status.HTTP_400_BAD_REQUEST)
 
         # R11-15: a bulk confirm touching an order outside the actor's
@@ -15927,7 +15955,14 @@ class DishBulkAvailabilityResetView(APIView):
         if not (_can_edit_menu(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
-        clear_stock = bool(request.data.get("clear_stock", False))
+        # Next11 B: bool("false") wiped ALL stock tracking. The flag
+        # must be a real boolean.
+        clear_stock = request.data.get("clear_stock", False)
+        if not isinstance(clear_stock, bool):
+            return Response(
+                {"detail": "'clear_stock' must be true or false."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Re-enable all published dishes that are currently sold-out (is_available=False).
         # Also clear stock_auto_zeroed so the morning cron (auto_reset_availability)
@@ -15992,9 +16027,8 @@ class DishBulkResetAvailabilityView(APIView):
                 {"detail": f"At most {self._MAX} dishes per bulk request."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        try:
-            dish_ids = [int(i) for i in dish_ids]
-        except (TypeError, ValueError):
+        dish_ids = _strict_bulk_ids(dish_ids)
+        if dish_ids is None:
             return Response({"detail": "'dish_ids' must be a list of integers."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Scope strictly to the named ids: published dishes currently sold out.
