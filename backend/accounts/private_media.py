@@ -243,8 +243,14 @@ class AdminDriverDocViewUrlView(APIView):
         if not field:
             return Response({"detail": "Unknown document kind.", "code": "bad_kind"},
                             status=status.HTTP_400_BAD_REQUEST)
+        from django.db.models import Q
         from .models import Customer
-        driver = Customer.objects.filter(pk=driver_id, is_driver=True).first()
+        # Next5-C: a REJECTED applicant (is_driver forced False) must
+        # stay reviewable for appeal/re-approval; a plain customer
+        # with no driver history still 404s.
+        driver = Customer.objects.filter(
+            Q(is_driver=True) | Q(driver_rejected_at__isnull=False),
+            pk=driver_id).first()
         if driver is None:
             return Response({"detail": "Driver not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
@@ -287,8 +293,12 @@ class DriverOwnDocViewUrlView(APIView):
         if not field:
             return Response({"detail": "Unknown document kind.", "code": "bad_kind"},
                             status=status.HTTP_400_BAD_REQUEST)
+        from django.db.models import Q
         from .models import Customer
-        driver = Customer.objects.filter(pk=customer_id, is_driver=True).first()
+        # Next5-C: rejected applicants can still view their OWN docs.
+        driver = Customer.objects.filter(
+            Q(is_driver=True) | Q(driver_rejected_at__isnull=False),
+            pk=customer_id).first()
         # Next2-C: suspended accounts hold no session, own docs too.
         if driver is not None and getattr(driver, "is_suspended", False) is True:
             return Response({"detail": "Account suspended.",

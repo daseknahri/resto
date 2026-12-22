@@ -254,6 +254,57 @@ def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=Fal
     return data
 
 
+# ── Next5-C: ride abandon exclusion + history retention ──────────────────────────
+
+def _ride_abandon_key(ride_id, driver_id) -> str:
+    return f"ride-abandon-exclusion:{ride_id}:{driver_id}"
+
+
+def _ride_abandon_excluded(ride_id, driver_id) -> bool:
+    """True while the driver who abandoned this trip is excluded from
+    re-accepting it (delivery release-exclusion parity, same window).
+    Raises CacheUnavailable on a cache outage -- accept fails closed."""
+    from django.core.cache import cache
+    from .cache_fail_closed import cache_has_key
+    return cache_has_key(
+        cache, _ride_abandon_key(ride_id, driver_id),
+        where="ride_abandon_exclusion")
+
+
+def _mark_ride_abandoned(ride_id, driver_id) -> None:
+    """Record the exclusion on commit (best-effort write; the accept
+    read fails closed when the cache itself is unreachable)."""
+    try:
+        from accounts.delivery_config import release_exclusion_minutes
+        minutes = release_exclusion_minutes()
+    except Exception:
+        minutes = 10
+    if minutes <= 0:
+        return
+    from django.core.cache import cache
+    try:
+        cache.set(_ride_abandon_key(ride_id, driver_id), 1,
+                  timeout=minutes * 60)
+    except Exception:
+        logger.exception("ride abandon exclusion write failed ride_id=%s",
+                         ride_id)
+
+
+def _ride_history_addresses(ride, now=None):
+    """Next5-C: exact pickup/dropoff in DRIVER ride history expire
+    after 30 days; unreadable terminal stamps blank both."""
+    from datetime import datetime as _dt_rh
+    ended = None
+    for _f in ("completed_at", "cancelled_at", "created_at"):
+        _cand = getattr(ride, _f, None)
+        if isinstance(_cand, _dt_rh):
+            ended = _cand
+            break
+    if ended is None or ((_tz.now() if now is None else now) - ended).total_seconds() > 30 * 86400:
+        return "", ""
+    return ride.pickup_address, ride.dropoff_address
+
+
 # ── Auth helpers ──────────────────────────────────────────────────────────────────
 
 def _session_guard(request, driver):
@@ -1005,6 +1056,14 @@ class DriverRideListView(APIView):
             # Next2-C: never offer a driver their own trip/package.
             if getattr(r, "rider_id", None) == driver.id:
                 continue
+            # Next5-C: a trip this driver just abandoned stays hidden
+            # during the exclusion window (accept gate is authoritative;
+            # a cache hiccup only affects list shaping here).
+            try:
+                if _ride_abandon_excluded(r.id, driver.id):
+                    continue
+            except Exception:
+                pass
 
             dist_to_pickup = None
             if valid_coord(driver.driver_lat, driver.driver_lng) and valid_coord(r.pickup_lat, r.pickup_lng):
@@ -1085,6 +1144,25 @@ class DriverRideAcceptView(APIView):
                         status=status.HTTP_403_FORBIDDEN)
                 driver = _locked
 
+            # Next5-C: ride/package accept requires a fresh GPS fix
+            # (<=300s, delivery open-pool parity). A driver online
+            # with a stale/no fix could claim a trip they may not be
+            # able to reach and the rider would see no live position.
+            from datetime import datetime as _dt_gps_acc
+            _pos_at_acc = getattr(driver, "driver_position_updated_at", None)
+            if (
+                not isinstance(_pos_at_acc, _dt_gps_acc)
+                or getattr(driver, "driver_lat", None) is None
+                or getattr(driver, "driver_lng", None) is None
+                or not 0 <= (now - _pos_at_acc).total_seconds() <= 300
+            ):
+                return Response(
+                    {"detail": "Your location is too old to accept trips. "
+                               "Share your location again and try once more.",
+                     "code": "stale_gps"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             # Check driver doesn't already have an active trip
             if RideRequest.objects.filter(
                 driver=driver,
@@ -1112,6 +1190,26 @@ class DriverRideAcceptView(APIView):
             except RideRequest.DoesNotExist:
                 return Response(
                     {"detail": "Ride not available.", "code": "not_available"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            # Next5-C: the driver who abandoned this trip cannot
+            # immediately re-claim it (contact-harvest / grief loop);
+            # other drivers are unaffected. Cache outage fails closed.
+            try:
+                _abandon_excluded = _ride_abandon_excluded(ride.id, driver.id)
+            except Exception:
+                logger.exception("ride abandon exclusion read failed")
+                return Response(
+                    {"detail": "Eligibility check unavailable — try again shortly.",
+                     "code": "eligibility_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if _abandon_excluded:
+                return Response(
+                    {"detail": "You just gave back this trip — it is being "
+                               "offered to other drivers first.",
+                     "code": "release_exclusion"},
                     status=status.HTTP_409_CONFLICT,
                 )
 
@@ -1222,6 +1320,9 @@ class DriverRideStatusView(APIView):
                 ride.save(update_fields=[
                     "driver", "status", "accepted_at", "arrived_at", "dispatched_at",
                 ])
+                _abandoned_ride_id, _abandoning_driver_id = ride.id, driver.id
+                _tx.on_commit(lambda: _mark_ride_abandoned(
+                    _abandoned_ride_id, _abandoning_driver_id))
                 return Response(_serialize_ride(
                     ride, viewer="driver", include_recipient_contact=False))
 
@@ -1852,6 +1953,7 @@ class DriverRideHistoryView(APIView):
         )
         data = []
         for ride in rides:
+            _pickup_hist, _dropoff_hist = _ride_history_addresses(ride)
             data.append({
                 "id": ride.id,
                 "kind": ride.kind,
@@ -1859,8 +1961,8 @@ class DriverRideHistoryView(APIView):
                 "fare": str(ride.fare),
                 "payment_method": ride.payment_method,
                 "paid_with_wallet": ride.paid_with_wallet,
-                "pickup_address": ride.pickup_address,
-                "dropoff_address": ride.dropoff_address,
+                "pickup_address": _pickup_hist,
+                "dropoff_address": _dropoff_hist,
                 "distance_km": ride.distance_km,
                 "completed_at": _ts(ride.completed_at),
                 "driver_rider_rating": ride.driver_rider_rating,
@@ -1914,7 +2016,7 @@ class AdminRideListView(APIView):
                 )
             qs = qs.filter(status=status_filter)
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (TypeError, ValueError):
             page = 1
         try:
@@ -2007,6 +2109,16 @@ class AdminCarApprovalView(APIView):
             return Response(
                 {"detail": "Suspended/rejected drivers cannot be car-approved.",
                  "code": "driver_suspended"},
+                status=status.HTTP_409_CONFLICT)
+        # Next5-C: car approval must not bless a still-pending
+        # account -- a later driver approval would then inherit car
+        # approval sight-unseen. Vet the driver first, then the car.
+        if approve and (
+                not getattr(driver, "driver_approved", False)
+                or driver.driver_verification_status not in ("approved", "none")):
+            return Response(
+                {"detail": "Approve the driver account before approving car documents.",
+                 "code": "driver_not_approved"},
                 status=status.HTTP_409_CONFLICT)
         if approve and driver.driver_vehicle_type != Customer.VEHICLE_TYPE_CAR:
             return Response(

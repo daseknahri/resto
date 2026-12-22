@@ -287,6 +287,10 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
             await self.close(code=4403)
             return
 
+        self.tenant = tenant
+        self.order_number = order_number
+        self.session_customer_id = session_customer_id
+        self.tracking_token_claim = tracking_token_claim
         self.group = tenant_group(tenant.schema_name, f"order.{order_number}")
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
@@ -297,6 +301,16 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(group, self.channel_name)
 
     async def broadcast_message(self, message):
+        # Next5-C: ownership re-checked live on every frame (owner/
+        # admin/driver socket parity) -- an order reassigned away, a
+        # deleted order or a rotated tracking credential stops the
+        # stale socket instead of streaming status pings forever.
+        if not await _check_order_ownership(
+                getattr(self, "tenant", None),
+                getattr(self, "order_number", ""),
+                getattr(self, "session_customer_id", None), None,
+                getattr(self, "tracking_token_claim", None)):
+            return
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
 
     async def receive_json(self, content, **kwargs):
