@@ -64,7 +64,11 @@ class OwnerClockInGatePgTests(TransactionTestCase):
         with connection.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
         Tenant.objects.filter(schema_name=SCHEMA).delete()
-        cls._plan = Plan.objects.create(name="R10 owner clock-in plan", code="r10-owner-clockin")
+        # Next9-C pin: unknown plan codes fail closed to P1 (no
+        # platform delivery / redispatch); this fixture exercises
+        # redispatch, so use a real P3 plan code (shared).
+        cls._plan, _ = Plan.objects.get_or_create(
+            code="full_pos", defaults={"name": "R10 owner clock-in plan"})
         tenant = Tenant(
             schema_name=SCHEMA,
             name="R10 Owner Clock-in Tenant",
@@ -98,7 +102,6 @@ class OwnerClockInGatePgTests(TransactionTestCase):
             with connection.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
             cls.tenant_row.delete()
-            Plan.objects.filter(code="r10-owner-clockin").delete()
         finally:
             super().tearDownClass()
 
