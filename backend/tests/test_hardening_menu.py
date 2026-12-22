@@ -246,7 +246,8 @@ class OrderStatusPayloadTests(SimpleTestCase):
     def _get(self, order, tenant):
         req = APIRequestFactory().get("/api/order-status/ORD123/")
         req.tenant = tenant
-        return CustomerOrderStatusView.as_view()(req, order_number="ORD123")
+        with patch("menu.views._tracking_token_ok", return_value=True):
+            return CustomerOrderStatusView.as_view()(req, order_number="ORD123")
 
     @patch("menu.views.order_vat_fields", return_value={})
     @patch("menu.views.Order.objects")

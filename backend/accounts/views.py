@@ -854,8 +854,13 @@ class CustomerSessionView(APIView):
 
     @method_decorator(ensure_csrf_cookie)
     def get(self, request):
+        from accounts.wallet_service import wallet_real_money_enabled
         platform_data = {
             "psp_topup_enabled": bool(settings.PSP_TOPUP_ENABLED),
+            # Wallet licence state (21 Dec 2026 P1-next B): FE hides
+            # top-up/voucher/pay-code surfaces and shows honest
+            # "not available yet" copy while real money is OFF.
+            "wallet_real_money_enabled": wallet_real_money_enabled(),
             "enabled_verticals": sorted(settings.VERTICALS_ENABLED),
         }
         customer_id = request.session.get("customer_id")
@@ -3131,7 +3136,12 @@ class CustomerWalletChargeApproveView(APIView):
                 status=status.HTTP_402_PAYMENT_REQUIRED,
             )
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         return Response({"status": "charged", "amount": str(tx.amount), "new_balance": str(tx.balance_after)})
 
@@ -3437,7 +3447,12 @@ class CustomerWalletTransferView(APIView):
         except InsufficientFunds:
             return Response({"detail": "Insufficient wallet balance."}, status=status.HTTP_402_PAYMENT_REQUIRED)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         return Response({
             "amount": str(out_tx.amount),
@@ -3910,7 +3925,12 @@ class AdminCashTopupView(APIView):
         except _Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
         except _IntegrityError:
             # Concurrent same-reference race: the unique constraint is the backstop.
             return Response(
@@ -4026,7 +4046,12 @@ class AdminSettleCommissionView(APIView):
         except _Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         if platform_tx is None:
             return Response({
@@ -6364,7 +6389,9 @@ class MarketplaceMenuView(APIView):
                 out["cod_confirmation_required"] = _mkt_confirmation_cod
                 out["cod_max_total"] = (
                     str(getattr(profile, "guest_cod_max_total", "300.00") or "300.00")
-                    if _mkt_confirmation_cod else None)
+                    if _mkt_confirmation_cod
+                    else str(getattr(profile, "cod_max_total", None) if getattr(profile, "cod_max_total", None) is not None else "1000.00")
+                    if _mkt_trusted_cod else None)
                 # Guest COD parity with direct checkout (per-request: profile
                 # opt-in/cap must never be served stale from the menu cache).
                 out["guest_cod_enabled"] = bool(getattr(profile, "guest_cod_enabled", True))
@@ -6972,6 +6999,7 @@ class MarketplacePlaceOrderView(APIView):
                 # wallet — exactly like the direct PlaceOrderView path. Such orders are
                 # created UNPAID and settled at handover (driver collects for delivery).
                 _mkt_cod_order = False
+                _mkt_trusted_cod = False
                 _mkt_guest_cod = False
                 _mkt_confirmation_cod = False
                 _mkt_cod_phone = ""
@@ -7025,7 +7053,7 @@ class MarketplacePlaceOrderView(APIView):
                 elif _requires_prepay and total > Decimal("0"):
                     if _linked_customer is None:
                         return Response(
-                            {"detail": "Sign in and top up your wallet to place this order.",
+                            {"detail": "Sign in to place this order. Cash on handover may be available after sign-in.",
                              "code": "auth_required"},
                             status=status.HTTP_403_FORBIDDEN,
                         )
@@ -7038,6 +7066,28 @@ class MarketplacePlaceOrderView(APIView):
                         and not _wants_schedule
                         and _mkt_cod_eligible(profile, _linked_customer.id)
                     ):
+                        # Trusted-COD guards (21 Dec 2026 P1-next B):
+                        # cap + daily rate + phone blocklist, parity
+                        # with direct checkout.
+                        from menu.guest_cod import check_trusted_cod as _check_trusted
+                        _mkt_cod_phone = (
+                            (customer_phone or "").strip()
+                            or (getattr(_linked_customer, "phone", "") or ""))
+                        _trusted_err = _check_trusted(
+                            profile, phone=_mkt_cod_phone,
+                            customer_id=_linked_customer.id, total=total,
+                        )
+                        if _trusted_err:
+                            _tstatus = (
+                                status.HTTP_403_FORBIDDEN
+                                if _trusted_err.get("code") == "guest_cod_blocked"
+                                else status.HTTP_429_TOO_MANY_REQUESTS
+                                if "rate_limited" in str(_trusted_err.get("code"))
+                                else status.HTTP_400_BAD_REQUEST
+                            )
+                            return Response(_trusted_err, status=_tstatus)
+                        customer_phone = customer_phone or _mkt_cod_phone
+                        _mkt_trusted_cod = True
                         _mkt_cod_order = True
                         use_wallet = False  # cash on handover — do not require/deduct wallet
                     elif (
@@ -7066,6 +7116,15 @@ class MarketplacePlaceOrderView(APIView):
                         _mkt_cod_order = True
                         use_wallet = False
                     else:
+                        from accounts.wallet_service import (
+                            wallet_real_money_enabled as _wrme_mkt)
+                        if not _wrme_mkt():
+                            return Response(
+                                {"detail": "Wallet payment is not available yet. Please pay cash on handover where offered, or call the restaurant.",
+                                 "code": "wallet_real_money_disabled",
+                                 "amount_due": str(total)},
+                                status=status.HTTP_403_FORBIDDEN,
+                            )
                         _wallet_avail = Decimal(str(_linked_customer.wallet_balance or "0"))
                         if _wallet_avail < total:
                             return Response(
@@ -7111,6 +7170,9 @@ class MarketplacePlaceOrderView(APIView):
 
                 class _PrepayUnpaid(Exception):
                     """Pay-now order couldn't be fully settled from the wallet — roll back."""
+
+                class _WalletRealMoneyOff(Exception):
+                    """Wallet debit refused licence-off inside atomic — clean 403."""
 
                 class _LoyaltyShort(Exception):
                     """Loyalty balance no longer covers the redemption — roll the order back."""
@@ -7170,6 +7232,19 @@ class MarketplacePlaceOrderView(APIView):
                             )
                             if _guest_err:
                                 raise _GuestCodRejected(_guest_err)
+                        if _mkt_trusted_cod:
+                            from menu.guest_cod import check_trusted_cod as _recheck_trusted
+                            from menu.guest_cod import lock_guest_cod as _lock_trusted
+                            _lock_trusted(
+                                phone=_mkt_cod_phone, ip=None,
+                                customer_id=_linked_customer.id,
+                            )
+                            _trusted_err = _recheck_trusted(
+                                profile, phone=_mkt_cod_phone,
+                                customer_id=_linked_customer.id, total=total,
+                            )
+                            if _trusted_err:
+                                raise _GuestCodRejected(_trusted_err)
                         if _mkt_all_stock_pks:
                             _locked = {
                                 d.pk: d
@@ -7363,6 +7438,7 @@ class MarketplacePlaceOrderView(APIView):
                             commission_rate_applied=commission_rate,
                             promotion_discount=_promo_discount,
                             applied_promotion_name=_applied_promo_name,
+                            applied_promotion_id=(_best_promo.id if _best_promo else None),
                             loyalty_discount=_loyalty_discount,
                             redeemed_loyalty_points=(_loyalty_points_spent or None),
                             estimated_ready_minutes=_mkt_est_ready,
@@ -7370,6 +7446,7 @@ class MarketplacePlaceOrderView(APIView):
                             is_guest_cod=_mkt_guest_cod,
                             is_confirmation_cod=bool(
                                 _mkt_guest_cod or _mkt_confirmation_cod),
+                            is_trusted_cod=_mkt_trusted_cod,
                             guest_ip=(_mkt_guest_ip if (
                                 _mkt_guest_cod or _mkt_confirmation_cod) else None),
                             idempotency_key=_mkt_idem_key,
@@ -7450,7 +7527,9 @@ class MarketplacePlaceOrderView(APIView):
                                     order.wallet_amount_paid = _actual
                                     order.save(update_fields=["wallet_amount_paid"])
                                     _paid_by_wallet = _actual
-                            except Exception:
+                            except Exception as _debit_exc:
+                                if getattr(_debit_exc, "code", None) == "wallet_real_money_disabled":
+                                    raise _WalletRealMoneyOff() from None
                                 # Money-mutation failure: route to payments BEFORE re-raising so
                                 # the outer atomic still rolls back and the existing 500 response
                                 # path is unchanged. Log ids only (no balances/PII). order_number
@@ -7595,6 +7674,12 @@ class MarketplacePlaceOrderView(APIView):
                          "code": "currency_unsupported"},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                except _WalletRealMoneyOff:
+                    return Response(
+                        {"detail": "Wallet payment is not available yet. Please pay cash on handover where offered, or call the restaurant.",
+                         "code": "wallet_real_money_disabled"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 except _PrepayUnpaid:
                     return Response(
                         {"detail": "Your wallet balance doesn't cover this order. Please top up your wallet.",
@@ -7608,7 +7693,12 @@ class MarketplacePlaceOrderView(APIView):
                         status=status.HTTP_409_CONFLICT,
                     )
                 except _GuestCodRejected as _e:
-                    return Response(_e.err, status=status.HTTP_429_TOO_MANY_REQUESTS)
+                    _gcode = str(_e.err.get("code") or "")
+                    return Response(_e.err, status=(
+                        status.HTTP_403_FORBIDDEN if _gcode == "guest_cod_blocked"
+                        else status.HTTP_429_TOO_MANY_REQUESTS
+                        if "rate_limited" in _gcode
+                        else status.HTTP_400_BAD_REQUEST))
                 except _OutOfStock as _e:
                     return Response(
                         {"detail": "Item sold out.", "code": "items_unavailable", "slugs": [_e.slug]},
@@ -7956,6 +8046,7 @@ class MarketplaceOrderCancelView(APIView):
                 from menu.models import Order as _Order
                 from menu.views import (
                     _customer_can_cancel as _ccc,
+                    _record_cash_refund_for_cancelled_order as _cash_refund,
                     _refund_wallet_for_cancelled_order as _refund,
                     _reverse_loyalty_for_cancelled_order as _revloy,
                     _restock_cancelled_order as _restock,
@@ -8010,6 +8101,7 @@ class MarketplaceOrderCancelView(APIView):
                                             status=status.HTTP_409_CONFLICT)
                     newly_cancelled = locked.status != _Order.Status.CANCELLED
                     if newly_cancelled:
+                        _cash_refund(locked, actor_name="marketplace-cancel")
                         locked.status = _Order.Status.CANCELLED
                         locked.status_updated_at = _tz.now()
                         # R7-01: a cancelled order holds no payment (see menu/views.py).
@@ -13695,7 +13787,12 @@ class AdminDriverEarningsView(APIView):
                 actor_user_id=getattr(request.user, "id", None), idempotency_key=idem,
             )
         except WalletError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         log_admin_action(
             action=AdminAuditLog.Actions.DRIVER_PAYOUT_RECORDED,
@@ -13838,7 +13935,11 @@ class DriverCashoutView(APIView):
         except CashoutError as e:
             return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         except WalletError as e:
-            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                cashout_error_payload(e),
+                status=(status.HTTP_403_FORBIDDEN
+                        if getattr(e, "code", None) == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
         return Response(self._serialize(req), status=status.HTTP_201_CREATED)
 
 
@@ -13995,9 +14096,13 @@ class DriverCashHandInView(APIView):
                 status=_http,
             )
         except WalletError as e:
+            _wcode = getattr(e, "code", None)
             return Response(
-                {"detail": str(e), "code": "cash_handin_error"},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"detail": str(e),
+                 "code": _wcode or "cash_handin_error"},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST),
             )
         return Response(
             {

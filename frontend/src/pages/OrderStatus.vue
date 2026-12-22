@@ -1365,8 +1365,12 @@ const fetchStatus = async () => {
     // visits) or from storage (placed on this device).
     const trackingToken = route.query.t || readTrackingToken(props.orderNumber);
     if (route.query.t) storeTrackingToken(props.orderNumber, route.query.t);
+    // Participant proof for this phone's own table round: header only,
+    // never URL/body. Anonymous order-number viewers stay minimal.
+    const participantToken = cart.participantTokenFor?.(cart.tableSlug) || "";
     const res = await api.get(
       `/order-status/${props.orderNumber}/${trackingToken ? `?t=${encodeURIComponent(trackingToken)}` : ""}`,
+      participantToken ? { headers: { "X-Participant-Token": participantToken } } : undefined,
     );
     const prev = orderData.value?.status;
     orderData.value = res.data;
@@ -1432,7 +1436,9 @@ const payWithWallet = async () => {
     toast.show(t("orderStatus.walletPaidOk"), "success");
   } catch (err) {
     const code = err?.response?.data?.code;
-    const message = code === "insufficient" ? t("orderStatus.walletInsufficient") : t("orderStatus.walletPayError");
+    const message = code === "wallet_real_money_disabled"
+      ? t("cartPage.walletUnavailable")
+      : code === "insufficient" ? t("orderStatus.walletInsufficient") : t("orderStatus.walletPayError");
     walletPayError.value = message;
     toast.show(message, "error");
   } finally {

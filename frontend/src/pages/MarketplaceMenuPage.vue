@@ -728,6 +728,7 @@
             :cod-confirmation-required="codConfirmationRequired"
             :cod-chosen="codChosen"
             :schedule-blocks-cash="scheduleBlocksCash"
+            :wallet-unavailable="walletUnavailable"
             :wallet-covers-total="walletCoversTotal"
             :wallet-balance="customer?.wallet_balance || 0"
             :currency="restaurant?.currency"
@@ -807,7 +808,7 @@
             @click="placeOrder"
           >
             <svg v-if="placing" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-4 w-4 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
-            {{ placing ? t('mktMenu.placing') : unavailableSlugs.size > 0 ? t('mktMenu.cartHasUnavailableShort') : closedNeedsSchedule ? t('mktMenu.closed') : deliveryBlocked ? t('mktMenu.deliveryOutOfRangeShort') : prepayShortfall ? t('mktMenu.walletTopUpRequiredShort') : needsLocation ? t('mktMenu.needsLocationShort') : deliveryMinGap > 0 ? t('mktMenu.deliveryMinAddMore', { amount: fmtPrice(deliveryMinGap) }) : (isScheduledOrder ? t('mktMenu.scheduleOrder') : t('mktMenu.placeOrder')) }}
+            {{ placing ? t('mktMenu.placing') : unavailableSlugs.size > 0 ? t('mktMenu.cartHasUnavailableShort') : closedNeedsSchedule ? t('mktMenu.closed') : deliveryBlocked ? t('mktMenu.deliveryOutOfRangeShort') : prepayShortfall ? t(walletUnavailable ? 'mktMenu.walletUnavailableShort' : 'mktMenu.walletTopUpRequiredShort') : needsLocation ? t('mktMenu.needsLocationShort') : deliveryMinGap > 0 ? t('mktMenu.deliveryMinAddMore', { amount: fmtPrice(deliveryMinGap) }) : (isScheduledOrder ? t('mktMenu.scheduleOrder') : t('mktMenu.placeOrder')) }}
           </button>
         </div>
       </div>
@@ -1765,6 +1766,10 @@ const walletBalanceNum = computed(() => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
 const walletCoversTotal = computed(() => walletBalanceNum.value >= orderTotal.value);
+// Licence gate: explicit false only (older payloads keep legacy behaviour).
+const walletUnavailable = computed(
+  () => customerStore.platform?.wallet_real_money_enabled === false,
+);
 // Trusted-customer cash-on-handover (COD): eligibility comes from the marketplace
 // menu payload (backend reports cod_eligible for the signed-in customer).
 const codEligible = computed(() => restaurant.value?.cod_eligible === true);
@@ -1794,9 +1799,14 @@ watch(guestCodEligible, (ok) => {
 // If eligibility drops (e.g. a different restaurant), fall back to wallet.
 watch(codEligible, (ok) => {
   if (!ok && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
+  if (ok && walletUnavailable.value && !scheduleBlocksCash.value) paymentMethod.value = 'cash';
+});
+watch(walletUnavailable, (unavailable) => {
+  if (unavailable && codEligible.value && !scheduleBlocksCash.value) paymentMethod.value = 'cash';
 });
 const prepayShortfall = computed(
-  () => customerStore.isAuthenticated && orderTotal.value > 0 && !walletCoversTotal.value && !codChosen.value
+  () => customerStore.isAuthenticated && orderTotal.value > 0 && !codChosen.value &&
+    (walletUnavailable.value || !walletCoversTotal.value)
 );
 
 // ── Pre-order prep ETA ('Ready in ~X–Y min') for the menu header ─────────────
@@ -1955,11 +1965,13 @@ const placeOrder = async () => {
   }
   // Pay-now: a signed-in customer's wallet must cover the full total
   // (unless they chose trusted cash-on-handover).
-  if (customerStore.isAuthenticated && orderTotal.value > 0 && !codChosen.value && walletBalanceNum.value < orderTotal.value) {
-    checkoutError.value = t('mktMenu.walletTopUpRequired', {
-      balance: fmtPrice(walletBalanceNum.value),
-      total: fmtPrice(orderTotal.value),
-    });
+  if (customerStore.isAuthenticated && orderTotal.value > 0 && !codChosen.value && (walletUnavailable.value || walletBalanceNum.value < orderTotal.value)) {
+    checkoutError.value = walletUnavailable.value
+      ? t('mktMenu.walletUnavailable')
+      : t('mktMenu.walletTopUpRequired', {
+        balance: fmtPrice(walletBalanceNum.value),
+        total: fmtPrice(orderTotal.value),
+      });
     return;
   }
 
@@ -2022,7 +2034,7 @@ const placeOrder = async () => {
     if (codChosen.value) {
       payload.payment_method = 'cash';
       if (guestCodChosen.value) payload.guest_cod = true;
-    } else if (customerStore.isAuthenticated) {
+    } else if (customerStore.isAuthenticated && !walletUnavailable.value) {
       // Wallet is a signed-in-only rail — a guest (pickup) order has no wallet to draw
       // on, so never send use_wallet for an unauthenticated customer.
       payload.use_wallet = true;
@@ -2106,7 +2118,11 @@ const placeOrder = async () => {
       guest_cod_no_schedule: 'mktMenu.cashNotForScheduled',
       guest_cod_disabled: 'mktMenu.guestSignInToOrder',
     };
-    if (code === 'guest_cod_cap_exceeded') {
+    if (code === 'wallet_real_money_disabled') {
+      checkoutError.value = t('mktMenu.walletUnavailable');
+    } else if (code === 'trusted_cod_rate_limited') {
+      checkoutError.value = t('cartPage.guestCodRateLimited');
+    } else if (code === 'guest_cod_cap_exceeded' || code === 'trusted_cod_cap_exceeded') {
       const cap = err?.response?.data?.cap ? fmtPrice(Number(err.response.data.cap)) : fmtPrice(Number(restaurant.value?.guest_cod_max_total || 0));
       checkoutError.value = t('cartPage.guestCodCapExceeded', { amount: cap });
     } else if (guestCodErrors[code]) {

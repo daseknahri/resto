@@ -157,13 +157,16 @@ class GuestOrderStatusPrivacyTests(SimpleTestCase):
         self.assertNotIn("customer_name", resp.data)
 
     def test_anonymous_table_bill_without_name_or_address(self):
+        # 21 Dec 2026 P1-next B: order number alone is NOT a table
+        # credential -- anonymous table status is minimal like every
+        # other lane (placer holds tracking token; participant token
+        # gets the redacted own-round payload).
         resp = self._get(_guest_order("table"))
-        # Table-QR viewer still gets the bill...
-        self.assertEqual(resp.data["total"], "68.00")
-        self.assertEqual(len(resp.data["items"]), 1)
-        # ...but never whoever typed a name into the QR order.
-        self.assertEqual(resp.data["customer_name"], "")
-        self.assertEqual(resp.data["delivery_address"], "")
+        self.assertEqual(resp.data["status"], "confirmed")
+        self.assertFalse(resp.data["realtime_allowed"])
+        for leaked in ("customer_name", "delivery_address", "total",
+                       "items", "rating", "owner_note"):
+            self.assertNotIn(leaked, resp.data, f"leaked {leaked}")
 
 
 class ByPhoneLookupPrivacyTests(SimpleTestCase):

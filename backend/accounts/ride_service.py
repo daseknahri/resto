@@ -10,7 +10,7 @@ platform-wide fare config from PlatformConfig.
 
   settle_ride(ride)
       Called inside a completion transaction. Wallet rides: debit rider, credit driver.
-      Insufficient-balance falls back to cash (driver collects). Cash rides: no movement.
+      Insufficient balance or wallet-real-money licence-off falls back explicitly to cash. Cash rides: no movement.
 
 Module-level imports of the seams we mock in tests (so @patch("accounts.ride_service.X") works).
 """
@@ -23,7 +23,9 @@ from tenancy.delivery_pricing import valid_coord, MAX_PLAUSIBLE_KM
 from tenancy.routing import road_distance_km
 from .models import PlatformConfig, WalletTransaction, Customer
 from .verticals import vertical_for_ride_kind
-from .wallet_service import debit_wallet, credit_wallet, InsufficientFunds
+from .wallet_service import (
+    InsufficientFunds, WalletRealMoneyDisabled, credit_wallet, debit_wallet,
+)
 
 _CENT = Decimal("0.01")
 
@@ -192,7 +194,7 @@ def _do_settle(ride) -> None:
             note=f"Ride #{ride.id}",
             vertical=vertical_for_ride_kind(ride.kind),
         )
-    except InsufficientFunds:
+    except (InsufficientFunds, WalletRealMoneyDisabled) as exc:
         # OPS-5g: EXPLICIT cash fallback — driver collects from the passenger. Record
         # WHY no wallet money moved (a clear flag + a rider-visible note) instead of a
         # silent payment_method flip, so the rider sees they owe cash and the cash
@@ -209,7 +211,9 @@ def _do_settle(ride) -> None:
         ride.payment_method = "cash"
         ride.cash_fallback = True
         ride.cash_fallback_note = (
-            "Wallet balance was insufficient at completion — pay the driver in cash."
+            "Wallet payment is not available yet — pay the driver in cash."
+            if isinstance(exc, WalletRealMoneyDisabled)
+            else "Wallet balance was insufficient at completion — pay the driver in cash."
         )
         ride.paid_with_wallet = False
         return

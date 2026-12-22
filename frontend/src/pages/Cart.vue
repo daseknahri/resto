@@ -616,10 +616,11 @@
               <button
                 type="button"
                 class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
-                :class="paymentMethod === 'wallet' ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : 'border-slate-700 text-slate-300 hover:border-slate-500'"
-                :aria-pressed="paymentMethod === 'wallet'"
+                :class="paymentMethod === 'wallet' && !walletUnavailable ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : 'border-slate-700 text-slate-300 hover:border-slate-500'"
+                :aria-pressed="paymentMethod === 'wallet' && !walletUnavailable"
+                :disabled="walletUnavailable"
                 @click="paymentMethod = 'wallet'"
-              >{{ t('cartPage.payMethodWallet') }}</button>
+              >{{ t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.payMethodWallet') }}</button>
               <button
                 type="button"
                 class="min-h-[2.75rem] rounded-xl border px-3 text-[13px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 focus:outline-none"
@@ -642,22 +643,22 @@
             <div
               v-else
               class="rounded-xl border p-3"
-              :class="walletCoversTotal ? 'border-emerald-500/30 bg-emerald-500/8' : 'border-amber-500/40 bg-amber-500/8'"
+              :class="!walletUnavailable && walletCoversTotal ? 'border-emerald-500/30 bg-emerald-500/8' : 'border-amber-500/40 bg-amber-500/8'"
             >
               <div class="flex items-center justify-between gap-3">
                 <div>
-                  <p class="text-xs font-semibold" :class="walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
-                    {{ t('cartPage.payFromWalletTitle') }}
+                  <p class="text-xs font-semibold" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
+                    {{ t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.payFromWalletTitle') }}
                   </p>
-                  <p class="text-[11px] text-slate-400">{{ t('cartPage.payWithCreditsBalance', { balance: walletBalance }) }}</p>
+                  <p class="text-[11px] text-slate-400">{{ walletUnavailable ? t('cartPage.walletUnavailable') : t('cartPage.payWithCreditsBalance', { balance: walletBalance }) }}</p>
                 </div>
-                <AppIcon :name="walletCoversTotal ? 'check' : 'info'" class="h-4 w-4 shrink-0" :class="walletCoversTotal ? 'text-emerald-400' : 'text-amber-400'" />
+                <AppIcon :name="!walletUnavailable && walletCoversTotal ? 'check' : 'info'" class="h-4 w-4 shrink-0" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-400' : 'text-amber-400'" />
               </div>
-              <p v-if="!walletCoversTotal" class="mt-1.5 text-[11px] text-amber-200">
+              <p v-if="!walletUnavailable && !walletCoversTotal" class="mt-1.5 text-[11px] text-amber-200">
                 {{ t('cartPage.walletShortNotice', { amount: formatPrice(orderGrandTotal - walletBalance) }) }}
               </p>
               <RouterLink
-                v-if="prepayShortfall"
+                v-if="prepayShortfall && !walletUnavailable"
                 :to="{ name: 'customer-account', query: { tab: 'wallet' } }"
                 class="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 underline decoration-amber-300/40 underline-offset-2 hover:text-amber-200 transition-colors"
               >
@@ -806,7 +807,7 @@
               v-if="!isBrowseOnlyPlan && !isMenuOnlyMode"
               :busy="placingOrder"
               :disabled="placingOrder || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
-              :label="placingOrder ? t('cartPage_order.placing') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t('cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder'))))))"
+              :label="placingOrder ? t('cartPage_order.placing') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder'))))))"
               @place="placeInAppOrder"
             />
             <!-- WhatsApp handoff CTA (RISK FE-2) — dumb button; openWhatsApp + state stay here. -->
@@ -1555,8 +1556,13 @@ const walletBalance = computed(() => {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
+// Licence gate: explicit false only, so an older session payload keeps
+// legacy behaviour. While off, wallet is not a selectable/dead-end rail.
+const walletUnavailable = computed(
+  () => customerStore.platform?.wallet_real_money_enabled === false,
+);
 const canPayWithCredits = computed(() =>
-  customerStore.isAuthenticated && walletBalance.value > 0 && !isBrowseOnlyPlan.value && tenant.isMenuOnlyMode !== true
+  customerStore.isAuthenticated && !walletUnavailable.value && walletBalance.value > 0 && !isBrowseOnlyPlan.value && tenant.isMenuOnlyMode !== true
 );
 const walletDeduction = computed(() => Math.min(walletBalance.value, orderGrandTotal.value));
 
@@ -1643,14 +1649,17 @@ const codChosen = computed(
 );
 // Wallet is applied for prepay orders unless the customer picked cash-on-handover.
 const walletApplied = computed(
-  () => (requiresPrepay.value && customerStore.isAuthenticated && !codChosen.value) ||
+  () => !walletUnavailable.value && (
+    (requiresPrepay.value && customerStore.isAuthenticated && !codChosen.value) ||
     (useWallet.value && canPayWithCredits.value)
+  )
 );
 // Block checkout when a signed-in customer's wallet can't cover a pay-now order
 // (unless they chose trusted cash-on-handover).
 const prepayShortfall = computed(
   () => requiresPrepay.value && orderGrandTotal.value > 0 &&
-    customerStore.isAuthenticated && !walletCoversTotal.value && !codChosen.value
+    customerStore.isAuthenticated && !codChosen.value &&
+    (walletUnavailable.value || !walletCoversTotal.value)
 );
 
 // ── Closed-now ordering gate (mirror backend, prevent the checkout-time 409) ──
@@ -1698,7 +1707,8 @@ const fetchCodEligibility = async () => {
     codMinOrders.value = Number(res.data?.cod_min_paid_orders) || 3;
     // Wallet can't cover it and cash is available: preselect cash so the
     // signed-in customer is never parked on the top-up dead-end.
-    if (codEligible.value && !walletCoversTotal.value && orderGrandTotal.value > 0) {
+    if (codEligible.value && orderGrandTotal.value > 0 &&
+        (walletUnavailable.value || !walletCoversTotal.value)) {
       paymentMethod.value = 'cash';
     }
     guestCodEligibility.value = {
@@ -1953,6 +1963,12 @@ watch(canPayWithCredits, (val) => {
   if (!val) useWallet.value = false;
 });
 
+watch(walletUnavailable, (unavailable) => {
+  if (unavailable && codEligible.value && !scheduleBlocksCash.value) {
+    paymentMethod.value = 'cash';
+  }
+});
+
 watch(() => customerStore.isAuthenticated, (isAuth) => {
   fetchCodEligibility();
   // Saved addresses load only when signed in; refetch once auth resolves
@@ -2166,11 +2182,13 @@ const validateForm = () => {
   }
   // Pickup & delivery are pay-now: the wallet must cover the full total (unless the
   // customer chose trusted cash-on-handover).
-  if (!isMenuOnlyMode.value && customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && walletBalance.value < orderGrandTotal.value) {
-    toast.show(t('cartPage.walletTopUpRequired', {
-      balance: formatPrice(walletBalance.value),
-      total: formatPrice(orderGrandTotal.value),
-    }), 'error');
+  if (!isMenuOnlyMode.value && customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && (walletUnavailable.value || walletBalance.value < orderGrandTotal.value)) {
+    toast.show(walletUnavailable.value
+      ? t('cartPage.walletUnavailable')
+      : t('cartPage.walletTopUpRequired', {
+        balance: formatPrice(walletBalance.value),
+        total: formatPrice(orderGrandTotal.value),
+      }), 'error');
     return false;
   }
 
@@ -2292,7 +2310,7 @@ const buildPayload = () => {
     if (String(cart.customerPhone || '').trim()) payload.customer_phone = String(cart.customerPhone).trim();
   } else if (codChosen.value) {
     payload.payment_method = 'cash';
-  } else if (requiresPrepay.value || (useWallet.value && canPayWithCredits.value)) {
+  } else if (!walletUnavailable.value && (requiresPrepay.value || (useWallet.value && canPayWithCredits.value))) {
     payload.use_wallet = true;
   }
   if (!isMenuOnlyMode.value && promoApplied.value) payload.promo_code = promoCode.value.trim().toUpperCase();
@@ -2412,11 +2430,15 @@ const mapOrderApiError = (err, fallback) => {
     return t('cartPage.guestCodDuplicate');
   }
   if (code === 'guest_cod_blocked') return t('cartPage.guestCodBlocked');
-  if (code === 'guest_cod_phone_rate_limited' || code === 'guest_cod_ip_rate_limited') {
+  if (code === 'guest_cod_phone_rate_limited' || code === 'guest_cod_ip_rate_limited'
+      || code === 'trusted_cod_rate_limited') {
     return t('cartPage.guestCodRateLimited');
   }
-  if (code === 'guest_cod_cap_exceeded') {
+  if (code === 'guest_cod_cap_exceeded' || code === 'trusted_cod_cap_exceeded') {
     return t('cartPage.guestCodCapExceeded', { amount: formatPrice(Number(data?.cap) || guestCodCap.value) });
+  }
+  if (code === 'wallet_real_money_disabled') {
+    return t('cartPage.walletUnavailable');
   }
   if (code === 'guest_cod_contact_required') return t('cartPage.guestCodContactRequired');
   if (code === 'guest_cod_address_required') return t('cartPage.guestCodAddressRequired');
@@ -2895,8 +2917,10 @@ onMounted(async () => {
     const ctx = cart.loadExpressCheckout();
     if (ctx?.payment_method === 'cash' && codEligible.value) {
       paymentMethod.value = 'cash';
-    } else if (ctx?.payment_method === 'wallet') {
+    } else if (ctx?.payment_method === 'wallet' && !walletUnavailable.value) {
       paymentMethod.value = 'wallet';
+    } else if (walletUnavailable.value && codEligible.value) {
+      paymentMethod.value = 'cash';
     }
   }
   trackEvent(

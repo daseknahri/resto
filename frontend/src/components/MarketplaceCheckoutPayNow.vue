@@ -6,10 +6,11 @@
       <button
         type="button"
         class="rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-        :class="paymentMethod === 'wallet' ? 'border-emerald-500/55 bg-emerald-500/10 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600'"
-        :aria-pressed="paymentMethod === 'wallet'"
+        :class="paymentMethod === 'wallet' && !walletUnavailable ? 'border-emerald-500/55 bg-emerald-500/10 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600'"
+        :aria-pressed="paymentMethod === 'wallet' && !walletUnavailable"
+        :disabled="walletUnavailable"
         @click="paymentMethod = 'wallet'"
-      >{{ t('mktMenu.payMethodWallet') }}</button>
+      >{{ t(walletUnavailable ? 'mktMenu.walletUnavailableShort' : 'mktMenu.payMethodWallet') }}</button>
       <button
         type="button"
         class="rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
@@ -32,13 +33,13 @@
     <div
       v-else
       class="ui-panel rounded-xl border px-4 py-3"
-      :class="walletCoversTotal ? 'border-emerald-500/30 bg-emerald-500/8' : 'border-amber-500/40 bg-amber-500/8'"
+      :class="!walletUnavailable && walletCoversTotal ? 'border-emerald-500/30 bg-emerald-500/8' : 'border-amber-500/40 bg-amber-500/8'"
     >
-      <p class="text-sm font-semibold" :class="walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
-        {{ t('mktMenu.payFromWalletTitle') }}
+      <p class="text-sm font-semibold" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
+        {{ t(walletUnavailable ? 'mktMenu.walletUnavailableShort' : 'mktMenu.payFromWalletTitle') }}
       </p>
-      <p class="text-xs text-slate-400">{{ t('mktMenu.walletBalanceLine', { balance: fmtPrice(walletBalanceNum) }) }}</p>
-      <p v-if="!walletCoversTotal" class="mt-1 text-xs text-amber-200">
+      <p class="text-xs text-slate-400">{{ walletUnavailable ? t('mktMenu.walletUnavailable') : t('mktMenu.walletBalanceLine', { balance: fmtPrice(walletBalanceNum) }) }}</p>
+      <p v-if="!walletUnavailable && !walletCoversTotal" class="mt-1 text-xs text-amber-200">
         {{ t('mktMenu.walletShortNotice', { amount: fmtPrice(orderTotal - walletBalanceNum) }) }}
         <RouterLink
           :to="{ name: 'customer-account', query: { tab: 'wallet' } }"
@@ -71,6 +72,8 @@ defineProps({
   codEligible: { type: Boolean, default: false },
   /** Cash is held for a staff confirmation call (signed-in untrusted). */
   codConfirmationRequired: { type: Boolean, default: false },
+  /** Wallet real-money licence gate is off: no wallet/top-up dead end. */
+  walletUnavailable: { type: Boolean, default: false },
   /** Whether cash-on-handover is the current choice (codChosen). */
   codChosen: { type: Boolean, default: false },
   /** True while "Schedule for later" is on: the server only honours cash for IMMEDIATE

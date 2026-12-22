@@ -342,28 +342,84 @@ def confirm_round(order, *, waiter_user_id):
 
 
 @transaction.atomic
-def reject_round(order, *, waiter_user_id, reason=""):
-    from .models import Order
+def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
+    """Reject a pending round with FULL restoration (21 Dec 2026
+    P1-next B): wallet money refunded through the idempotent
+    cancelrefund ledger, cash/card held recorded as refund-due
+    correction rows, loyalty earned clawed back + redeemed restored,
+    promo use_count restored, stock returned. Previously any
+    collected round (a signed guest who paid by wallet at placement)
+    could not be rejected at all, and loyalty/promo consumed at
+    placement were never restored.
+
+    No double-restore: the pending_confirm gate under the row lock
+    admits exactly one reject; the wallet credit and cash rows are
+    idempotency-keyed; the promo id is cleared in the same save that
+    decrements its counter. A failure anywhere rolls the whole
+    reject back (round stays pending) instead of half-restoring.
+    """
+    from django.db.models import F
+
+    from .models import Order, OrderPayment, Promotion
+    from .views import (
+        _record_cash_refund_for_cancelled_order,
+        _refund_wallet_for_cancelled_order,
+        _restock_cancelled_order,
+        _reverse_loyalty_for_cancelled_order,
+    )
 
     order = Order.objects.select_for_update().get(pk=order.pk)
     if order.confirm_state != Order.ConfirmState.PENDING_CONFIRM:
         raise SessionError("not_pending_confirm", "Round is not awaiting confirmation.")
-    if round_collected(order) > 0:
-        raise SessionError("round_has_payment", "Round already has a payment.")
+
+    # Cash/card first: its implied-cash math reads wallet_amount_paid
+    # before the wallet refund zeroes it.
+    _record_cash_refund_for_cancelled_order(
+        order, actor_user_id=waiter_user_id, actor_name="waiter-reject")
+    # Wallet ledger rows (if any) net to zero with a correction row;
+    # the actual money returns via the wallet REFUND credit below.
+    _wallet_ledger_net = sum(
+        (_money(p.amount) for p in order.payments.all()
+         if p.method == OrderPayment.Method.WALLET),
+        Decimal("0"),
+    )
+    if _wallet_ledger_net > 0:
+        from django.db import connection as _conn
+
+        OrderPayment.objects.get_or_create(
+            idempotency_key=(
+                f"cancelwalletrefund:{_conn.schema_name}:{order.id}"),
+            defaults={
+                "order_id": order.id,
+                "amount": -_wallet_ledger_net,
+                "method": OrderPayment.Method.WALLET,
+                "recorded_by_user_id": waiter_user_id,
+                "note": "wallet refund on round rejection",
+            },
+        )
+    _refund_wallet_for_cancelled_order(order, tenant_id=tenant_id)
+    _reverse_loyalty_for_cancelled_order(order)
+    _promo_id = getattr(order, "applied_promotion_id", None)
+    if _promo_id:
+        Promotion.objects.filter(pk=_promo_id, use_count__gt=0).update(
+            use_count=F("use_count") - 1)
+
     order.confirm_state = Order.ConfirmState.REJECTED
     order.status = Order.Status.CANCELLED
     order.cancel_reason = Order.CancelReason.OTHER
     order.cancel_note = (reason or "Rejected by waiter")[:300]
     order.handled_by_user_id = waiter_user_id or order.handled_by_user_id
+    order.payment_status = Order.PaymentStatus.UNPAID
+    order.paid_at = None
+    order.applied_promotion_id = None
     order.save(update_fields=[
         "confirm_state", "status", "cancel_reason", "cancel_note",
-        "handled_by_user_id", "updated_at",
+        "handled_by_user_id", "payment_status", "paid_at",
+        "applied_promotion_id", "updated_at",
     ])
     # Placement already decremented stock/ingredients: a rejected prank
     # round must give them back, like every other cancel path.
     try:
-        from .views import _restock_cancelled_order
-
         _restock_cancelled_order(order)
     except Exception:
         pass  # helper is best-effort/logging internally
@@ -619,7 +675,10 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
 
     if method == "wallet":
         from accounts.models import WalletTransaction
-        from accounts.wallet_service import InsufficientFunds, debit_wallet
+        from accounts.wallet_service import (
+            InsufficientFunds, WalletError, WalletRealMoneyDisabled,
+            debit_wallet,
+        )
         from django.db import connection
 
         try:
@@ -628,8 +687,15 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
                 idempotency_key=f"sesspay:{connection.schema_name}:{payment.pk}",
                 reference=f"table-session:{session.pk}", tenant_id=tenant_id,
             )
+        except WalletRealMoneyDisabled:
+            raise SessionError(
+                "wallet_real_money_disabled",
+                "Wallet payment is not available yet. Please pay the waiter.",
+                403)
         except InsufficientFunds:
             raise SessionError("insufficient_wallet", "Wallet balance is too low.")
+        except WalletError as exc:
+            raise SessionError("wallet_error", str(exc), 400)
 
     # Allocate oldest round first. Track collected locally: the prefetched
     # payments cache on b["rounds"] goes stale as allocation rows land.

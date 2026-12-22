@@ -761,7 +761,14 @@ class RideTipView(APIView):
                      "code": "insufficient_funds"},
                     status=status.HTTP_402_PAYMENT_REQUIRED,
                 )
-            except WalletError:
+            except WalletError as exc:
+                _wcode = getattr(exc, "code", None)
+                if _wcode == "wallet_real_money_disabled":
+                    return Response(
+                        {"detail": "Wallet payment is not available yet.",
+                         "code": _wcode},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 return Response(
                     {"detail": "Could not process the tip.", "code": "wallet_error"},
                     status=status.HTTP_400_BAD_REQUEST,

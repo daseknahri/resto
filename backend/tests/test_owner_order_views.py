@@ -533,6 +533,10 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
         self._refund_mock = _refund_patcher.start()
         self.addCleanup(_refund_patcher.stop)
 
+        _cash_patcher = _patch("menu.views._record_cash_refund_for_cancelled_order")
+        self._cash_mock = _cash_patcher.start()
+        self.addCleanup(_cash_patcher.stop)
+
         _loyalty_patcher = _patch("menu.views._reverse_loyalty_for_cancelled_order")
         self._loyalty_mock = _loyalty_patcher.start()
         self.addCleanup(_loyalty_patcher.stop)

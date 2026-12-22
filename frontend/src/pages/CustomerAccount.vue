@@ -150,7 +150,7 @@
                 {{ formatPrice(walletBalance) }}
               </p>
               <p class="text-[10px] uppercase tracking-wider text-slate-500" aria-hidden="true">{{ t('customerAccount.walletTitle') }}</p>
-              <p v-if="walletBalance <= 0" class="mt-0.5 text-[9px] font-semibold text-[var(--color-secondary)]/70">{{ t('customerAccount.topUpHint') }}</p>
+              <p v-if="walletBalance <= 0 && !walletUnavailable" class="mt-0.5 text-[9px] font-semibold text-[var(--color-secondary)]/70">{{ t('customerAccount.topUpHint') }}</p>
             </button>
 
             <!-- Loyalty -->
@@ -644,6 +644,17 @@
             @click="checkTopUpNow"
           >{{ t('customerAccount.topUpCheckNow') }}</button>
 
+          <!-- Licence gate: honest unavailable state, no dead-end actions -->
+          <div v-if="walletUnavailable" class="ui-panel flex items-start gap-3 border-sky-500/30 bg-sky-500/8 p-4" role="status">
+            <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10">
+              <AppIcon name="wallet" class="h-4 w-4 text-sky-300" />
+            </div>
+            <div class="min-w-0 space-y-0.5">
+              <p class="text-sm font-semibold text-sky-200">{{ t('customerAccount.walletUnavailableTitle') }}</p>
+              <p class="text-xs text-sky-200/70">{{ t('customerAccount.walletUnavailableBody') }}</p>
+            </div>
+          </div>
+
           <!-- Verify-phone gate: no verified phone → no usable wallet -->
           <div v-if="!walletVerified" class="ui-panel flex items-start gap-3 border-amber-500/30 bg-amber-500/8 p-4" role="status">
             <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10">
@@ -671,7 +682,7 @@
               </div>
             </div>
             <button
-              v-if="walletVerified"
+              v-if="walletVerified && !walletUnavailable"
               class="relative mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-secondary)]/30 bg-[var(--color-secondary)]/8 py-2.5 text-sm font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/15"
               @click="togglePayCode"
             >
@@ -696,7 +707,7 @@
 
           <!-- PSP top-up (Stripe Checkout, visible only when platform flag is on) -->
           <div
-            v-if="walletVerified && customerStore.platform?.psp_topup_enabled"
+            v-if="walletVerified && !walletUnavailable && customerStore.platform?.psp_topup_enabled"
             class="ui-panel space-y-3 p-4"
           >
             <p class="text-sm font-semibold text-slate-200">{{ t('customerAccount.topUpTitle') }}</p>
@@ -740,7 +751,7 @@
 
           <!-- Empty-wallet onboarding guide — shown only until first top-up -->
           <div
-            v-if="walletVerified && walletBalance <= 0 && !loadingWallet"
+            v-if="walletVerified && !walletUnavailable && walletBalance <= 0 && !loadingWallet"
             class="ui-panel space-y-4 p-4"
           >
             <div class="flex items-center gap-2">
@@ -798,7 +809,7 @@
           </div>
 
           <!-- Voucher redemption -->
-          <div v-if="walletVerified" class="ui-panel p-4 space-y-3">
+          <div v-if="walletVerified && !walletUnavailable" class="ui-panel p-4 space-y-3">
             <div class="flex items-center gap-2">
               <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--color-secondary)]/20 bg-[var(--color-secondary)]/8">
                 <AppIcon name="tag" class="h-3.5 w-3.5 text-[var(--color-secondary)]/70" />
@@ -835,7 +846,7 @@
           </div>
 
           <!-- Send credit (P2P gifting) — only when enabled AND the sender is verified -->
-          <div v-if="p2pEnabled && walletVerified" class="ui-panel p-4 space-y-3">
+          <div v-if="p2pEnabled && walletVerified && !walletUnavailable" class="ui-panel p-4 space-y-3">
             <div class="flex items-center gap-2">
               <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--color-secondary)]/20 bg-[var(--color-secondary)]/8">
                 <AppIcon name="wallet" class="h-3.5 w-3.5 text-[var(--color-secondary)]/70" />
@@ -1133,7 +1144,7 @@
                   <RouterLink :to="{ name: 'marketplace' }" class="ms-1 font-semibold text-[var(--color-secondary)]/80 underline hover:no-underline">{{ t('customerAccount.loyaltyShopNow') }}</RouterLink>
                 </p>
 
-                <div v-if="loyaltyPoints >= loyaltyConfig.redeem_threshold && walletVerified" class="flex flex-wrap items-center gap-3 pt-1">
+                <div v-if="loyaltyPoints >= loyaltyConfig.redeem_threshold && walletVerified && !walletUnavailable" class="flex flex-wrap items-center gap-3 pt-1">
                   <div class="flex items-center gap-2">
                     <label class="text-xs text-slate-400">{{ t('customerAccount.loyaltyRedeemLabel') }}</label>
                     <input
@@ -2123,6 +2134,13 @@ const txLabel = (tx) => {
 
 // No verified phone → no usable wallet. Gates the credit actions in the wallet tab.
 const walletVerified = computed(() => !!customerStore.customer?.phone_verified);
+// Licence gate: until wallet real money opens, top-up / voucher /
+// pay-code / transfer / loyalty-to-wallet are dead ends -- hide them
+// and say so plainly. Balance + history stay visible. Explicit false
+// only: an older payload without the flag keeps legacy behaviour.
+const walletUnavailable = computed(
+  () => customerStore.platform?.wallet_real_money_enabled === false,
+);
 
 // ── Pay code (QR) — a restaurant scans this to top up the wallet ───────────────
 const showPayCode = ref(false);

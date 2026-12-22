@@ -3392,7 +3392,9 @@ class OrderEligibilityView(APIView):
             "cod_confirmation_required": _confirmation_cod,
             "cod_max_total": (
                 str(getattr(profile, "guest_cod_max_total", "300.00"))
-                if _confirmation_cod else None
+                if _confirmation_cod
+                else str(getattr(profile, "cod_max_total", None) if getattr(profile, "cod_max_total", None) is not None else "1000.00")
+                if _trusted_cod else None
             ),
             "cod_min_paid_orders": (
                 3 if getattr(profile, "cod_min_paid_orders", 3) is None
@@ -4218,6 +4220,37 @@ class PlaceOrderView(APIView):
             (validated.get("customer_phone") or "").strip()
             or (getattr(_linked_customer, "phone", "") or "")
         )
+        # Trusted COD guards (21 Dec 2026 P1-next B): cap + daily rate
+        # + phone blocklist bind the trusted lane too (higher cap than
+        # guests). Refused cleanly here; the in-transaction re-check
+        # below makes the rate race-safe.
+        _trusted_cod = bool(
+            _linked_customer is not None
+            and not can_preview
+            and fulfillment_type in (Order.FulfillmentType.PICKUP, Order.FulfillmentType.DELIVERY)
+            and _pm_raw == "cash"
+            and not _is_scheduled
+            and total > Decimal("0")
+            and _cod_eligible(profile, _linked_customer.id)
+        )
+        if _trusted_cod:
+            from menu.guest_cod import check_trusted_cod as _check_trusted_cod
+            _trusted_err = _check_trusted_cod(
+                profile, phone=_cod_phone,
+                customer_id=_linked_customer.id, total=total,
+            )
+            if _trusted_err is not None:
+                _trusted_status = (
+                    status.HTTP_403_FORBIDDEN
+                    if _trusted_err.get("code") == "guest_cod_blocked"
+                    else status.HTTP_429_TOO_MANY_REQUESTS
+                    if "rate_limited" in str(_trusted_err.get("code"))
+                    else status.HTTP_400_BAD_REQUEST
+                )
+                return Response(_trusted_err, status=_trusted_status)
+            # Stamp the guard phone like the confirmation lane so the
+            # blocklist/risk history keys on a real number.
+            _customer_phone = _customer_phone or _cod_phone
         if _confirmation_cod:
             # Stamp the guard phone/name on the order itself: a signed
             # pickup payload may omit both, and the cap counters +
@@ -4291,6 +4324,9 @@ class PlaceOrderView(APIView):
             """Raised inside the atomic block when a pickup/delivery order can't be
             fully prepaid from the wallet — rolls back any partial debit + the order."""
 
+        class _WalletRealMoneyOff(Exception):
+            """Wallet debit refused licence-off inside atomic — clean 403."""
+
         class _OutOfStock(Exception):
             """Raised inside the atomic block when a dish's stock is exhausted."""
             def __init__(self, slug_or_name):
@@ -4345,6 +4381,19 @@ class PlaceOrderView(APIView):
                     )
                     if _guard_err is not None:
                         raise _GuestCodRejected(_guard_err)
+                if _trusted_cod:
+                    from menu.guest_cod import check_trusted_cod as _recheck_trusted
+                    from menu.guest_cod import lock_guest_cod as _lock_trusted
+                    _lock_trusted(
+                        phone=_cod_phone, ip=None,
+                        customer_id=_linked_customer.id,
+                    )
+                    _trusted_err = _recheck_trusted(
+                        profile, phone=_cod_phone,
+                        customer_id=_linked_customer.id, total=total,
+                    )
+                    if _trusted_err is not None:
+                        raise _GuestCodRejected(_trusted_err)
                 # --- Stock check + decrement (before creating the order so a failed
                 #     stock check never leaves a dangling order row) ---
                 # Lock combo-dish stock AND component stock in a single query so we
@@ -4546,6 +4595,7 @@ class PlaceOrderView(APIView):
                     currency=currency,
                     promotion_discount=_promo_discount,
                     applied_promotion_name=_best_promo.name if _best_promo else "",
+                    applied_promotion_id=_best_promo.id if _best_promo else None,
                     loyalty_discount=_loyalty_discount,
                     redeemed_loyalty_points=(_loyalty_points_spent or None),
                     estimated_ready_minutes=_est_ready_at_placement,
@@ -4557,6 +4607,7 @@ class PlaceOrderView(APIView):
                     ),
                     is_guest_cod=_guest_cod,
                     is_confirmation_cod=bool(_guest_cod or _confirmation_cod),
+                    is_trusted_cod=_trusted_cod,
                     guest_ip=_guest_ip if (_guest_cod or _confirmation_cod) else None,
                 )
 
@@ -4615,18 +4666,26 @@ class PlaceOrderView(APIView):
                     # future-proofing guard; multi-currency wallet support is deferred.
                     if (currency or "MAD").upper() != "MAD":
                         raise _CurrencyUnsupported()
-                    from accounts.wallet_service import debit_wallet as _debit_wallet
+                    from accounts.wallet_service import (
+                        WalletRealMoneyDisabled as _WalletOff,
+                        debit_wallet as _debit_wallet,
+                    )
                     from accounts.models import WalletTransaction as _WTM
                     from django.db import connection as _dbc_orderpay
-                    _wallet_tx = _debit_wallet(
-                        _linked_customer.pk,
-                        _wallet_deduction,
-                        tx_type=_WTM.Type.PAYMENT,
-                        idempotency_key=f"orderpay_checkout:{_dbc_orderpay.schema_name}:{order.id}",
-                        reference=order.order_number,
-                        tenant_id=tenant.id,
-                        allow_partial=True,
-                    )
+                    try:
+                        _wallet_tx = _debit_wallet(
+                            _linked_customer.pk,
+                            _wallet_deduction,
+                            tx_type=_WTM.Type.PAYMENT,
+                            idempotency_key=f"orderpay_checkout:{_dbc_orderpay.schema_name}:{order.id}",
+                            reference=order.order_number,
+                            tenant_id=tenant.id,
+                            allow_partial=True,
+                        )
+                    except _WalletOff:
+                        # Licence-off debit must be a clean 403, never a
+                        # 500 (atomic rollback already undoes the order).
+                        raise _WalletRealMoneyOff() from None
                     _actual = _wallet_tx.amount if _wallet_tx is not None else Decimal("0")
                     if _actual > Decimal("0"):
                         order.wallet_amount_paid = _actual
@@ -4796,6 +4855,12 @@ class PlaceOrderView(APIView):
             return Response(
                 {"detail": _e.err.detail, "code": _e.err.code},
                 status=_e.err.http_status,
+            )
+        except _WalletRealMoneyOff:
+            return Response(
+                {"detail": "Wallet payment is not available yet. Please pay cash on handover where offered, or call the restaurant.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN,
             )
         except _PrepayUnpaid:
             return Response(
@@ -5050,11 +5115,40 @@ class CustomerOrderStatusView(APIView):
         # degrade-to-minimal-payload behavior instead of raising DRF's generic 403.
         _owns = IsOrderOwner().has_object_permission(request, self, order)
         _token_ok = _tracking_token_ok(request, order.order_number)
-        _table_bill = (
-            not order.customer_id
+        # Participant-level redaction (21 Dec 2026 P1-next B): an
+        # anonymous TABLE order number alone no longer unlocks the
+        # full body (items/financials/rating/owner_note of whoever
+        # placed that round). Full details need the owner session or
+        # the signed tracking token minted at placement; a table
+        # participant (X-Participant-Token header, bound to this
+        # order's session) who placed THIS round gets the redacted
+        # participant payload below; anyone else gets minimal status.
+        _participant_own = False
+        if (
+            not (_owns or _token_ok)
             and order.fulfillment_type == Order.FulfillmentType.TABLE
-        )
-        _show_details = _owns or _token_ok or _table_bill
+            and getattr(order, "session_id", None)
+        ):
+            _ptoken = str(request.headers.get("X-Participant-Token") or "")[:128]
+            if _ptoken:
+                try:
+                    from .table_session_service import find_participant
+                    from .models import TableSession as _TS
+                    _sess = _TS.objects.filter(pk=order.session_id).first()
+                    _part = (
+                        find_participant(_sess, token=_ptoken)
+                        if _sess is not None else None
+                    )
+                    if _part is not None:
+                        _participant_own = bool(
+                            (_part.customer_id
+                             and _part.customer_id == order.customer_id)
+                            or (_part.guest_label
+                                and _part.guest_label == order.participant_label)
+                        )
+                except Exception:
+                    _participant_own = False
+        _show_details = _owns or _token_ok
 
         items = [
             {
@@ -5153,8 +5247,10 @@ class CustomerOrderStatusView(APIView):
             order_outstanding = Decimal(str(order.total or "0")) - Decimal(str(order.wallet_amount_paid or "0"))
         except Exception:
             order_outstanding = Decimal("0")
+        from accounts.wallet_service import wallet_real_money_enabled as _wrme_status
         if (
             _owns
+            and _wrme_status()
             and order.payment_status != Order.PaymentStatus.PAID
             and order.status != Order.Status.CANCELLED
             and order_outstanding > Decimal("0")
@@ -5252,7 +5348,7 @@ class CustomerOrderStatusView(APIView):
             # The per-order WS only accepts the owner / a guest order;
             # telling the page up front stops a doomed socket attempt
             # (browser console error + reconnect loop) for shared links.
-            "realtime_allowed": bool(_show_details),
+            "realtime_allowed": bool(_owns or _token_ok),
             "fulfillment_type": order.fulfillment_type,
             "delivery": delivery_block,
             "table_label": order.table_label,
@@ -5330,12 +5426,22 @@ class CustomerOrderStatusView(APIView):
             # VAT breakdown (empty/zero unless the owner set a VAT rate; prices are VAT-inclusive).
             **vat_fields,
         }
-        if _table_bill and not (_owns or _token_ok):
-            # Anonymous table-bill viewer needs items/total, never whoever
-            # typed a name into the QR order (audit A1).
-            resp["customer_name"] = ""
-            resp["delivery_address"] = ""
-        if not _show_details:
+        if _participant_own and not _show_details:
+            # Participant level (mirrors guest_session_payload own-round
+            # redaction): own items/total/status only -- no name,
+            # address, rating, owner note, loyalty/promo financials,
+            # wallet balance or delivery data.
+            _p_allowed = {
+                "order_number", "status", "fulfillment_type",
+                "confirmation_state", "is_guest_cod", "confirm_state",
+                "table_slug", "table_label", "total", "currency",
+                "payment_status", "requires_prepayment",
+                "estimated_ready_minutes", "estimated_ready_at",
+                "items_count", "items", "created_at", "status_updated_at",
+                "receipt_message", "tenant_phone", "realtime_allowed",
+            }
+            resp = {k: v for k, v in resp.items() if k in _p_allowed}
+        elif not _show_details:
             # Non-owner (someone enumerating order numbers, or a shared tracking link):
             # strip PII, items, and financials — leave only status, timing, and the
             # restaurant's own public contact info so a "track my order" link still works.
@@ -5345,7 +5451,7 @@ class CustomerOrderStatusView(APIView):
                 "status_updated_at", "created_at",
                 "receipt_message", "tenant_phone",
                 "confirmation_state", "is_guest_cod", "confirm_state",
-                "realtime_allowed",
+                "table_slug", "realtime_allowed",
             }
             resp = {k: v for k, v in resp.items() if k in _allowed}
         return Response(resp)
@@ -5428,6 +5534,10 @@ class CustomerOrderCancelView(APIView):
                     )
             _newly_cancelled = False
             if _current.status != Order.Status.CANCELLED:
+                # Cash/card refund ledger BEFORE payment state is erased
+                # below (reads the locked row's payment_status).
+                _record_cash_refund_for_cancelled_order(
+                    _current, actor_name="customer-cancel")
                 order.status = Order.Status.CANCELLED
                 order.status_updated_at = timezone.now()
                 # R7-01: a cancelled order holds no payment — reset the payment
@@ -9166,7 +9276,7 @@ class StaffOrderPaymentView(APIView):
 
         # ── Atomic: lock order, validate, create payment row, maybe mark paid ─
         from menu.models import OrderPayment
-        from accounts.wallet_service import debit_wallet, InsufficientFunds
+        from accounts.wallet_service import debit_wallet, InsufficientFunds, WalletRealMoneyDisabled
         from accounts.models import WalletTransaction as _WTx
 
         try:
@@ -9380,6 +9490,12 @@ class StaffOrderPaymentView(APIView):
                 if _paid_save_fields:
                     _maybe_award_referral_on_paid(order)
 
+        except WalletRealMoneyDisabled:
+            return Response(
+                {"detail": "Wallet payment is not available yet. Please take cash or card instead.",
+                 "code": "wallet_real_money_disabled"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         except InsufficientFunds:
             return Response(
                 {"detail": "Wallet balance is insufficient.", "code": "insufficient_wallet"},
@@ -9680,7 +9796,11 @@ class OwnerDriverCashoutConfirmView(APIView):
             _http = status.HTTP_410_GONE if getattr(e, "code", "") == "expired" else status.HTTP_404_NOT_FOUND
             return Response(cashout_error_payload(e), status=_http)
         except WalletError as e:
-            return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                cashout_error_payload(e),
+                status=(status.HTTP_403_FORBIDDEN
+                        if getattr(e, "code", None) == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
         return Response({"paid": True, "amount": str(req.amount)})
 
 
@@ -11786,11 +11906,76 @@ def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
     # amount so cancelled-order figures (order detail/list, CSV export) stop
     # reporting money that was already refunded. The REFUND ledger row above is
     # the permanent record; this field means "wallet money currently held
-    # against the order". Cash is untouched (no cash-refund ledger — D3/D4).
+    # against the order". Cash/card held is recorded separately by
+    # _record_cash_refund_for_cancelled_order (negative OrderPayment row).
     # Runs inside the caller's atomic block, so a later failure rolls the
     # zeroing back with the status flip.
     order.wallet_amount_paid = _Dec("0")
     order.save(update_fields=["wallet_amount_paid"])
+
+
+def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
+                                            actor_user_id=None, actor_name=""):
+    """Ledger/audit record for cash/card taken on a now-cancelled order.
+
+    21 Dec 2026 P1-next B (audit P1-5): cancellation refunded only the
+    wallet leg and erased payment_status/paid_at, so cash collected at
+    the counter/handover vanished from reconciliation. This writes a
+    NEGATIVE OrderPayment correction row per tender (cash, card/TPE)
+    for the net amount still held, idempotency-keyed
+    cancelcashrefund:{schema}:{order.id}:{method} so a replayed cancel
+    can never double-record. It mints nothing: no wallet credit, the
+    row only nets the order's payment ledger to zero and names the
+    refund due back to the customer in its note.
+
+    Held = net ledger rows per tender, plus -- when the order was
+    PAID with no/insufficient ledger rows (legacy one-shot settle) --
+    the uncovered remainder of the total as implied cash (the same
+    total-minus-collected figure the settle guards use). Call BEFORE
+    the caller resets payment_status, or pass was_paid explicitly.
+    Must run inside the caller's atomic block under the order lock.
+    Returns {method: Decimal refund recorded} ({} when nothing held).
+    """
+    from decimal import Decimal as _Dec
+    from django.db import connection as _conn
+
+    if not isinstance(getattr(order, "id", None), int) or isinstance(order.id, bool):
+        return {}
+    if was_paid is None:
+        was_paid = order.payment_status == Order.PaymentStatus.PAID
+    rows = list(OrderPayment.objects.filter(order_id=order.id))
+    held = {}
+    for method in (OrderPayment.Method.CASH, OrderPayment.Method.CARD):
+        net = sum(
+            (_Dec(str(p.amount or "0")) for p in rows if p.method == method),
+            _Dec("0"),
+        )
+        if net > _Dec("0"):
+            held[method] = net.quantize(_Dec("0.01"))
+    if was_paid:
+        total = _Dec(str(order.total or "0"))
+        uncovered = total - _order_collected(order)
+        if uncovered > _Dec("0"):
+            held[OrderPayment.Method.CASH] = (
+                held.get(OrderPayment.Method.CASH, _Dec("0")) + uncovered
+            ).quantize(_Dec("0.01"))
+    recorded = {}
+    for method, amount in held.items():
+        key = f"cancelcashrefund:{_conn.schema_name}:{order.id}:{method}"
+        _row, created = OrderPayment.objects.get_or_create(
+            idempotency_key=key,
+            defaults={
+                "order_id": order.id,
+                "amount": -amount,
+                "method": method,
+                "recorded_by_user_id": actor_user_id,
+                "recorded_by_name": (actor_name or "")[:80],
+                "note": f"{method} refund due on cancellation"[:120],
+            },
+        )
+        if created:
+            recorded[method] = amount
+    return recorded
 
 
 _LOYALTY_MOVE_FIELDS = (
@@ -12277,6 +12462,8 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         if (locked or order).status == Order.Status.COMPLETED:
             return False
         if (locked or order).status != Order.Status.CANCELLED:
+            _record_cash_refund_for_cancelled_order(
+                locked or order, actor_name="refund-cancel")
             order.status = Order.Status.CANCELLED
             order.status_updated_at = _tz.now()
             # R7-01: a cancelled order holds no payment (see customer-cancel site).
@@ -12749,6 +12936,14 @@ class OwnerOrderStatusUpdateView(APIView):
             # failure rolls back the status-to-CANCELLED update.
             # (The outer atomic block already holds the lock from select_for_update.)
             if new_status == Order.Status.CANCELLED:
+                _record_cash_refund_for_cancelled_order(
+                    order,
+                    actor_user_id=getattr(request.user, "id", None),
+                    actor_name=(
+                        getattr(request.user, "get_full_name", lambda: "")()
+                        or getattr(request.user, "username", "")
+                        or getattr(request.user, "email", "") or ""),
+                )
                 # R7-01: a cancelled order holds no payment (see customer-cancel site).
                 order.payment_status = Order.PaymentStatus.UNPAID
                 order.paid_at = None
@@ -18932,7 +19127,12 @@ class CustomerOrderPayWalletView(APIView):
                     status=status.HTTP_402_PAYMENT_REQUIRED,
                 )
             except WalletError as exc:
-                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+                _wcode = getattr(exc, "code", None)
+                return Response(
+                    {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                    status=(status.HTTP_403_FORBIDDEN
+                            if _wcode == "wallet_real_money_disabled"
+                            else status.HTTP_400_BAD_REQUEST))
 
             locked.wallet_amount_paid = (locked.wallet_amount_paid or Decimal("0")) + outstanding
             locked.mark_paid(save=False)
@@ -19391,7 +19591,12 @@ class OwnerWalletChargeView(APIView):
         except WalletError as exc:
             # R13 M-3: release the reserved cap slot (see above).
             _release_instant_charge_slot(_cid, _tok_digest, amount)
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            _wcode = getattr(exc, "code", None)
+            return Response(
+                {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
+                status=(status.HTTP_403_FORBIDDEN
+                        if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_400_BAD_REQUEST))
 
         # R13 M-3: the cap slot was already reserved (counted) before the debit,
         # so there is no post-debit cache accounting any more. An idempotent
@@ -21807,7 +22012,10 @@ class OwnerSharedWalletView(APIView):
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)
         except WalletError as exc:
-            return Response({"detail": str(exc), "code": "shared_wallet_error"}, status=400)
+            _wcode = getattr(exc, "code", None) or "shared_wallet_error"
+            return Response(
+                {"detail": str(exc), "code": _wcode},
+                status=403 if _wcode == "wallet_real_money_disabled" else 400)
         except Exception:
             return Response({"detail": "Customer not found."}, status=404)
         return Response({
@@ -21854,7 +22062,10 @@ class OwnerSharedWalletReverseView(APIView):
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)
         except WalletError as exc:
-            return Response({"detail": str(exc), "code": "shared_wallet_error"}, status=400)
+            _wcode = getattr(exc, "code", None) or "shared_wallet_error"
+            return Response(
+                {"detail": str(exc), "code": _wcode},
+                status=403 if _wcode == "wallet_real_money_disabled" else 400)
         except Exception:
             return Response({"detail": "Customer not found."}, status=404)
         return Response({

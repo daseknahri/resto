@@ -97,6 +97,11 @@ def _profile(cod_enabled=True):
     # opt in explicitly.
     p.guest_cod_enabled = False
     p.guest_cod_max_total = None
+    # Trusted-COD guards (21 Dec 2026): bare MagicMock attrs coerce to 1,
+    # which would block/rate-limit every trusted order in these unit tests.
+    p.cod_max_total = Decimal("1000.00")
+    p.cod_max_orders_per_customer_per_day = 10
+    p.guest_cod_no_show_block_threshold = 3
     # No distance pricing / not delivery in these tests → flat path not exercised.
     p.lat = None
     p.lng = None
