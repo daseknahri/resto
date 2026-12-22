@@ -25,6 +25,7 @@ from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
+from django.core import signing
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -861,12 +862,18 @@ def _encode_ledger_cursor(invoice) -> str:
         [rank, invoice.due_date.isoformat(),
          invoice.period_start.isoformat(), invoice.id],
         separators=(",", ":")).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    payload = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    # Next14 A carried (cursor unsigned): plain base64 JSON let any
+    # ledger reader forge a keyset position. Sign it; the FE only
+    # ever echoes the opaque value back.
+    return signing.Signer(salt="kepoli-ledger-cursor").sign(payload)
 
 
 def _decode_ledger_cursor(raw):
     """(rank, due_date, period_start, id) or None when malformed."""
     try:
+        # Next14 A carried: unsigned/tampered cursors are malformed.
+        raw = signing.Signer(salt="kepoli-ledger-cursor").unsign(raw)
         padded = raw + "=" * (-len(raw) % 4)
         data = jsonlib.loads(base64.urlsafe_b64decode(padded.encode()))
         rank, due, period, inv_id = data
@@ -879,7 +886,8 @@ def _decode_ledger_cursor(raw):
                 or not 1 <= inv_id <= 9223372036854775807):
             return None
         return rank, date.fromisoformat(due), date.fromisoformat(period), inv_id
-    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
+    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError,
+            signing.BadSignature):
         return None
 
 
