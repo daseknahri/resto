@@ -8972,12 +8972,26 @@ class StaffTransferItemsView(APIView):
         # Coerce body-supplied ids before the ORM lookup / set-building — a non-numeric dest_order_id
         # or a non-list / non-numeric item_ids raises ValueError/TypeError (only DoesNotExist is caught
         # below) → 500. Reject as a clean 400.
+        # Next14 B carried (merge/transfer lane): int() also truncated
+        # 1.9/True to order/item 1 -- the wrong tab's food moved.
+        # Strict positive-int ids; digit strings still parse.
         if not isinstance(item_ids, list):
             return Response({"detail": "item_ids must be a list.", "code": "no_items"}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            dest_order_id = int(dest_order_id)
-            requested_item_ids = {int(x) for x in item_ids}
-        except (TypeError, ValueError):
+
+        def _strict_id(value):
+            if isinstance(value, bool):
+                return None
+            if isinstance(value, int):
+                return value if value >= 1 else None
+            if (isinstance(value, str) and value.strip().isascii()
+                    and value.strip().isdigit()):
+                parsed = int(value.strip())
+                return parsed if parsed >= 1 else None
+            return None
+
+        dest_order_id = _strict_id(dest_order_id)
+        requested_item_ids = {_strict_id(x) for x in item_ids}
+        if dest_order_id is None or None in requested_item_ids:
             return Response({"detail": "Invalid transfer request.", "code": "invalid_transfer"}, status=status.HTTP_400_BAD_REQUEST)
 
         from django.db import transaction as _tx
@@ -9257,10 +9271,25 @@ class StaffMergeOrdersView(APIView):
             return Response({"detail": "src_order_id is required.", "code": "no_src"}, status=status.HTTP_400_BAD_REQUEST)
         # Coerce before the ORM lookup — a non-numeric src_order_id raises ValueError (only
         # DoesNotExist is caught below) → 500.
-        try:
-            src_order_id = int(src_order_id)
-        except (TypeError, ValueError):
-            return Response({"detail": "Source order not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Next14 B carried: int() truncated 1.9/True to order 1 and
+        # merged (cancelled) the wrong tab. Strict positive-int id;
+        # digit strings still parse.
+        if isinstance(src_order_id, str) and not (
+                src_order_id.strip().isascii()
+                and src_order_id.strip().isdigit()):
+            # Pinned contract: a non-numeric src reads as not-found;
+            # a float-shaped string is a truncation attempt (400).
+            try:
+                float(src_order_id.strip())
+            except ValueError:
+                return Response({"detail": "Source order not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
+        if isinstance(src_order_id, bool) or not isinstance(
+                src_order_id, (int, str)):
+            return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
+        src_order_id = int(src_order_id)
+        if src_order_id < 1:
+            return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
 
         from django.db import transaction as _tx
         from menu.models import OrderItem as _OI
