@@ -7505,6 +7505,14 @@ class StaffVoidOrderItemView(APIView):
         if item.is_voided:
             return Response({"detail": "Item is already voided.", "code": "already_voided"},
                             status=status.HTTP_409_CONFLICT)
+        # Comped line (21 Dec 2026 next4-B): comp already refunded it
+        # and excluded it from the total; voiding it refunded the line
+        # a SECOND time (voiditem: key differs from compitem:) and
+        # restocked food that was served. Comp checks voided; void
+        # never checked comped. `is True`: mock items are truthy.
+        if getattr(item, "is_comped", False) is True:
+            return Response({"detail": "Item is already comped.", "code": "already_comped"},
+                            status=status.HTTP_409_CONFLICT)
 
         if order.status in self._TERMINAL_STATUSES:
             return Response(
@@ -7550,7 +7558,8 @@ class StaffVoidOrderItemView(APIView):
             # order-row select_for_update acquired further down, so a true-concurrency
             # double-tap double-restocked inventory (money was already safe via the
             # idempotent voiditem: refund key; only the restock/clawback leaked).
-            _marked = OrderItem.objects.filter(pk=item_id, is_voided=False).update(
+            _marked = OrderItem.objects.filter(
+                pk=item_id, is_voided=False, is_comped=False).update(
                 is_voided=True,
                 voided_at=now,
                 void_reason=reason,
@@ -8827,7 +8836,13 @@ class StaffTransferItemsView(APIView):
             # pre-move snapshot: R9-18 needs the moved items' subtotal share
             # against the pre-transfer subtotal, and the post-move refresh
             # can no longer see the moved lines.
-            _src_non_voided = [i for i in src.items.all() if not i.is_voided]
+            # Comped lines are already refunded/free (next4-B): moving
+            # one re-homes a free line and inflates the loyalty
+            # pro-rata subtotals; treat comped like voided here.
+            _src_non_voided = [
+                i for i in src.items.all()
+                if not i.is_voided
+                and getattr(i, "is_comped", False) is not True]
             src_item_ids = {i.id for i in _src_non_voided}
             requested = requested_item_ids
             missing = requested - src_item_ids
@@ -8850,7 +8865,10 @@ class StaffTransferItemsView(APIView):
             _recompute_order_totals(src)
             _recompute_order_totals(dest)
 
-            remaining_active = [i for i in src.items.all() if not i.is_voided]
+            remaining_active = [
+                i for i in src.items.all()
+                if not i.is_voided
+                and getattr(i, "is_comped", False) is not True]
             if not remaining_active:
                 # R8-29 / R9-05: the source is cancelled with a bare save - move
                 # its loyalty figures (earned AND redeemed, incl. the discount)
@@ -9017,7 +9035,10 @@ class StaffMergeOrdersView(APIView):
                 return Response({"detail": "Source and destination orders belong to different branches.", "code": "cross_branch"}, status=status.HTTP_409_CONFLICT)
 
             # Move all non-voided items from src → dest
-            active_src_item_ids = [i.id for i in src.items.all() if not i.is_voided]
+            active_src_item_ids = [
+                i.id for i in src.items.all()
+                if not i.is_voided
+                and getattr(i, "is_comped", False) is not True]
             if active_src_item_ids:
                 _OI.objects.filter(pk__in=active_src_item_ids).update(order_id=dest.pk)
 
