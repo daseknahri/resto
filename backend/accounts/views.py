@@ -4618,6 +4618,16 @@ class AdminCustomerDetailView(APIView):
             c = Customer.objects.get(pk=customer_id)
         except Customer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Next11 C fresh: bool("false") suspended the customer /
+        # granted driver status past the papers gate. Toggles must
+        # be real booleans, validated before any save in this PATCH.
+        for _toggle in ("is_suspended", "is_driver"):
+            if _toggle in request.data and not isinstance(
+                    request.data[_toggle], bool):
+                return Response(
+                    {"detail": f"{_toggle} must be true or false."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         reopened_deliveries = 0
         frozen_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route

@@ -340,6 +340,11 @@ class Command(BaseCommand):
         #     before (a).
         terminal_reconciled = self._reconcile_terminal_order_live_jobs(now, alert_owner)
 
+        # Next11 C (carried): pre-fix / downgrade SEARCHING P1 rows
+        # stood down to FAILED before (a) re-pushes them to drivers
+        # or (b)/(f2) alert/re-alert the owner hourly forever.
+        searching_p1_failed = self._stand_down_searching_p1_jobs(now, alert_owner)
+
         # (a) Re-push unclaimed OPEN-POOL SEARCHING jobs (cache-throttled). Exclusive
         #     offers are advanced by the cascade above, not broadcast here.
         for job in DeliveryJob.objects.filter(
@@ -577,9 +582,59 @@ class Command(BaseCommand):
             f"delivered_reconciled={delivered_reconciled} refunded={refunded} "
             f"jobs_backfilled={jobs_backfilled} cashouts_expired={cashouts} "
             f"shift_reminders={shift_reminders} widened_reoffers={widened_reoffers} "
+            f"searching_p1_failed={searching_p1_failed} "
             f"frozen_returned_realerted={frozen_returned_realerted} "
             f"handins_expired={handins_expired}"
         ))
+
+    def _stand_down_searching_p1_jobs(self, now, alert_owner,
+                                      order_is_scheduled=None) -> int:
+        """Next11 C: SEARCHING jobs of a P1 (menu+WhatsApp) tenant.
+
+        Minted before the next9/10 gates or left by a downgrade, they
+        could never be offered/claimed (offer/pool/accept refuse P1)
+        yet the sweep re-pushed them (a), alerted (b) and re-alerted
+        hourly (f2) until auto-refund. Stand them down to FAILED
+        awaiting the owner decision, same shape as an assigned
+        stand-down. Scheduled advance orders wait for release (an
+        upgrade before then can still serve them); an unreadable
+        tenant fails open via tenant_is_p1. Capped per sweep."""
+        from accounts.delivery_service import tenant_is_p1
+        from accounts.dispatch import _order_is_scheduled as _is_scheduled
+        from accounts.models import DeliveryJob
+
+        _order_sched = order_is_scheduled or _is_scheduled
+        _p1_cache: dict = {}
+        count = 0
+        for job in DeliveryJob.objects.filter(
+            status=DeliveryJob.Status.SEARCHING, driver__isnull=True,
+        )[:100]:
+            if job.tenant_id not in _p1_cache:
+                _p1_cache[job.tenant_id] = tenant_is_p1(job.tenant_id)
+            if not _p1_cache[job.tenant_id]:
+                continue
+            if _order_sched(job.tenant_id, job.order_number):
+                continue
+            with transaction.atomic():
+                j = (
+                    DeliveryJob.objects.select_for_update()
+                    .filter(pk=job.id, status=DeliveryJob.Status.SEARCHING,
+                            driver__isnull=True)
+                    .first()
+                )
+                if j is None:
+                    continue
+                _sweep_p1_stand_down(
+                    j, now,
+                    "Sweep stood down a searching menu + WhatsApp (P1) "
+                    "job; platform delivery is not included.")
+            alert_owner(job.tenant_id, job.order_number,
+                        "Delivery needs your decision",
+                        f"Order #{job.order_number} cannot use platform "
+                        "delivery on your plan -- please refund or "
+                        "confirm no-show from Orders.")
+            count += 1
+        return count
 
     def _alert_unclaimed_searching_jobs(self, now, alert_owner, order_is_scheduled=None) -> int:
         """Rule (b): alert the restaurant once when a SEARCHING job is still
