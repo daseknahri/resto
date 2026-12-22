@@ -261,6 +261,37 @@ class SubscriptionInvoice(models.Model):
         return f"{self.tenant.slug} {self.period_start} {self.amount} {self.currency} ({self.status})"
 
 
+class SignupPhoneClaim(models.Model):
+    """Atomic WhatsApp-number claim for restaurant signup (21 Dec P1-next A).
+
+    Phone uniqueness used to scan every Profile in Python and race:
+    two concurrent signups with the same number both passed. This row
+    is the authority -- ``phone_e164`` is unique, so claiming is a
+    single indexed INSERT and the loser gets IntegrityError -> 409.
+    Backfilled from existing Profiles by migration 0035 and kept
+    current by a Profile post_save signal (sales.signals), so a number
+    an owner later puts on their profile is claimed too. A claim with
+    ``tenant`` null is an in-flight signup; stale ones (>1h, crashed
+    provisioning) may be reclaimed, and an admin can delete a row in
+    Django admin to release a squatted number.
+    """
+
+    phone_e164 = models.CharField(max_length=20, unique=True, db_index=True)
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="signup_phone_claims",
+    )
+    source = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self):
+        return f"Phone claim {self.phone_e164} -> {self.tenant_id or 'in-flight'}"
+
+
 class TierUpgradeRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

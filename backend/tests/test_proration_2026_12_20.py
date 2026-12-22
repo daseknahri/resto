@@ -228,8 +228,12 @@ class ProrationDbTests(TransactionTestCase):
         self.assertEqual(sub.plan_id, self.plans["pro"].id)
         self.assertEqual(sub.end_date, add_one_month(self.today))
 
-    def test_upgrade_expired_charges_nothing_renewal_bills_target(self):
-        from sales.billing import sync_tenant_billing
+    def test_upgrade_expired_charges_unpaid_base_plus_prorated(self):
+        # P1-next A (21 Dec): an expired/unpaid base never upgrades
+        # free. Approval syncs catch-up first (renewal invoice for the
+        # period starting at end_date, 99 unpaid), then collects that
+        # base + the prorated difference and settles the invoice.
+        from sales.billing import add_one_month
         from sales.models import Subscription, SubscriptionInvoice
         from sales.services import create_tier_upgrade_request, decide_tier_upgrade_request
         from tenancy.models import Profile
@@ -237,20 +241,36 @@ class ProrationDbTests(TransactionTestCase):
         tenant = _tenant("pror-expired", self.plans["starter"])
         Profile.objects.create(tenant=tenant, menu_only_mode=True)
         end = self.today - timedelta(days=1)
-        Subscription.objects.create(
+        sub = Subscription.objects.create(
             tenant=tenant, plan=self.plans["starter"], status="active", end_date=end
         )
         req = create_tier_upgrade_request(
             tenant=tenant, requester=None, target_plan_code="growth"
         )
-        result = decide_tier_upgrade_request(
-            request_id=req.id, decision="approve", actor=None
+        # No amount: refused, naming the total incl. the unpaid base.
+        with self.assertRaisesMessage(ValueError, "unpaid"):
+            decide_tier_upgrade_request(request_id=req.id, decision="approve", actor=None)
+        period_end = add_one_month(end)
+        period_days = (period_end - end).days
+        remaining = (period_end - self.today).days
+        from sales.billing import prorated_upgrade_amount
+
+        expected = Decimal("99.00") + prorated_upgrade_amount(
+            Decimal("99"), Decimal("149"), end, period_end, self.today
         )
-        self.assertEqual(result.prorated_amount, Decimal("0.00"))
-        sync_tenant_billing(tenant)
+        self.assertGreater(expected, Decimal("99.00"))
+        result = decide_tier_upgrade_request(
+            request_id=req.id, decision="approve", actor=None,
+            invoice_amount=str(expected),
+        )
+        self.assertEqual(result.prorated_amount, expected)
         renewal = SubscriptionInvoice.objects.get(tenant=tenant, period_start=end)
-        self.assertEqual(renewal.plan_id, self.plans["growth"].id)
-        self.assertEqual(renewal.amount, Decimal("149.00"))
+        self.assertEqual(renewal.status, SubscriptionInvoice.Status.PAID)
+        self.assertEqual(renewal.amount, Decimal("99.00"))  # base settled, not repriced
+        sub.refresh_from_db()
+        self.assertEqual(sub.plan_id, self.plans["growth"].id)
+        self.assertEqual(sub.end_date, period_end)
+        self.assertEqual(remaining, period_days - 1)
 
     def test_menu_only_tenant_on_pro_row_prorates_from_99(self):
         from sales.services import create_tier_upgrade_request, decide_tier_upgrade_request

@@ -592,6 +592,7 @@ class TestInvoiceAmountOnApprove(SimpleTestCase):
              patch("sales.services.Subscription.objects") as mock_sub_qs, \
              patch("sales.services.is_plan_upgrade", return_value=True), \
              patch("tenancy.menu_only.tenant_menu_only_mode", return_value=False), \
+             patch("sales.billing.sync_tenant_billing"), \
              patch("sales.billing.upgrade_proration_quote", return_value=quote), \
              patch("sales.billing._reprice_unpaid_invoices"), \
              patch("sales.billing._set_menu_only_mode"):

@@ -245,6 +245,9 @@
                 {{ t('ownerBilling.quoteDueToday', { amount: target.proration_quote.amount, currency: target.proration_quote.currency }) }}
               </span>
               <span v-else class="font-semibold text-emerald-300">{{ t('ownerBilling.quoteFreeToday') }}</span>
+              <span v-if="Number(target.proration_quote.base_amount_due) > 0" class="block text-amber-300">
+                {{ t('ownerBilling.quoteBaseDue', { base: target.proration_quote.base_amount_due, prorated: target.proration_quote.prorated_amount, currency: target.proration_quote.currency }) }}
+              </span>
               <span class="block text-slate-400">
                 {{ target.proration_quote.basis === 'trial'
                   ? t('ownerBilling.quoteTrialNote', { amount: target.proration_quote.renewal_amount, currency: target.proration_quote.currency, date: target.proration_quote.period_end })
@@ -287,6 +290,9 @@
                 {{ Number(selectedQuote.amount) > 0
                   ? t('ownerBilling.quoteDueToday', { amount: selectedQuote.amount, currency: selectedQuote.currency })
                   : t('ownerBilling.quoteFreeToday') }}
+                <span v-if="Number(selectedQuote.base_amount_due) > 0" class="block text-xs text-amber-200">
+                  {{ t('ownerBilling.quoteBaseDue', { base: selectedQuote.base_amount_due, prorated: selectedQuote.prorated_amount, currency: selectedQuote.currency }) }}
+                </span>
                 <span class="block text-xs text-amber-200/80">
                   {{ selectedQuote.basis === 'trial'
                     ? t('ownerBilling.quoteTrialNote', { amount: selectedQuote.renewal_amount, currency: selectedQuote.currency, date: selectedQuote.period_end })
@@ -1060,6 +1066,7 @@ const applyBillingData = (d) => {
       has_pending_request: d.requests.some((r) => r.status === 'pending'),
     }
   }
+  if (d.cashBilling !== undefined) cashBilling.value = d.cashBilling
   if (d.usageDishes !== undefined) usageDishes.value = d.usageDishes
   if (d.usageStaff  !== undefined) usageStaff.value  = d.usageStaff
 }
@@ -1069,7 +1076,24 @@ const fetchAll = async (force = false) => {
   const cached = readCache(BILLING_CACHE_KEY)
   if (cached) {
     applyBillingData(cached)
-    if (isFresh(BILLING_CACHE_KEY, BILLING_TTL_MS)) return
+    if (isFresh(BILLING_CACHE_KEY, BILLING_TTL_MS)) {
+      // Cash-billing state (amount due / trial / suspension) is money
+      // state, not page chrome: a payment recorded by admin must show
+      // on revisit, not after the 5-min snapshot TTL. The snapshot
+      // now includes cashBilling so the section never disappears, and
+      // this single revalidate keeps it current within the TTL.
+      try {
+        const cashRes = await api.get('/owner/billing/')
+        cashBilling.value = cashRes.data
+        // Not written back: writeCache would reset the snapshot TTL
+        // and targets/requests would never revalidate on frequent
+        // visits. The cached snapshot already carries cashBilling for
+        // instant render; this fetch keeps it current in memory.
+      } catch {
+        // Keep the cached cash-billing section; next visit retries.
+      }
+      return
+    }
     updating.value = true
   } else {
     loading.value = true
@@ -1108,7 +1132,13 @@ const fetchAll = async (force = false) => {
     if (staffRes.status === 'fulfilled') {
       snapshot.usageStaff = staffRes.value.data?.count ?? null
     }
-    if (cashRes.status === 'fulfilled') cashBilling.value = cashRes.value.data
+    if (cashRes.status === 'fulfilled') {
+      cashBilling.value = cashRes.value.data
+      snapshot.cashBilling = cashRes.value.data
+    } else if (cached?.cashBilling !== undefined) {
+      // A failed revalidate must not evict the last known cash state.
+      snapshot.cashBilling = cached.cashBilling
+    }
     applyBillingData(snapshot)
     // Surface a distinct error state when a section failed and nothing filled it
     // (no cache, no successful response) — otherwise it degrades to a misleading empty.

@@ -165,18 +165,39 @@ def prorated_upgrade_amount(current_amount, target_amount, period_start, period_
     return max(MIN_PRORATED_UPGRADE_MAD, rounded).quantize(Decimal("0.01"))
 
 
+def _unpaid_due_invoices(tenant_id, today):
+    """Every already-due unpaid invoice, oldest first (the arrears an
+    upgrade approval must settle -- never just the covering period)."""
+    return list(
+        SubscriptionInvoice.objects.filter(tenant_id=tenant_id, due_date__lte=today)
+        .exclude(status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID))
+        .order_by("due_date", "id")
+    )
+
+
 def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | None = None) -> dict:
     """What an upgrade approval must collect today, and the period it covers.
 
-    Basis, in order: in-trial (free -- the first paid invoice is
-    repriced to the target, charging for free trial days would punish
-    upgrading early); the invoice period covering today; the bounded
-    subscription period ending at end_date (one calendar month); an
-    expired subscription (nothing left to prorate, renewal bills the
-    target); open-ended / missing subscription (no paid period on
-    record, so the full monthly difference and a new bounded period
-    ending one month from today -- never the old open-ended free
-    subscription). Caller holds the public schema.
+    Basis, in order: in-trial (upgrade itself free -- the first paid
+    invoice is repriced to the target, charging for free trial days
+    would punish upgrading early); the invoice period covering today;
+    the bounded subscription period ending at end_date (one calendar
+    month); an expired subscription (a full target month from today --
+    never a free higher tier while renewal catches up); open-ended /
+    missing subscription (no paid period on record, so the full monthly
+    difference and a new bounded period ending one month from today --
+    never the old open-ended free subscription).
+
+    Money rules (21 Dec P1-next A, audit P1-6/P1-7):
+    * ``amount`` is the TOTAL approval must collect: every already-due
+      unpaid invoice (``base_amount_due``, settled by the approval) plus
+      the prorated difference (``prorated_amount``). An owner in grace /
+      suspended can no longer upgrade by paying only the difference
+      while the base period was never paid.
+    * The prorated difference is computed from the covering invoice's
+      amount -- what was actually paid for this period -- not today's
+      plan price, so a mid-period price edit neither under-collects nor
+      overcharges. Caller holds the public schema.
     """
     today = today or timezone.localdate()
     current_amount = plan_amount(current_plan)
@@ -185,20 +206,31 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
         raise ValueError("Target plan price is not configured; refusing to approve an unpriced upgrade.")
     currency = getattr(target_plan, "currency", "") or "MAD"
     sub = latest_subscription(tenant)
+    base_invoices = _unpaid_due_invoices(tenant.id, today)
+    base_amount_due = sum((i.amount for i in base_invoices), Decimal("0.00"))
     quote = {
-        "amount": Decimal("0.00"), "currency": currency,
+        "amount": base_amount_due, "currency": currency,
         "current_amount": current_amount, "target_amount": target_amount,
+        "prorated_amount": Decimal("0.00"),
+        "base_amount_due": base_amount_due,
+        "base_invoice_ids": [i.id for i in base_invoices],
         "period_start": today, "period_end": today,
         "remaining_days": 0, "period_days": 0, "basis": "expired",
         "subscription": sub,
     }
+
+    def _finish(prorated):
+        quote["prorated_amount"] = prorated
+        quote["amount"] = base_amount_due + prorated
+        return quote
+
     if sub is not None and sub.trial_ends_at is not None:
         trial_end = timezone.localtime(sub.trial_ends_at).date()
         if trial_end > today:
             quote.update(basis="trial", period_start=today, period_end=trial_end,
                          remaining_days=(trial_end - today).days,
                          period_days=max((trial_end - today).days, 0))
-            return quote
+            return _finish(Decimal("0.00"))
     invoice = (
         SubscriptionInvoice.objects.filter(
             tenant_id=tenant.id, period_start__lte=today, period_end__gt=today,
@@ -207,13 +239,18 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
     )
     if invoice is not None:
         period_start, period_end = invoice.period_start, invoice.period_end
+        # Basis = amount actually paid/collected for this period (the
+        # invoice amount), never today's edited plan price.
+        paid_amount = Decimal(str(invoice.amount))
         quote.update(
             basis="invoice_period", period_start=period_start, period_end=period_end,
             remaining_days=(period_end - today).days,
             period_days=(period_end - period_start).days,
-            amount=prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today),
+            current_amount=paid_amount,
         )
-        return quote
+        return _finish(
+            prorated_upgrade_amount(paid_amount, target_amount, period_start, period_end, today)
+        )
     if sub is not None and sub.end_date is not None and sub.end_date > today:
         period_end = sub.end_date
         period_start = subtract_one_month(period_end)
@@ -221,20 +258,32 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
             basis="subscription_period", period_start=period_start, period_end=period_end,
             remaining_days=(period_end - today).days,
             period_days=(period_end - period_start).days,
-            amount=prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today),
         )
-        return quote
+        return _finish(
+            prorated_upgrade_amount(current_amount, target_amount, period_start, period_end, today)
+        )
     if sub is not None and sub.end_date is not None:
-        quote.update(basis="expired", period_start=sub.end_date, period_end=sub.end_date)
-        return quote
+        # Expired with no covering invoice on record (sync normally
+        # materialises the renewal invoice first, landing in
+        # invoice_period above): approval collects arrears PLUS a full
+        # target month starting today -- the higher tier never runs
+        # unbilled, and decide() records that month as a paid invoice.
+        period_end = add_one_month(today)
+        quote.update(
+            basis="expired", period_start=today, period_end=period_end,
+            remaining_days=(period_end - today).days,
+            period_days=(period_end - today).days,
+        )
+        return _finish(target_amount)
     period_end = add_one_month(today)
     quote.update(
         basis="open_ended", period_start=today, period_end=period_end,
         remaining_days=(period_end - today).days,
         period_days=(period_end - today).days,
-        amount=prorated_upgrade_amount(current_amount, target_amount, today, period_end, today),
     )
-    return quote
+    return _finish(
+        prorated_upgrade_amount(current_amount, target_amount, today, period_end, today)
+    )
 
 
 def serialize_proration_quote(quote: dict) -> dict:
@@ -244,6 +293,8 @@ def serialize_proration_quote(quote: dict) -> dict:
     quote existed only inside the admin approval refusal before."""
     return {
         "amount": str(quote["amount"]),
+        "prorated_amount": str(quote.get("prorated_amount", quote["amount"])),
+        "base_amount_due": str(quote.get("base_amount_due", Decimal("0.00"))),
         "currency": quote["currency"],
         "current_amount": str(quote["current_amount"]),
         "target_amount": str(quote["target_amount"]),
@@ -434,6 +485,44 @@ def invoice_effective_status(invoice, today: date | None = None) -> str:
     return SubscriptionInvoice.Status.SUSPENDED
 
 
+# Catch-up cap: a tenant unpaid for years must not make one sync mint
+# unbounded invoices; 36 months of arrears is already a write-off
+# conversation, and the cap is logged, never silent.
+MAX_CATCHUP_INVOICES = 36
+
+
+def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include_anchor: bool) -> None:
+    """Materialise every missing period invoice from ``anchor`` to today.
+
+    Before this (21 Dec P1-next A) sync generated only the single
+    invoice for the anchor period: a tenant unpaid for 3 months showed
+    ONE month due, paid it, and stayed suspended behind the next
+    freshly-generated past-due invoice, repeat per month. Now each
+    elapsed period gets its invoice (unique tenant+period_start keeps
+    it idempotent), plus the next renewal once it enters the grace
+    horizon. ``include_anchor`` keeps the trial first invoice visible
+    from signup, before its due date.
+    """
+    period_start = anchor
+    created = 0
+    while period_start <= today and created < MAX_CATCHUP_INVOICES:
+        ensure_invoice_for_period(tenant, plan, period_start)
+        created += 1
+        period_start = add_one_month(period_start)
+    if period_start <= today:
+        logger.warning(
+            "billing catch-up capped at %s invoices tenant_id=%s anchor=%s",
+            MAX_CATCHUP_INVOICES, tenant.id, anchor,
+        )
+        return
+    if include_anchor and anchor > today:
+        ensure_invoice_for_period(tenant, plan, anchor)
+    elif period_start <= today + timedelta(days=grace_days()):
+        # Renewal invoice for the next period, generated once its start
+        # is within the grace horizon (cash collection needs lead time).
+        ensure_invoice_for_period(tenant, plan, period_start)
+
+
 def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     """Generate due invoices + apply grace/suspend/reactivate transitions.
 
@@ -459,13 +548,20 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
                 getattr(plan, "code", ""),
             )
         elif sub.trial_ends_at is not None:
-            # First paid period starts (and is due) at trial end.
-            ensure_invoice_for_period(tenant, plan, timezone.localtime(sub.trial_ends_at).date())
+            # First paid period starts (and is due) at trial end; if the
+            # trial lapsed unpaid months ago, every elapsed period since
+            # gets its invoice too (catch-up), not just the first.
+            _ensure_catchup_invoices(
+                tenant, plan,
+                timezone.localtime(sub.trial_ends_at).date(), today,
+                include_anchor=True,
+            )
         elif sub.end_date is not None:
-            # Renewal invoice for the period starting at subscription end,
-            # generated once that date is within the grace horizon.
-            if sub.end_date <= today + timedelta(days=grace_days()):
-                ensure_invoice_for_period(tenant, plan, sub.end_date)
+            # Renewal periods from subscription end: catch up every
+            # elapsed period, plus the next renewal within the horizon.
+            _ensure_catchup_invoices(
+                tenant, plan, sub.end_date, today, include_anchor=False
+            )
 
     invoices = list(
         SubscriptionInvoice.objects.filter(tenant_id=tenant.id)
@@ -505,9 +601,14 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
         elif overdue_invoice is not None and tenant_row.payment_overdue_since is None:
             Tenant.objects.filter(pk=tenant.id).update(payment_overdue_since=now)
             tenant.payment_overdue_since = now
-        elif not unpaid and tenant_row.payment_overdue_since is not None:
-            # Paid up: clear the overdue flag; reactivate only a billing
-            # suspension (is_active still True), never an admin hard stop.
+        elif (
+            not any(i.due_date <= today for i in unpaid)
+            and tenant_row.payment_overdue_since is not None
+        ):
+            # Paid up (a future-due renewal invoice is not arrears and
+            # must not keep the tenant suspended): clear the overdue
+            # flag; reactivate only a billing suspension (is_active
+            # still True), never an admin hard stop.
             updates = {"payment_overdue_since": None}
             if (
                 tenant_row.lifecycle_status == Tenant.LifecycleStatus.SUSPENDED
@@ -600,8 +701,24 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
     Caller holds the public schema (enforce_subscriptions sync loop).
     """
     arrears = (state or {}).get("arrears") or {}
-    key = arrears.get("reminder_key")
-    if not arrears.get("reminder_due") or not key:
+    # Trial-ending reminders (21 Dec P1-next A): the generic due_soon
+    # stage fired once, worded as a payment reminder, inside the trial.
+    # A trial now gets its own deduped 3-day and 1-day warnings naming
+    # the trial end, and the due_soon email is suppressed while in
+    # trial so the owner is never double-mailed for the same invoice.
+    trial_key = None
+    trial_stage = None
+    if (state or {}).get("in_trial"):
+        days_left = (state or {}).get("trial_days_left")
+        trial_end = (state or {}).get("trial_ends_at") or ""
+        if days_left is not None and days_left <= 3:
+            bucket = "1d" if days_left <= 1 else "3d"
+            trial_stage = "trial_ending"
+            trial_key = f"trial_ending:{trial_end[:10]}:{bucket}"
+        if arrears.get("stage") == "due_soon" and trial_key is None:
+            return False
+    key = trial_key or arrears.get("reminder_key")
+    if trial_key is None and (not arrears.get("reminder_due") or not key):
         return False
     owner = getattr(tenant, "owner", None)
     email = getattr(owner, "email", "") if owner else ""
@@ -621,7 +738,7 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         tenant_name=tenant.name,
         grace_days=arrears.get("grace_days_left") or grace_days(),
         subscription_end_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
-        stage=arrears.get("stage"),
+        stage=trial_stage or arrears.get("stage"),
         amount_due=arrears.get("arrears_total") if arrears.get("arrears_count") else arrears.get("total_unpaid"),
         currency=arrears.get("currency") or "MAD",
         due_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
@@ -635,7 +752,7 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         target_repr=f"billing-reminder:{tenant.slug}",
         metadata={
             "reminder_key": key,
-            "stage": arrears.get("stage"),
+            "stage": trial_stage or arrears.get("stage"),
             "invoice_id": arrears.get("anchor_invoice_id"),
             "arrears_total": arrears.get("arrears_total"),
             "arrears_count": arrears.get("arrears_count"),

@@ -615,7 +615,7 @@ def alert_incident(incident) -> None:
         from .notifications import record_notification
 
         admins = list(
-            User.objects.filter(Q(is_platform_admin=True) | Q(is_superuser=True))
+            User.objects.filter(Q(role=User.Roles.PLATFORM_SUPERADMIN) | Q(is_superuser=True))
             .exclude(email="")
             .values_list("email", flat=True)
             .distinct()

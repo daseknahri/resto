@@ -712,4 +712,52 @@ describe("OwnerBilling — P1 fix A quote/downgrade/cancel/arrears", () => {
     await flushPromises();
     expect(api.delete).toHaveBeenCalledWith("/tier-downgrade/");
   });
+
+  // ── P1-next A (21 Dec): cash-billing cache ──────────────────────────────
+  it("cash-billing section survives fresh-cache revisit and refreshes payment state", async () => {
+    _routesP1({
+      cash: { status: "grace", amount_due: "99.00", currency: "MAD", arrears: { stage: "grace", arrears_count: 1 } },
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("cashBilling.amountDue");
+    wrapper.unmount();
+    wrapper = undefined;
+
+    // Admin recorded the payment meanwhile; snapshot cache is still
+    // fresh (5-min TTL) but the cash section must revalidate, not
+    // disappear or keep showing the old amount due.
+    _routesP1({
+      cash: { status: "active", amount_due: null, currency: "MAD", arrears: { stage: "none", arrears_count: 0 } },
+    });
+    vi.clearAllMocks();
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(api.get).toHaveBeenCalledWith("/owner/billing/");
+    expect(wrapper.text()).toContain("cashBilling.statusPaid");
+    expect(wrapper.text()).not.toContain("cashBilling.statusGrace");
+  });
+
+  it("quote breakdown names unpaid base invoices included in the total", async () => {
+    _routesP1({
+      targets: {
+        targets: [{
+          code: "growth", name: "Online ordering", can_request: true,
+          is_active: true, can_checkout: true, can_whatsapp_order: true,
+          max_languages: 3, price_monthly: "149.00", currency: "MAD",
+          proration_quote: {
+            amount: "124.00", base_amount_due: "99.00", prorated_amount: "25.00",
+            currency: "MAD", basis: "invoice_period",
+            remaining_days: 15, period_days: 30,
+            period_start: "2026-12-06", period_end: "2027-01-05",
+            renewal_amount: "149.00",
+          },
+        }],
+      },
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerBilling.quoteBaseDue");
+    expect(wrapper.text()).toContain("124.00");
+  });
 });

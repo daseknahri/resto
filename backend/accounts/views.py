@@ -9164,7 +9164,7 @@ def _notify_admins_new_driver(customer):
 
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True)
+                Q(role=User.Roles.PLATFORM_SUPERADMIN) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)
@@ -13304,7 +13304,7 @@ def _alert_frozen_delivery_job(job, driver):
         from .notifications import record_notification
 
         admins = list(
-            User.objects.filter(Q(is_platform_admin=True) | Q(is_superuser=True))
+            User.objects.filter(Q(role=User.Roles.PLATFORM_SUPERADMIN) | Q(is_superuser=True))
             .exclude(email="")
             .values_list("email", flat=True)
             .distinct()

@@ -136,6 +136,7 @@ class TierUpgradeServiceTests(SimpleTestCase):
             "basis": "invoice_period", "subscription": None,
         }
         with patch("tenancy.menu_only.tenant_menu_only_mode", return_value=False), \
+                patch("sales.billing.sync_tenant_billing"), \
                 patch("sales.billing.upgrade_proration_quote", return_value=quote):
             with self.assertRaisesMessage(ValueError, "25.00 MAD"):
                 decide_tier_upgrade_request(
@@ -199,6 +200,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = TierUpgradeTargetsView.as_view()
 
+    @patch("sales.billing.sync_tenant_billing")
     @patch("sales.billing.upgrade_proration_quote")
     @patch("sales.billing.latest_subscription", return_value=None)
     @patch("sales.views.schema_context")
@@ -213,6 +215,7 @@ class TierUpgradeTargetsViewTests(SimpleTestCase):
         schema_context_mock,
         _latest_sub,
         quote_mock,
+        _sync_billing,
     ):
         from datetime import date
         from decimal import Decimal
