@@ -101,9 +101,14 @@ def lock_guest_cod(*, phone, ip, customer_id=None):
 # closing, or never confirming, is not customer abuse. Customer-side
 # cancels (customer_request / confirmation_failed / other / blank)
 # still count, so place-cancel churn keeps hitting the rate guard.
+# Next13 B carried: address_issue joins the restaurant side -- the
+# address failing to resolve is the restaurant/driver lane (medina
+# addressing), and burning an honest customer's daily quota for it
+# punished the wrong side; fake-address churn still hits the
+# no-show/block path when staff record it as such.
 _RESTAURANT_CANCEL_REASONS = (
     "out_of_stock", "too_busy", "closing_soon", "item_unavailable",
-    "no_response",
+    "no_response", "address_issue",
 )
 
 
