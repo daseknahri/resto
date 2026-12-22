@@ -4739,6 +4739,17 @@ class AdminCustomerDetailView(APIView):
                 # the old verification no longer applies.
                 _profile["email_verified"] = False
             _profile["email"] = _email
+        # Next14 C fresh: bool("false") SUSPENDED the customer/driver
+        # (and took them offline) or made a non-driver a driver --
+        # the opposite of the admin's intent, saved + audited.
+        # Strict boolean, validated before any save below.
+        for _flag in ("is_suspended", "is_driver"):
+            if (_flag in request.data
+                    and not isinstance(request.data[_flag], bool)):
+                return Response(
+                    {"detail": f"{_flag} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         reopened_deliveries = 0
         frozen_deliveries = 0
         # Run 8 G3b A2-31: suspend/reactivate + profile edit. The same PATCH route
@@ -4746,7 +4757,7 @@ class AdminCustomerDetailView(APIView):
         # takes them offline (mirrors the remove-driver path). NOTE (H-6): suspension
         # is enforced at login, ordering, driver status and wallet entry points.
         if "is_suspended" in request.data:
-            new_value = bool(request.data["is_suspended"])
+            new_value = request.data["is_suspended"]
             c.is_suspended = new_value
             _fields = ["is_suspended", "updated_at"]
             if new_value and c.is_driver_online:
@@ -4771,7 +4782,7 @@ class AdminCustomerDetailView(APIView):
                 {"customer_id": customer_id, "fields": sorted(_profile.keys())},
             )
         if "is_driver" in request.data:
-            new_value = bool(request.data["is_driver"])
+            new_value = request.data["is_driver"]
             was_driver = c.is_driver
             c.is_driver = new_value
             fields = ["is_driver", "updated_at"]
