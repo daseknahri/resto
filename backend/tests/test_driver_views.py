@@ -235,6 +235,8 @@ class DriverStatusViewTests(SimpleTestCase):
 # ── DriverPositionUpdateView ──────────────────────────────────────────────────
 
 class DriverPositionUpdateViewTests(SimpleTestCase):
+    # Next3-C: position write is row-locked (atomic) -- DB access.
+    databases = {"default"}
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = DriverPositionUpdateView.as_view()

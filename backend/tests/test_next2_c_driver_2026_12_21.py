@@ -180,7 +180,7 @@ class RideOfferMinimizationTests(SimpleTestCase):
         lc_qs = MagicMock()
         lc_qs.order_by.return_value.first.return_value = None
         open_qs = MagicMock()
-        open_qs.filter.return_value.__getitem__ = (
+        open_qs.filter.return_value.order_by.return_value.__getitem__ = (  # next3-C newest-first
             lambda self, sl: [own, other])
         calls = [0]
 

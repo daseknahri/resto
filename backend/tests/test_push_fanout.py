@@ -50,6 +50,8 @@ def _driver(i):
     d.id = i
     d.driver_lat = float(i)
     d.driver_lng = 0.0
+    from django.utils import timezone as _tz_driver
+    d.driver_position_updated_at = _tz_driver.now()  # next3-C fresh-GPS sort
     return d
 
 

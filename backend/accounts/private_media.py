@@ -187,6 +187,11 @@ class PrivateMediaServeView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
+    @property
+    def throttle_classes(self):
+        from .throttles import PrivateMediaThrottle
+        return [PrivateMediaThrottle]
+
     def get(self, request, token):
         try:
             payload = signing.loads(token, salt=_SALT,
@@ -223,6 +228,13 @@ class AdminDriverDocViewUrlView(APIView):
         from sales.permissions import IsPlatformAdmin
         return [IsPlatformAdmin]
 
+    @property
+    def throttle_classes(self):
+        # Next3-C: KYC mint follows the admin PII pattern (was the
+        # one unthrottled admin PII surface).
+        from .throttles import AdminPIIThrottle
+        return [AdminPIIThrottle]
+
     def get(self, request, driver_id, kind):
         field = DOC_FIELDS.get(kind)
         if not field:
@@ -257,6 +269,11 @@ class DriverOwnDocViewUrlView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+
+    @property
+    def throttle_classes(self):
+        from .throttles import RideDriverThrottle
+        return [RideDriverThrottle]
 
     def get(self, request, kind):
         customer_id = request.session.get("customer_id")

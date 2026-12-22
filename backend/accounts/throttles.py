@@ -582,3 +582,9 @@ class MenuPhotoImportThrottle(SimpleRateThrottle):
         else:
             ident = self.get_ident(request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class PrivateMediaThrottle(_IPThrottle):
+    """Next3-C: signed private-media serve is a bearer credential --
+    cap per-IP guessing/scraping (valid URLs are 300s, single file)."""
+    scope = "private_media"

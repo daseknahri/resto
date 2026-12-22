@@ -256,7 +256,26 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
                 status__in=DeliveryJob.ACTIVE_STATUSES,
             ).values_list("driver_id", flat=True)
         )
+        # Next3-C: mid-ride/package drivers and the order's own
+        # customer (self-dealing) were still pool-pushed -- accept
+        # 409s for both, and the push burned a broadcast-cap slot.
+        try:
+            from .models import RideRequest as _RR_pool
+            busy_ids |= set(
+                _RR_pool.objects.filter(driver_id__in=cand_ids)
+                .exclude(status__in=_RR_pool.TERMINAL_STATUSES)
+                .values_list("driver_id", flat=True))
+        except Exception:
+            logger.debug("pool broadcast ride-busy read failed", exc_info=True)
         excluded = set(busy_ids)
+        if job is not None:
+            try:
+                from .dispatch import _order_customer_id as _own_pool
+                _owner_id = _own_pool(job.tenant_id, job.order_number)
+                if _owner_id is not None:
+                    excluded.add(_owner_id)
+            except Exception:
+                logger.debug("pool broadcast owner read failed", exc_info=True)
         if job is not None:
             excluded |= set(job.declined_by or [])
             from django.utils import timezone as _tz
@@ -395,6 +414,38 @@ def notify_driver_job_offer_sync(driver_id, restaurant_name=None, offer=None) ->
         subs = list(CustomerPushSubscription.objects.filter(customer_id=driver_id))
     if not subs:
         return 0
+    # Next3-C: queued exclusive-offer push re-checks eligibility at
+    # SEND time (WS parity) -- a driver revoked/pending/papers-expired
+    # after enqueue must not be woken with payout/COD details. Online
+    # is required only for a live exclusive offer (expiry present);
+    # manual-assign/frozen nudges may legitimately reach an offline
+    # driver under an override.
+    try:
+        from .driver_gates import driver_can_work as _cw_offer
+        _ok_offer, _code_offer, _x_offer = _cw_offer(
+            cust, require_online=bool((offer or {}).get("offer_expires_at")))
+        if not _ok_offer:
+            return 0
+    except Exception:
+        logger.debug("offer push eligibility read failed", exc_info=True)
+        return 0
+    # The job behind the payload must still be this driver's to take
+    # (exclusive SEARCHING offer) or already theirs (manual/frozen).
+    _offer_job_id = (offer or {}).get("job_id")
+    if _offer_job_id:
+        try:
+            from .models import DeliveryJob as _DJ_offer
+            with schema_context("public"):
+                _job_offer = _DJ_offer.objects.filter(pk=_offer_job_id).first()
+            if _job_offer is None or not (
+                (_job_offer.status == _DJ_offer.Status.SEARCHING
+                 and _job_offer.offered_to_id == driver_id)
+                or _job_offer.driver_id == driver_id
+            ):
+                return 0
+        except Exception:
+            logger.debug("offer push job read failed", exc_info=True)
+            return 0
     loc = _driver_push_locale(cust, _JOB_OFFER_MESSAGES)
     if offer is None:
         offer = _live_offer_for_driver(driver_id)
@@ -1023,10 +1074,20 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
     pickup_lat = ride.pickup_lat
     pickup_lng = ride.pickup_lng
     if valid_coord(pickup_lat, pickup_lng):
+        from datetime import timedelta as _td_ride_push
+        from django.utils import timezone as _tz_ride_push
+        _fresh_since = _tz_ride_push.now() - _td_ride_push(seconds=300)
+
         def _dist(c):
-            if valid_coord(c.driver_lat, c.driver_lng):
+            # Next3-C: stale GPS sorts last (pool parity) -- a fix from
+            # yesterday must not win a dispatch-cap slot as "nearest".
+            _pos_at = getattr(c, "driver_position_updated_at", None)
+            from datetime import datetime as _dt_ride_push
+            if (isinstance(_pos_at, _dt_ride_push)
+                    and _pos_at >= _fresh_since
+                    and valid_coord(c.driver_lat, c.driver_lng)):
                 return haversine_km(pickup_lat, pickup_lng, c.driver_lat, c.driver_lng)
-            return 1e9  # no GPS — sort to end
+            return 1e9  # no/stale GPS -- sort to end
 
         candidates.sort(key=_dist)
     candidates = candidates[:_RIDE_DISPATCH_CAP]
