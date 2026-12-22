@@ -1272,6 +1272,23 @@ class AdminTenantLifecycleView(APIView):
                 detail = "Tenant reactivated."
                 audit_action = AdminAuditLog.Actions.TENANT_REACTIVATED
             else:
+                if tenant.lifecycle_status != Tenant.LifecycleStatus.CANCELED:
+                    # Materialise arrears up to the cancel date first
+                    # (21 Dec next3 A): sync skips canceled tenants and
+                    # reactivation shifts the anchor, so an elapsed
+                    # period never invoiced before cancel was lost
+                    # forever. Best-effort + logged: cancel must still
+                    # stop the tenant if billing sync is broken.
+                    try:
+                        from .billing import sync_tenant_billing
+
+                        sync_tenant_billing(tenant)
+                    except Exception:
+                        logger.exception(
+                            "lifecycle cancel: pre-cancel billing sync "
+                            "failed tenant_id=%s slug=%s",
+                            tenant.id, tenant.slug,
+                        )
                 tenant.is_active = False
                 tenant.lifecycle_status = Tenant.LifecycleStatus.CANCELED
                 tenant.canceled_at = now
@@ -1281,6 +1298,11 @@ class AdminTenantLifecycleView(APIView):
                 detail = "Tenant canceled."
                 audit_action = AdminAuditLog.Actions.TENANT_DEACTIVATED
 
+            # Never (re)build the tenant schema on a lifecycle flip:
+            # a freshly fetched Tenant has auto_create_schema=True, so
+            # save() would try to create a missing schema (and its
+            # concurrent-index migrations) inside this request.
+            tenant.auto_create_schema = False
             tenant.save(update_fields=update_fields)
             # All three actions flip lifecycle_status across the active<->non-active
             # line, which is the public marketplace/directory membership filter
@@ -2765,6 +2787,16 @@ class TierUpgradeRequestListCreateView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Sync before validating the current tier (21 Dec next3 A):
+        # a due scheduled downgrade must land first, or re-upgrading
+        # to the tier just left is refused by the serializer.
+        with schema_context(get_public_schema_name()):
+            _tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+            from .billing import sync_tenant_billing as _sync_billing
+
+            _sync_billing(_tenant_obj)
+            _tenant_obj.refresh_from_db(fields=["plan"])
+            tenant.plan = _tenant_obj.plan
         serializer = TierUpgradeRequestCreateSerializer(data=request.data, context={"tenant": tenant})
         serializer.is_valid(raise_exception=True)
 
@@ -2852,7 +2884,20 @@ class TierUpgradeTargetsView(APIView):
             from tenancy.menu_only import tenant_menu_only_mode
             _menu_only = tenant_menu_only_mode(tenant_obj)
             _current_code = "starter" if _menu_only else getattr(current_plan, "code", "")
-            plans = list(Plan.objects.all())
+            # One row per canonical tier (21 Dec next3 A): alias plan
+            # rows (basic/menu_whatsapp = starter) listed the same
+            # product twice at possibly different prices. Prefer the
+            # canonical-code row; keep an alias only when no canonical
+            # row exists for that tier.
+            _by_canonical = {}
+            for _plan in Plan.objects.all():
+                _canon = canonical_plan_code(_plan.code)
+                _existing = _by_canonical.get(_canon)
+                if _existing is None or (
+                    _plan.code == _canon and _existing.code != _canon
+                ):
+                    _by_canonical[_canon] = _plan
+            plans = list(_by_canonical.values())
             # Effective current plan: a menu-only tenant may sit on a
             # higher Plan row while paying the 99 MAD product; the
             # quote (and displayed current price) must start from what
@@ -2989,16 +3034,25 @@ class TierDowngradeView(APIView):
                 "refund_amount": str(result["refund_amount"]),
             },
         )
+        _applied = bool(result.get("applied"))
         return Response(
             {
                 "detail": (
-                    "Downgrade scheduled at renewal. Your current plan stays "
+                    "Downgrade applied: no paid period remained, so the "
+                    "lower plan is active now; no refund is due."
+                    if _applied
+                    else "Downgrade scheduled at renewal. Your current plan stays "
                     "active until then; no refund is due for the current period."
                 ),
                 "current_plan_code": external_plan_code(getattr(result["current_plan"], "code", "")),
-                "pending_plan_code": external_plan_code(getattr(result["pending_plan"], "code", "")),
+                "pending_plan_code": (
+                    None
+                    if _applied
+                    else external_plan_code(getattr(result["pending_plan"], "code", ""))
+                ),
                 "effective_date": result["effective_date"].isoformat(),
                 "refund_amount": str(result["refund_amount"]),
+                "applied": _applied,
             },
             status=status.HTTP_200_OK,
         )
@@ -4060,11 +4114,30 @@ class PublicPlanPricingView(APIView):
     throttle_classes = []
 
     def get(self, request):
-        plans = (
+        _rows = (
             Plan.objects.filter(Q(is_active=True) | Q(price_monthly__isnull=False))
             .order_by("id")
             .values("code", "price_monthly", "currency", "billing_period", "is_active")
         )
+        # One row per canonical tier (21 Dec next3 A): alias rows
+        # (basic/menu_whatsapp) emitted duplicate external codes and
+        # the landing map kept whichever came last. Prefer the
+        # canonical-code row, then a sellable row.
+        _by_canonical = {}
+        for _row in _rows:
+            _canon = canonical_plan_code(_row["code"])
+            _existing = _by_canonical.get(_canon)
+            if _existing is None:
+                _by_canonical[_canon] = _row
+            elif _row["code"] == _canon and _existing["code"] != _canon:
+                _by_canonical[_canon] = _row
+            elif (
+                _existing["code"] != _canon
+                and plan_not_sellable_reason(_existing) is not None
+                and plan_not_sellable_reason(_row) is None
+            ):
+                _by_canonical[_canon] = _row
+        plans = list(_by_canonical.values())
         response = Response([
             {
                 "code": external_plan_code(p["code"]),

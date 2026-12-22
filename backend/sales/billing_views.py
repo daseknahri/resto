@@ -111,7 +111,18 @@ def _existing_tenant_for_retry(email: str, password: str):
     if user is None:
         return None, None
     tenant_id = getattr(user, "tenant_id", None)
-    if tenant_id and user.check_password(password):
+    # Owner accounts only (21 Dec next3 A): a staff/customer account
+    # carries tenant_id too, and signing up with its own email +
+    # password returned that restaurant as a successful "retry"
+    # instead of the email_exists refusal -- a misleading success
+    # that can never become an owner account.
+    from accounts.models import User as _User
+
+    if (
+        tenant_id
+        and getattr(user, "role", None) == _User.Roles.TENANT_OWNER
+        and user.check_password(password)
+    ):
         tenant = Tenant.objects.filter(pk=tenant_id).select_related("plan").first()
         if tenant is not None:
             return user, tenant
@@ -245,7 +256,10 @@ class PublicSignupView(APIView):
         errors = {}
         if len(restaurant_name) < 2:
             errors["restaurant_name"] = "Restaurant name is required."
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        # 150 = username max_length: the owner username IS the email,
+        # so a longer address passed validation then 500'd inside
+        # provisioning, leaking the phone claim for an hour.
+        if len(email) > 150 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
             errors["email"] = "A valid email is required."
         phone_e164 = normalize_e164(phone_raw, "212")
         if not phone_e164:
@@ -347,7 +361,15 @@ class PublicSignupView(APIView):
                     created_at__lt=timezone.now() - timedelta(hours=1),
                 ).first()
                 if stale is not None:
-                    SignupPhoneClaim.objects.filter(pk=stale.pk).delete()
+                    # Conditional delete (21 Dec next3 A): re-check the
+                    # stale signature in the DELETE itself, so a claim
+                    # that gained a tenant between the read above and
+                    # here is never deleted from under a live signup.
+                    SignupPhoneClaim.objects.filter(
+                        pk=stale.pk,
+                        tenant__isnull=True,
+                        created_at__lt=timezone.now() - timedelta(hours=1),
+                    ).delete()
                     try:
                         with transaction.atomic():
                             phone_claim = SignupPhoneClaim.objects.create(
@@ -504,6 +526,11 @@ class AdminBillingInvoicesView(APIView):
             qs = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by")
             status_filter = (request.query_params.get("status") or "").strip().lower()
             if status_filter:
+                if status_filter not in SubscriptionInvoice.Status.values:
+                    return Response(
+                        {"detail": "Invalid status filter."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 qs = qs.filter(status=status_filter)
             # Collection ledger (21 Dec next2 A): unpaid invoices first,
             # oldest due first, so the rows an admin must collect never
@@ -519,6 +546,7 @@ class AdminBillingInvoicesView(APIView):
                         status__in=(
                             SubscriptionInvoice.Status.DUE,
                             SubscriptionInvoice.Status.OVERDUE,
+                            SubscriptionInvoice.Status.GRACE,
                             SubscriptionInvoice.Status.SUSPENDED,
                         ),
                         then=Value(0),

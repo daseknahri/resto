@@ -20,7 +20,7 @@
 
     <p v-if="message" role="status" class="text-sm text-emerald-300">{{ message }}</p>
     <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
-    <p v-if="!loading && !visible.length" class="text-sm text-slate-400">{{ t("adminBilling.empty") }}</p>
+    <p v-if="!loading && !invoices.length" class="text-sm text-slate-400">{{ t("adminBilling.empty") }}</p>
     <p v-if="hasMore" class="text-xs text-slate-400">{{ t("adminBilling.showingTruncated", { shown: invoices.length, total }) }}</p>
 
     <div class="space-y-3">
@@ -42,7 +42,7 @@
             <span class="ui-status-pill">{{ inv.status }}</span>
           </div>
         </div>
-        <div v-if="inv.status !== 'paid'" class="flex flex-wrap items-center gap-2">
+        <div v-if="inv.status !== 'paid' && inv.status !== 'void'" class="flex flex-wrap items-center gap-2">
           <select
             v-model="methods[inv.id]"
             class="ui-input max-w-[12rem] text-sm"

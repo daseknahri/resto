@@ -19,9 +19,13 @@ Safe by default: prints what it would do and changes nothing. Pass --apply to ac
     python manage.py enforce_subscriptions            # dry-run report
     python manage.py enforce_subscriptions --apply     # perform transitions (cron)
 """
-from django.core.management.base import BaseCommand
+import logging
+
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 
 def _send_renewal_reminder(tenant, grace_days: int) -> None:
@@ -102,13 +106,25 @@ class Command(BaseCommand):
                     if maybe_send_billing_reminder(_tenant, _state):
                         reminders_sent += 1
                 except Exception:
+                    # Never silent (21 Dec next3 A): a tenant whose
+                    # billing sync throws daily was invisible -- no
+                    # invoices, no reminders, no log line.
+                    logger.exception(
+                        "enforce_subscriptions: billing sync failed "
+                        "tenant_id=%s slug=%s",
+                        _tenant.id, _tenant.slug,
+                    )
                     continue
         grace_days = options["grace_days"]
         if grace_days is None:
             grace_days = Tenant.GRACE_PERIOD_DAYS
+        if grace_days < 0:
+            raise CommandError("--grace-days must be >= 0.")
 
         now = timezone.now()
-        today = now.date()
+        # Local date, matching sales.billing sync (21 Dec next3 A):
+        # now.date() is UTC and disagreed at the day boundary.
+        today = timezone.localdate()
         suspend_cutoff = now - timedelta(days=grace_days)
         Active = Tenant.LifecycleStatus.ACTIVE
         Suspended = Tenant.LifecycleStatus.SUSPENDED

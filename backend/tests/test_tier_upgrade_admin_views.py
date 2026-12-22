@@ -91,6 +91,17 @@ class TierUpgradeRequestListCreateViewTests(SimpleTestCase):
         req.user = user or _owner_user()
         if tenant is not None:
             req.tenant = tenant
+            # Stub the sync-first block (21 Dec next3 A): the view syncs
+            # billing before validating the current tier.
+            tenant_obj = SimpleNamespace(
+                plan=MagicMock(code="starter"),
+                refresh_from_db=lambda **kwargs: None,
+            )
+            with patch("sales.views.schema_context", return_value=_passthrough_cm()):
+                with patch("sales.views.Tenant") as mock_tenant:
+                    mock_tenant.objects.select_related.return_value.get.return_value = tenant_obj
+                    with patch("sales.billing.sync_tenant_billing"):
+                        return self.view(req)
         return self.view(req)
 
     def test_get_no_tenant_returns_403(self):
