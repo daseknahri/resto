@@ -117,13 +117,115 @@ payments_logger = logging.getLogger("payments")
 def _parse_coord(value, lo: float, hi: float) -> float | None:
     """Parse a latitude or longitude value, returning None for out-of-range or
     non-finite inputs (inf, NaN) to prevent corrupt coordinates reaching the DB."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         f = float(value)
     except (TypeError, ValueError):
         return None
     return f if (math.isfinite(f) and lo <= f <= hi) else None
+
+
+# Next4-C strict-input + row-lock helpers. JSON/form clients sometimes send
+# dict/list/bool where a string/bool/id belongs; coercing those with str() or
+# bool() stored reprs and turned the string "false" into True.
+def _strict_text_value(data, key, limit):
+    raw = data.get(key)
+    if raw is None:
+        return "", None
+    if not isinstance(raw, str):
+        return None, Response(
+            {"detail": f"{key} must be a string.", "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return raw.strip()[:limit], None
+
+
+def _strict_bool_value(raw, default=False):
+    if raw is None:
+        return default, False
+    if isinstance(raw, bool):
+        return raw, False
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("1", "true", "yes"):
+            return True, False
+        if text in ("0", "false", "no", ""):
+            return False, False
+    return default, True
+
+
+def _strict_positive_id(raw):
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 < raw <= 9223372036854775807 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text and len(text) <= 19 and text.isascii() and text.isdigit():
+            value = int(text)
+            return value if 0 < value <= 9223372036854775807 else None
+    return None
+
+
+def _customer_row_lock(customer):
+    """Context manager yielding the Customer row re-read under lock.
+
+    Register/status identity decisions must be made on the row an admin
+    approval/revoke serializes on, not on the session principal loaded
+    before that race. Mock harnesses in SimpleTestCase cannot query the
+    DB; only that specific forbidden-DB case falls back to the principal.
+    """
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _locked():
+        from django.db import transaction
+        from django.test.testcases import DatabaseOperationForbidden
+
+        yielded = False
+        try:
+            with transaction.atomic():
+                locked = (
+                    Customer.objects.select_for_update()
+                    .filter(pk=customer.pk)
+                    .first()
+                )
+                yielded = True
+                yield locked or customer
+        except (DatabaseOperationForbidden, RuntimeError) as exc:
+            # pytest-django raises RuntimeError instead of Django's
+            # DatabaseOperationForbidden for unmarked DB access.
+            if yielded or (
+                    isinstance(exc, RuntimeError)
+                    and "Database access not allowed" not in str(exc)):
+                raise
+            yield customer
+
+    return _locked()
+
+
+_CUSTOMER_DELIVERY_INTERNAL_KEYS = (
+    "platform_commission", "delivery_commission_rate_applied",
+    "delivery_commission_captured", "cash_collected",
+    "cash_short_amount", "cash_short_reason",
+    "delivery_review_flags", "freeze_reason",
+    "food_transfer_note", "pickup_override_reason",
+    "manual_assign_override_reason", "manually_assigned_by_role",
+    "manually_assigned_at", "failure_note", "release_reason",
+    "return_reason", "proof_gps_distance_km",
+    "pickup_gps_distance_km", "earnings_hold_until",
+    "earnings_released_at", "earnings_held",
+)
+
+
+def _strip_customer_delivery_internals(payload):
+    """Remove owner/admin ops fields from a customer delivery payload."""
+    for key in _CUSTOMER_DELIVERY_INTERNAL_KEYS:
+        payload.pop(key, None)
+    fee = dict(payload.get("fee_breakdown") or {})
+    fee.pop("platform_cut", None)
+    payload["fee_breakdown"] = fee
+    return payload
 
 
 def serialize_user_session(user):
@@ -8933,6 +9035,7 @@ def _serialize_delivery_job(
     db_config=None,
     include_staff_code: bool = False,
     ratings_viewer=None,
+    minimize_driver_contact: bool = False,
 ) -> dict:
     _slug, _name = _tenant_slug_name(job.tenant_id)
     # Merchant contact phone — lets the driver reach the restaurant when the
@@ -9092,24 +9195,53 @@ def _serialize_delivery_job(
     }
     if include_staff_code:
         data["pickup_handover_code"] = getattr(job, "pickup_handover_code", "") or ""
+    _live_driver_position = False
     if job.driver:
+        # Next4-C privacy: customer/token surfaces keep driver contact
+        # only through a short terminal grace. The job row otherwise
+        # became a permanent phone + current-GPS lookup for an old order.
+        from django.utils import timezone as _tz_ser
+
+        _ended_at = None
+        for _ended_field in ("delivered_at", "failed_at", "returned_at"):
+            _candidate = getattr(job, _ended_field, None)
+            if isinstance(_candidate, datetime):
+                _ended_at = _candidate
+                break
+        _contact_expired = bool(
+            minimize_driver_contact and job.is_terminal and (
+                _ended_at is None
+                or (_tz_ser.now() - _ended_at).total_seconds() > 7200
+            )
+        )
+        _driver_phone = "" if _contact_expired else (job.driver.phone or "")
         driver_data = {
             "id": job.driver.id,
             "name": job.driver.name or "",
-            "phone": job.driver.phone or "",
+            "phone": _driver_phone,
             "vehicle": getattr(job.driver, "driver_vehicle", "") or "",
             # Wave D-C: one-tap WhatsApp to the driver (customer tracking).
             # No driver photo exists on Customer — FE renders initials.
-            "whatsapp_url": _wa_url_ser(job.driver.phone or ""),
+            "whatsapp_url": _wa_url_ser(_driver_phone),
             "photo_url": "",
         }
         if include_driver_position:
-            driver_data["lat"] = job.driver.driver_lat
-            driver_data["lng"] = job.driver.driver_lng
-            driver_data["is_online"] = job.driver.is_driver_online
+            _pos_at = getattr(job.driver, "driver_position_updated_at", None)
+            _live_driver_position = bool(
+                not job.is_terminal
+                and isinstance(_pos_at, datetime)
+                and 0 <= (_tz_ser.now() - _pos_at).total_seconds() <= 300
+                and getattr(job.driver, "driver_lat", None) is not None
+                and getattr(job.driver, "driver_lng", None) is not None
+            )
+            driver_data["lat"] = (
+                job.driver.driver_lat if _live_driver_position else None)
+            driver_data["lng"] = (
+                job.driver.driver_lng if _live_driver_position else None)
+            driver_data["is_online"] = bool(
+                job.driver.is_driver_online and _live_driver_position)
             driver_data["position_updated_at"] = (
-                job.driver.driver_position_updated_at.isoformat()
-                if job.driver.driver_position_updated_at else None
+                _pos_at.isoformat() if _live_driver_position else None
             )
             # Driver's average customer rating (best-effort; customer-facing tracking only).
             if driver_rating_map is not None:
@@ -9162,7 +9294,7 @@ def _serialize_delivery_job(
     # current position to the current leg's target — the restaurant before pickup, the
     # customer after. Real street route when DELIVERY_OSRM_URL is set, else a straight
     # line. Only on live-tracking calls for an active (non-terminal) job with a driver fix.
-    if include_driver_position and job.driver and not job.is_terminal:
+    if include_driver_position and job.driver and _live_driver_position:
         from .models import DeliveryJob as _DJ
         _dlat = getattr(job.driver, "driver_lat", None)
         _dlng = getattr(job.driver, "driver_lng", None)
@@ -9212,18 +9344,22 @@ def _validate_fee_tiers(tiers):
     """
     if not isinstance(tiers, list):
         return None, "fee_tiers must be a list of {km_up_to, fee} tiers."
+    if len(tiers) > 20:
+        return None, "fee_tiers must contain at most 20 tiers."
 
     def _num(value):
         if isinstance(value, bool):
             return None
         if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
+            number = float(value)
+        elif isinstance(value, str):
             try:
-                return float(value.strip())
+                number = float(value.strip())
             except ValueError:
                 return None
-        return None
+        else:
+            return None
+        return number if math.isfinite(number) else None
 
     cleaned = []
     for i, tier in enumerate(tiers):
@@ -9276,7 +9412,7 @@ def _valid_polygon(polygon) -> bool:
     """Each polygon point must be a {lat, lng} dict with numeric coordinates
     in range: lat -90..90, lng -180..180 (Run 8 G3b A2-35). Bools are not
     numbers; NaN/inf fail the range check."""
-    if not isinstance(polygon, list) or len(polygon) < 3:
+    if not isinstance(polygon, list) or not 3 <= len(polygon) <= 200:
         return False
     for pt in polygon:
         if not isinstance(pt, dict):
@@ -9445,13 +9581,19 @@ class DriverRegisterView(APIView):
     # so this gates on IsCustomer, not driver status).
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def post(self, request, *args, **kwargs):
-        # IsCustomer guarantees request.user is the signed-in Customer principal.
-        customer = request.user
+        # Next4-C: decide identity/demotion on the locked current row,
+        # not the principal loaded before a concurrent admin approval.
+        with _customer_row_lock(request.user) as customer:
+            return self._post_locked(request, customer, *args, **kwargs)
 
+    def _post_locked(self, request, customer, *args, **kwargs):
         # Identity: platform driver needs a name + phone on the account.
-        name = str(request.data.get("name") or "").strip()[:80]
+        name, _name_err = _strict_text_value(request.data, "name", 80)
+        if _name_err:
+            return _name_err
         _name_changed = bool(name and name != (customer.name or ""))
         if _name_changed:
             customer.name = name
@@ -9462,15 +9604,23 @@ class DriverRegisterView(APIView):
         # Next3-C: re-registering with the SAME name is not an identity
         # change (it demoted approved drivers to pending).
         fields = ["name"] if _name_changed else []
-        vehicle = str(request.data.get("vehicle") or "").strip()[:120]
+        vehicle, _vehicle_err = _strict_text_value(
+            request.data, "vehicle", 120)
+        if _vehicle_err:
+            return _vehicle_err
         if vehicle and vehicle != (customer.driver_vehicle or ""):
             customer.driver_vehicle = vehicle
             fields.append("driver_vehicle")
         # Next2-C: an omitted vehicle_type preserves the driver's
         # existing type (defaulting to motorbike silently demoted an
         # approved car driver to pending on a partial re-register).
-        vtype = str(request.data.get("vehicle_type")
-                    or customer.driver_vehicle_type or "motorbike").strip().lower()
+        _raw_vtype = request.data.get("vehicle_type")
+        if _raw_vtype is not None and not isinstance(_raw_vtype, str):
+            return Response(
+                {"detail": "vehicle_type must be motorbike, car or bicycle.",
+                 "code": "bad_vehicle_type"}, status=400)
+        vtype = ((_raw_vtype or "").strip().lower()
+                 or customer.driver_vehicle_type or "motorbike")
         if vtype not in {v for v, _ in Customer.VEHICLE_TYPE_CHOICES}:
             return Response({"detail": "vehicle_type must be motorbike, car or bicycle."}, status=400)
         if vtype != (customer.driver_vehicle_type or ""):
@@ -9478,7 +9628,9 @@ class DriverRegisterView(APIView):
             fields.append("driver_vehicle_type")
         for field, key, limit in (("driver_plate", "plate", 30),
                                   ("driver_zone_name", "zone", 80)):
-            val = str(request.data.get(key) or "").strip()[:limit]
+            val, _val_err = _strict_text_value(request.data, key, limit)
+            if _val_err:
+                return _val_err
             if val and val != (getattr(customer, field) or ""):
                 setattr(customer, field, val)
                 fields.append(field)
@@ -9586,6 +9738,7 @@ class DriverStatusView(APIView):
     # own is_driver gate below.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -9633,9 +9786,13 @@ class DriverStatusView(APIView):
         })
 
     def patch(self, request, *args, **kwargs):
-        # IsCustomer guarantees request.user is the signed-in Customer principal; the
-        # driver gate stays here so the 404 contract is preserved.
-        customer = request.user
+        # Next4-C: online/vehicle decisions use the locked current row;
+        # a revoke/approval racing the session principal cannot be undone
+        # by saving stale fields. The 404 contract is preserved below.
+        with _customer_row_lock(request.user) as customer:
+            return self._patch_locked(request, customer, *args, **kwargs)
+
+    def _patch_locked(self, request, customer, *args, **kwargs):
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
         # H-6: explicit guard (defense-in-depth — C6-1 already 401s here).
@@ -9652,9 +9809,9 @@ class DriverStatusView(APIView):
             _raw_online = request.data["online"]
             if isinstance(_raw_online, bool):
                 online = _raw_online
-            elif str(_raw_online).strip().lower() in ("1", "true", "yes"):
+            elif isinstance(_raw_online, str) and _raw_online.strip().lower() in ("1", "true", "yes"):
                 online = True
-            elif str(_raw_online).strip().lower() in ("0", "false", "no", ""):
+            elif isinstance(_raw_online, str) and _raw_online.strip().lower() in ("0", "false", "no", ""):
                 online = False
             else:
                 return Response(
@@ -9724,9 +9881,11 @@ class DriverStatusView(APIView):
                     update_fields += ["driver_verification_status",
                                       "driver_car_approved"]
 
-        zone = request.data.get("zone")
-        if zone is not None:
-            customer.driver_zone_name = str(zone).strip()[:80]
+        if "zone" in request.data:
+            zone, _zone_err = _strict_text_value(request.data, "zone", 80)
+            if _zone_err:
+                return _zone_err
+            customer.driver_zone_name = zone
             update_fields.append("driver_zone_name")
         customer.save(update_fields=update_fields)
 
@@ -10077,6 +10236,7 @@ class DriverJobListView(APIView):
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -10996,6 +11156,7 @@ class DriverDestinationView(APIView):
 
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def get(self, request, *args, **kwargs):
         customer, err = _require_driver(request)
@@ -11013,7 +11174,12 @@ class DriverDestinationView(APIView):
 
         data = request.data
         update_fields = ["updated_at"]
-        if data.get("clear"):
+        _clear, _clear_bad = _strict_bool_value(data.get("clear"), False)
+        if _clear_bad:
+            return Response(
+                {"detail": "clear must be a boolean.", "code": "bad_clear"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if _clear:
             customer.driver_destination_lat = None
             customer.driver_destination_lng = None
             customer.driver_destination_label = ""
@@ -11036,8 +11202,10 @@ class DriverDestinationView(APIView):
                 update_fields += ["driver_destination_lat",
                                   "driver_destination_lng"]
             if "label" in data:
-                customer.driver_destination_label = str(
-                    data.get("label") or "")[:160]
+                _label, _label_err = _strict_text_value(data, "label", 160)
+                if _label_err:
+                    return _label_err
+                customer.driver_destination_label = _label
                 update_fields.append("driver_destination_label")
             if "radius_km" in data:
                 try:
@@ -11058,14 +11226,9 @@ class DriverDestinationView(APIView):
                 update_fields.append("driver_destination_radius_km")
             if "filter_enabled" in data:
                 # Next3-C strict parse: "false" must not enable.
-                _raw_enabled = data.get("filter_enabled")
-                if isinstance(_raw_enabled, bool):
-                    enabled = _raw_enabled
-                elif str(_raw_enabled).strip().lower() in ("1", "true", "yes"):
-                    enabled = True
-                elif str(_raw_enabled).strip().lower() in ("0", "false", "no", ""):
-                    enabled = False
-                else:
+                enabled, _enabled_bad = _strict_bool_value(
+                    data.get("filter_enabled"), False)
+                if _enabled_bad:
                     return Response(
                         {"detail": "filter_enabled must be a boolean.",
                          "code": "bad_filter_enabled"},
@@ -11111,8 +11274,31 @@ def _validate_shift_payload(data):
         return None, Response(
             {"detail": "Shift start and end must differ.",
              "code": "bad_time"}, status=status.HTTP_400_BAD_REQUEST)
+    is_active, _active_bad = _strict_bool_value(
+        data.get("is_active", True), True)
+    if _active_bad:
+        return None, Response(
+            {"detail": "is_active must be a boolean.",
+             "code": "bad_is_active"}, status=status.HTTP_400_BAD_REQUEST)
     return {"weekday": weekday, "start_time": start, "end_time": end,
-            "is_active": bool(data.get("is_active", True))}, None
+            "is_active": is_active}, None
+
+
+MAX_DRIVER_SHIFTS = 28
+
+
+def _shift_cap_error(DriverShift, driver, cleaned):
+    """409 when a new window would exceed the per-driver schedule cap."""
+    exists = DriverShift.objects.filter(
+        driver=driver, weekday=cleaned["weekday"],
+        start_time=cleaned["start_time"],
+        end_time=cleaned["end_time"]).exists()
+    if not exists and DriverShift.objects.filter(
+            driver=driver).count() >= MAX_DRIVER_SHIFTS:
+        return Response(
+            {"detail": "Shift limit reached for this driver.",
+             "code": "shift_limit"}, status=status.HTTP_409_CONFLICT)
+    return None
 
 
 class DriverShiftsView(APIView):
@@ -11121,6 +11307,7 @@ class DriverShiftsView(APIView):
 
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def get(self, request, *args, **kwargs):
         customer, err = _require_driver(request)
@@ -11151,6 +11338,9 @@ class DriverShiftsView(APIView):
         cleaned, err = _validate_shift_payload(request.data)
         if err:
             return err
+        _cap_err = _shift_cap_error(DriverShift, customer, cleaned)
+        if _cap_err:
+            return _cap_err
         shift, created = DriverShift.objects.get_or_create(
             driver=customer, weekday=cleaned["weekday"],
             start_time=cleaned["start_time"], end_time=cleaned["end_time"],
@@ -11195,7 +11385,8 @@ class DriverSupportView(APIView):
 
         from .models import DriverIncident
 
-        incidents = DriverIncident.objects.filter(driver=customer)[:20]
+        incidents = DriverIncident.objects.filter(
+            driver=customer).order_by("-created_at", "-id")[:20]
         return Response({
             **support_state(),
             "incidents": [serialize_incident(i) for i in incidents],
@@ -11213,12 +11404,22 @@ class DriverSupportView(APIView):
         from .models import DeliveryJob, DriverIncident
 
         data = request.data
-        kind = str(data.get("kind") or "sos").strip().lower()
+        _kind_text, _kind_err = _strict_text_value(data, "kind", 20)
+        if _kind_err:
+            return _kind_err
+        kind = (_kind_text or "sos").lower()
         if kind not in DriverIncident.Kind.values:
             return Response(
                 {"detail": "kind must be sos, accident, breakdown, support or other.",
                  "code": "bad_kind"}, status=status.HTTP_400_BAD_REQUEST)
-        key = str(data.get("idempotency_key") or "").strip()[:120] or None
+        _key_text, _key_err = _strict_text_value(
+            data, "idempotency_key", 120)
+        if _key_err:
+            return _key_err
+        key = _key_text or None
+        message, _message_err = _strict_text_value(data, "message", 500)
+        if _message_err:
+            return _message_err
         if key:
             existing = DriverIncident.objects.filter(
                 idempotency_key=key).select_related("driver", "job").first()
@@ -11233,6 +11434,11 @@ class DriverSupportView(APIView):
                      "duplicate": True, **support_state()},
                     status=status.HTTP_200_OK)
         lat = lng = None
+        if (data.get("lat") is None) != (data.get("lng") is None):
+            return Response(
+                {"detail": "lat and lng must be sent together.",
+                 "code": "bad_coordinates"},
+                status=status.HTTP_400_BAD_REQUEST)
         if data.get("lat") is not None and data.get("lng") is not None:
             lat = _parse_coord(data.get("lat"), -90, 90)
             lng = _parse_coord(data.get("lng"), -180, 180)
@@ -11242,14 +11448,24 @@ class DriverSupportView(APIView):
                      "code": "bad_coordinates"},
                     status=status.HTTP_400_BAD_REQUEST)
         if lat is None and customer.driver_lat is not None:
-            lat, lng = customer.driver_lat, customer.driver_lng
+            # Only a fresh stored fix may stand in for an SOS location;
+            # a stale fix can send help to where the driver was hours ago.
+            from django.utils import timezone as _tz_support
+
+            _pos_at = getattr(customer, "driver_position_updated_at", None)
+            if isinstance(_pos_at, datetime) and 0 <= (
+                    _tz_support.now() - _pos_at).total_seconds() <= 300:
+                lat, lng = customer.driver_lat, customer.driver_lng
         job = None
-        job_id = data.get("job_id")
-        if job_id and (isinstance(job_id, bool)
-                       or not str(job_id).strip().isdigit()):
-            return Response(
-                {"detail": "job_id must be an integer.", "code": "bad_job_id"},
-                status=status.HTTP_400_BAD_REQUEST)
+        _raw_job_id = data.get("job_id")
+        job_id = None
+        if _raw_job_id not in (None, ""):
+            job_id = _strict_positive_id(_raw_job_id)
+            if job_id is None:
+                return Response(
+                    {"detail": "job_id must be an integer.",
+                     "code": "bad_job_id"},
+                    status=status.HTTP_400_BAD_REQUEST)
         if job_id:
             job = DeliveryJob.objects.filter(
                 pk=job_id, driver=customer).first()
@@ -11266,7 +11482,7 @@ class DriverSupportView(APIView):
         try:
             incident = DriverIncident.objects.create(
                 driver=customer, job=job, kind=kind,
-                message=str(data.get("message") or "")[:500],
+                message=message,
                 lat=lat, lng=lng, idempotency_key=key)
         except IntegrityError:
             existing = DriverIncident.objects.filter(
@@ -11292,6 +11508,7 @@ class AdminDriverShiftsView(APIView):
     DELETE /api/admin/driver-shifts/<id>/."""
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def get(self, request, *args, **kwargs):
         from accounts.delivery_scale import serialize_shift
@@ -11300,10 +11517,23 @@ class AdminDriverShiftsView(APIView):
 
         qs = DriverShift.objects.select_related("driver").order_by(
             "driver_id", "weekday", "start_time")
-        driver_id = request.query_params.get("driver_id")
-        if driver_id:
+        _raw_driver_id = request.query_params.get("driver_id")
+        if _raw_driver_id:
+            driver_id = _strict_positive_id(_raw_driver_id)
+            if driver_id is None:
+                return Response(
+                    {"detail": "driver_id must be an integer.",
+                     "code": "bad_driver_id"},
+                    status=status.HTTP_400_BAD_REQUEST)
             qs = qs.filter(driver_id=driver_id)
         rows = list(qs[:1000])
+        try:
+            log_admin_action(
+                action="driver_shifts_viewed", request=request,
+                target_repr="driver_shifts",
+                metadata={"count": len(rows)})
+        except Exception:
+            pass
         return Response({
             "results": [
                 {**serialize_shift(r),
@@ -11316,14 +11546,23 @@ class AdminDriverShiftsView(APIView):
     def post(self, request, *args, **kwargs):
         from .models import Customer, DriverShift
 
+        driver_id = _strict_positive_id(request.data.get("driver_id"))
+        if driver_id is None:
+            return Response(
+                {"detail": "driver_id must be an integer.",
+                 "code": "bad_driver_id"},
+                status=status.HTTP_400_BAD_REQUEST)
         driver = Customer.objects.filter(
-            pk=request.data.get("driver_id"), is_driver=True).first()
+            pk=driver_id, is_driver=True).first()
         if driver is None:
             return Response({"detail": "Driver not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
         cleaned, err = _validate_shift_payload(request.data)
         if err:
             return err
+        _cap_err = _shift_cap_error(DriverShift, driver, cleaned)
+        if _cap_err:
+            return _cap_err
         shift, created = DriverShift.objects.get_or_create(
             driver=driver, weekday=cleaned["weekday"],
             start_time=cleaned["start_time"], end_time=cleaned["end_time"],
@@ -11333,6 +11572,13 @@ class AdminDriverShiftsView(APIView):
             shift.save(update_fields=["is_active", "updated_at"])
         from accounts.delivery_scale import serialize_shift
 
+        try:
+            log_admin_action(
+                action="driver_shift_saved", request=request,
+                target_repr=f"driver:{driver.id}:shift:{shift.id}",
+                metadata={"created": created})
+        except Exception:
+            pass
         return Response(
             {**serialize_shift(shift), "driver_name": driver.name or ""},
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
@@ -11344,6 +11590,12 @@ class AdminDriverShiftsView(APIView):
         if not deleted:
             return Response({"detail": "Shift not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
+        try:
+            log_admin_action(
+                action="driver_shift_deleted", request=request,
+                target_repr=f"shift:{shift_id}", metadata={})
+        except Exception:
+            pass
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -13084,26 +13336,12 @@ class OrderTrackingView(APIView):
         if _is_owner:
             _payload = _serialize_delivery_job(
                 job, include_driver_position=True, business_type=_tracking_bt,
-                ratings_viewer="customer",
+                ratings_viewer="customer", minimize_driver_contact=True,
             )
-            # Next3-C: internal ops fields never ride the customer
-            # tracking payload (commission/cash/freeze/override/review
-            # evidence is owner/admin territory).
-            for _internal_key in (
-                    "platform_commission", "delivery_commission_rate_applied",
-                    "delivery_commission_captured", "cash_collected",
-                    "cash_short_amount", "cash_short_reason",
-                    "delivery_review_flags", "freeze_reason",
-                    "food_transfer_note", "pickup_override_reason",
-                    "manual_assign_override_reason", "manually_assigned_by_role",
-                    "manually_assigned_at", "failure_note", "release_reason",
-                    "return_reason", "proof_gps_distance_km",
-                    "pickup_gps_distance_km", "earnings_hold_until",
-                    "earnings_released_at", "earnings_held"):
-                _payload.pop(_internal_key, None)
-            _fee = dict(_payload.get("fee_breakdown") or {})
-            _fee.pop("platform_cut", None)
-            _payload["fee_breakdown"] = _fee
+            # Next3-C/Next4-C: internal ops fields never ride the
+            # customer tracking payload (commission/cash/freeze/
+            # override/review evidence is owner/admin territory).
+            _strip_customer_delivery_internals(_payload)
             # Only the owner mints/shares the guest link.
             _payload["guest_tracking_token"] = make_guest_tracking_token(
                 tenant.id, order_number)
@@ -13956,6 +14194,7 @@ class AdminDriverApprovalView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, driver_id, *args, **kwargs):
         _action = request.path.rstrip("/").rsplit("/", 1)[-1]
@@ -14262,6 +14501,7 @@ class DriverEarningsView(APIView):
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -14403,6 +14643,7 @@ class DriverCashoutCancelView(APIView):
     # the previous behavior) — ownership is already enforced by the driver_id filter below.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def post(self, request, request_id, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -14441,6 +14682,7 @@ class DriverCashoutHistoryView(APIView):
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -14573,6 +14815,7 @@ class DriverCashHandInCancelView(APIView):
 
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def post(self, request, handin_id, *args, **kwargs):
         from .cash_service import CashHandInError, _serialize_handin, resolve_handin
@@ -14617,6 +14860,7 @@ class AdminDriverCashHandInActionView(APIView):
     or rejects the pending hand-in. Confirm is idempotent."""
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, handin_id, *args, **kwargs):
         from .cash_service import (
@@ -14666,6 +14910,7 @@ class AdminResolveFrozenJobView(APIView):
     owner has the same actions on OwnerDeliveryJobActionView)."""
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, job_id, *args, **kwargs):
         from accounts.delivery_service import (
@@ -14724,6 +14969,7 @@ class DriverDeliveriesView(APIView):
     # IDENTITY-1 sweep: single-role driver view; keeps its own is_driver 404 contract.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -15138,6 +15384,7 @@ class AdminDeliveryZoneListCreateView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def get(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
@@ -15153,11 +15400,18 @@ class AdminDeliveryZoneListCreateView(APIView):
         from django_tenants.utils import schema_context
 
         data = request.data
-        name = str(data.get("name") or "").strip()
-        city = str(data.get("city") or "").strip()
+        name, _name_err = _strict_text_value(data, "name", 120)
+        if _name_err:
+            return _name_err
+        city, _city_err = _strict_text_value(data, "city", 120)
+        if _city_err:
+            return _city_err
         polygon = data.get("polygon") or []
         # Wave D-D: radius zones carry centre+radius, polygon optional.
-        shape_type = str(data.get("shape_type") or "polygon").strip().lower()
+        _shape_text, _shape_err = _strict_text_value(data, "shape_type", 20)
+        if _shape_err:
+            return _shape_err
+        shape_type = (_shape_text or "polygon").lower()
         if shape_type not in ("polygon", "radius"):
             return Response(
                 {"detail": "shape_type must be polygon or radius.",
@@ -15176,24 +15430,19 @@ class AdminDeliveryZoneListCreateView(APIView):
                 status=400,
             )
 
-        center_lat = data.get("center_lat")
-        center_lng = data.get("center_lng")
-        try:
-            center_lat = float(center_lat) if center_lat is not None else None
-            center_lng = float(center_lng) if center_lng is not None else None
-        except (TypeError, ValueError):
+        _raw_center_lat = data.get("center_lat")
+        _raw_center_lng = data.get("center_lng")
+        center_lat = (
+            _parse_coord(_raw_center_lat, -90, 90)
+            if _raw_center_lat is not None else None)
+        center_lng = (
+            _parse_coord(_raw_center_lng, -180, 180)
+            if _raw_center_lng is not None else None)
+        if (_raw_center_lat is not None and center_lat is None) or (
+                _raw_center_lng is not None and center_lng is None):
             return Response(
-                {"detail": "center_lat and center_lng must be numbers."},
+                {"detail": "center_lat and center_lng must be valid coordinates."},
                 status=400,
-            )
-        # Run 8 G3b A2-35: centre coordinates are lat/lng too — range-check them.
-        if center_lat is not None and not -90 <= center_lat <= 90:
-            return Response(
-                {"detail": "center_lat must be between -90 and 90."}, status=400
-            )
-        if center_lng is not None and not -180 <= center_lng <= 180:
-            return Response(
-                {"detail": "center_lng must be between -180 and 180."}, status=400
             )
         approx_radius_km, radius_error = _validate_radius(
             data.get("approx_radius_km", 5.0)
@@ -15208,6 +15457,12 @@ class AdminDeliveryZoneListCreateView(APIView):
         fee_tiers, fee_error = _validate_fee_tiers(data.get("fee_tiers") or [])
         if fee_error:
             return Response({"detail": fee_error}, status=400)
+        is_active, _active_bad = _strict_bool_value(
+            data.get("is_active", True), True)
+        if _active_bad:
+            return Response(
+                {"detail": "is_active must be a boolean.",
+                 "code": "bad_is_active"}, status=400)
 
         with schema_context("public"):
             zone = DeliveryZone.objects.create(
@@ -15218,7 +15473,7 @@ class AdminDeliveryZoneListCreateView(APIView):
                 center_lat=center_lat,
                 center_lng=center_lng,
                 approx_radius_km=approx_radius_km,
-                is_active=bool(data.get("is_active", True)),
+                is_active=is_active,
                 fee_tiers=fee_tiers,
             )
         # A delivery zone sets fee_tiers (what customers are charged) — audit its creation.
@@ -15240,6 +15495,7 @@ class AdminDeliveryZoneDetailView(APIView):
     """GET/PATCH/DELETE /api/admin/delivery-zones/<zone_id>/ — platform admin only."""
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def _get_zone(self, zone_id):
         from .models import DeliveryZone
@@ -15272,10 +15528,17 @@ class AdminDeliveryZoneDetailView(APIView):
             update_fields = []
             for field in ("name", "city"):
                 if field in data and data[field]:
-                    setattr(zone, field, str(data[field]).strip())
+                    _text, _text_err = _strict_text_value(data, field, 120)
+                    if _text_err:
+                        return _text_err
+                    setattr(zone, field, _text)
                     update_fields.append(field)
             if "shape_type" in data:
-                _shape = str(data["shape_type"] or "").strip().lower()
+                _shape_text, _shape_err = _strict_text_value(
+                    data, "shape_type", 20)
+                if _shape_err:
+                    return _shape_err
+                _shape = (_shape_text or "").lower()
                 if _shape not in ("polygon", "radius"):
                     return Response(
                         {"detail": "shape_type must be polygon or radius.",
@@ -15303,18 +15566,24 @@ class AdminDeliveryZoneDetailView(APIView):
             # leaves the in-memory zone untouched; only fields present in the
             # payload are range-checked (a legacy out-of-range stored value
             # must not block an unrelated PATCH).
-            try:
-                new_lat = zone.center_lat
-                new_lng = zone.center_lng
-                if "center_lat" in data:
-                    new_lat = float(data["center_lat"]) if data["center_lat"] is not None else None
-                if "center_lng" in data:
-                    new_lng = float(data["center_lng"]) if data["center_lng"] is not None else None
-            except (TypeError, ValueError):
-                return Response(
-                    {"detail": "center_lat and center_lng must be numbers."},
-                    status=400,
-                )
+            new_lat = zone.center_lat
+            new_lng = zone.center_lng
+            if "center_lat" in data:
+                new_lat = (
+                    _parse_coord(data["center_lat"], -90, 90)
+                    if data["center_lat"] is not None else None)
+                if data["center_lat"] is not None and new_lat is None:
+                    return Response(
+                        {"detail": "center_lat must be a valid coordinate."},
+                        status=400)
+            if "center_lng" in data:
+                new_lng = (
+                    _parse_coord(data["center_lng"], -180, 180)
+                    if data["center_lng"] is not None else None)
+                if data["center_lng"] is not None and new_lng is None:
+                    return Response(
+                        {"detail": "center_lng must be a valid coordinate."},
+                        status=400)
             # Run 8 G3b A2-35: centre coordinates are lat/lng too — range-check them.
             if "center_lat" in data:
                 if new_lat is not None and not -90 <= new_lat <= 90:
@@ -15337,7 +15606,13 @@ class AdminDeliveryZoneDetailView(APIView):
                 zone.approx_radius_km = radius
                 update_fields.append("approx_radius_km")
             if "is_active" in data:
-                zone.is_active = bool(data["is_active"])
+                _active, _active_bad = _strict_bool_value(
+                    data["is_active"], zone.is_active)
+                if _active_bad:
+                    return Response(
+                        {"detail": "is_active must be a boolean.",
+                         "code": "bad_is_active"}, status=400)
+                zone.is_active = _active
                 update_fields.append("is_active")
             if "fee_tiers" in data:
                 fee_tiers, fee_error = _validate_fee_tiers(data["fee_tiers"])
@@ -15397,6 +15672,7 @@ class AdminDeliveryZoneCheckView(APIView):
     the point."""
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, *args, **kwargs):
         from .models import DeliveryZone
@@ -15409,7 +15685,14 @@ class AdminDeliveryZoneCheckView(APIView):
                 {"detail": "lat and lng must be valid coordinates.",
                  "code": "bad_coordinates"}, status=400)
         with schema_context("public"):
-            zone_id = request.data.get("zone_id")
+            _raw_zone_id = request.data.get("zone_id")
+            zone_id = None
+            if _raw_zone_id not in (None, ""):
+                zone_id = _strict_positive_id(_raw_zone_id)
+                if zone_id is None:
+                    return Response(
+                        {"detail": "zone_id must be an integer.",
+                         "code": "bad_zone_id"}, status=400)
             if zone_id:
                 zone = DeliveryZone.objects.filter(pk=zone_id).first()
                 if zone is None:
@@ -15434,6 +15717,7 @@ class OwnerDeliveryZoneView(APIView):
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Owner access required.").
     permission_classes = [IsTenantOwner]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
@@ -15465,9 +15749,14 @@ class OwnerDeliveryRadiusUpdateView(APIView):
 
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Owner access required.").
     permission_classes = [IsTenantOwner]
+    throttle_classes = [DriverStatusUpdateThrottle]
 
     def patch(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
+        if isinstance(request.data.get("delivery_radius_km"), bool):
+            return Response(
+                {"detail": "delivery_radius_km must be a positive number."},
+                status=400)
         try:
             radius = float(request.data.get("delivery_radius_km", 0))
             # Gap 15 Dec: NaN passed `radius < 0` and Infinity was
@@ -15646,6 +15935,7 @@ class AdminCreateDeliveryJobView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
@@ -15981,6 +16271,7 @@ class AdminDeliveryJobActionView(APIView):
     """
 
     permission_classes = [IsPlatformAdmin]
+    throttle_classes = [AdminPIIThrottle]
 
     MAX_REDISPATCH = 3
 
@@ -15990,7 +16281,11 @@ class AdminDeliveryJobActionView(APIView):
         from sales.audit import log_admin_action
         from .models import DeliveryJob as _DJob
 
-        action = (request.data.get("action") or "").strip()
+        _action_text, _action_err = _strict_text_value(
+            request.data, "action", 40)
+        if _action_err:
+            return _action_err
+        action = _action_text
         if action not in ("redispatch", "cancel", "assign", "confirm_return",
                           "resolve_frozen_reassign", "resolve_frozen_fail"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
@@ -16002,15 +16297,22 @@ class AdminDeliveryJobActionView(APIView):
                 FrozenResolutionError,
                 resolve_frozen_job,
             )
+            _note_text, _note_err = _strict_text_value(
+                request.data, "food_transfer_note", 500)
+            if _note_err:
+                return _note_err
+            _reason_text, _reason_err = _strict_text_value(
+                request.data, "reason", 500)
+            if _reason_err:
+                return _reason_err
             try:
                 job = resolve_frozen_job(
                     job_id,
                     action=("reassign" if action == "resolve_frozen_reassign"
                             else "fail"),
                     driver_id=request.data.get("driver_id"),
-                    food_transfer_note=str(
-                        request.data.get("food_transfer_note") or ""),
-                    reason=str(request.data.get("reason") or ""),
+                    food_transfer_note=_note_text,
+                    reason=_reason_text,
                     actor_user_id=getattr(request.user, "id", None),
                 )
             except FrozenResolutionError as e:
@@ -16096,8 +16398,11 @@ class AdminDeliveryJobActionView(APIView):
                     business_type=_job_cr.business_type or "restaurant")
                 return Response(_data_cr, status=_resp_cr.status_code)
             return _resp_cr
-        _order_resolution = str(
-            request.data.get("order_resolution") or "refund_cancel").strip()
+        _resolution_text, _resolution_err = _strict_text_value(
+            request.data, "order_resolution", 40)
+        if _resolution_err:
+            return _resolution_err
+        _order_resolution = _resolution_text or "refund_cancel"
         if action == "cancel" and _order_resolution not in ("refund_cancel", "rejob"):
             return Response(
                 {"detail": "order_resolution must be 'refund_cancel' or 'rejob'.",
@@ -16117,7 +16422,7 @@ class AdminDeliveryJobActionView(APIView):
                     job_id, request.data.get("driver_id"),
                     actor_user_id=getattr(request.user, "id", None),
                     actor_role="admin",
-                    override_reason=str(request.data.get("override_reason") or ""),
+                    override_reason=_strict_text_value(request.data, "override_reason", 300)[0] or "",
                 )
             except _DAErrA as _e:
                 return Response(

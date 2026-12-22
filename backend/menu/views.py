@@ -96,6 +96,7 @@ from .serializers import (
 from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, OwnerPushSubscribeThrottle, PlaceOrderThrottle, StaffOrderListThrottle
 from accounts.throttles import (
     AdminPIIThrottle,
+    DeliveryTrackingThrottle,
     ReservationAvailabilityThrottle,
     WaitlistJoinThrottle,
     DriverCashoutConfirmThrottle,
@@ -5317,16 +5318,20 @@ class CustomerOrderStatusView(APIView):
                 _dtenant = getattr(request, "tenant", None)
                 _dtid = _dtenant.id if _dtenant else 0
                 from accounts.models import DeliveryJob as _DJob
-                from accounts.views import _serialize_delivery_job as _ser_job
+                from accounts.views import (
+                    _serialize_delivery_job as _ser_job,
+                    _strip_customer_delivery_internals as _strip_delivery,
+                )
                 _djob = (
                     _DJob.objects.select_related("driver")
                     .filter(tenant_id=_dtid, order_number=order.order_number)
                     .first()
                 )
                 if _djob is not None:
-                    delivery_block = _ser_job(
+                    delivery_block = _strip_delivery(_ser_job(
                         _djob, include_driver_position=True,
-                        ratings_viewer="customer")
+                        ratings_viewer="customer",
+                        minimize_driver_contact=True))
                     # Wave D-C: only the signed-in owner mints a FRESH guest
                     # tracking link; a token holder re-minting on every poll
                     # would keep their own token alive forever (audit A1).
@@ -9996,6 +10001,7 @@ class OwnerDeliveryJobActionView(APIView):
     Owner/manager of the tenant only. All actions are idempotent.
     """
     permission_classes = [IsAuthenticated]
+    throttle_classes = [StaffOrderListThrottle]
 
     MAX_REDISPATCH = 3
 
@@ -10717,6 +10723,7 @@ class OwnerDeliveryTrackView(APIView):
     applies — staff see only their own branch/section's orders, owners see all.
     """
     permission_classes = [IsAuthenticated]
+    throttle_classes = [DeliveryTrackingThrottle]
 
     def get(self, request, order_id, *args, **kwargs):
         if not _can_edit_tenant_order(request):
@@ -20455,6 +20462,7 @@ class OwnerDriverListView(APIView):
 
     # RISK AUTHZ-1: owner-only, same gate as the wallet history view.
     permission_classes = [IsTenantOwnerAccessDenied]
+    throttle_classes = [AdminPIIThrottle]
 
     def get(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)

@@ -157,8 +157,9 @@ def mint_proof_url(request, *, order, tenant_schema, viewer):
     # per order+viewer per TTL window so the log stays meaningful.
     try:
         from django.core.cache import cache
-        if not cache.add(f"proof-mint-audit:{order.pk}:{viewer}", 1,
-                         SIGNED_URL_TTL_SECONDS):
+        if not cache.add(
+                f"proof-mint-audit:{tenant_schema or ''}:{order.pk}:{viewer}",
+                1, SIGNED_URL_TTL_SECONDS):
             path = f"/api/private-media/{token}/"
             return request.build_absolute_uri(path) if request is not None else path
     except Exception:
@@ -170,8 +171,10 @@ def mint_proof_url(request, *, order, tenant_schema, viewer):
         # passing it would make the audit actor FK unresolvable.
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_PII_VIEWED,
-            request=None, target_repr=f"proof:order:{order.pk}",
+            request=None,
+            target_repr=f"proof:{tenant_schema or ''}:order:{order.pk}",
             metadata={"doc_kind": "proof", "viewer": viewer,
+                      "tenant_schema": tenant_schema or "",
                       "ttl_seconds": SIGNED_URL_TTL_SECONDS},
         )
     except Exception:

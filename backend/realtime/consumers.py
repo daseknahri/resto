@@ -175,23 +175,16 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     Gate rules (any one sufficient):
       1. The order exists AND the session customer_id matches order.customer_id.
          This covers every customer who placed the order while logged in.
-      2. The order exists AND the caller presents the correct delivery_code.
-         This covers delivery orders where the customer shares a tracking link
-         that embeds the code, and is intentionally a low-entropy secret
-         (4-digit numeric, generated at order time).
-      3. (Removed 21 Dec 2026 P1-next B: an anonymous TABLE order
-         number alone no longer subscribes anyone — participant
-         redaction parity with the HTTP status endpoint. The placer
-         holds the signed tracking token, rule 4.)
-      4. The caller presents the signed tracking token (?t=...) minted at
+      2. The caller presents the signed tracking token (?t=...) minted at
          placement — the guest-COD / guest-pickup credential, same token
          the HTTP order-status endpoint accepts.
 
-    Residual risk (documented):
-      - delivery_code is a 4-digit code (10,000 combinations) — weak on its
-        own; it is accepted here only as one of the gates, and the stream
-        carries only status-change pings (no PII). The code's own brute-force
-        bound is the 5-attempt / 5-minute lockout on the driver status endpoint.
+    Next4-C: the 4-digit delivery_code is deliberately NOT a socket
+    credential. Repeated connects were an unthrottled oracle for the
+    code the assigned driver must later submit at the door; those
+    guesses never incremented the driver-status lockout counter.
+    The delivery_code_claim parameter is retained only for call-site
+    compatibility and is ignored.
     """
     if tenant is None or not order_number:
         return False
@@ -201,7 +194,7 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     try:
         with schema_context(tenant.schema_name):
             order = Order.objects.filter(order_number=order_number).only(
-                "id", "customer_id", "delivery_code", "fulfillment_type"
+                "id", "customer_id"
             ).first()
     except Exception:
         return False
@@ -209,7 +202,7 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     if order is None:
         return False
 
-    # Rule 4: signed tracking token (guest-COD / guest pickup credential).
+    # Rule 2: signed tracking token (guest-COD / guest pickup credential).
     if tracking_token_claim:
         try:
             from accounts.views import _guest_tracking_token_ok
@@ -219,8 +212,8 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
             pass
 
     # Anonymous table orders: no rule — order number alone is not a
-    # credential (21 Dec 2026 P1-next B). Owner session, delivery
-    # code, or signed tracking token only.
+    # credential (21 Dec 2026 P1-next B). Owner session or signed
+    # tracking token only; never the low-entropy delivery code.
     # Rule 1: session customer_id matches.
     if session_customer_id is not None:
         try:
@@ -229,10 +222,6 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
         except (TypeError, ValueError):
             pass
 
-    # Rule 2: delivery_code presented and matches (non-empty codes only).
-    if delivery_code_claim and order.delivery_code:
-        if str(delivery_code_claim).strip() == order.delivery_code:
-            return True
 
     return False
 
@@ -252,9 +241,7 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
 
     Gate (any one sufficient — see _check_order_ownership docstring):
       1. session customer_id == order.customer_id   (logged-in customer who owns the order)
-      2. ?delivery_code=<code> query-string claim == order.delivery_code   (link-sharing)
-      3. anonymous TABLE order   (table-QR bill viewer; audit A1)
-      4. ?t=<signed tracking token>   (guest-COD / guest-pickup credential)
+      2. ?t=<signed tracking token>   (guest-COD / guest-pickup credential)
 
     Rejection: close with code 4403 (consistent with OwnerConsumer).
 
@@ -278,18 +265,14 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
         except Exception:
             session_customer_id = None
 
-        # Optional delivery_code / tracking token from the query string.
-        # Clients embed them as ws://.../<order_number>/?t=<token>
+        # Optional signed tracking token from the query string.
+        # Clients embed it as ws://.../<order_number>/?t=<token>
         query_string = (self.scope.get("query_string") or b"").decode("latin1")
-        delivery_code_claim = None
         tracking_token_claim = None
         if query_string:
             try:
                 from urllib.parse import parse_qs
                 qs = parse_qs(query_string)
-                codes = qs.get("delivery_code", [])
-                if codes:
-                    delivery_code_claim = codes[0]
                 tokens = qs.get("t", [])
                 if tokens:
                     tracking_token_claim = tokens[0]
@@ -297,7 +280,7 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
                 pass
 
         allowed = await _check_order_ownership(
-            tenant, order_number, session_customer_id, delivery_code_claim,
+            tenant, order_number, session_customer_id, None,
             tracking_token_claim,
         )
         if not allowed:
