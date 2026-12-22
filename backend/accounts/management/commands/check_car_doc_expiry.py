@@ -9,7 +9,10 @@ Expire sweep:  driver_car_approved=True + (licence_expiry < today OR
 
 Warning sweep: driver_car_approved=True + expiry in [today+12, today+14] →
                push warning (no DB state change; 3-day window absorbs a missed
-               daily run without resending more than twice).
+               daily run). Next14 C carried (doc-notify rate): one warning
+               per (driver, doc, expiry date) via a cache claim, so the
+               window no longer re-pushes on up to 3 consecutive days; a
+               failed/undelivered push releases the claim for a retry.
 
     python manage.py check_car_doc_expiry
     python manage.py check_car_doc_expiry --dry-run
@@ -95,24 +98,39 @@ class Command(BaseCommand):
                 is_driver=True, driver_car_approved=True,
             ).filter(warn_q):
                 if not dry_run:
-                    if (
-                        driver.driver_licence_expiry
-                        and warn_start <= driver.driver_licence_expiry <= warn_end
+                    for _kind, _expiry in (
+                        ("licence", driver.driver_licence_expiry),
+                        ("insurance", driver.driver_insurance_expiry),
                     ):
-                        days = (driver.driver_licence_expiry - today).days
+                        if not (_expiry and warn_start <= _expiry <= warn_end):
+                            continue
+                        # Next14 C carried: claim once per expiry date
+                        # (30-day TTL outlives the window; a renewed
+                        # doc has a new expiry date and warns again).
+                        from django.core.cache import cache
+
+                        _claim = (
+                            f"doc-expiry-warn:{driver.id}:{_kind}:"
+                            f"{_expiry.isoformat()}")
                         try:
-                            send_driver_doc_expiry_push_sync(driver.id, "licence", days)
+                            _claimed = cache.add(_claim, "1", 30 * 86400)
                         except Exception:
-                            pass
-                    if (
-                        driver.driver_insurance_expiry
-                        and warn_start <= driver.driver_insurance_expiry <= warn_end
-                    ):
-                        days = (driver.driver_insurance_expiry - today).days
+                            _claimed = True  # cache down: warn anyway
+                        if not _claimed:
+                            continue
+                        days = (_expiry - today).days
                         try:
-                            send_driver_doc_expiry_push_sync(driver.id, "insurance", days)
+                            _sent = send_driver_doc_expiry_push_sync(
+                                driver.id, _kind, days)
                         except Exception:
-                            pass
+                            _sent = 0
+                        if not _sent:
+                            # Undelivered: release so tomorrow's run
+                            # retries inside the window.
+                            try:
+                                cache.delete(_claim)
+                            except Exception:
+                                pass
                 warned += 1
                 self.stdout.write(
                     f"[check_car_doc_expiry] {'(dry) ' if dry_run else ''}warned driver {driver.id}"
