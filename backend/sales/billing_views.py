@@ -317,21 +317,39 @@ class PublicSignupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        restaurant_name = str(data.get("restaurant_name") or data.get("name") or "").strip()
-        owner_name = str(data.get("owner_name") or "").strip()
-        email = str(data.get("email") or "").strip().lower()
-        phone_raw = str(data.get("phone") or "").strip()
-        password = str(data.get("password") or "")
-        plan_code_raw = str(data.get("plan_code") or "basic").strip().lower()
-        raw_slug = str(data.get("slug") or "").strip()
+        # Next10 A: non-string fields were str()-coerced -- a list
+        # restaurant_name provisioned a tenant literally named
+        # "['Chez']", and bool/list password/email/phone stringified
+        # into credentials/claims. Every signup field is text; a
+        # non-string is a clean field error, never a coercion.
+        errors = {}
+
+        def _txt(key, field=None):
+            raw = data.get(key)
+            if raw is None:
+                return ""
+            if not isinstance(raw, str):
+                errors[field or key] = "This field must be text."
+                return ""
+            return raw
+
+        restaurant_name = (
+            _txt("restaurant_name") or _txt("name", "restaurant_name")
+        ).strip()
+        owner_name = _txt("owner_name").strip()
+        email = _txt("email").strip().lower()
+        phone_raw = _txt("phone").strip()
+        password = _txt("password")
+        plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
+        raw_slug = _txt("slug").strip()
         requested_slug = slugify(raw_slug)[:50].strip("-")
-        business_type = str(data.get("business_type") or "restaurant").strip().lower()
+        business_type = (_txt("business_type") or "restaurant").strip().lower()
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
             business_type = "restaurant"
 
-        errors = {}
         if len(restaurant_name) < 2:
-            errors["restaurant_name"] = "Restaurant name is required."
+            errors.setdefault(
+                "restaurant_name", "Restaurant name is required.")
         elif len(restaurant_name) > 200:
             # Tenant.name max_length: longer names 500'd in provisioning.
             errors["restaurant_name"] = "Restaurant name is too long."
@@ -345,12 +363,16 @@ class PublicSignupView(APIView):
         # so a longer address passed validation then 500'd inside
         # provisioning, leaking the phone claim for an hour.
         if len(email) > 150 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-            errors["email"] = "A valid email is required."
+            errors.setdefault("email", "A valid email is required.")
         phone_e164 = normalize_e164(phone_raw, "212")
         if not phone_e164:
-            errors["phone"] = "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...)."
+            errors.setdefault(
+                "phone",
+                "A valid WhatsApp phone is required (e.g. 06xxxxxxxx or +212...).")
         if plan_code_raw not in SIGNUP_PLANS:
-            errors["plan_code"] = "Choose menu+WhatsApp (basic), online ordering (growth) or full POS (pro)."
+            errors.setdefault(
+                "plan_code",
+                "Choose menu+WhatsApp (basic), online ordering (growth) or full POS (pro).")
         if raw_slug and not requested_slug:
             errors["slug"] = "This address is invalid or reserved."
         elif requested_slug:
@@ -359,7 +381,7 @@ class PublicSignupView(APIView):
         try:
             validate_password(password)
         except ValidationError as exc:
-            errors["password"] = " ".join(exc.messages)
+            errors.setdefault("password", " ".join(exc.messages))
         if errors:
             return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -827,6 +849,29 @@ class AdminBillingInvoicesView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def get(self, request):
+        # Next10 A (carried load-more dup/skip): garbage limit/offset
+        # silently fell back to 200/0, so a load-more with a corrupted
+        # offset re-appended page 1; an invalid status also ran the
+        # full estate sync before its 400. Validate paging + status
+        # first, strictly, before any sync side effect.
+        _limit_raw = (request.query_params.get("limit") or "200").strip()
+        _offset_raw = (request.query_params.get("offset") or "0").strip()
+        if not _limit_raw.isdigit() or not 1 <= int(_limit_raw) <= 1000:
+            return Response(
+                {"detail": "limit must be an integer between 1 and 1000."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not _offset_raw.isdigit():
+            return Response(
+                {"detail": "offset must be a non-negative integer."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _status_raw = (request.query_params.get("status") or "").strip().lower()
+        if _status_raw and _status_raw not in SubscriptionInvoice.Status.values:
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         with schema_context(get_public_schema_name()):
             # Sync first so statuses/invoices are current in the ledger,
             # but only tenants whose billing can actually change today
@@ -911,13 +956,8 @@ class AdminBillingInvoicesView(APIView):
                     Q(tenant__name__icontains=search)
                     | Q(tenant__slug__icontains=search)
                 )
-            status_filter = (request.query_params.get("status") or "").strip().lower()
+            status_filter = _status_raw
             if status_filter:
-                if status_filter not in SubscriptionInvoice.Status.values:
-                    return Response(
-                        {"detail": "Invalid status filter."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
                 if status_filter == SubscriptionInvoice.Status.GRACE:
                     # Next8 A: effective grace is stored-overdue inside
                     # the grace window (invoice_effective_status never
@@ -958,16 +998,8 @@ class AdminBillingInvoicesView(APIView):
                 )
             ).order_by("_unpaid_rank", "due_date", "-period_start", "-id")
             total = qs.count()
-            try:
-                limit = int(request.query_params.get("limit") or 200)
-            except (TypeError, ValueError):
-                limit = 200
-            try:
-                offset = int(request.query_params.get("offset") or 0)
-            except (TypeError, ValueError):
-                offset = 0
-            limit = max(1, min(limit, 1000))
-            offset = max(0, offset)
+            limit = int(_limit_raw)
+            offset = int(_offset_raw)
             rows = [serialize_invoice(i) for i in qs[offset : offset + limit]]
         return Response(
             {
