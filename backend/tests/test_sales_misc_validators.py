@@ -136,8 +136,11 @@ class TierUpgradeRequestValidatePaymentMethodTests(SimpleTestCase):
     def test_bank_transfer_accepted(self):
         self.assertEqual(self._s().validate_payment_method("bank_transfer"), "bank_transfer")
 
-    def test_other_accepted(self):
-        self.assertEqual(self._s().validate_payment_method("other"), "other")
+    def test_other_refused(self):
+        # Next7-A: "other" was accepted at create then silently
+        # recorded as cash at approval; create now refuses it.
+        with self.assertRaises(ValidationError):
+            self._s().validate_payment_method("other")
 
     def test_uppercase_cash_normalised_to_lowercase(self):
         self.assertEqual(self._s().validate_payment_method("CASH"), "cash")

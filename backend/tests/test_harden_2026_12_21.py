@@ -446,13 +446,15 @@ class AdminApproveGateTests(SimpleTestCase):
                          driver_licence_expiry=None,
                          driver_insurance_expiry=None)
         resp = self._approve(driver, {
-            "licence_expiry": "2099-01-01",
-            "insurance_expiry": "2099-01-01",
+            # Next7-C far-future cap (15y): supplied expiries must be
+            # plausible paper dates, not year-2099 placeholders.
+            "licence_expiry": "2035-01-01",
+            "insurance_expiry": "2035-01-01",
         })
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(driver.driver_approved)
         self.assertEqual(driver.driver_licence_expiry,
-                         datetime.date(2099, 1, 1))
+                         datetime.date(2035, 1, 1))
 
 
 # ── P0-1 heal open-ended subscriptions ───────────────────────────────────────

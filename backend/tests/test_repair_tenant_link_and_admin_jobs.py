@@ -355,6 +355,12 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
                                  return_value=("ready", "delivery"))
         self._read_order.start()
         self.addCleanup(self._read_order.stop)
+        # Next7-C P1 gate: fixture tenant is delivery-tier (P2+);
+        # mocked Tenant rows carry no plan and would fail-close to P1.
+        self._not_p1 = patch("accounts.views._tenant_is_p1",
+                             return_value=False)
+        self._not_p1.start()
+        self.addCleanup(self._not_p1.stop)
 
     def _post(self, data, user=None):
         req = self.factory.post("/api/admin/delivery-jobs/", data, format="json")

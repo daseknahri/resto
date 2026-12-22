@@ -662,7 +662,12 @@ class AdminCreateDeliveryJobOrderTests(SimpleTestCase):
                       return_value={"id": 1, "status": "searching"}) as ser, \
                 patch("accounts.views.log_admin_action") as log, \
                 patch("accounts.dispatch.start_dispatch") as sd, \
-                patch("accounts.push.push_new_job_to_drivers") as push:
+                patch("accounts.push.push_new_job_to_drivers") as push, \
+                patch("accounts.views._tenant_is_p1", return_value=False):
+            # Next7-C P1 gate: this fixture tenant is a delivery-tier
+            # (P2+) tenant; the mocked Tenant row has no plan, which
+            # fail-closes to P1 and would mask the order-state codes
+            # under test.
             DJ.objects.filter.return_value.exists.return_value = False
             new_job = MagicMock()
             new_job.id = 1
