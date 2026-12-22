@@ -669,6 +669,12 @@ class Order(models.Model):
         blank=True,
         help_text="Snapshot of the promotion name that was applied to this order.",
     )
+    # Exact promotion whose use_count this order consumed (21 Dec 2026
+    # P1-next B): the name snapshot alone cannot restore the counter on
+    # a waiter-rejected table round (names are not unique). Bare integer
+    # (not FK) so deleting a promotion never cascades into order
+    # history; cleared when the use is restored, so restore runs once.
+    applied_promotion_id = models.IntegerField(null=True, blank=True)
     owner_note = models.TextField(blank=True)
     estimated_ready_minutes = models.PositiveIntegerField(null=True, blank=True)
     # Absolute "ready by" target, stamped = now + estimated_ready_minutes whenever the ETA is
@@ -765,6 +771,11 @@ class Order(models.Model):
     # is_confirmation_cod is stamped on BOTH lanes so signed orders
     # count toward the same phone/IP caps and feed the blocklist.
     is_confirmation_cod = models.BooleanField(default=False, db_index=True)
+    # Trusted cash-on-handover lane (21 Dec 2026 P1-next B): stamped at
+    # placement so the trusted lane's per-customer daily cap counts
+    # real orders (previously trusted COD was uncapped, uncounted and
+    # blocklist-blind). Confirmation/guest lanes keep their own flags.
+    is_trusted_cod = models.BooleanField(default=False, db_index=True)
     guest_ip = models.GenericIPAddressField(null=True, blank=True)
     confirmation_decided_at = models.DateTimeField(null=True, blank=True)
     confirmation_decided_by_user_id = models.IntegerField(null=True, blank=True)

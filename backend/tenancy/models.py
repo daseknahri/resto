@@ -315,6 +315,19 @@ class Profile(models.Model):
         default=3,
         help_text="Number of completed & paid orders a customer must have before cash-on-handover is offered to them.",
     )
+    # Trusted-COD guards (21 Dec 2026 P1-next B): the trusted lane was
+    # uncapped and blocklist-blind -- cod_min_paid_orders=0 silently
+    # removed every guest-COD protection for account holders. Trusted
+    # customers get a HIGHER cap than guests (300) and a daily rate,
+    # both owner-configurable, 0 = off (same convention as guest COD).
+    cod_max_total = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("1000.00"),
+        help_text="Maximum order total for trusted cash-on-handover (MAD). 0 = no cap. Default 1000 (flagged).",
+    )
+    cod_max_orders_per_customer_per_day = models.PositiveSmallIntegerField(
+        default=10,
+        help_text="Max trusted cash-on-handover orders per customer per day. 0 = unlimited. Default 10 (flagged).",
+    )
     # Guest COD (hardening 12 Dec 2026): cash-on-delivery WITHOUT an account
     # or OTP -- the Morocco COD norm. Default ON (FLAGGED reversible default:
     # the owner can switch it off per restaurant). A guest order is held in

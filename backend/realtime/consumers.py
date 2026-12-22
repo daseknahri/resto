@@ -167,10 +167,10 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
          This covers delivery orders where the customer shares a tracking link
          that embeds the code, and is intentionally a low-entropy secret
          (4-digit numeric, generated at order time).
-      3. The order exists AND it is an anonymous TABLE order (no linked
-         customer): the table-QR bill viewer. Audit A1 (14 Dec 2026): a
-         no-customer DELIVERY/PICKUP (guest-COD) order is private — the
-         order number alone no longer subscribes anyone to its stream.
+      3. (Removed 21 Dec 2026 P1-next B: an anonymous TABLE order
+         number alone no longer subscribes anyone — participant
+         redaction parity with the HTTP status endpoint. The placer
+         holds the signed tracking token, rule 4.)
       4. The caller presents the signed tracking token (?t=...) minted at
          placement — the guest-COD / guest-pickup credential, same token
          the HTTP order-status endpoint accepts.
@@ -206,11 +206,9 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
         except Exception:
             pass
 
-    # Rule 3: anonymous TABLE order only (audit A1) — guest delivery/pickup
-    # orders need the token / session / delivery code above and below.
-    if not order.customer_id and order.fulfillment_type == Order.FulfillmentType.TABLE:
-        return True
-
+    # Anonymous table orders: no rule — order number alone is not a
+    # credential (21 Dec 2026 P1-next B). Owner session, delivery
+    # code, or signed tracking token only.
     # Rule 1: session customer_id matches.
     if session_customer_id is not None:
         try:

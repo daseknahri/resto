@@ -113,9 +113,12 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
         self.factory = APIRequestFactory()
         self.view = CustomerOrderStatusView.as_view()
 
-    def _get(self, order_number="ORD123"):
+    def _get(self, order_number="ORD123", tracking=False):
         """No authentication — the view is public (AllowAny)."""
         req = self.factory.get(f"/api/order-status/{order_number}/")
+        if tracking:
+            with patch("menu.views._tracking_token_ok", return_value=True):
+                return self.view(req, order_number=order_number)
         # No req.user assignment needed — AllowAny
         return self.view(req, order_number=order_number)
 
@@ -133,7 +136,7 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
     @patch("menu.views.Order.objects")
     def test_found_order_returns_200_with_full_shape(self, objects_mock):
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = _make_order()
-        resp = self._get()
+        resp = self._get(tracking=True)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         for field in (
             "order_number", "status", "fulfillment_type", "table_label",
@@ -158,7 +161,7 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
         order.delivery_fee = Decimal("15.00")
         order.loyalty_discount = Decimal("0.00")
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = order
-        resp = self._get()
+        resp = self._get(tracking=True)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["tip_amount"], "10.00")
         self.assertEqual(resp.data["promotion_discount"], "5.00")
@@ -169,14 +172,14 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
     @patch("menu.views.Order.objects")
     def test_items_count_matches_qty_sum(self, objects_mock):
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = _make_order()
-        resp = self._get()
+        resp = self._get(tracking=True)
         self.assertEqual(resp.data["items_count"], 2)  # qty=2 in the fixture
         self.assertEqual(len(resp.data["items"]), 1)
 
     @patch("menu.views.Order.objects")
     def test_item_shape_includes_prices(self, objects_mock):
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = _make_order()
-        resp = self._get()
+        resp = self._get(tracking=True)
         item = resp.data["items"][0]
         for field in ("dish_slug", "dish_name", "qty", "unit_price", "subtotal", "currency", "options", "note"):
             self.assertIn(field, item, f"Missing item field: {field}")
@@ -258,7 +261,7 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
     @patch("menu.views.Order.objects")
     def test_restaurant_feedback_field_always_present(self, objects_mock):
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = _make_order()
-        resp = self._get()
+        resp = self._get(tracking=True)
         self.assertIn("restaurant_feedback", resp.data)
 
     @patch("menu.views.Order.objects")
@@ -336,15 +339,16 @@ class CustomerOrderStatusViewTests(SimpleTestCase):
         self.assertEqual(resp.data["total"], "99.00")
 
     @patch("menu.views.Order.objects")
-    def test_anonymous_dinein_order_shows_details(self, objects_mock):
+    def test_anonymous_dinein_order_is_redacted(self, objects_mock):
         """A dine-in / cash order with NO linked customer has no account PII to protect,
         and the table-QR viewer needs their bill — so the full body is returned."""
         order = _make_order(fulfillment_type="table", total="45.00")
         order.customer_id = None
         objects_mock.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = order
         resp = self._get()
-        self.assertIn("items", resp.data)
-        self.assertEqual(resp.data["total"], "45.00")
+        self.assertNotIn("items", resp.data)
+        self.assertNotIn("total", resp.data)
+        self.assertFalse(resp.data["realtime_allowed"])
 
 
 class OrderStatusAmountDueLedgerAwareTests(SimpleTestCase):

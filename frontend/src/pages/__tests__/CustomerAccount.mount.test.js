@@ -460,3 +460,35 @@ describe("CustomerAccount — C-06 email save never surfaces raw backend detail"
     expect(wrapper.text()).not.toContain("Brand new backend wording.");
   });
 });
+
+describe("CustomerAccount — wallet unavailable until licence (21 Dec 2026)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    routes.current = {};
+    vi.clearAllMocks();
+  });
+
+  it("hides pay-code, top-up and voucher dead ends while wallet is off", async () => {
+    const r = walletRoutes();
+    r["/customer/session/"].data.platform.wallet_real_money_enabled = false;
+    routes.current = r;
+    const wrapper = await mountWallet();
+    expect(wrapper.text()).toContain("customerAccount.walletUnavailableTitle");
+    expect(wrapper.text()).toContain("customerAccount.walletUnavailableBody");
+    expect(wrapper.text()).not.toContain("customerAccount.payCodeShow");
+    expect(wrapper.text()).not.toContain("customerAccount.topUpBtn");
+    expect(wrapper.text()).not.toContain("customerAccount.voucherTitle");
+    wrapper.unmount();
+  });
+
+  it("keeps wallet surfaces when platform flag is absent (legacy payload)", async () => {
+    routes.current = walletRoutes();
+    const wrapper = await mountWallet();
+    expect(wrapper.text()).not.toContain("customerAccount.walletUnavailableTitle");
+    expect(wrapper.text()).toContain("customerAccount.payCodeShow");
+    expect(wrapper.text()).toContain("customerAccount.topUpBtn");
+    expect(wrapper.text()).toContain("customerAccount.voucherTitle");
+    wrapper.unmount();
+  });
+});

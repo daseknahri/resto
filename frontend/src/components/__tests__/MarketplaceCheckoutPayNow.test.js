@@ -83,3 +83,28 @@ describe("MarketplaceCheckoutPayNow confirmation-COD (21 Dec 2026)", () => {
     expect(w.text()).not.toContain("cartPage.guestCodConfirmCallNote");
   });
 });
+
+describe("MarketplaceCheckoutPayNow wallet unavailable (21 Dec 2026)", () => {
+  it("disables wallet, shows honest copy and hides top-up shortfall", () => {
+    const w = mountIt({
+      codEligible: true, paymentMethod: "wallet", codChosen: false,
+      walletUnavailable: true, walletCoversTotal: false,
+      orderTotal: 100, walletBalanceNum: 70,
+    });
+    const walletButton = w.findAll("button[aria-pressed]")[0];
+    expect(walletButton.attributes("disabled")).toBeDefined();
+    expect(walletButton.attributes("aria-pressed")).toBe("false");
+    expect(w.text()).toContain("mktMenu.walletUnavailableShort");
+    expect(w.text()).toContain("mktMenu.walletUnavailable");
+    expect(w.text()).not.toContain("mktMenu.walletShortNotice");
+    expect(w.text()).not.toContain("mktMenu.topUpWallet");
+  });
+
+  it("cash panel still shows while wallet is unavailable", () => {
+    const w = mountIt({
+      codEligible: true, paymentMethod: "cash", codChosen: true,
+      walletUnavailable: true,
+    });
+    expect(w.text()).toContain("mktMenu.payCashOnHandoverTitle");
+  });
+});

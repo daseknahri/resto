@@ -132,8 +132,8 @@ class OrderStatusPiiTests(SimpleTestCase):
 
     @patch("menu.views.Order.objects")
     def test_customer_name_blanked_for_anonymous_table_bill(self, mock_objects):
-        """Audit A1: anonymous table-bill viewer gets items/total, never the
-        name typed into the QR order (field present, value blanked)."""
+        """21 Dec 2026 P1-next B: anonymous table order-status is
+        minimal -- customer_name is absent entirely."""
         mock_objects.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = (
             self._make_order()
         )
@@ -141,12 +141,13 @@ class OrderStatusPiiTests(SimpleTestCase):
         req.tenant = SimpleNamespace(id=1)
         response = CustomerOrderStatusView.as_view()(req, order_number="ORD-ABCDEF")
 
-        self.assertIn("customer_name", response.data)
-        self.assertEqual(response.data["customer_name"], "")
+        self.assertNotIn("customer_name", response.data)
+        self.assertNotIn("items", response.data)
+        self.assertNotIn("total", response.data)
 
     @patch("menu.views.Order.objects")
     def test_delivery_address_still_present(self, mock_objects):
-        """delivery_address should remain so the customer can verify their drop-off."""
+        """Anonymous table status must not carry delivery_address."""
         mock_objects.filter.return_value.prefetch_related.return_value.select_related.return_value.defer.return_value.first.return_value = (
             self._make_order()
         )
@@ -154,7 +155,7 @@ class OrderStatusPiiTests(SimpleTestCase):
         req.tenant = SimpleNamespace(id=1)
         response = CustomerOrderStatusView.as_view()(req, order_number="ORD-ABCDEF")
 
-        self.assertIn("delivery_address", response.data)
+        self.assertNotIn("delivery_address", response.data)
 
     @patch("menu.views.Order.objects")
     def test_delivery_location_url_not_in_status_response(self, mock_objects):

@@ -349,6 +349,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "platform_delivery_enabled",
             "cod_enabled",
             "cod_min_paid_orders",
+            "cod_max_total",
+            "cod_max_orders_per_customer_per_day",
             "guest_cod_enabled",
             "guest_cod_max_total",
             "guest_cod_max_orders_per_phone_per_day",

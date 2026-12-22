@@ -133,7 +133,7 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
             return requires_prepay, True, False, Decimal("0"), None
         if linked_customer is None:
             return requires_prepay, cod_order, False, Decimal("0"), (
-                {"detail": "Sign in and top up your wallet to place a pickup or delivery order.",
+                {"detail": "Sign in to place a pickup or delivery order. Cash on handover may be available after sign-in.",
                  "code": "auth_required"},
                 403,
             )
@@ -151,6 +151,18 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
             # customer worse off than a guest.
             cod_order = True
         else:
+            # Wallet-OFF (21 Dec 2026 P1-next B): the wallet lane is a
+            # clean 403 with the cash alternative named, never a debit
+            # 500 or a "top up" dead end for a wallet that cannot be
+            # topped up until the licence lands.
+            from accounts.wallet_service import wallet_real_money_enabled
+            if not wallet_real_money_enabled():
+                return requires_prepay, cod_order, False, Decimal("0"), (
+                    {"detail": "Wallet payment is not available yet. Please pay cash on handover where offered, or call the restaurant.",
+                     "code": "wallet_real_money_disabled",
+                     "amount_due": str(total)},
+                    403,
+                )
             wallet_avail = Decimal(str(linked_customer.wallet_balance or "0"))
             if wallet_avail < total:
                 return requires_prepay, cod_order, False, Decimal("0"), (
@@ -168,6 +180,19 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
         if wallet_deduction <= Decimal("0"):
             use_wallet = False
             wallet_deduction = Decimal("0")
+    if use_wallet and wallet_deduction > Decimal("0"):
+        # Opt-in wallet spend (e.g. dine-in tab) while licence-off:
+        # refuse cleanly here instead of debiting into a 500. Staff
+        # orders are exempt above only from prepay; a wallet debit is
+        # a wallet debit whoever placed it.
+        from accounts.wallet_service import wallet_real_money_enabled
+        if not wallet_real_money_enabled():
+            return requires_prepay, cod_order, False, Decimal("0"), (
+                {"detail": "Wallet payment is not available yet. Please pay at the restaurant.",
+                 "code": "wallet_real_money_disabled",
+                 "amount_due": str(total)},
+                403,
+            )
     return requires_prepay, cod_order, use_wallet, wallet_deduction, None
 
 

@@ -803,3 +803,48 @@ describe("OwnerOrders — guest COD confirmation call", () => {
     expect(api.patch).toHaveBeenCalledWith("/owner/orders/7/status/", { status: "cancelled", confirmation_outcome: "unreachable" });
   });
 });
+
+describe("OwnerOrders — signed confirmation COD badge (21 Dec 2026)", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("shows confirmation badge and risk for signed confirmation, none for plain", async () => {
+    _routes = {
+      "/owner/orders/": {
+        data: {
+          results: [
+            order({
+              id: 11, order_number: "C100", status: "pending",
+              fulfillment_type: "delivery", customer_name: "Signed One",
+              is_guest_cod: false, is_confirmation_cod: true,
+              confirmation_state: "awaiting_call",
+              guest_risk: {
+                prior_orders: 3, completed_orders: 1,
+                cancelled_orders: 2, no_show_count: 1,
+                blocked: false, flagged: true,
+              },
+            }),
+            order({ id: 12, order_number: "A112", status: "pending" }),
+          ],
+          total: 2,
+        },
+      },
+    };
+    wrapper = mountOrders();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerOrders.confirmationCodBadge");
+    expect(wrapper.text()).not.toContain("ownerOrders.guestCodBadge");
+    expect(wrapper.text()).toContain("ownerOrders.guestRiskFlagged");
+  });
+});

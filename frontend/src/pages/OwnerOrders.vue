@@ -470,7 +470,7 @@
                 <span class="font-mono text-base font-bold tracking-tight text-white">{{ o.order_number }}</span>
                 <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="statusClass(o.status)">{{ statusLabel(o.status) }}</span>
                 <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
-                <span v-if="o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('ownerOrders.guestCodBadge') }}</span>
+                <span v-if="o.is_confirmation_cod || o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t(o.is_guest_cod ? 'ownerOrders.guestCodBadge' : 'ownerOrders.confirmationCodBadge') }}</span>
               </div>
               <p class="text-xs font-medium tabular-nums text-slate-400">{{ formatTime(o.created_at) }}<span v-if="o.source === 'marketplace'" class="text-slate-500"> · {{ t('ownerOrders.sourceMarketplace') }}</span></p>
             </div>
@@ -607,7 +607,7 @@
                 {{ statusLabel(o.status) }}
               </span>
               <span class="ui-data-strip font-medium">{{ fulfillmentLabel(o) }}</span>
-              <span v-if="o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('ownerOrders.guestCodBadge') }}</span>
+              <span v-if="o.is_confirmation_cod || o.is_guest_cod" class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t(o.is_guest_cod ? 'ownerOrders.guestCodBadge' : 'ownerOrders.confirmationCodBadge') }}</span>
               <!-- Scheduled-for badge (advance orders) — POS-UX-18: turns amber
                    and carries the due-soon text when the fire time is near/past,
                    instead of a second badge stacking beside it. -->

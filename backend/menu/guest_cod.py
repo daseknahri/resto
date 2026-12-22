@@ -62,7 +62,7 @@ def _items_fingerprint(items) -> tuple:
     return tuple(sorted(out))
 
 
-def lock_guest_cod(*, phone, ip):
+def lock_guest_cod(*, phone, ip, customer_id=None):
     """Serialize concurrent guest-COD checkouts for one phone / IP.
 
     MUST be called inside transaction.atomic() before re-running
@@ -85,6 +85,10 @@ def lock_guest_cod(*, phone, ip):
         keys.append(f"guest_cod:phone:{connection.schema_name}:{digits}")
     if ip:
         keys.append(f"guest_cod:ip:{connection.schema_name}:{ip}")
+    if customer_id:
+        # Trusted-COD daily rate counts per customer: serialize that
+        # customer's concurrent checkouts too (phone alone can change).
+        keys.append(f"trusted_cod:customer:{connection.schema_name}:{customer_id}")
     if not keys:
         return
     with connection.cursor() as cur:
@@ -163,6 +167,82 @@ def check_guest_cod(profile, *, phone, ip, total, items):
                     "code": "guest_cod_duplicate",
                     "order_number": prev.order_number,
                 }
+    return None
+
+
+def _profile_decimal(profile, name, default):
+    """Owner-configured Decimal guard value, defensive against mock /
+    legacy profiles missing the field (fall back to the flagged
+    default, never crash a checkout on a config read)."""
+    try:
+        value = Decimal(str(getattr(profile, name, default)))
+        return value if value.is_finite() else Decimal(str(default))
+    except Exception:
+        return Decimal(str(default))
+
+
+def _profile_int(profile, name, default):
+    try:
+        return int(getattr(profile, name, default))
+    except Exception:
+        return int(default)
+
+
+def check_trusted_cod(profile, *, phone, customer_id, total):
+    """Trusted cash-on-handover guards (21 Dec 2026 P1-next B).
+
+    The trusted lane previously had NO value cap, NO rate limit and
+    never read the no-show blocklist -- with cod_min_paid_orders=0
+    any fresh account bypassed every guest-COD protection. Trusted
+    customers keep a higher cap than guests (Profile.cod_max_total,
+    default 1000 vs guest 300) and a per-customer daily rate
+    (cod_max_orders_per_customer_per_day, default 10); 0 = off for
+    both, same convention as the guest guards. The phone blocklist
+    (same threshold) binds exactly as on the confirmation lane.
+    Returns an error dict {detail, code, ...} or None when allowed.
+    Runs inside the tenant schema; counters key on the
+    is_trusted_cod stamp written at placement.
+    """
+    from .models import GuestCodPhoneFlag, Order
+
+    digits = phone_digits(phone)
+    flag = GuestCodPhoneFlag.objects.filter(phone_digits=digits).first() if digits else None
+    threshold = _profile_int(profile, "guest_cod_no_show_block_threshold", 3)
+    try:
+        no_show_count = int(getattr(flag, "no_show_count", 0) or 0)
+    except (TypeError, ValueError):
+        no_show_count = 0
+    if flag and (getattr(flag, "blocked", False) is True
+                 or (threshold > 0 and no_show_count >= threshold)):
+        return {
+            "detail": "Cash on delivery is not available for this phone number. Please call the restaurant.",
+            "code": "guest_cod_blocked",
+        }
+
+    cap = _profile_decimal(profile, "cod_max_total", "1000.00")
+    if cap > 0 and Decimal(str(total)) > cap:
+        return {
+            "detail": f"Cash-on-handover orders are limited to {cap}. Please reduce the order or call the restaurant.",
+            "code": "trusted_cod_cap_exceeded",
+            "cap": str(cap),
+            "total": str(total),
+        }
+
+    per_day = _profile_int(profile, "cod_max_orders_per_customer_per_day", 10)
+    if per_day > 0 and customer_id:
+        try:
+            count = int(Order.objects.filter(
+                is_trusted_cod=True,
+                customer_id=customer_id,
+                created_at__gte=timezone.now() - timedelta(days=1),
+            ).count() or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count >= per_day:
+            return {
+                "detail": "Too many cash-on-handover orders today. Please call the restaurant.",
+                "code": "trusted_cod_rate_limited",
+            }
     return None
 
 

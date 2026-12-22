@@ -201,8 +201,10 @@ class StaffRoundConfirmView(APIView):
             if self.action == "confirm":
                 svc.confirm_round(order, waiter_user_id=request.user.id)
             else:
-                svc.reject_round(order, waiter_user_id=request.user.id,
-                                 reason=str(request.data.get("reason") or ""))
+                svc.reject_round(
+                    order, waiter_user_id=request.user.id,
+                    reason=str(request.data.get("reason") or ""),
+                    tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         except svc.SessionError as exc:
             return _err(exc)
         order.refresh_from_db()
