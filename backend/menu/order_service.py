@@ -99,6 +99,54 @@ def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     return tip
 
 
+def strict_redeem_points(raw):
+    """Strict checkout ``redeem_points`` parse (next9 B).
+
+    Returns the int points requested (0 when absent), or None when
+    the value is garbage: float/bool truncated silently before
+    (120.9 -> 120, True -> 1) and an unparseable value silently
+    became 0, so the customer believed points were redeemed while
+    being charged full price. Digit strings from older clients
+    still parse.
+    """
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return None
+
+
+def strict_tip_amount(raw, food_subtotal):
+    """Strict checkout ``tip_amount`` parse (next9 B).
+
+    Returns the 2dp tip (capped at 100% of the food subtotal, the
+    established fat-finger guard), or None when garbage: bool became
+    a 1.00 tip before, sub-cent values rounded silently, and
+    unparseable/negative values silently became 0. Absent/zero is a
+    clean no-tip.
+    """
+    if raw is None or raw == "":
+        return Decimal("0")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        tip = Decimal(str(raw).strip())
+    except Exception:
+        return None
+    if not tip.is_finite() or tip < Decimal("0"):
+        return None
+    if tip != tip.quantize(Decimal("0.01")):
+        return None
+    tip = tip.quantize(Decimal("0.01"))
+    if food_subtotal > Decimal("0") and tip > food_subtotal:
+        return food_subtotal
+    return tip
+
+
 def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_type, total,
                               is_scheduled, payment_method, use_wallet_flag,
                               guest_cod=False, confirmation_cod=False):
