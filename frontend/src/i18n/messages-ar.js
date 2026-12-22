@@ -7476,7 +7476,8 @@ Object.assign(arabicMessages, {
   "recorded": "تم تسجيل النقد.",
   "failed": "تعذر تسجيل النقد.",
   "empty": "لا فواتير بعد.",
-  "filterAll": "الكل"
+  "filterAll": "الكل",
+  "showingTruncated": "عرض {shown} من {total} فاتورة (غير المدفوعة أولا). صف حسب الحالة لتضييق القائمة."
 },
 
 thermal: {

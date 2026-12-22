@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.db import connections, transaction
+from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django_tenants.utils import (
@@ -1027,6 +1027,10 @@ def create_tier_upgrade_request(
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
             tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+            if tenant_obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
+                raise ValueError(
+                    "This restaurant is canceled; reactivate it before changing plan."
+                )
             current_plan = tenant_obj.plan
             if current_plan is None:
                 raise ValueError("Current tenant plan is missing.")
@@ -1060,15 +1064,23 @@ def create_tier_upgrade_request(
             ).exists():
                 raise ValueError("A pending upgrade request already exists for this tenant.")
 
-            return TierUpgradeRequest.objects.create(
-                tenant=tenant_obj,
-                requester=requester if getattr(requester, "is_authenticated", False) else None,
-                current_plan=current_plan,
-                target_plan=target_plan,
-                payment_method=(payment_method or "cash").strip().lower() or "cash",
-                payment_reference=(payment_reference or "").strip(),
-                customer_note=(customer_note or "").strip(),
-            )
+            try:
+                with transaction.atomic():
+                    return TierUpgradeRequest.objects.create(
+                        tenant=tenant_obj,
+                        requester=requester if getattr(requester, "is_authenticated", False) else None,
+                        current_plan=current_plan,
+                        target_plan=target_plan,
+                        payment_method=(payment_method or "cash").strip().lower() or "cash",
+                        payment_reference=(payment_reference or "").strip(),
+                        customer_note=(customer_note or "").strip(),
+                    )
+            except IntegrityError:
+                # Concurrent double-submit lost the unique-pending race:
+                # a clean refusal, never a 500 (21 Dec next2 A).
+                raise ValueError(
+                    "A pending upgrade request already exists for this tenant."
+                ) from None
 
 
 def decide_tier_upgrade_request(
@@ -1098,6 +1110,14 @@ def decide_tier_upgrade_request(
             tenant_obj = upgrade_request.tenant
             previous_plan = tenant_obj.plan
             target_plan = upgrade_request.target_plan
+
+            if (
+                normalized_decision == "approve"
+                and tenant_obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED
+            ):
+                raise ValueError(
+                    "This restaurant is canceled; reactivate it before approving an upgrade."
+                )
 
             if normalized_decision == "reject":
                 upgrade_request.status = TierUpgradeRequest.Status.REJECTED
