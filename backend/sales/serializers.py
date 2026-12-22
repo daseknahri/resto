@@ -690,7 +690,10 @@ class TierUpgradeRequestCreateSerializer(serializers.Serializer):
 
     def validate_payment_method(self, value):
         method = (value or "cash").strip().lower()
-        if method not in {"cash", "bank_transfer", "other"}:
+        # Cash / bank transfer only (22 Dec next7 A): "other" was
+        # accepted here, then approval silently recorded the money
+        # as cash -- cash-in-hand and bank receipts reconciled wrong.
+        if method not in {"cash", "bank_transfer"}:
             raise serializers.ValidationError("Unsupported payment method.")
         return method
 

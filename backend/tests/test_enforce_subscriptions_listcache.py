@@ -98,10 +98,32 @@ def _run_command(*, active=None, billing_suspended=None, sub_valid_map=None,
         qs.values_list.return_value = list(valid_ids)
         return qs
 
+    # Latest-subscription validity (22 Dec next7 A): the command
+    # reads Subscription.objects.order_by(...).only(...) and judges
+    # each tenant's latest row. Pin the fake to that shape: valid
+    # tenants get an open-ended active latest sub, invalid tenants
+    # a lapsed one. Assertions below are unchanged.
+    from datetime import date as _date
+
+    def _sub_order_by(*args, **kwargs):
+        rows = [
+            SimpleNamespace(
+                tenant_id=tid,
+                status="active",
+                end_date=None if sub_valid_map.get(tid) else _date(2000, 1, 1),
+                trial_ends_at=None,
+            )
+            for tid in any_ids
+        ]
+        qs = MagicMock()
+        qs.only.return_value = rows
+        return qs
+
     fake_sub_cls = SimpleNamespace(
         objects=SimpleNamespace(
             filter=_sub_filter,
             values_list=lambda *a, **k: list(any_ids),
+            order_by=_sub_order_by,
         )
     )
     fake_audit_cls = SimpleNamespace(

@@ -1166,6 +1166,19 @@ def decide_tier_upgrade_request(
                 raise ValueError(
                     plan_not_sellable_message(_sellable_reason, target_plan.code)
                 )
+            # Legacy "other" payment method (22 Dec next7 A): approval
+            # used to record it as cash. Refuse instead -- the request
+            # stays pending and the owner can cancel/re-request with
+            # cash or bank transfer, the only collection rails.
+            _method_raw = upgrade_request.payment_method
+            if isinstance(_method_raw, str) and _method_raw.strip() and (
+                _method_raw.strip().lower() not in ("cash", "bank_transfer")
+            ):
+                raise ValueError(
+                    "Upgrade payment method must be cash or bank_transfer; "
+                    "ask the owner to cancel and re-request with a "
+                    "supported payment method."
+                )
 
             # Materialise catch-up arrears at the CURRENT tier before
             # quoting (21 Dec P1-next A): every elapsed unpaid period
@@ -1294,9 +1307,12 @@ def decide_tier_upgrade_request(
             _settled_period_end = None
             _base_ids = quote.get("base_invoice_ids") or []
             if _base_ids:
-                _method = (upgrade_request.payment_method or "cash").strip().lower()
-                if _method not in ("cash", "bank_transfer"):
-                    _method = "cash"
+                _method = (
+                    upgrade_request.payment_method.strip().lower()
+                    if isinstance(upgrade_request.payment_method, str)
+                    and upgrade_request.payment_method.strip()
+                    else "cash"
+                )
                 _now = timezone.now()
                 for _inv in _locked_base:
                     _inv.status = SubscriptionInvoice.Status.PAID
@@ -1333,9 +1349,12 @@ def decide_tier_upgrade_request(
                 # The collected amount included a full target month from
                 # today: record it as a paid invoice so the ledger, not
                 # just the subscription end date, proves the period.
-                _method = (upgrade_request.payment_method or "cash").strip().lower()
-                if _method not in ("cash", "bank_transfer"):
-                    _method = "cash"
+                _method = (
+                    upgrade_request.payment_method.strip().lower()
+                    if isinstance(upgrade_request.payment_method, str)
+                    and upgrade_request.payment_method.strip()
+                    else "cash"
+                )
                 _renewal, _created = SubscriptionInvoice.objects.get_or_create(
                     tenant_id=tenant_obj.id,
                     period_start=quote["period_start"],

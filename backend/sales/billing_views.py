@@ -214,13 +214,17 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
 
     trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
     if sub is None:
-        sub, _ = Subscription.objects.get_or_create(tenant_id=tenant.id, plan_id=tenant.plan_id)
+        sub = Subscription.objects.create(tenant_id=tenant.id, plan_id=tenant.plan_id)
+    # Latest subscription is the billing truth (22 Dec next7 A):
+    # align its plan to the tenant's, or sync invoices a tier the
+    # restaurant is not on.
+    sub.plan_id = tenant.plan_id
     sub.status = "trialing"
     sub.trial_ends_at = trial_ends
     sub.end_date = timezone.localtime(trial_ends).date()
     sub.billing_anchor_day = sub.end_date.day
     sub.save(update_fields=[
-        "status", "trial_ends_at", "end_date", "billing_anchor_day",
+        "plan", "status", "trial_ends_at", "end_date", "billing_anchor_day",
     ])
     if lead.tenant_id != tenant.id:
         lead.tenant_id = tenant.id
@@ -496,9 +500,21 @@ class PublicSignupView(APIView):
                         ]
                     )
                     trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
-                    sub, _ = Subscription.objects.get_or_create(
-                        tenant_id=tenant.id, plan_id=chosen_plan.id
+                    # Update the LATEST subscription (22 Dec next7 A):
+                    # get_or_create by chosen plan could resurrect an
+                    # older row while a newer stranded subscription
+                    # stayed latest -- sync then billed the stranded
+                    # plan/trial the reclaim was meant to replace.
+                    sub = (
+                        Subscription.objects.filter(tenant_id=tenant.id)
+                        .order_by("-created_at", "-id")
+                        .first()
                     )
+                    if sub is None:
+                        sub = Subscription.objects.create(
+                            tenant_id=tenant.id, plan_id=chosen_plan.id
+                        )
+                    sub.plan_id = chosen_plan.id
                     sub.status = "trialing"
                     sub.trial_ends_at = trial_ends
                     sub.end_date = timezone.localtime(trial_ends).date()
@@ -506,7 +522,7 @@ class PublicSignupView(APIView):
                     sub.pending_plan = None
                     sub.pending_plan_effective_date = None
                     sub.save(update_fields=[
-                        "status", "trial_ends_at", "end_date",
+                        "plan", "status", "trial_ends_at", "end_date",
                         "billing_anchor_day", "pending_plan",
                         "pending_plan_effective_date",
                     ])
@@ -731,13 +747,24 @@ class PublicSignupView(APIView):
                                         "account_required_pickup_delivery", "delivery_enabled"])
 
             trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
-            sub, _ = Subscription.objects.get_or_create(tenant_id=tenant.id, plan=plan)
+            # Latest subscription wins (22 Dec next7 A, same rule as
+            # reclaim): never finish signup on an older row while a
+            # newer subscription defines billing state.
+            sub = (
+                Subscription.objects.filter(tenant_id=tenant.id)
+                .order_by("-created_at", "-id")
+                .first()
+            )
+            if sub is None:
+                sub = Subscription.objects.create(tenant_id=tenant.id, plan=plan)
+            sub.plan = plan
             sub.status = "trialing"
             sub.trial_ends_at = trial_ends
             sub.end_date = timezone.localtime(trial_ends).date()
             sub.billing_anchor_day = sub.end_date.day
             sub.save(update_fields=[
-                "status", "trial_ends_at", "end_date", "billing_anchor_day",
+                "plan", "status", "trial_ends_at", "end_date",
+                "billing_anchor_day",
             ])
             lead.tenant_id = tenant.id
             lead.save(update_fields=["tenant", "updated_at"])
@@ -847,12 +874,22 @@ class AdminBillingInvoicesView(APIView):
                 | Q(lifecycle_status=Tenant.LifecycleStatus.SUSPENDED)
                 | Q(payment_overdue_since__isnull=False)
             )
-            for tenant in (
+            # A tenant search scopes the sync as well as the rows
+            # (22 Dec next7 A): searching one restaurant used to
+            # sync (and lock) every needs-sync tenant in the estate
+            # on a read meant to show a single ledger.
+            _search = (request.query_params.get("q") or "").strip()[:120]
+            _sync_qs = (
                 Tenant.objects.exclude(schema_name=get_public_schema_name())
                 .filter(_needs_sync)
                 .distinct()
                 .select_related("plan")
-            ):
+            )
+            if _search:
+                _sync_qs = _sync_qs.filter(
+                    Q(name__icontains=_search) | Q(slug__icontains=_search)
+                )
+            for tenant in _sync_qs:
                 try:
                     sync_tenant_billing(tenant)
                 except Exception:

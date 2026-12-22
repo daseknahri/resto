@@ -1074,27 +1074,66 @@ const applyBillingData = (d) => {
   if (d.usageStaff  !== undefined) usageStaff.value  = d.usageStaff
 }
 
+// Money state is never persisted (22 Dec next7 A): the snapshot
+// cache is localStorage, scoped only by hostname+locale, with no
+// expiry on read -- cashBilling (amounts, invoices, bank RIB,
+// WhatsApp), upgrade requests (notes/payment references) and
+// proration quotes (arrears totals) sat at rest indefinitely and
+// rendered instantly for the NEXT owner signing in on the same
+// browser/host. Only page chrome (plan targets without quotes,
+// usage counts) is cached; money sections always revalidate and
+// live in memory only. Legacy snapshots are stripped on read.
+const stripMoneyState = (data) => {
+  if (!data || typeof data !== 'object') return data
+  const safe = { ...data }
+  delete safe.cashBilling
+  delete safe.requests
+  if (Array.isArray(safe.targets)) {
+    safe.targets = safe.targets.map((target) => {
+      const rest = { ...(target || {}) }
+      delete rest.proration_quote
+      return rest
+    })
+  }
+  return safe
+}
+
 const fetchAll = async (force = false) => {
   if (force) bustCache(BILLING_CACHE_KEY)
-  const cached = readCache(BILLING_CACHE_KEY)
+  const cached = stripMoneyState(readCache(BILLING_CACHE_KEY))
   if (cached) {
     applyBillingData(cached)
     if (isFresh(BILLING_CACHE_KEY, BILLING_TTL_MS)) {
-      // Cash-billing state (amount due / trial / suspension) is money
-      // state, not page chrome: a payment recorded by admin must show
-      // on revisit, not after the 5-min snapshot TTL. The snapshot
-      // now includes cashBilling so the section never disappears, and
-      // this single revalidate keeps it current within the TTL.
-      try {
-        const cashRes = await api.get('/owner/billing/')
-        cashBilling.value = cashRes.data
-        // Not written back: writeCache would reset the snapshot TTL
-        // and targets/requests would never revalidate on frequent
-        // visits. The cached snapshot already carries cashBilling for
-        // instant render; this fetch keeps it current in memory.
-      } catch {
-        // Keep the cached cash-billing section; next visit retries.
+      // Fresh chrome cache: still revalidate every money section
+      // (cash state, requests, quotes) -- a payment recorded by
+      // admin must show on revisit, not after the snapshot TTL,
+      // and none of it is written back to localStorage.
+      const [targetsRes, requestsRes, cashRes] = await Promise.allSettled([
+        api.get('/tier-upgrade-targets/'),
+        api.get('/tier-upgrade-requests/'),
+        api.get('/owner/billing/'),
+      ])
+      if (targetsRes.status === 'fulfilled') {
+        const d = targetsRes.value.data
+        applyBillingData({
+          targets: Array.isArray(d?.targets) ? d.targets : [],
+          downgrade_targets: Array.isArray(d?.downgrade_targets) ? d.downgrade_targets : [],
+          pending_plan_code: d?.pending_plan_code || null,
+          pending_plan_effective_date: d?.pending_plan_effective_date || null,
+          current_tier_code: d?.current_tier_code || '',
+          current_tier_name: d?.current_tier_name || '',
+          current_price_monthly: d?.current_price_monthly ?? null,
+          current_currency: d?.current_currency || 'MAD',
+          current_billing_period: d?.current_billing_period || 'monthly',
+          has_pending_request: d?.has_pending_request === true,
+        })
       }
+      if (requestsRes.status === 'fulfilled') {
+        applyBillingData({
+          requests: Array.isArray(requestsRes.value.data) ? requestsRes.value.data : [],
+        })
+      }
+      if (cashRes.status === 'fulfilled') cashBilling.value = cashRes.value.data
       return
     }
     updating.value = true
@@ -1125,8 +1164,10 @@ const fetchAll = async (force = false) => {
       snapshot.pending_plan_code = d?.pending_plan_code || null
       snapshot.pending_plan_effective_date = d?.pending_plan_effective_date || null
     }
+    // Requests/cash/quotes: memory only, never in the snapshot.
+    const memoryData = {}
     if (requestsRes.status === 'fulfilled') {
-      snapshot.requests = Array.isArray(requestsRes.value.data) ? requestsRes.value.data : []
+      memoryData.requests = Array.isArray(requestsRes.value.data) ? requestsRes.value.data : []
     }
     if (dishesRes.status === 'fulfilled') {
       const d = dishesRes.value.data
@@ -1137,17 +1178,15 @@ const fetchAll = async (force = false) => {
     }
     if (cashRes.status === 'fulfilled') {
       cashBilling.value = cashRes.value.data
-      snapshot.cashBilling = cashRes.value.data
-    } else if (cached?.cashBilling !== undefined) {
-      // A failed revalidate must not evict the last known cash state.
-      snapshot.cashBilling = cached.cashBilling
     }
-    applyBillingData(snapshot)
+    // A failed revalidate keeps the in-memory cash state (never a
+    // persisted one) and must not resurrect a previous owner's.
+    applyBillingData({ ...snapshot, ...memoryData })
     // Surface a distinct error state when a section failed and nothing filled it
     // (no cache, no successful response) — otherwise it degrades to a misleading empty.
     targetsError.value = targetsRes.status === 'rejected' && !targets.value.length
     requestsError.value = requestsRes.status === 'rejected' && !requests.value.length
-    if (Object.keys(snapshot).length) writeCache(BILLING_CACHE_KEY, snapshot)
+    if (Object.keys(snapshot).length) writeCache(BILLING_CACHE_KEY, stripMoneyState(snapshot))
   } catch {
     if (!cached) toast.show(t('ownerBilling.loadFailed'), 'error')
   } finally {

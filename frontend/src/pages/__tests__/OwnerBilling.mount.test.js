@@ -760,4 +760,28 @@ describe("OwnerBilling — P1 fix A quote/downgrade/cancel/arrears", () => {
     expect(wrapper.text()).toContain("ownerBilling.quoteBaseDue");
     expect(wrapper.text()).toContain("124.00");
   });
+
+  // next7 A (22 Dec): money state must never persist in localStorage
+  // (hostname+locale scoped only, no read expiry -- the next owner on
+  // the same browser would see amounts/invoices/RIB instantly).
+  it("never persists cash billing, requests or quotes in localStorage", async () => {
+    _routesP1({
+      cash: {
+        status: "grace", amount_due: "99.00", currency: "MAD",
+        arrears: { stage: "grace", arrears_count: 1 },
+        bank_instructions: { configured: true, rib: "123456789012345678901234" },
+        current_invoice: { id: 7, amount: "99.00", currency: "MAD" },
+      },
+      requests: [{ id: 3, status: "pending", customer_note: "secret-note-xyz" }],
+    });
+    wrapper = mountBilling();
+    await flushPromises();
+    const stored = Object.keys(localStorage)
+      .map((k) => localStorage.getItem(k) || "")
+      .join("\n");
+    expect(stored).not.toContain("123456789012345678901234");
+    expect(stored).not.toContain("secret-note-xyz");
+    expect(stored).not.toContain("cashBilling");
+    expect(stored).not.toContain("proration_quote");
+  });
 });
