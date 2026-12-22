@@ -1275,9 +1275,30 @@ class CustomerServiceProfilesView(APIView):
         from .models import CustomerServiceProfile
         from .verticals import ALL_VERTICALS
 
-        vertical = (request.data.get("vertical") or "").strip().lower()
+        # Next12 C fresh: non-string vertical .strip()-500'd,
+        # notify_*="false" bool()-coerced back ON (opt-out ignored),
+        # default_address_id=1.9/True int()-truncated to address 1.
+        # Validate everything before get_or_create writes a row.
+        _raw_vertical = request.data.get("vertical")
+        if _raw_vertical is not None and not isinstance(_raw_vertical, str):
+            return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
+        vertical = (_raw_vertical or "").strip().lower()
         if vertical not in ALL_VERTICALS:
             return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
+        for _key in ("notify_updates", "notify_promotions"):
+            if _key in request.data and not isinstance(request.data.get(_key), bool):
+                return Response(
+                    {"detail": f"{_key} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        if "default_address_id" in request.data:
+            _addr = request.data.get("default_address_id")
+            if _addr and (isinstance(_addr, bool)
+                          or not (isinstance(_addr, int)
+                                  or (isinstance(_addr, str)
+                                      and _addr.strip().isdigit()
+                                      and _addr.strip().isascii()))
+                          or int(_addr) < 1):
+                return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         profile = CustomerServiceProfile.get_or_create_for(customer_id, vertical)
         fields = []
@@ -2146,6 +2167,23 @@ class CustomerProfileUpdateView(APIView):
     def patch(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer = request.user
+
+        # Next12 C fresh: non-string text fields .strip()-500'd and
+        # notify_*="false"/0 bool()-coerced (opt-out ignored / flipped
+        # by a non-boolean). Validate before mutating anything.
+        for _field in ("name", "locale", "driver_locale", "email", "birthday"):
+            _val = request.data.get(_field)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        for _pref in ("notify_order_updates", "notify_review_prompts",
+                      "notify_promotions"):
+            if _pref in request.data and not isinstance(
+                    request.data.get(_pref), bool):
+                return Response(
+                    {"detail": f"{_pref} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         update_fields = ["updated_at"]
 
@@ -9092,6 +9130,11 @@ def _blind_ratings(job, viewer) -> dict:
     delivered_at = getattr(job, "delivered_at", None)
     from datetime import datetime as _dt
 
+    # Next12 C carried: legacy DELIVERED rows with delivered_at=None
+    # never blind-revealed. Fall back to created_at (every real row
+    # has one), like the driver-history address expiry.
+    if not isinstance(delivered_at, _dt):
+        delivered_at = getattr(job, "created_at", None)
     revealed = bool(
         isinstance(delivered_at, _dt)
         and _tz.now() >= delivered_at + timedelta(days=7))
@@ -13821,6 +13864,10 @@ class DeliveryRatingView(APIView):
         from datetime import datetime as _dt_rating
 
         delivered_at = getattr(job, "delivered_at", None)
+        # Next12 C carried: legacy delivered_at=None never closed the
+        # 14-day window. Fall back to created_at.
+        if not isinstance(delivered_at, _dt_rating):
+            delivered_at = getattr(job, "created_at", None)
         if isinstance(delivered_at, _dt_rating) and _tz.now() > delivered_at + timedelta(
                 days=self.RATING_WINDOW_DAYS):
             return Response(
