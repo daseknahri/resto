@@ -184,8 +184,12 @@ class _MoneyRailDBBase(TransactionTestCase):
         with connection.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
         Tenant.objects.filter(schema_name=cls.SCHEMA).delete()
-        Plan.objects.filter(code=cls.PLAN_CODE).delete()
-        cls._plan = Plan.objects.create(name="Money rail plan", code=cls.PLAN_CODE)
+        # Next9-C pin: unknown plan codes fail closed to P1
+        # (menu+WhatsApp, no platform delivery), which now refuses
+        # redispatch. This suite exercises delivery/money rails, so
+        # it needs a real P3 plan code (shared, never deleted here).
+        cls._plan, _ = Plan.objects.get_or_create(
+            code="full_pos", defaults={"name": "Money rail plan"})
         tenant = Tenant(
             schema_name=cls.SCHEMA,
             name="Money Rail Tenant",
@@ -203,9 +207,6 @@ class _MoneyRailDBBase(TransactionTestCase):
             with connection.cursor() as cur:
                 cur.execute(f'DROP SCHEMA IF EXISTS "{cls.SCHEMA}" CASCADE')
             cls.tenant_row.delete()
-            from tenancy.models import Plan
-
-            Plan.objects.filter(code=cls.PLAN_CODE).delete()
         finally:
             super().tearDownClass()
 
