@@ -644,7 +644,7 @@ class StaffVoidOrderItemViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         # The void mark is now an atomic compare-and-set on OrderItem (not item.save):
         # OrderItem.objects.filter(pk=item_id, is_voided=False).update(is_voided=True, ...)
-        self._orderitem_mock.objects.filter.assert_any_call(pk=901, is_voided=False)
+        self._orderitem_mock.objects.filter.assert_any_call(pk=901, is_voided=False, is_comped=False)
         _upd_kwargs = self._orderitem_mock.objects.filter.return_value.update.call_args.kwargs
         self.assertTrue(_upd_kwargs.get("is_voided"))
         self.assertIn("voided_at", _upd_kwargs)

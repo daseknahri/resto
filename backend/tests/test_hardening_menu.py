@@ -452,7 +452,7 @@ class VoidItemCompareAndSetTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "already_voided")
-        oi_mock.objects.filter.assert_called_with(pk=901, is_voided=False)
+        oi_mock.objects.filter.assert_called_with(pk=901, is_voided=False, is_comped=False)
         dish_om.select_for_update.assert_not_called()   # no restock
         broadcast.assert_not_called()
         item.save.assert_not_called()                   # the mark is a CAS, not item.save

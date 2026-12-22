@@ -79,12 +79,22 @@ class ConfirmationCodCountingMockTests(SimpleTestCase):
             )
         self.assertIsNone(err)
         self.assertEqual(len(seen), 3)  # phone, ip, duplicate
-        for kw in seen:
+        # next4-B: the phone quota counts trusted-COD orders for the
+        # same phone too (lane-switch cannot stack quotas), so its
+        # lane filter is a positional Q(confirmation)|Q(trusted)
+        # instead of the is_confirmation_cod kwarg. IP + duplicate
+        # still key on the confirmation lane only.
+        self.assertNotIn("is_confirmation_cod", seen[0])
+        lane_q = str(seen_args[0][1])
+        self.assertIn("is_confirmation_cod", lane_q)
+        self.assertIn("is_trusted_cod", lane_q)
+        for kw in seen[1:]:
             self.assertTrue(kw.get("is_confirmation_cod"), kw)
+        for kw in seen:
             self.assertNotIn("is_guest_cod", kw)
         # Phone + IP quota counters carry the restaurant-cancel
         # exclusion Q; the duplicate-window guard does not.
-        self.assertEqual([len(a) for a in seen_args], [1, 1, 0])
+        self.assertEqual([len(a) for a in seen_args], [2, 1, 0])
 
     def test_risk_map_includes_signed_confirmation_order(self):
         from menu.guest_cod import guest_risk_map
