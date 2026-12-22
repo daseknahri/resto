@@ -25,6 +25,7 @@ a trial end or an unpaid invoice past grace.
 from __future__ import annotations
 
 import calendar
+import re
 import logging
 import os
 from datetime import date, timedelta
@@ -1595,79 +1596,84 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
 # Surfaces blocked while billing-suspended. Owner login/session, billing,
 # profile, menu builder and data export deliberately stay open so the owner
 # can pay / export. Public menu reads + ordering + POS/staff are blocked.
-_BLOCKED_EXACT = {
-    "/api/place-order/",
-    "/api/checkout-intent/",
+# Next9 A: the billing-suspension guard is an ALLOWLIST derived from
+# the product-gating buckets (tenancy.product_gating), replacing the
+# denylist that leaked every trading surface added after it (next8-A
+# closed the known leaks; promotions, happy-hours, owner loyalty /
+# staff / branches, delivery zone, driver cashout, customer wallet
+# mutations, tables and ingredients still leaked). Platform + shared
+# surfaces stay open (login, billing, menu builder, exports, customer
+# account/history); p2/p3 trading surfaces block; an unknown /api/
+# route fails closed while suspended, so a future trading endpoint
+# cannot leak by default. The route-coverage test
+# (tests/test_next9_a_billing_2026_12_22.py) pins every classified
+# route against this rule.
+#
+# Shared surfaces that are nevertheless trading while suspended:
+_BLOCKED_SHARED_EXACT = {
     "/api/order-handoff/",
-    "/api/order-eligibility/",
-    "/api/waiter-call/",
-    "/api/reservations/",
-    # Next8 A: trading surfaces added after the guard that the
-    # denylist leaked while billing-suspended.
-    "/api/promo-code-check/",
-    "/api/waitlist/",
     "/api/reorder-resolve/",
-    "/api/customer/loyalty/redeem/",
-    "/api/owner/wallet/charge/",
-    "/api/owner/wallet/topup/",
-    "/api/owner/wallet/shared/",
-    "/api/owner/wallet/shared/reverse/",
-    "/api/owner/campaigns/",
+    "/api/orders/by-phone/",
 }
-_BLOCKED_PREFIXES = (
-    "/api/staff/",
-    "/api/owner/kitchen/",
-    "/api/owner/orders/",
-    "/api/owner/waiter-calls/",
-    "/api/owner/drawer/",
-    "/api/owner/z-report",
-    "/api/marketplace/order/",
-    # Next8 A: guest table ordering/payment, order wallet payment,
-    # marketplace menu reads, flash-sale opt-in, loyalty grants and
-    # guest reservation management are trading, not recovery.
-    "/api/table-session/",
-    "/api/table-context/",
-    "/api/orders/",
+_BLOCKED_SHARED_PREFIXES = (
     "/api/marketplace/menu/",
-    "/api/owner/flash-sales/",
+    "/api/table-context/",
     "/api/reservations/manage/",
 )
-# Owner reservation/customer mutations are trading ops; reads and
-# exports stay open (audit/export while suspended).
-_BLOCKED_MUTATION_PREFIXES = (
+# Public menu reads (anonymous/customer). Owner menu management
+# mutations on the same viewsets stay open (builder/export), and the
+# middleware carves the owner out of the public GET block.
+_PUBLIC_MENU_PREFIXES = (
+    "/api/categories/", "/api/dishes/", "/api/menus/",
+    "/api/super-categories/")
+# p2 read exceptions: owner order/reservation/customer history +
+# exports + fiscal receipts, customer wallet balance/status reads
+# (shared wallet is the customer's money, not the tenant's trading),
+# owner wallet history/float and commission statement audit reads.
+# Mutations on all of these still block.
+_OPEN_READ_PREFIXES = (
+    "/api/owner/orders/",
     "/api/owner/reservations/",
     "/api/owner/customers/",
+    "/api/customer/wallet",
+    "/api/customer/topup/status/",
+    "/api/customer/topup/attempts/",
+    "/api/owner/wallet/history/",
+    "/api/owner/wallet/float/",
+    "/api/owner/commission-statement",
 )
-# Public menu reads (anonymous/customer). Owner menu management lives under
-# /api/owner/... and stays open.
-_PUBLIC_MENU_PREFIXES = ("/api/categories/", "/api/dishes/", "/api/menus/", "/api/super-categories/")
+# Customer protection: a guest may still cancel their own order
+# while the tenant is suspended (refund path), rating stays blocked.
+_GUEST_CANCEL_RE = re.compile(r"^/api/order-status/[^/]+/cancel/$")
 
 
 def billing_blocked(path: str, method: str = "GET") -> bool:
-    from tenancy.menu_only import normalize_api_path
+    from tenancy.product_gating import classify_route, normalize_api_path
 
     normalized = normalize_api_path(path)
-    if normalized in _BLOCKED_EXACT:
+    method = str(method or "GET").upper()
+    if not normalized.startswith("/api/"):
+        return False
+    if normalized in _BLOCKED_SHARED_EXACT or normalized.startswith(
+            _BLOCKED_SHARED_PREFIXES):
         return True
-    if normalized.startswith(_BLOCKED_PREFIXES):
-        # Owner order history stays readable (export/audit), mutations block.
-        if normalized.startswith("/api/owner/orders/") and method.upper() == "GET":
-            return False
-        # Customer order-history reads stay open; pay-wallet blocks.
-        if (
-            normalized.startswith("/api/orders/")
-            and method.upper() == "GET"
-        ):
-            return False
+    if normalized.startswith(_PUBLIC_MENU_PREFIXES) and method == "GET":
         return True
-    if normalized.startswith(_PUBLIC_MENU_PREFIXES) and method.upper() == "GET":
-        return True
-    if (
-        normalized.startswith(_BLOCKED_MUTATION_PREFIXES)
-        and method.upper() not in ("GET", "HEAD")
-    ):
-        return True
-    return False
+    if _GUEST_CANCEL_RE.match(normalized):
+        return False
+    bucket = classify_route(normalized)
+    if bucket in ("platform", "shared"):
+        # Owner order list/detail classify shared (history after a
+        # downgrade); mutations on them are trading ops.
+        if normalized.startswith("/api/owner/orders/") and method not in (
+                "GET", "HEAD"):
+            return True
+        return False
+    # p2 / p3 / unknown: blocked while suspended, read exceptions open.
+    if method in ("GET", "HEAD") and normalized.startswith(
+            _OPEN_READ_PREFIXES):
+        return False
+    return True
 
 
 def tenant_billing_suspended(tenant) -> bool:
