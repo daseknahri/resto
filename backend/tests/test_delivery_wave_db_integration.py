@@ -140,8 +140,12 @@ class ArrivedNoShowContractTests(_Base):
         job = _mk_job(driver, status=DeliveryJob.Status.PICKED_UP,
                       picked_up_at=timezone.now(),
                       pickup_handover_code="1234")
+        # Next6-C: judged transition GPS -- fix at the dropoff (the
+        # fresh stored anchor at the restaurant is 1.46 km away).
         resp = self._status(driver, job, {
-            "status": "arrived_at_customer", "idempotency_key": "arr-1"})
+            "status": "arrived_at_customer", "idempotency_key": "arr-1",
+            "lat": job.delivery_lat, "lng": job.delivery_lng,
+            "accuracy_m": 10})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["status"], "arrived_at_customer")
         self.assertIsNotNone(resp.data["arrived_at_customer_at"])
@@ -232,7 +236,9 @@ class HandoverPickupContractTests(_Base):
         from accounts.models import DeliveryJob
         from accounts.views import DriverJobStatusUpdateView
 
-        driver = _mk_driver()
+        # Next6-C: anchor at the far fix so teleport judgement passes
+        # and pickup_gps_too_far is the refusal under test.
+        driver = _mk_driver(driver_lat=34.0, driver_lng=-6.0)
         job = _mk_job(driver, status=DeliveryJob.Status.AT_RESTAURANT,
                       pickup_handover_code="1234")
         view = DriverJobStatusUpdateView.as_view()

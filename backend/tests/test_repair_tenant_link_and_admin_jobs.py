@@ -464,6 +464,8 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
         job = _make_job()
         with patch("accounts.models.DeliveryJob") as mock_dj, \
                 patch("accounts.dispatch._order_is_scheduled", return_value=False), \
+                patch("accounts.driver_realtime.offer_payload",
+                      return_value={"job_id": 1}) as mock_offer, \
                 patch("accounts.push.push_new_job_to_drivers") as mock_push:
             mock_dj.objects.filter.return_value.exists.return_value = False
             mock_dj.objects.create.return_value = job
@@ -475,7 +477,10 @@ class AdminCreateDeliveryJobViewTests(SimpleTestCase):
                     "pickup_address": "456 Kitchen Ave",
                 })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        mock_push.assert_called_once_with(None)
+        # Next6-C: job-scoped broadcast -- offer payload carries the
+        # stale/declined/released/owner/COD exclusions + dedupe.
+        mock_offer.assert_called_once_with(job)
+        mock_push.assert_called_once_with(None, offer={"job_id": 1})
 
 
     def test_create_stamps_food_ready(self):

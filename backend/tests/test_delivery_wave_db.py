@@ -188,8 +188,15 @@ class ReleaseArrivedReturnTests(_Base):
         view = DriverJobStatusUpdateView.as_view()
         with patch("accounts.views._notify_customer_milestone") as ping, \
                 patch("accounts.tasks.enqueue"):
+            # Next6-C: transition GPS is judged (mock/accuracy/teleport
+            # + fresh stored anchor), so arrive with a fix at the
+            # dropoff instead of relying on the stored anchor 1.46 km
+            # away at the restaurant.
             resp = view(self._req("patch", f"/x/{job.id}/", driver,
-                                  {"status": "arrived_at_customer"}), job_id=job.id)
+                                  {"status": "arrived_at_customer",
+                                   "lat": job.delivery_lat,
+                                   "lng": job.delivery_lng,
+                                   "accuracy_m": 10}), job_id=job.id)
             self.assertEqual(resp.status_code, 200)
             ping.assert_called_with(job, "arrived") if False else None
             job.refresh_from_db()
@@ -285,7 +292,10 @@ class PickupGateTests(_Base):
     def test_ready_code_and_gps_gates(self):
         from accounts.models import DeliveryJob
 
-        driver = _mk_driver()
+        # Next6-C: last accepted anchor sits at the far fix below, so
+        # the teleport judgement passes and pickup_gps_too_far (the
+        # radius gate under test) is what refuses -- not gps_teleport.
+        driver = _mk_driver(driver_lat=34.0, driver_lng=-6.0)
         job = _mk_job(driver, status=DeliveryJob.Status.AT_RESTAURANT,
                       pickup_handover_code="1234")
         # Not ready yet.
@@ -382,8 +392,12 @@ class NoShowTests(_Base):
             self.assertIn("not_arrived", resp.data["noshow"]["reasons"])
             self.assertEqual(resp.data["noshow"]["payout"], "14.00")
 
+            # Next6-C: judged transition GPS -- fix at the dropoff.
             resp = view(self._req("patch", f"/x/{job.id}/", driver,
-                                  {"status": "arrived_at_customer"}),
+                                  {"status": "arrived_at_customer",
+                                   "lat": job.delivery_lat,
+                                   "lng": job.delivery_lng,
+                                   "accuracy_m": 10}),
                         job_id=job.id)
             self.assertEqual(resp.status_code, 200)
             # Contact attempts: 201 then duplicate replay 200, count stays.

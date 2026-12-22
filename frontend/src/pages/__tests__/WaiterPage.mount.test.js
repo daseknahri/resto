@@ -1343,12 +1343,13 @@ describe("WaiterPage R11-M3 — seat split posts payable", () => {
   };
 
   // Let the handler reach the confirm() dialog, assert it opened, then answer yes.
-  const answerConfirmYes = async () => {
-    await flushPromises();
+  // vi.waitFor (not one flushPromises): the shift re-fetch + confirm chain
+  // raced a single flush under full-suite load (next6 integration flake).
+  const answerConfirmYes = async (postPayment) => {
     const { useConfirmModal } = await import("../../composables/useConfirmModal");
-    expect(useConfirmModal().visible.value).toBe(true);
+    await vi.waitFor(() => expect(useConfirmModal().visible.value).toBe(true));
     useConfirmModal()._settle(true);
-    await flushPromises();
+    await vi.waitFor(() => expect(postPayment).toHaveBeenCalledTimes(1));
   };
 
   it("loads seat groups with payable and labels each seat by its payable", async () => {
@@ -1369,7 +1370,7 @@ describe("WaiterPage R11-M3 — seat split posts payable", () => {
     const postPayment = await spyPostPayment();
     const seat = { seat: 1, subtotal: "30.00", payable: "25.00", items: [{ id: 1 }] };
     await sheet.vm.$emit("pay-cash-for-seat", seat);
-    await answerConfirmYes();
+    await answerConfirmYes(postPayment);
     expect(postPayment).toHaveBeenCalledTimes(1);
     expect(postPayment.mock.calls[0][0]).toBe(1);
     expect(postPayment.mock.calls[0][1]).toBe("cash");
@@ -1381,7 +1382,7 @@ describe("WaiterPage R11-M3 — seat split posts payable", () => {
     const postPayment = await spyPostPayment();
     const seat = { seat: 1, subtotal: "30.00", payable: "25.00", items: [{ id: 1 }] };
     await sheet.vm.$emit("pay-wallet-for-seat", seat);
-    await answerConfirmYes();
+    await answerConfirmYes(postPayment);
     expect(postPayment).toHaveBeenCalledTimes(1);
     expect(postPayment.mock.calls[0][1]).toBe("wallet");
     expect(postPayment.mock.calls[0][2]).toBe(25);
@@ -1392,7 +1393,7 @@ describe("WaiterPage R11-M3 — seat split posts payable", () => {
     const postPayment = await spyPostPayment();
     const seat = { seat: 1, subtotal: "30.00", items: [{ id: 1 }] };
     await sheet.vm.$emit("pay-cash-for-seat", seat);
-    await answerConfirmYes();
+    await answerConfirmYes(postPayment);
     expect(postPayment).toHaveBeenCalledTimes(1);
     expect(postPayment.mock.calls[0][2]).toBe(30);
   });
