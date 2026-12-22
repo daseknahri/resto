@@ -313,7 +313,9 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
                     "The frozen driver can't be reassigned their own job.",
                     code="same_driver",
                 )
-            new_driver = Customer.objects.filter(pk=new_driver_id).first()
+            new_driver = (
+                Customer.objects.select_for_update()
+                .filter(pk=new_driver_id).first())
             # Papers/expiry/verification gate (21 Dec 2026): a frozen
             # reassign exposes the customer address/contact exactly like
             # a fresh assignment — no bypass for pending/incomplete drivers.
@@ -331,6 +333,34 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
                     "That driver already has an active job.",
                     code="driver_busy",
                 )
+            # Next2-C: frozen reassign is a fresh assignment — the
+            # cross-vertical, COD and self-dealing gates bind here
+            # exactly as on accept/manual-assign.
+            from .models import RideRequest as _RR_frozen
+            if _RR_frozen.objects.filter(driver_id=new_driver_id).exclude(
+                    status__in=_RR_frozen.TERMINAL_STATUSES).exists():
+                raise FrozenResolutionError(
+                    "That driver is on a trip.", code="driver_busy")
+            from .dispatch import _order_collects_cash as _occ_frozen
+            from .dispatch import _order_customer_id as _ocid_frozen
+            if _ocid_frozen(job.tenant_id, job.order_number) == new_driver_id:
+                raise FrozenResolutionError(
+                    "A driver cannot deliver their own order.",
+                    code="own_order")
+            if _occ_frozen(job.tenant_id, job.order_number) is not False:
+                try:
+                    from accounts.cash_service import driver_cod_blocked
+                    _blocked_frozen, _reason_frozen, _s = driver_cod_blocked(
+                        new_driver_id)
+                except Exception:
+                    raise FrozenResolutionError(
+                        "Cash-cap check unavailable — try again shortly.",
+                        code="cash_cap_unavailable")
+                if _blocked_frozen:
+                    raise FrozenResolutionError(
+                        "That driver is holding COD cash past the limit. "
+                        "Hand in cash first.",
+                        code=_reason_frozen or "cash_cap_reached")
             job.driver = new_driver
             job.status = DeliveryJob.Status.PICKED_UP
             job.assigned_at = now
@@ -340,10 +370,17 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
             job.offer_expires_at = None
             job.is_open_pool = False
             job.owner_alerted_at = None
+            # Next2-C: the new driver never inherits the frozen
+            # driver's no-show evidence or code lockout.
+            reset_noshow_evidence(job)
+            job.code_attempts = 0
+            job.code_locked_until = None
             job.save(update_fields=[
                 "driver", "status", "assigned_at", "food_transfer_note",
                 "frozen_at", "offered_to", "offer_expires_at", "is_open_pool",
-                "owner_alerted_at",
+                "owner_alerted_at", "arrived_at_customer_at",
+                "contact_attempts_count", "last_contact_attempt_at",
+                "code_attempts", "code_locked_until",
             ])
             return job
         # fail
@@ -478,6 +515,10 @@ def complete_delivery_job_for_order(tenant_id, order_number, cash_collected=None
                 _cash = max(_DecCash("0"), _DecCash(str(cash_collected)))
             except Exception:
                 _cash = None
+            # Next2-C: never book more than the expected COD snapshot.
+            _expected_owner = getattr(job, "expected_cash_due", 0) or 0
+            if _cash is not None and _expected_owner > 0:
+                _cash = min(_cash, _DecCash(str(_expected_owner)))
             if _cash is not None and _cash > (job.cash_collected or 0):
                 job.cash_collected = _cash
                 _fields.append("cash_collected")
@@ -780,6 +821,13 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
         ).exists():
             raise DeliveryActionError(
                 "That driver is on a trip.", code="driver_busy")
+        # Next2-C self-dealing: never manually assign a driver their
+        # own order (positive read only).
+        from .dispatch import _order_customer_id as _ocid_manual
+        if _ocid_manual(job.tenant_id, job.order_number) == driver_id:
+            raise DeliveryActionError(
+                "A driver cannot deliver their own order.",
+                code="own_order")
         # Cash cap is a hard money gate for COD (unreadable order counts
         # as COD, mirroring dispatch/accept).
         try:
@@ -799,6 +847,16 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
                     raise DeliveryActionError(
                         "That driver is holding the maximum COD cash.",
                         code="cash_cap_reached")
+                # Next2-C: overdue hand-in blocks manual COD assignment
+                # exactly as it blocks pool accept (P1-next C tail).
+                from accounts.cash_service import driver_cod_blocked
+                _cb_manual, _cb_reason_manual, _cb_s = driver_cod_blocked(
+                    driver_id)
+                if _cb_manual and _cb_reason_manual == "cash_handin_overdue":
+                    raise DeliveryActionError(
+                        "That driver is holding COD cash past the "
+                        "hand-in deadline.",
+                        code="cash_handin_overdue")
         except DeliveryActionError:
             raise
         except Exception:

@@ -399,6 +399,7 @@ class RideGateTests(SimpleTestCase):
 
 
 class AdminApproveGateTests(SimpleTestCase):
+    databases = {"default"}  # next2-C row-lock atomic
     def setUp(self):
         self.factory = APIRequestFactory()
         from accounts.views import AdminDriverApprovalView

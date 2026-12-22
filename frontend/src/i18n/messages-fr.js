@@ -2109,6 +2109,7 @@ driverRides: {
   tab: "Courses",
   offersTitle: "Demandes de course",
   noOffers: "Aucune demande de course pour le moment.",
+  exactAddressAfterAccept: "Adresse exacte après acceptation",
   acceptCta: "Accepter",
   toPickup: "{km} km jusqu'au point de prise en charge",
   fareLabel: "Tarif",

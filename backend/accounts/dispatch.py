@@ -129,6 +129,26 @@ def pick_nearest_driver(job, exclude_ids):
         ).values_list("offered_to_id", flat=True)
     )
 
+    # Next2-C: a driver mid-ride/package can never accept a delivery
+    # (accept 409s busy_other_vertical) — offering them one just
+    # stalls the cascade for the TTL. Exclude them at pick time.
+    # The order's own customer is likewise never offered their order.
+    try:
+        from .models import RideRequest as _RR_pick
+        reserved |= set(
+            _RR_pick.objects.filter(
+                driver_id__in=[c.id for c in candidates],
+            ).exclude(
+                status__in=_RR_pick.TERMINAL_STATUSES,
+            ).values_list("driver_id", flat=True)
+        )
+    except Exception:
+        logger.debug("dispatch ride-busy read failed", exc_info=True)
+    _owner_id = _order_customer_id(
+        getattr(job, "tenant_id", None), getattr(job, "order_number", None))
+    if _owner_id is not None:
+        reserved.add(_owner_id)
+
     # Wave D-A cash cap + P1-next C overdue hand-in: a cod_blocked
     # driver (at/over cap, or oldest held cash past the overdue block)
     # is never offered a COD job (prepaid jobs still flow). The held
@@ -401,6 +421,31 @@ def _order_collects_cash(tenant_id, order_number):
     except Exception:
         logger.debug(
             "dispatch COD-check unreadable tenant_id=%s order_number=%s",
+            tenant_id, order_number, exc_info=True,
+        )
+        return None
+
+
+def _order_customer_id(tenant_id, order_number):
+    """Next2-C: the customer who placed the order behind a job, or
+    None when unreadable/guest. Positive-read only: callers block
+    self-dealing ONLY on an exact match, never on unknown."""
+    if tenant_id is None or not order_number:
+        return None
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            return _Order.objects.filter(order_number=order_number).values_list(
+                "customer_id", flat=True).first()
+    except Exception:
+        logger.debug(
+            "dispatch order-customer unreadable tenant_id=%s order_number=%s",
             tenant_id, order_number, exc_info=True,
         )
         return None

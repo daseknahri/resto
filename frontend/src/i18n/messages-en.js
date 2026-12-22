@@ -2110,6 +2110,7 @@ driverRides: {
   tab: "Rides",
   offersTitle: "Ride requests",
   noOffers: "No ride requests right now.",
+  exactAddressAfterAccept: "Exact address after you accept",
   acceptCta: "Accept",
   toPickup: "{km} km to pickup",
   fareLabel: "Fare",

@@ -9444,7 +9444,11 @@ class DriverRegisterView(APIView):
         if vehicle and vehicle != (customer.driver_vehicle or ""):
             customer.driver_vehicle = vehicle
             fields.append("driver_vehicle")
-        vtype = str(request.data.get("vehicle_type") or "motorbike").strip().lower()
+        # Next2-C: an omitted vehicle_type preserves the driver's
+        # existing type (defaulting to motorbike silently demoted an
+        # approved car driver to pending on a partial re-register).
+        vtype = str(request.data.get("vehicle_type")
+                    or customer.driver_vehicle_type or "motorbike").strip().lower()
         if vtype not in {v for v, _ in Customer.VEHICLE_TYPE_CHOICES}:
             return Response({"detail": "vehicle_type must be motorbike, car or bicycle."}, status=400)
         if vtype != (customer.driver_vehicle_type or ""):
@@ -9453,7 +9457,7 @@ class DriverRegisterView(APIView):
         for field, key, limit in (("driver_plate", "plate", 30),
                                   ("driver_zone_name", "zone", 80)):
             val = str(request.data.get(key) or "").strip()[:limit]
-            if val:
+            if val and val != (getattr(customer, field) or ""):
                 setattr(customer, field, val)
                 fields.append(field)
         # Identity-bearing change after approval (name / vehicle / plate /
@@ -9614,8 +9618,20 @@ class DriverStatusView(APIView):
         # Omitted `online` = unchanged (21 Dec 2026): the FE vehicle
         # picker PATCHes only driver_vehicle_type and used to silently
         # force the driver offline server-side.
-        online = (bool(request.data["online"]) if "online" in request.data
-                  else bool(customer.is_driver_online))
+        if "online" in request.data:
+            _raw_online = request.data["online"]
+            if isinstance(_raw_online, bool):
+                online = _raw_online
+            elif str(_raw_online).strip().lower() in ("1", "true", "yes"):
+                online = True
+            elif str(_raw_online).strip().lower() in ("0", "false", "no", ""):
+                online = False
+            else:
+                return Response(
+                    {"detail": "online must be a boolean.", "code": "bad_online"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        else:
+            online = bool(customer.is_driver_online)
         # Only vetted drivers may go online: verification status is the
         # authority (pending re-vet blocks even with driver_approved set),
         # plus papers completeness + expiry (driver_gates).
@@ -9841,9 +9857,10 @@ def _maybe_notify_restaurant_arrival(driver, driver_lat, driver_lng):
 # cover >= 2 km (was 1 km) before speed is judged. is_mock stays refused.
 GPS_MAX_ACCURACY_M = 1000.0
 GPS_MAX_SPEED_KMH = 250.0
-# Below this elapsed time a "jump" is usually GPS jitter in a medina;
-# only judge speed once the fixes are far enough apart in time, and
-# always allow small repositioning regardless of the implied speed.
+# Kept for import compatibility. Next2-C: speed is judged at ANY
+# elapsed time once the jump covers >= GPS_TELEPORT_MIN_KM — the old
+# 20s floor let a spoofer walk the anchor in rapid <20s fixes that
+# were never judged. The 2 km minimum already absorbs medina jitter.
 GPS_TELEPORT_MIN_SECONDS = 20.0
 GPS_TELEPORT_MIN_KM = 2.0
 
@@ -9870,9 +9887,9 @@ def _gps_fix_rejection(customer, lat, lng, accuracy_m, is_mock, now):
             dist_km = _haversine_km(prev_lat, prev_lng, lat, lng)
         except Exception:
             return None
-        if (elapsed >= GPS_TELEPORT_MIN_SECONDS
-                and dist_km >= GPS_TELEPORT_MIN_KM
-                and dist_km / (elapsed / 3600.0) > GPS_MAX_SPEED_KMH):
+        if (dist_km >= GPS_TELEPORT_MIN_KM
+                and (elapsed <= 0
+                     or dist_km / (elapsed / 3600.0) > GPS_MAX_SPEED_KMH)):
             return ("gps_teleport",
                     "Position jump is not plausible. Your last trusted "
                     "position is kept.")
@@ -10447,6 +10464,18 @@ class DriverJobAcceptView(APIView):
                      "code": "order_not_confirmed"},
                     status=status.HTTP_409_CONFLICT,
                 )
+            # Next2-C self-dealing: a driver must never deliver their
+            # OWN order (fake trip + self-rating + COD cash loop).
+            # Positive read only — unreadable order fails open like the
+            # scheduled/terminal guards above.
+            from accounts.dispatch import _order_customer_id as _own_cust
+            if _own_cust(job.tenant_id, job.order_number) == customer.id:
+                return Response(
+                    {"detail": "You cannot accept your own order.",
+                     "code": "own_order"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             # Wave D-B: a driver who just released this job cannot
             # immediately re-claim it during the exclusion window.
             if (
@@ -11969,7 +11998,8 @@ class DriverJobStatusUpdateView(APIView):
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        new_status = request.data.get("status", "").strip()
+        _raw_status = request.data.get("status", "")
+        new_status = _raw_status.strip() if isinstance(_raw_status, str) else ""
         now = _tz.now()
         _proof_photo_url = ""
         _proof_photo_error = None
@@ -12030,6 +12060,25 @@ class DriverJobStatusUpdateView(APIView):
         # saved FILE here, never from request.data.
         if new_status == DeliveryJob.Status.DELIVERED:
             _upload = request.FILES.get("proof_photo")
+            if _upload:
+                # Next2-C storage-abuse guard: only save the file when
+                # this driver actually holds the job in a state that
+                # can transition to delivered. Non-owned / nonexistent
+                # / wrong-state requests previously wrote an orphan
+                # private-media file on every attempt; the locked
+                # checks below still produce the identical 404/409.
+                try:
+                    _pre_status = (
+                        DeliveryJob.objects.filter(pk=job_id, driver=customer)
+                        .values_list("status", flat=True).first())
+                except Exception:
+                    _pre_status = None
+                if _pre_status is None or (
+                        isinstance(_pre_status, str)
+                        and _pre_status not in (
+                            DeliveryJob.Status.PICKED_UP,
+                            DeliveryJob.Status.ARRIVED_AT_CUSTOMER)):
+                    _upload = None
             if _upload:
                 try:
                     import hashlib as _hashlib
@@ -12093,9 +12142,34 @@ class DriverJobStatusUpdateView(APIView):
                         and _cash_collected_input is not None
                         and _cash_collected_input > (job.cash_collected or 0)
                     ):
-                        job.cash_collected = _cash_collected_input
-                        job.save(update_fields=["cash_collected"])
-                        _reconciled = True
+                        # Next2-C: cap the reconciled amount at what was
+                        # actually collectable (expected COD snapshot,
+                        # else the order total). The uncapped replay
+                        # booked phantom cash-held from a typo/replay.
+                        # Unreadable cap = book nothing (fail closed).
+                        from decimal import Decimal as _DecReplay
+                        _cap_replay = None
+                        _expected_replay = getattr(
+                            job, "expected_cash_due", 0) or 0
+                        if _expected_replay > 0:
+                            _cap_replay = _DecReplay(str(_expected_replay))
+                        else:
+                            _summ_replay = _job_order_summary(
+                                job.tenant_id, job.order_number,
+                                include_contact=False)
+                            if _summ_replay.get("order_total") is not None:
+                                try:
+                                    _cap_replay = _DecReplay(
+                                        str(_summ_replay["order_total"]))
+                                except Exception:
+                                    _cap_replay = None
+                        if _cap_replay is not None:
+                            _booked_replay = min(
+                                _cash_collected_input, _cap_replay)
+                            if _booked_replay > (job.cash_collected or 0):
+                                job.cash_collected = _booked_replay
+                                job.save(update_fields=["cash_collected"])
+                                _reconciled = True
                     _bt = job.business_type or "restaurant"
                     return Response(
                         {
@@ -13640,6 +13714,8 @@ def _reopen_driver_delivery_jobs(driver, frozen_ids_out=None):
 
     reopened_ids = []
     frozen_jobs = []
+    _cleared_offer_ids = []
+    _repooled_ride_ids = []
     with _tx.atomic():
         active_jobs = list(
             _DJob.objects.select_for_update().filter(
@@ -13702,6 +13778,56 @@ def _reopen_driver_delivery_jobs(driver, frozen_ids_out=None):
             ])
             reopened_ids.append(job.id)
 
+        try:
+            with _tx.atomic():
+                # Next2-C: exclusive SEARCHING offers held by the revoked
+                # driver stall until TTL expiry — clear + cascade now.
+                for _offer_job in list(
+                        _DJob.objects.select_for_update().filter(
+                            offered_to_id=driver.id,
+                            status=_DJob.Status.SEARCHING,
+                            is_open_pool=False)):
+                    _offer_job.offered_to = None
+                    _offer_job.offer_expires_at = None
+                    _offer_job.save(update_fields=["offered_to", "offer_expires_at"])
+                    _cleared_offer_ids.append(_offer_job.id)
+
+                # Next2-C: pre-pickup rides (accepted/arrived) re-pool like
+                # pre-pickup deliveries; an in-progress trip stays with the
+                # revoked driver to finish/abandon (settle withholds credit).
+                from .models import RideRequest as _RReq
+                for _ride in list(
+                        _RReq.objects.select_for_update().filter(
+                            driver_id=driver.id,
+                            status__in=(_RReq.Status.ACCEPTED,
+                                        _RReq.Status.ARRIVED))):
+                    _ride.driver = None
+                    _ride.status = _RReq.Status.SEARCHING
+                    _ride.accepted_at = None
+                    _ride.arrived_at = None
+                    _ride.dispatched_at = _tz.now()
+                    _ride.save(update_fields=[
+                        "driver", "status", "accepted_at", "arrived_at",
+                        "dispatched_at"])
+                    _repooled_ride_ids.append(_ride.id)
+
+        except Exception:
+            logger.exception(
+                "revoke offer/ride cascade failed driver_id=%s", driver.id)
+
+    for _oid in _cleared_offer_ids:
+        try:
+            from accounts.dispatch import offer_to_next_driver
+            offer_to_next_driver(_oid)
+        except Exception:
+            pass
+    for _rid in _repooled_ride_ids:
+        try:
+            from accounts.push import push_new_ride_to_drivers
+            push_new_ride_to_drivers(_rid)
+        except Exception:
+            pass
+
     # Re-enter the ranked-offer cascade for each re-opened job (nearest free
     # driver first, then the open pool) — this is what notifies drivers, exactly
     # as the owner's redispatch action does. Best-effort: a dispatch hiccup must
@@ -13726,15 +13852,36 @@ class AdminDriverApprovalView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def post(self, request, driver_id, *args, **kwargs):
-        from django.utils import timezone as _tz
-        from .models import Customer
         _action = request.path.rstrip("/").rsplit("/", 1)[-1]
         approve = _action == "approve"
         suspend = _action == "suspend"
+        # Next2-C: lock the driver row on APPROVE so a concurrent doc
+        # upload / register identity change serializes with this
+        # vetting decision instead of being approved sight-unseen.
+        # Reject/suspend keep the unlocked path: their cascade pushes
+        # must not run under a held row lock.
+        if approve:
+            from django.db import transaction as _tx_appr
+            with _tx_appr.atomic():
+                return self._post_locked(request, driver_id, approve,
+                                         suspend, lock=True)
+        return self._post_locked(request, driver_id, approve, suspend,
+                                 lock=False)
+
+    def _post_locked(self, request, driver_id, approve, suspend, lock):
+        from django.utils import timezone as _tz
+        from .models import Customer
         try:
             driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
             return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
+        if lock:
+            _locked_appr = (
+                Customer.objects.select_for_update()
+                .filter(pk=driver_id).first())
+            if (_locked_appr is not None
+                    and type(_locked_appr).__name__ == "Customer"):
+                driver = _locked_appr
         # Run 8 G3a A2-02: approve also re-approves a REJECTED driver (is_driver
         # False + rejection stamp) — the reject path is no longer one-way. A
         # customer who was never a driver has nothing to approve; reject still
@@ -13747,6 +13894,11 @@ class AdminDriverApprovalView(APIView):
 
         reopened_ids = []  # OWNER-8: DeliveryJobs re-opened by a revoke (see else branch)
         frozen_ids = []  # Wave D-A: picked-up jobs frozen by a revoke
+        if approve and driver.is_suspended:
+            return Response(
+                {"detail": "Account is suspended — unsuspend before "
+                           "approving as a driver.",
+                 "code": "account_suspended"}, status=409)
         if approve:
             from django.conf import settings as _cfg
             if getattr(_cfg, "DRIVER_PAPERS_REQUIRED", False):
@@ -13772,7 +13924,7 @@ class AdminDriverApprovalView(APIView):
                          "code": "driver_identity_incomplete",
                          "missing": _missing_identity}, status=400)
                 import datetime as _dt_appr
-                _today_appr = _dt_appr.date.today()
+                _today_appr = _tz.localdate()
                 for _field, _key in (
                         ("driver_licence_expiry", "licence_expiry"),
                         ("driver_insurance_expiry", "insurance_expiry")):
@@ -14486,7 +14638,10 @@ class DriverDeliveriesView(APIView):
             "delivered_at": j.delivered_at.isoformat() if j.delivered_at else None,
             "failed_at": j.failed_at.isoformat() if j.failed_at else None,
             "created_at": j.created_at.isoformat(),
-            "customer_driver_rating": j.customer_driver_rating,
+            # Next2-C: blind-reveal parity — history must not leak the
+            # customer's rating before the driver rates / 7 days pass.
+            "customer_driver_rating": _blind_ratings(
+                j, "driver")["customer_driver_rating"],
         } for j in jobs]
         return Response({"results": results, "has_more": has_more, "page": page})
 
