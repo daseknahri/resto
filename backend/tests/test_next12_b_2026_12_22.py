@@ -87,6 +87,12 @@ class AppendLoyaltyTests(SimpleTestCase):
 
         order = SimpleNamespace(pk=10, customer_id=None, points_earned=0)
         self.assertEqual(_award_append_loyalty(order, Decimal("25.00")), 0)
+        # Mock/legacy non-int customer_id must not hit the DB
+        # (integration chunk2: happy-hour mock appends).
+        order_mock = SimpleNamespace(
+            pk=10, customer_id=MagicMock(), points_earned=0)
+        self.assertEqual(
+            _award_append_loyalty(order_mock, Decimal("25.00")), 0)
         order2 = SimpleNamespace(pk=10, customer_id=7, points_earned=0)
         with patch("menu.views.LoyaltyConfig") as cfg_m:
             cfg_m.objects.filter.return_value.first.return_value = None
