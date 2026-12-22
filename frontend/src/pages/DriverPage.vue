@@ -1932,12 +1932,11 @@ const submitDeliveryCode = async () => {
         payload.cash_short_reason = cashShortReasonInput.value.trim();
       }
     }
-    // Photo proof is GPS-checked at the door (21 Dec 2026): send the
-    // last live fix with the close (stored fix is the BE fallback).
-    if (lastKnownPos) {
-      payload.lat = lastKnownPos.lat;
-      payload.lng = lastKnownPos.lng;
-    }
+    // Photo proof is GPS-checked at the door (21 Dec 2026): send a
+    // FRESH judged fix (coords + accuracy) with the close; a stale
+    // lastKnownPos is omitted so the BE stored-fix fallback decides
+    // (Next7-C: accuracy was dropped, age was unbounded).
+    Object.assign(payload, transitionGpsPayload());
     const result = await queueStore.submit(
       { kind: 'delivered', jobId: job.id, payload },
       { photoFile: proofPhotoFile.value },
@@ -2493,7 +2492,8 @@ const advanceRide = async (rideId, status) => {
   errorMsg.value = '';
   busy.value = true;
   try {
-    const { data } = await api.post(`/driver/rides/${rideId}/status/`, { status });
+    const { data } = await api.post(`/driver/rides/${rideId}/status/`,
+      { status, ...transitionGpsPayload() });
     if (data.status === 'completed') {
       activeRide.value = null;
       toast.show(t('driver.deliveredToast'), 'success');
@@ -2520,7 +2520,8 @@ const submitPackageCode = async (rideId) => {
   packageCodeError.value = '';
   busy.value = true;
   try {
-    await api.post(`/driver/rides/${rideId}/status/`, { status: 'completed', code });
+    await api.post(`/driver/rides/${rideId}/status/`,
+      { status: 'completed', code, ...transitionGpsPayload() });
     packageCodeInput.value = '';
     activeRide.value = null;
     toast.show(t('driver.deliveredToast'), 'success');
@@ -2630,6 +2631,12 @@ const advance = async (toStatus, extra = {}) => {
     return;
   }
   const payload = { status: toStatus, ...extra };
+  // Next7-C: at-restaurant/returned transitions carry the judged fix
+  // too (BE soft-gates at-restaurant; return proof uses it).
+  if (['at_restaurant', 'returned'].includes(toStatus)
+      && payload.lat === undefined) {
+    Object.assign(payload, transitionGpsPayload());
+  }
   busy.value = true;
   try {
     const job = activeJob.value;
@@ -2729,11 +2736,12 @@ const onJobRelease = ({ reason } = {}) =>
 const onJobArrived = () =>
   _runJobAction(
     'arrived',
-    lastKnownPos ? { lat: lastKnownPos.lat, lng: lastKnownPos.lng } : {},
+    transitionGpsPayload(),
     (job) => ({ ...job, status: 'arrived_at_customer', arrived_at_customer_at: new Date().toISOString() }),
   );
 const onJobReturn = ({ reason } = {}) =>
-  _runJobAction('return', { reason }, (job) => ({ ...job, status: 'returning' }));
+  _runJobAction('return', { reason, ...transitionGpsPayload() },
+    (job) => ({ ...job, status: 'returning' }));
 const onJobReturnConfirm = async () => {
   // P1-4: staff return code confirms the food is back and releases
   // return pay immediately; without it pay waits for owner confirm.
@@ -2754,7 +2762,7 @@ const onJobHandover = ({ code, overrideReason } = {}) => {
   handoverError.value = '';
   const extra = { pickup_code: code };
   if (overrideReason) extra.gps_override_reason = overrideReason;
-  if (lastKnownPos) { extra.lat = lastKnownPos.lat; extra.lng = lastKnownPos.lng; }
+  Object.assign(extra, transitionGpsPayload());
   advance('picked_up', extra).then(() => {
     if (activeJob.value?.status === 'picked_up') {
       handoverForced.value = false;
@@ -2816,7 +2824,24 @@ const submitCustomerRating = async () => {
 // Last fix we have on file — used by the heartbeat to re-post the same position so
 // a stationary "online" driver keeps a fresh driver_position_updated_at and stays
 // in the rankable pool (otherwise the dispatcher's freshness window drops them).
-let lastKnownPos = null; // { lat, lng }
+let lastKnownPos = null; // { lat, lng, accuracy, at } -- at = fix time
+
+// Next7-C: judged transition fix -- only a fresh (<=120 s) fix with
+// its accuracy rides a transition; older fixes are omitted so the
+// BE stored-fix freshness rule decides instead of a stale copy
+// being judged as if live. Heartbeat reposts keep the original
+// fix time (below), so a dead GPS cannot stay "fresh" forever.
+const transitionGpsPayload = () => {
+  if (!lastKnownPos || Date.now() - (lastKnownPos.at || 0) > 120000) {
+    return {};
+  }
+  return {
+    lat: lastKnownPos.lat,
+    lng: lastKnownPos.lng,
+    ...(Number.isFinite(lastKnownPos.accuracy)
+      ? { accuracy_m: lastKnownPos.accuracy } : {}),
+  };
+};
 let lastPositionAckMs = 0; // when a /position/ POST last succeeded
 let gpsHeartbeatTimer = null;
 const gpsNow = ref(Date.now()); // reactive clock so the stale warning re-evaluates
@@ -2828,11 +2853,12 @@ const gpsStale = computed(
   () => lastPositionAckMs > 0 && gpsNow.value - lastPositionAckMs > GPS_STALE_MS,
 );
 
-const sendPosition = (lat, lng, { force = false, accuracy = null } = {}) => {
+const sendPosition = (lat, lng,
+  { force = false, accuracy = null, fixAt = null } = {}) => {
   const nowMs = Date.now();
   if (!force && nowMs - lastPositionSent < 10000) return; // throttle to ~10s
   lastPositionSent = nowMs;
-  lastKnownPos = { lat, lng, accuracy };
+  lastKnownPos = { lat, lng, accuracy, at: fixAt || nowMs };
   api.post('/driver/position/', {
     lat, lng,
     ...(Number.isFinite(accuracy) ? { accuracy_m: accuracy } : {}),
@@ -2849,7 +2875,8 @@ const startGpsHeartbeat = () => {
     gpsNow.value = Date.now();
     if (online.value && lastKnownPos) {
       sendPosition(lastKnownPos.lat, lastKnownPos.lng,
-        { force: true, accuracy: lastKnownPos.accuracy });
+        { force: true, accuracy: lastKnownPos.accuracy,
+          fixAt: lastKnownPos.at });
     }
   }, 120000);
 };
@@ -2869,7 +2896,7 @@ const startGeo = () => {
     (pos) => {
       geoError.value = '';
       sendPosition(pos.coords.latitude, pos.coords.longitude,
-        { accuracy: pos.coords.accuracy });
+        { accuracy: pos.coords.accuracy, fixAt: pos.timestamp });
     },
     () => { geoError.value = t('driver.locationDenied'); },
     { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 },

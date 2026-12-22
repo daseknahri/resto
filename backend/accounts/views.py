@@ -10241,6 +10241,14 @@ def _transition_gps_fix(customer, data, now):
             return None, None, rejection
         return lat, lng, None
     _pos_at = getattr(customer, "driver_position_updated_at", None)
+    # Next7-C: a stored fix whose recorded accuracy is worse than the
+    # proximity bound cannot prove a transition either (legacy rows
+    # written before the accuracy gate, or a hand-edited row).
+    _stored_acc = getattr(customer, "driver_position_accuracy_m", None)
+    if (isinstance(_stored_acc, (int, float))
+            and not isinstance(_stored_acc, bool)
+            and _stored_acc > GPS_MAX_ACCURACY_M):
+        return None, None, None
     if (
         isinstance(getattr(customer, "driver_lat", None), (int, float))
         and not isinstance(customer.driver_lat, bool)
@@ -10364,17 +10372,37 @@ _POOL_PII_KEYS = (
 )
 
 
+# Next7-C: allowlist, not denylist -- a new serializer field used to
+# leak into every pre-accept payload by default (batch_id,
+# expected_cash_due, amount_already_paid, manual-assign/freeze/contact
+# state all rode along). Only coarse quarter/distance/payout/COD and
+# offer mechanics survive; exact address/coords/floor/instructions/
+# contact release on accept.
+_POOL_ALLOW_KEYS = frozenset({
+    "id", "order_number", "tenant_id", "restaurant_slug",
+    "restaurant_name", "business_type", "status", "dropoff_quarter",
+    "delivery_quarter", "estimated_duration_minutes", "distance_km",
+    "distance_to_pickup_km", "delivery_fee", "driver_payout",
+    "driver_payout_effective", "payout_topup_amount",
+    "driver_min_payout", "noshow_payout_amount", "noshow_payout_rule",
+    "noshow_wait_minutes", "return_payout_amount", "return_payout_pct",
+    "tip_amount", "items_count", "currency", "fulfillment_type",
+    "order_status", "pickup_code_required", "food_ready_at",
+    "is_open_pool", "offer_expires_at", "created_at", "is_terminal",
+    "amount_due", "collect_cash", "payment_type",
+})
+
+
 def _minimize_pool_payload(data: dict) -> dict:
     """P1-1 + P1-next C: pre-accept payload (open pool AND live
     exclusive offeree) = coarse quarter/distance/payout/COD amount.
     Exact address/coords/floor/instructions/contact release on accept."""
-    out = dict(data)
-    for key in _POOL_PII_KEYS:
-        out.pop(key, None)
+    out = {k: v for k, v in data.items() if k in _POOL_ALLOW_KEYS}
     out["ratings"] = {}
-    fee = dict(out.get("fee_breakdown") or {})
+    fee = dict(data.get("fee_breakdown") or {})
     fee.pop("platform_cut", None)
-    out["fee_breakdown"] = fee
+    out["fee_breakdown"] = {
+        k: fee[k] for k in ("delivery_fee", "driver_payout") if k in fee}
     try:
         from decimal import Decimal as _DecBand
         due = _DecBand(str(out.pop("amount_due", "0") or "0"))
@@ -10700,6 +10728,21 @@ class DriverJobListView(APIView):
         return _response
 
 
+def _tenant_is_p1(tenant_id) -> bool:
+    """Next7-C: positive-read P1 (menu_whatsapp) check. P1 is menu +
+    WhatsApp only -- no platform delivery. Dispatch already refused
+    to offer, but a job created before a downgrade (or admin-created)
+    stayed visible/acceptable in the pool. Unreadable tenant fails
+    open (never strand a live P2/P3 job on a read hiccup)."""
+    try:
+        from tenancy.menu_only import tenant_product_code
+        from tenancy.models import Tenant as _TenantP1
+        _t = _TenantP1.objects.filter(pk=tenant_id).first()
+        return _t is not None and tenant_product_code(_t) == "menu_whatsapp"
+    except Exception:
+        return False
+
+
 class DriverJobAcceptView(APIView):
     """POST /api/driver/jobs/<job_id>/accept/ — driver accepts a pending delivery job."""
 
@@ -10884,6 +10927,17 @@ class DriverJobAcceptView(APIView):
                 return Response(
                     {"detail": "This order is already resolved; the delivery can't be accepted.",
                      "code": _code},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            # Next7-C: P1 (menu + WhatsApp only) jobs are never
+            # platform-delivered, even if the row predates a downgrade.
+            if _tenant_is_p1(job.tenant_id):
+                return Response(
+                    {"detail": "This restaurant is on the menu + "
+                               "WhatsApp plan; platform delivery is "
+                               "not available for this order.",
+                     "code": "product_tier_blocked"},
                     status=status.HTTP_409_CONFLICT,
                 )
 
@@ -12746,6 +12800,44 @@ class DriverJobStatusUpdateView(APIView):
                         ratings_viewer="driver")),
                 })
 
+            # Next7-C: at-restaurant tap soft GPS gate (pickup parity).
+            # The tap stamps at_restaurant_at (pickup-SLA clock) and
+            # pushes the owner "driver arrived" -- from anywhere, it
+            # was free pressure + a re-anchored SLA. A judged fresh
+            # fix far from pickup needs an override reason (recorded
+            # as a review flag); no fix soft-passes (GPS-loosened
+            # ruling: cheap phones must not lock a driver out).
+            _at_override = False
+            if new_status == DeliveryJob.Status.AT_RESTAURANT:
+                _tlat, _tlng, _gps_rej_t = _transition_gps_fix(
+                    customer, request.data, now)
+                if _gps_rej_t is not None:
+                    return Response(
+                        {"detail": _gps_rej_t[1], "code": _gps_rej_t[0]},
+                        status=status.HTTP_409_CONFLICT)
+                if (_tlat is not None and _tlng is not None
+                        and job.pickup_lat is not None
+                        and job.pickup_lng is not None):
+                    try:
+                        _tdist = _haversine_km(
+                            _tlat, _tlng, job.pickup_lat, job.pickup_lng)
+                    except Exception:
+                        _tdist = None
+                    _toverride = str(
+                        request.data.get("gps_override_reason")
+                        or request.data.get("override_reason") or "").strip()
+                    if _tdist is not None and _tdist > 0.5:
+                        if not _toverride:
+                            return Response(
+                                {"detail": "You don't appear to be at "
+                                           "the restaurant. Provide an "
+                                           "override reason to mark "
+                                           "arrived anyway.",
+                                 "code": "at_restaurant_gps_too_far",
+                                 "distance_km": round(_tdist, 3)},
+                                status=status.HTTP_409_CONFLICT)
+                        _at_override = True
+
             # ── Wave D-B: pickup gate (ready + handover code + GPS) ──────
             _pickup_gps_km = None
             _pickup_override = ""
@@ -12864,6 +12956,12 @@ class DriverJobStatusUpdateView(APIView):
                              "distance_km": round(_adist, 3)},
                             status=status.HTTP_409_CONFLICT,
                         )
+                    if _adist is not None and _adist > 0.5 and _aoverride:
+                        # Next7-C: the override used to vanish (the old
+                        # comment admitted it) -- persist it as a review
+                        # flag on the job, merged at save below.
+                        _delivery_review_flags.append(
+                            "arrived_gps_override")
 
             # P1-4: returning needs a reason; returned pay needs
             # restaurant confirmation (staff return code) — without it
@@ -13200,6 +13298,13 @@ class DriverJobStatusUpdateView(APIView):
                         _delivery_review_flags.append("short_cash")
                 elif _photo_bypass:
                     _delivery_review_flags.append("photo_order_unreadable")
+                    # Next7-C: outstanding unreadable + cash omitted
+                    # used to skip photo_cod entirely -- no 48h hold,
+                    # earnings credited at once on a photo close whose
+                    # COD-ness was simply unknown. Unknown = assume
+                    # COD: hold, owner release clears it if prepaid.
+                    _delivery_review_flags.append("photo_cod")
+                    _delivery_review_flags.append("earnings_held_48h")
 
             if new_status == DeliveryJob.Status.FAILED:
                 _reason = str(request.data.get("failure_reason") or "").strip()
@@ -13223,6 +13328,14 @@ class DriverJobStatusUpdateView(APIView):
                 # from here, not from assignment.
                 job.at_restaurant_at = now
                 update_fields.append("at_restaurant_at")
+                if _at_override:
+                    _delivery_review_flags.append(
+                        "at_restaurant_gps_override")
+                if _delivery_review_flags:
+                    job.delivery_review_flags = sorted(set(
+                        list(job.delivery_review_flags or [])
+                        + _delivery_review_flags))
+                    update_fields.append("delivery_review_flags")
             if new_status == DeliveryJob.Status.PICKED_UP:
                 job.picked_up_at = now
                 job.pickup_code_attempts = 0
@@ -13239,6 +13352,11 @@ class DriverJobStatusUpdateView(APIView):
                 if not job.arrived_at_customer_at:
                     job.arrived_at_customer_at = now
                 update_fields.append("arrived_at_customer_at")
+                if _delivery_review_flags:
+                    job.delivery_review_flags = sorted(set(
+                        list(job.delivery_review_flags or [])
+                        + _delivery_review_flags))
+                    update_fields.append("delivery_review_flags")
             elif new_status == DeliveryJob.Status.RETURNING:
                 job.returning_at = now
                 job.return_reason = str(
@@ -14475,6 +14593,14 @@ class AdminDriverApprovalView(APIView):
                         return Response(
                             {"detail": f"{_key} must be a future date to approve.",
                              "code": "papers_expired", "expired": [_key]}, status=400)
+                    # Next7-C: far-future sanity -- a 9999 expiry
+                    # blessed the papers forever (no re-vet ever).
+                    if _eff > _today_appr.replace(
+                            year=_today_appr.year + 15):
+                        return Response(
+                            {"detail": f"{_key} is implausibly far in "
+                                       "the future; check the document.",
+                             "code": "bad_expiry_date"}, status=400)
             driver.is_driver = True
             driver.driver_approved = True
             driver.driver_verification_status = "approved"
@@ -14523,7 +14649,9 @@ class AdminDriverApprovalView(APIView):
                     else AdminAuditLog.Actions.DRIVER_REJECTED),
             request=request,
             target_repr=f"driver:{driver.id}",
-            metadata={"name": driver.name or "", "phone": driver.phone or ""},
+            # Next7-C: audit metadata carries no name/phone PII --
+            # target_repr already identifies the driver row.
+            metadata={"approved": bool(approve), "suspended": bool(suspend)},
         )
         return Response({
             "id": driver.id,
@@ -16235,6 +16363,14 @@ class AdminCreateDeliveryJobView(APIView):
             return Response({"detail": "Order not found or could not be read.",
                              "code": "order_not_found"}, status=status.HTTP_404_NOT_FOUND)
         _order_status, _order_fulfillment = _order_read
+        # Next7-C: admin create must not mint a platform-delivery job
+        # (and broadcast it) for a P1 menu+WhatsApp tenant.
+        if _tenant_is_p1(tenant_id):
+            return Response(
+                {"detail": "This restaurant is on the menu + WhatsApp "
+                           "plan; platform delivery is not available.",
+                 "code": "product_tier_blocked"},
+                status=status.HTTP_409_CONFLICT)
         if _order_status in ("completed", "cancelled"):
             _code = "order_completed" if _order_status == "completed" else "order_cancelled"
             return Response({"detail": "This order is already resolved; a delivery job can't be created for it.",

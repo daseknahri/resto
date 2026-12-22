@@ -1181,8 +1181,10 @@ class AdminRideForceResolveViewTests(SimpleTestCase):
         self.view = AdminRideForceResolveView.as_view()
 
     def _post(self, ride_id=1, data=None, is_admin=True):
+        # Next7-C fixture pin: force-resolve requires a reason.
         req = self.factory.post(f"/api/admin/rides/{ride_id}/force-resolve/",
-                                data or {}, format="json")
+                                {"reason": "stuck trip support",
+                                 **(data or {})}, format="json")
         req.session = _session()
         req.user = MagicMock(is_authenticated=True, is_platform_admin=is_admin)
         return req

@@ -292,13 +292,15 @@ describe("AdminRides — pagination + refresh + force-resolve (A-07/A-08/A-09/A-
       "adminRides.resolveCancel",
     ]);
 
+    // Next7-C fixture pin: force-resolve requires a reason.
+    await wrapper.find('input[maxlength="300"]').setValue("stuck trip");
     const { _settle } = useConfirmModal();
     await findButton(wrapper, "adminRides.resolveConfirm").trigger("click");
     _settle(true);
     await flushPromises();
     expect(api.post).toHaveBeenCalledWith(
       "/admin/rides/502/force-resolve/",
-      { action: "cancel", reason: "" },
+      { action: "cancel", reason: "stuck trip" },
     );
     expect(wrapper.text()).toContain("adminRides.statusCancelled");
   });
