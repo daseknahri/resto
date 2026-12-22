@@ -204,6 +204,11 @@ class Subscription(models.Model):
         related_name="pending_subscriptions",
     )
     pending_plan_effective_date = models.DateField(null=True, blank=True)
+    # Day-of-month billing periods anchor to (22 Dec next6 A): without
+    # it Jan 31 -> Feb 28 -> Mar 28 drifts the billing day earlier
+    # every short month. Set at signup/trial restart/anchor shift;
+    # null = legacy row, billing falls back to the anchor date.
+    billing_anchor_day = models.PositiveSmallIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

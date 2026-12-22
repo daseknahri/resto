@@ -75,11 +75,19 @@ def grace_days() -> int:
     return int(getattr(Tenant, "GRACE_PERIOD_DAYS", 7) or 7)
 
 
-def add_one_month(d: date) -> date:
+def add_one_month(d: date, anchor_day: int | None = None) -> date:
+    """One calendar month after ``d``, anchored to ``anchor_day``.
+
+    Without an anchor, Jan 31 -> Feb 28 -> Mar 28: the billing day
+    drifts earlier every short month and periods permanently shorten
+    (22 Dec next6 A, oldest carried residual). With the subscription's
+    stored anchor day, Jan 31 -> Feb 28 -> Mar 31 -> Apr 30 -> May 31:
+    short months clamp, the anchor day always returns.
+    """
     month = d.month + 1
     year = d.year + (month - 1) // 12
     month = (month - 1) % 12 + 1
-    day = min(d.day, calendar.monthrange(year, month)[1])
+    day = min(anchor_day or d.day, calendar.monthrange(year, month)[1])
     return date(year, month, day)
 
 
@@ -108,12 +116,18 @@ def latest_subscription(tenant):
     )
 
 
-def ensure_invoice_for_period(tenant, plan, period_start: date) -> SubscriptionInvoice:
-    invoice, _created = _get_or_create_invoice_for_period(tenant, plan, period_start)
+def ensure_invoice_for_period(
+    tenant, plan, period_start: date, anchor_day: int | None = None
+) -> SubscriptionInvoice:
+    invoice, _created = _get_or_create_invoice_for_period(
+        tenant, plan, period_start, anchor_day=anchor_day
+    )
     return invoice
 
 
-def _get_or_create_invoice_for_period(tenant, plan, period_start: date):
+def _get_or_create_invoice_for_period(
+    tenant, plan, period_start: date, anchor_day: int | None = None
+):
     """Idempotent: unique (tenant, period_start) — retries never double-bill.
     Returns (invoice, created) so catch-up can cap NEW rows only."""
     amount = plan_amount(plan)
@@ -129,7 +143,7 @@ def _get_or_create_invoice_for_period(tenant, plan, period_start: date):
             "plan": plan,
             "amount": amount,
             "currency": getattr(plan, "currency", "") or "MAD",
-            "period_end": add_one_month(period_start),
+            "period_end": add_one_month(period_start, anchor_day),
             "due_date": period_start,
             "status": SubscriptionInvoice.Status.DUE,
             "payment_method": "cash",
@@ -218,6 +232,18 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
     currency = getattr(target_plan, "currency", "") or "MAD"
     sub = latest_subscription(tenant)
     base_invoices = _unpaid_due_invoices(tenant.id, today)
+    # Mixed-currency arrears must never sum 1:1 into a MAD quote
+    # (22 Dec next6 A): a legacy EUR invoice settled by approval at
+    # face value in MAD under/over-collects by the exchange rate.
+    # Refuse until the operator settles or voids those rows.
+    if any(
+        (getattr(i, "currency", "") or "MAD").upper() != currency.upper()
+        for i in base_invoices
+    ):
+        raise ValueError(
+            "Unpaid subscription invoices in another currency must be "
+            "settled or voided before an upgrade can be quoted."
+        )
     base_amount_due = sum((i.amount for i in base_invoices), Decimal("0.00"))
     quote = {
         "amount": base_amount_due, "currency": currency,
@@ -249,6 +275,11 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
         .order_by("-period_start", "-id").first()
     )
     if invoice is not None:
+        if (getattr(invoice, "currency", "") or "MAD").upper() != currency.upper():
+            raise ValueError(
+                "The current subscription period was billed in another "
+                "currency; settle or void it before quoting an upgrade."
+            )
         period_start, period_end = invoice.period_start, invoice.period_end
         # Basis = amount actually paid/collected for this period (the
         # invoice amount), never today's edited plan price.
@@ -377,6 +408,54 @@ def _set_menu_only_mode(tenant_id, plan) -> None:
     )
 
 
+def catchup_blocked_by_cleared_price(tenant, today: date | None = None) -> bool:
+    """True when elapsed periods cannot be invoiced because the current
+    subscription plan's price was cleared (22 Dec next6 A).
+
+    Sync skips invoice generation for an unpriced plan (never bill a
+    founding fallback), so a tier change in that state loses the
+    elapsed periods: a downgrade later bills them at the lower tier.
+    Scheduling refuses until the operator restores the price and sync
+    materialises the arrears at the tier actually used. (Upgrade
+    approval keeps the older contract: elapsed uninvoiced periods on
+    a cleared-price tier are written off, the full target month is
+    collected instead.) Caller holds the public schema.
+    """
+    today = today or timezone.localdate()
+    sub = latest_subscription(tenant)
+    if sub is None or plan_amount(sub.plan) > 0:
+        return False
+    if sub.trial_ends_at is not None:
+        anchor = timezone.localtime(sub.trial_ends_at).date()
+    elif sub.end_date is not None:
+        anchor = sub.end_date
+    else:
+        return False
+    if not isinstance(anchor, date) or anchor > today:
+        return False
+    anchor_day = _subscription_anchor_day(sub, anchor)
+    period_start = anchor
+    walked = 0
+    while period_start <= today and walked < 600:
+        covered = SubscriptionInvoice.objects.filter(
+            tenant_id=tenant.id,
+            period_start__lte=period_start,
+            period_end__gt=period_start,
+        ).exists()
+        if not covered:
+            return True
+        period_start = add_one_month(period_start, anchor_day)
+        walked += 1
+    return False
+
+
+CLEARED_PRICE_TIER_CHANGE_MESSAGE = (
+    "The current plan price is not configured, so elapsed periods "
+    "cannot be invoiced at the current tier yet. Restore the current "
+    "plan price first, then change plan."
+)
+
+
 def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> dict:
     """Schedule a downgrade at renewal (20 Dec ruling): no refund, the
     current tier keeps working until the current period ends, renewal
@@ -391,6 +470,8 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
         # and bill retroactively at the lower price. Sync also applies
         # a due previously-scheduled downgrade before we re-read state.
         sync_tenant_billing(tenant, today=today)
+        if catchup_blocked_by_cleared_price(tenant, today=today):
+            raise ValueError(CLEARED_PRICE_TIER_CHANGE_MESSAGE)
         tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
         if tenant_obj.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
             raise ValueError(
@@ -424,6 +505,7 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
                 # invoices -- free forever at the new tier (the upgrade
                 # path already bounds open-ended tenants the same way).
                 sub.end_date = today
+                sub.billing_anchor_day = today.day
         if sub.pending_plan_id is not None and sub.pending_plan_id != target_plan.id:
             # Re-scheduling a different downgrade: invoices already
             # repriced to the OLD pending tier from its effective date
@@ -437,7 +519,10 @@ def schedule_tier_downgrade(tenant, target_plan, today: date | None = None) -> d
             )
         sub.pending_plan = target_plan
         sub.pending_plan_effective_date = effective
-        sub.save(update_fields=["pending_plan", "pending_plan_effective_date", "end_date"])
+        sub.save(update_fields=[
+            "pending_plan", "pending_plan_effective_date", "end_date",
+            "billing_anchor_day",
+        ])
         # Latest owner intent wins: a scheduled downgrade cancels any
         # still-pending upgrade request instead of trapping the owner
         # behind a request there is no cancel endpoint for.
@@ -573,7 +658,35 @@ def invoice_effective_status(invoice, today: date | None = None) -> str:
 MAX_CATCHUP_INVOICES = 36
 
 
-def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include_anchor: bool) -> None:
+def _subscription_anchor_day(sub, anchor: date) -> int:
+    """The day-of-month billing periods anchor to (22 Dec next6 A).
+
+    The stored ``billing_anchor_day`` (set at signup / trial restart /
+    anchor shift) is authoritative. Legacy rows without it fall back
+    to the earliest invoice's period-start day when the anchor itself
+    looks month-end-clamped (anchor day >= 28 and the first invoice
+    started later in its month -- Jan 31 -> Feb 28), else the
+    anchor's own day.
+    """
+    stored = getattr(sub, "billing_anchor_day", None) if sub is not None else None
+    if isinstance(stored, int) and 1 <= stored <= 31:
+        return stored
+    if anchor.day >= 28 and sub is not None:
+        earliest = (
+            SubscriptionInvoice.objects.filter(tenant_id=sub.tenant_id)
+            .order_by("period_start", "id")
+            .values_list("period_start", flat=True)
+            .first()
+        )
+        if earliest is not None and earliest.day > anchor.day:
+            return earliest.day
+    return anchor.day
+
+
+def _ensure_catchup_invoices(
+    tenant, plan, anchor: date, today: date, *, include_anchor: bool,
+    anchor_day: int | None = None,
+) -> None:
     """Materialise every missing period invoice from ``anchor`` to today.
 
     Before this (21 Dec P1-next A) sync generated only the single
@@ -586,6 +699,7 @@ def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include
     from signup, before its due date.
     """
     period_start = anchor
+    anchor_day = anchor_day or anchor.day
     created = 0
     # The cap counts NEW invoices only (21 Dec next2 A): counting rows
     # that already existed meant a tenant >36 periods behind could pay
@@ -597,12 +711,28 @@ def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include
     # a deep backlog still materialises progressively across syncs.
     walked = 0
     while period_start <= today and created < MAX_CATCHUP_INVOICES and walked < 600:
+        # Pre-anchor drifted chains (Jan 31 -> Feb 28 -> Mar 28) already
+        # cover the anchored start (Mar 31) with a different row:
+        # creating it would double-bill the overlap. Skip covered
+        # starts; the walk rejoins the anchor day once the drifted
+        # chain ends (one short gap, never a duplicate).
+        covered = (
+            SubscriptionInvoice.objects.filter(
+                tenant_id=tenant.id,
+                period_start__lt=period_start,
+                period_end__gt=period_start,
+            ).exists()
+        )
+        if covered:
+            walked += 1
+            period_start = add_one_month(period_start, anchor_day)
+            continue
         _invoice, was_created = _get_or_create_invoice_for_period(
-            tenant, plan, period_start
+            tenant, plan, period_start, anchor_day=anchor_day
         )
         created += 1 if was_created else 0
         walked += 1
-        period_start = add_one_month(period_start)
+        period_start = add_one_month(period_start, anchor_day)
     if period_start <= today:
         logger.warning(
             "billing catch-up capped at %s new invoices tenant_id=%s anchor=%s",
@@ -610,11 +740,18 @@ def _ensure_catchup_invoices(tenant, plan, anchor: date, today: date, *, include
         )
         return
     if include_anchor and anchor > today:
-        ensure_invoice_for_period(tenant, plan, anchor)
+        ensure_invoice_for_period(tenant, plan, anchor, anchor_day=anchor_day)
     elif period_start <= today + timedelta(days=grace_days()):
         # Renewal invoice for the next period, generated once its start
         # is within the grace horizon (cash collection needs lead time).
-        ensure_invoice_for_period(tenant, plan, period_start)
+        if not SubscriptionInvoice.objects.filter(
+            tenant_id=tenant.id,
+            period_start__lt=period_start,
+            period_end__gt=period_start,
+        ).exists():
+            ensure_invoice_for_period(
+                tenant, plan, period_start, anchor_day=anchor_day
+            )
 
 
 def shift_billing_anchor_after_cancel(tenant, today: date | None = None) -> None:
@@ -640,6 +777,7 @@ def shift_billing_anchor_after_cancel(tenant, today: date | None = None) -> None
             updates["status"] = "active"
     if sub.end_date is None or sub.end_date <= today:
         updates["end_date"] = today
+        updates["billing_anchor_day"] = today.day
     if updates:
         Subscription.objects.filter(pk=sub.pk).update(**updates)
 
@@ -684,16 +822,18 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             # First paid period starts (and is due) at trial end; if the
             # trial lapsed unpaid months ago, every elapsed period since
             # gets its invoice too (catch-up), not just the first.
+            _anchor = timezone.localtime(sub.trial_ends_at).date()
             _ensure_catchup_invoices(
-                tenant, plan,
-                timezone.localtime(sub.trial_ends_at).date(), today,
+                tenant, plan, _anchor, today,
                 include_anchor=True,
+                anchor_day=_subscription_anchor_day(sub, _anchor),
             )
         elif sub.end_date is not None:
             # Renewal periods from subscription end: catch up every
             # elapsed period, plus the next renewal within the horizon.
             _ensure_catchup_invoices(
-                tenant, plan, sub.end_date, today, include_anchor=False
+                tenant, plan, sub.end_date, today, include_anchor=False,
+                anchor_day=_subscription_anchor_day(sub, sub.end_date),
             )
 
     invoices = list(
@@ -835,9 +975,15 @@ def arrears_state(invoices, today: date | None = None) -> dict:
     if stage in ("due_soon", "grace", "suspended") and anchor is not None:
         bucket = f":w{days_overdue // 7}" if stage == "suspended" else ""
         reminder_key = f"{stage}:{anchor.id}:{anchor.due_date.isoformat()}{bucket}"
+    _currencies = sorted({(i.currency or "MAD").upper() for i in unpaid})
     return {
         "stage": stage,
         "currency": (anchor.currency if anchor is not None else "MAD"),
+        # Totals below sum face values; when legacy rows mix
+        # currencies that sum is not a collectable amount -- flag it
+        # instead of presenting it as one (22 Dec next6 A).
+        "mixed_currency": len(_currencies) > 1,
+        "currencies": _currencies,
         "unpaid_count": len(unpaid),
         "arrears_count": len(arrears),
         "total_unpaid": str(total_unpaid),

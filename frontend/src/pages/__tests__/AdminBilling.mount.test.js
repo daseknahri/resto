@@ -50,6 +50,12 @@ const invoice = (overrides = {}) => ({
 let wrapper;
 beforeEach(() => {
   _rows = [];
+  api.get.mockClear();
+  api.get.mockImplementation(() =>
+    Promise.resolve({
+      data: { invoices: _rows, total: _rows.length, has_more: false },
+    })
+  );
   api.post.mockClear();
   api.post.mockResolvedValue({ data: {} });
   window.confirm = vi.fn(() => true);
@@ -112,6 +118,39 @@ describe("AdminBilling", () => {
     expect(api.post).toHaveBeenCalledWith("/admin/billing/invoices/1/void/", {
       reason: "issued by mistake",
     });
+  });
+
+  it("searches by tenant and loads more pages (next6 A)", async () => {
+    api.get
+      .mockResolvedValueOnce({
+        data: { invoices: [invoice({ id: 1 })], total: 2, has_more: true },
+      })
+      .mockResolvedValueOnce({
+        data: { invoices: [invoice({ id: 2 })], total: 2, has_more: false },
+      })
+      .mockResolvedValueOnce({
+        data: { invoices: [invoice({ id: 1 })], total: 1, has_more: false },
+      });
+    wrapper = shallowMount(AdminBilling);
+    await flushPromises();
+    const loadMore = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("adminBilling.loadMore"));
+    expect(loadMore).toBeTruthy();
+    await loadMore.trigger("click");
+    await flushPromises();
+    expect(api.get).toHaveBeenLastCalledWith("/admin/billing/invoices/", {
+      params: { limit: 500, offset: 1 },
+    });
+    expect(wrapper.findAll("article")).toHaveLength(2);
+
+    await wrapper.find('input[type="search"]').setValue("chez");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    expect(api.get).toHaveBeenLastCalledWith("/admin/billing/invoices/", {
+      params: { limit: 500, offset: 0, q: "chez" },
+    });
+    expect(wrapper.findAll("article")).toHaveLength(1);
   });
 
   it("surfaces the backend refusal detail", async () => {
