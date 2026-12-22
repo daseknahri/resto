@@ -8560,6 +8560,19 @@ class AdminFlashSaleListCreateView(APIView):
         for field in required:
             if not data.get(field):
                 return Response({"detail": f"{field} is required."}, status=400)
+        # Next14 B fresh: bool("false") put a platform-wide discount
+        # LIVE, list name/description stored as "['x']", and
+        # parse_datetime(non-string) 500'd. Strict types first.
+        for _field in ("name", "description", "active_from",
+                       "active_until"):
+            _val = data.get(_field)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_field} must be text."}, status=400)
+        if ("is_active" in data
+                and not isinstance(data.get("is_active"), bool)):
+            return Response(
+                {"detail": "is_active must be a boolean."}, status=400)
 
         discount = _parse_flash_sale_discount(data["discount_value"])
         if discount is None:
@@ -8584,7 +8597,7 @@ class AdminFlashSaleListCreateView(APIView):
                 discount_value=discount,
                 active_from=active_from,
                 active_until=active_until,
-                is_active=bool(data.get("is_active", True)),
+                is_active=data.get("is_active", True),
                 max_redemptions=max_redemptions,
             )
         # A flash sale sets a platform-wide discount % — audit who created it.
@@ -8655,6 +8668,20 @@ class AdminFlashSaleDetailView(APIView):
             data = request.data
             update_fields = []
 
+            # Next14 B fresh: strict types before any assignment/save
+            # (bool("false") re-activated a sale the admin meant to
+            # switch off; list text stored as "['x']").
+            for _field in ("name", "description", "active_from",
+                           "active_until"):
+                _val = data.get(_field)
+                if _val is not None and not isinstance(_val, str):
+                    return Response(
+                        {"detail": f"{_field} must be text."}, status=400)
+            if ("is_active" in data
+                    and not isinstance(data.get("is_active"), bool)):
+                return Response(
+                    {"detail": "is_active must be a boolean."}, status=400)
+
             if "name" in data:
                 fs.name = data["name"]
                 update_fields.append("name")
@@ -8699,7 +8726,7 @@ class AdminFlashSaleDetailView(APIView):
                 fs.active_until = new_until
                 update_fields.append("active_until")
             if "is_active" in data:
-                fs.is_active = bool(data["is_active"])
+                fs.is_active = data["is_active"]
                 update_fields.append("is_active")
             if "max_redemptions" in data:
                 parsed_max = _parse_flash_sale_max_redemptions(data["max_redemptions"])
