@@ -191,6 +191,23 @@ def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=Fal
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────────
 
+def _session_guard(request, driver):
+    """Next2-C: manual-session driver views must not bypass the two
+    protections CustomerSessionAuthentication gives every other
+    customer view: suspended accounts hold no session, and unsafe
+    methods are CSRF-checked. Returns an error Response or None.
+    (enforce_csrf raises DRF PermissionDenied -> 403, no-op on GET;
+    the SPA already sends X-CSRFToken on unsafe methods.)"""
+    if getattr(driver, "is_suspended", False) is True:
+        return Response(
+            {"detail": "Account suspended.", "code": "account_suspended"},
+            status=status.HTTP_403_FORBIDDEN)
+    if (getattr(request, "method", "GET") not in ("GET", "HEAD", "OPTIONS")
+            and hasattr(request, "COOKIES")):
+        CustomerSessionAuthentication().enforce_csrf(request)
+    return None
+
+
 def _get_driver(request):
     """Return (Customer, None) or (None, error Response). Driver must be approved + online."""
     customer_id = request.session.get("customer_id")
@@ -206,6 +223,9 @@ def _get_driver(request):
             {"detail": "Driver must be approved and online."},
             status=status.HTTP_403_FORBIDDEN,
         )
+    _guard_err = _session_guard(request, drv)
+    if _guard_err is not None:
+        return None, _guard_err
     # Verification + papers + expiry authoritative (21 Dec 2026): ride
     # and package list/accept share the delivery work gate.
     from .driver_gates import driver_can_work as _can_work_ride
@@ -891,29 +911,39 @@ class DriverRideListView(APIView):
             if r.kind == RideRequest.Kind.RIDE and not is_car_approved:
                 continue  # ride offer: car+car_approved required
             # package offers: visible to all approved online drivers — no extra gate
+            # Next2-C: never offer a driver their own trip/package.
+            if getattr(r, "rider_id", None) == driver.id:
+                continue
 
             dist_to_pickup = None
             if valid_coord(driver.driver_lat, driver.driver_lng) and valid_coord(r.pickup_lat, r.pickup_lng):
                 dist_to_pickup = round(
                     haversine_km(driver.driver_lat, driver.driver_lng, r.pickup_lat, r.pickup_lng), 2
                 )
+            # Next2-C pre-accept minimization (parity with the
+            # delivery pool): exact addresses, exact coords and
+            # recipient identity stay private until THIS driver
+            # accepts. Coarse coords (~110 m) + fare/distance are
+            # the decision fields; exact detail rides active_ride.
+            def _coarse(v):
+                return round(v, 3) if isinstance(v, (int, float)) else v
             data = {
                 "id": r.id,
                 "kind": r.kind,
-                "pickup_address": r.pickup_address,
-                "dropoff_address": r.dropoff_address,
-                "pickup_lat": r.pickup_lat,
-                "pickup_lng": r.pickup_lng,
-                "dropoff_lat": r.dropoff_lat,
-                "dropoff_lng": r.dropoff_lng,
+                "pickup_address": "",
+                "dropoff_address": "",
+                "pickup_lat": _coarse(r.pickup_lat),
+                "pickup_lng": _coarse(r.pickup_lng),
+                "dropoff_lat": _coarse(r.dropoff_lat),
+                "dropoff_lng": _coarse(r.dropoff_lng),
                 "distance_km": r.distance_km,
                 "fare": str(r.fare),
                 "payment_method": r.payment_method,
                 "distance_to_pickup_km": dist_to_pickup,
                 "created_at": _ts(r.created_at),
-                # Package metadata visible on open offers (NOT recipient_phone — PII)
-                "recipient_name": r.recipient_name if r.kind == RideRequest.Kind.PACKAGE else None,
-                "package_note": r.package_note if r.kind == RideRequest.Kind.PACKAGE else None,
+                "recipient_name": None,
+                "package_note": None,
+                "pool_minimized": True,
             }
             open_rides.append(data)
 
@@ -947,7 +977,22 @@ class DriverRideAcceptView(APIView):
         now = _tz.now()
         with _tx.atomic():
             # Lock driver row first (serialize concurrent accepts from same driver)
-            Customer.objects.select_for_update().filter(pk=driver.id).first()
+            _locked = (
+                Customer.objects.select_for_update()
+                .filter(pk=driver.id).first())
+            # Next2-C: re-check the work gate on the locked row — a
+            # revoke/doc-replace racing this accept must not slip
+            # through on the stale session principal.
+            if type(_locked).__name__ == "Customer":
+                from .driver_gates import driver_can_work as _cw_locked
+                _ok_l, _code_l, _extra_l = _cw_locked(
+                    _locked, require_online=True)
+                if not _ok_l:
+                    return Response(
+                        {"detail": "Driver must be approved and online.",
+                         "code": _code_l, **_extra_l},
+                        status=status.HTTP_403_FORBIDDEN)
+                driver = _locked
 
             # Check driver doesn't already have an active trip
             if RideRequest.objects.filter(
@@ -976,6 +1021,15 @@ class DriverRideAcceptView(APIView):
             except RideRequest.DoesNotExist:
                 return Response(
                     {"detail": "Ride not available.", "code": "not_available"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            # Next2-C self-dealing: never accept your own ride/package
+            # (fake trip + self-rating both legs).
+            if ride.rider_id == driver.id:
+                return Response(
+                    {"detail": "You cannot accept your own trip.",
+                     "code": "own_trip"},
                     status=status.HTTP_409_CONFLICT,
                 )
 
@@ -1048,8 +1102,14 @@ class DriverRideStatusView(APIView):
                 {"detail": "Driver account not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        # Next2-C: suspended accounts hold no session (revoked-but-
+        # not-suspended drivers still finish their trip, above).
+        _guard_err = _session_guard(request, driver)
+        if _guard_err is not None:
+            return _guard_err
 
-        new_status = (request.data.get("status") or "").strip()
+        _raw_status = request.data.get("status") or ""
+        new_status = _raw_status.strip() if isinstance(_raw_status, str) else ""
         now = _tz.now()
 
         with _tx.atomic():
@@ -1351,8 +1411,12 @@ class DriverDocUploadView(APIView):
                 {"detail": "Driver account not found."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        _guard_err = _session_guard(request, driver)
+        if _guard_err is not None:
+            return _guard_err
 
-        kind = (request.data.get("kind") or "").strip().lower()
+        _raw_kind = request.data.get("kind") or ""
+        kind = _raw_kind.strip().lower() if isinstance(_raw_kind, str) else ""
         if kind not in ("licence", "insurance", "id", "registration"):
             return Response(
                 {"detail": "kind must be 'licence' or 'insurance'.", "code": "bad_kind"},
@@ -1368,6 +1432,20 @@ class DriverDocUploadView(APIView):
                       "insurance": "driver_insurance_url",
                       "id": "driver_id_doc_url",
                       "registration": "driver_registration_url"}[kind]
+        # Next2-C: re-read under the driver row lock AFTER the file
+        # save (no lock held during Pillow/storage I/O). An admin
+        # approval that landed during the upload must flip back to
+        # pending — the stale in-memory status let an unvetted
+        # replacement doc ride an approval it never passed.
+        with _tx.atomic():
+            _locked_doc = (
+                Customer.objects.select_for_update()
+                .filter(pk=driver.id, is_driver=True).first())
+            if _locked_doc is not None and type(_locked_doc).__name__ == "Customer":
+                driver = _locked_doc
+            return self._apply_doc(request, driver, kind, _doc_field, url)
+
+    def _apply_doc(self, request, driver, kind, _doc_field, url):
         _replaced_url = getattr(driver, _doc_field) or ""
         update_fields = ["driver_car_approved", "updated_at"]
         driver.driver_car_approved = False  # Reset on each new submission
@@ -1394,7 +1472,20 @@ class DriverDocUploadView(APIView):
             driver.driver_registration_url = url
             update_fields.append("driver_registration_url")
 
-        driver.save(update_fields=update_fields)
+        with _tx.atomic():
+            _locked2 = (
+                Customer.objects.select_for_update()
+                .filter(pk=driver.id).first())
+            if (_locked2 is not None
+                    and type(_locked2).__name__ == "Customer"
+                    and _locked2.driver_verification_status == "approved"
+                    and driver.driver_verification_status != "pending"):
+                driver.driver_verification_status = "pending"
+                driver.is_driver_online = False
+                for _f in ("driver_verification_status", "is_driver_online"):
+                    if _f not in update_fields:
+                        update_fields.append(_f)
+            driver.save(update_fields=update_fields)
         # P0-4: a replaced document's old file is deleted, not orphaned
         # at a permanent URL; outstanding signed URLs for it also stop
         # resolving (serve view checks the current stored path).
@@ -1510,11 +1601,24 @@ class DriverRateRideView(APIView):
                 {"detail": "Approved driver account not found."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        _guard_err = _session_guard(request, driver)
+        if _guard_err is not None:
+            return _guard_err
 
-        try:
-            rating = int(request.data.get("rating", 0))
-        except (TypeError, ValueError):
-            rating = 0
+        _raw_rating = request.data.get("rating", 0)
+        if isinstance(_raw_rating, bool) or not isinstance(_raw_rating, int):
+            # Strict integer (parity with delivery ratings): 4.5/True
+            # must not truncate into a score. Digit strings from
+            # multipart clients still parse.
+            try:
+                rating = int(str(_raw_rating).strip())
+                if str(_raw_rating).strip() not in (
+                        str(rating), f"+{rating}"):
+                    rating = 0
+            except (TypeError, ValueError):
+                rating = 0
+        else:
+            rating = _raw_rating
         if rating < 1 or rating > 5:
             return Response(
                 {"detail": "Rating must be an integer between 1 and 5."},
@@ -1635,6 +1739,9 @@ class DriverRideHistoryView(APIView):
                 {"detail": "Approved driver account not found."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        _guard_err = _session_guard(request, driver)
+        if _guard_err is not None:
+            return _guard_err
 
         rides = (
             RideRequest.objects.filter(
@@ -1774,14 +1881,23 @@ class AdminCarApprovalView(APIView):
     throttle_classes = [AdminPIIThrottle]
 
     def post(self, request, driver_id, *args, **kwargs):
+        approve = request.path.rstrip("/").endswith("car-approve")
+        # Next2-C: serialize with doc upload on the driver row lock.
+        with _tx.atomic():
+            return self._post_locked(request, driver_id, approve)
+
+    def _post_locked(self, request, driver_id, approve):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
-
-        approve = request.path.rstrip("/").endswith("car-approve")
         try:
             driver = Customer.objects.get(pk=driver_id, is_driver=True)
         except Customer.DoesNotExist:
             return Response({"detail": "Driver not found.", "code": "not_found"}, status=404)
+        _locked_car = (
+            Customer.objects.select_for_update()
+            .filter(pk=driver_id).first())
+        if _locked_car is not None and type(_locked_car).__name__ == "Customer":
+            driver = _locked_car
 
         driver.driver_car_approved = approve
         update_fields = ["driver_car_approved", "updated_at"]
@@ -1792,12 +1908,13 @@ class AdminCarApprovalView(APIView):
         # rejected with 400 when it is in the past.
         if approve:
             import datetime
-            today = datetime.date.today()
+            today = _tz.localdate()
             for field, key in (
                 ("driver_licence_expiry", "licence_expiry"),
                 ("driver_insurance_expiry", "insurance_expiry"),
             ):
-                raw = (request.data.get(key) or "").strip()
+                _raw_exp = request.data.get(key) or ""
+                raw = _raw_exp.strip() if isinstance(_raw_exp, str) else ""
                 if raw:
                     try:
                         parsed = datetime.date.fromisoformat(raw)

@@ -1021,6 +1021,7 @@ class CarApprovedGateTests(SimpleTestCase):
 # ── Phase 2: DriverDocUploadView ──────────────────────────────────────────────────
 
 class DriverDocUploadViewTests(SimpleTestCase):
+    databases = {"default"}  # next2-C row-lock atomic
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = DriverDocUploadView.as_view()
@@ -1105,6 +1106,7 @@ class DriverDocUploadViewTests(SimpleTestCase):
 # ── Phase 2: Admin car-approve / car-reject ───────────────────────────────────────
 
 class AdminCarApprovalViewTests(SimpleTestCase):
+    databases = {"default"}  # next2-C row-lock atomic
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = AdminCarApprovalView.as_view()

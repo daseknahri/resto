@@ -1052,11 +1052,11 @@
               <div class="space-y-1.5">
                 <p class="flex items-start gap-1.5 text-sm text-slate-200" :title="ride.pickup_address">
                   <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-[10px] font-bold text-amber-300">A</span>
-                  <span class="truncate">{{ ride.pickup_address }}</span>
+                  <span class="truncate">{{ ride.pickup_address || t('driverRides.exactAddressAfterAccept') }}</span>
                 </p>
                 <p class="flex items-start gap-1.5 text-sm text-slate-300" :title="ride.dropoff_address">
                   <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-[10px] font-bold text-emerald-300">B</span>
-                  <span class="truncate">{{ ride.dropoff_address }}</span>
+                  <span class="truncate">{{ ride.dropoff_address || t('driverRides.exactAddressAfterAccept') }}</span>
                 </p>
               </div>
               <!-- Package badge + recipient info -->

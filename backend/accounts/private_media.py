@@ -269,6 +269,11 @@ class DriverOwnDocViewUrlView(APIView):
                             status=status.HTTP_400_BAD_REQUEST)
         from .models import Customer
         driver = Customer.objects.filter(pk=customer_id, is_driver=True).first()
+        # Next2-C: suspended accounts hold no session, own docs too.
+        if driver is not None and getattr(driver, "is_suspended", False) is True:
+            return Response({"detail": "Account suspended.",
+                             "code": "account_suspended"},
+                            status=status.HTTP_403_FORBIDDEN)
         if driver is None:
             return Response({"detail": "Driver account not found."},
                             status=status.HTTP_403_FORBIDDEN)

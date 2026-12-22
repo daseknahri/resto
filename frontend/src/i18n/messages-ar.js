@@ -4736,6 +4736,7 @@ Object.assign(arabicMessages, {
     tab: "الرحلات",
     offersTitle: "طلبات الرحلة",
     noOffers: "لا توجد طلبات رحلة الآن.",
+  exactAddressAfterAccept: "\u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u062f\u0642\u064a\u0642 \u0628\u0639\u062f \u0627\u0644\u0642\u0628\u0648\u0644",
     acceptCta: "قبول",
     toPickup: "{km} كم حتى نقطة الالتقاء",
     fareLabel: "الأجرة",

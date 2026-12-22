@@ -256,6 +256,7 @@ class TestCheckCarDocExpiryScheduled(SimpleTestCase):
 # Customer is a module-level import in ride_views → patch accounts.ride_views.Customer
 
 class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
+    databases = {"default"}  # next2-C row-lock atomic
     factory = APIRequestFactory()
 
     def _view(self):
@@ -423,6 +424,7 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
 # ── DriverDocUploadView clears expiry on re-upload ───────────────────────────
 
 class TestDriverDocUploadClearsExpiry(SimpleTestCase):
+    databases = {"default"}  # next2-C row-lock atomic
     factory = APIRequestFactory()
 
     def _view(self):

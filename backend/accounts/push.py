@@ -997,6 +997,29 @@ def notify_car_drivers_new_ride_sync(ride_id) -> int:
     # drivers, any vehicle type") would fan out to the ENTIRE online driver pool, and the
     # ride branch to every online car driver. Bounding it keeps dispatch (and the push
     # fan-out) sane; drivers outside the cap still see the job in their dashboard.
+    # Next2-C: never push an offer to the rider themselves
+    # (self-dealing) or to a driver already on a trip/delivery
+    # (accept would 409; the push just wastes a cap slot).
+    try:
+        from .models import DeliveryJob as _DJ_push
+        with schema_context("public"):
+            _busy_ids = set(
+                RideRequest.objects.filter(
+                    driver_id__in=[c.id for c in candidates],
+                ).exclude(
+                    status__in=RideRequest.TERMINAL_STATUSES,
+                ).values_list("driver_id", flat=True))
+            _busy_ids |= set(
+                _DJ_push.objects.filter(
+                    driver_id__in=[c.id for c in candidates],
+                    status__in=_DJ_push.ACTIVE_STATUSES,
+                ).values_list("driver_id", flat=True))
+        if getattr(ride, "rider_id", None) is not None:
+            _busy_ids.add(ride.rider_id)
+        candidates = [c for c in candidates if c.id not in _busy_ids]
+    except Exception:
+        pass
+
     pickup_lat = ride.pickup_lat
     pickup_lng = ride.pickup_lng
     if valid_coord(pickup_lat, pickup_lng):

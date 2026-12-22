@@ -426,6 +426,7 @@ driverRides: {
   tab: "الركوب",
   offersTitle: "طلبات الركوب",
   noOffers: "ما كاين حتى طلب ركوب دابا.",
+  exactAddressAfterAccept: "\u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0628\u0627\u0644\u0636\u0628\u0637 \u0645\u0646 \u0628\u0639\u062f \u0645\u0627 \u062a\u0642\u0628\u0644",
   acceptCta: "قبل",
   toPickup: "{km} كم حتى لبلاصة الركوب",
   fareLabel: "الثمن",

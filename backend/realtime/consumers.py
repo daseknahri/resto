@@ -343,6 +343,23 @@ def _resolve_driver_id(session_customer_id):
     return cust.id
 
 
+@database_sync_to_async
+def _driver_is_online(driver_id):
+    if not driver_id:
+        return False
+    try:
+        from django_tenants.utils import schema_context
+
+        from accounts.models import Customer
+
+        with schema_context("public"):
+            return bool(
+                Customer.objects.filter(pk=driver_id)
+                .values_list("is_driver_online", flat=True).first())
+    except Exception:
+        return False
+
+
 class DriverConsumer(AsyncJsonWebsocketConsumer):
     """Per-driver channel (``ws/driver/``) — Wave D-A screen-off offer delivery.
 
@@ -391,6 +408,17 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(group, self.channel_name)
 
     async def broadcast_message(self, message):
+        # Next2-C: re-check eligibility on offer frames — a driver
+        # revoked/pending/offline after connect must stop receiving
+        # pool offers on the stale socket (HTTP gates stay
+        # authoritative; this closes the information leak).
+        if message.get("event") == "offer_new":
+            driver_id = await _resolve_driver_id(
+                getattr(self, "driver_id", None))
+            if driver_id is None:
+                return
+            if not await _driver_is_online(driver_id):
+                return
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
 
     async def receive_json(self, content, **kwargs):
