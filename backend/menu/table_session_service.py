@@ -184,17 +184,81 @@ def session_rounds(session):
     )
 
 
-def round_collected(order) -> Decimal:
-    """Money already collected on one round: OrderPayment ledger plus any
-    wallet_amount_paid not reflected in the ledger (place-order wallet debit
-    writes no ledger row) -- mirrors menu.revenue's mixed-path rule."""
-    ledger = sum((_money(p.amount) for p in order.payments.all()), Decimal("0"))
+def _void_comp_refunds(rounds) -> dict:
+    """{order_number: wallet refunded by void/comp} for these rounds.
+
+    Void/comp refunds credit the wallet and decrement
+    wallet_amount_paid but never reverse the WALLET OrderPayment
+    ledger row (menu.views R10-08 nets them at the settle doors via
+    _prior_wallet_refunds). The table bill was the one collected
+    reader that did NOT net them (21 Dec 2026 next3-B): session-pay
+    150 across two 100 rounds, void a 30 item on the paid round
+    (30 refunded to the wallet), and bill() still read paid=150 --
+    the waiter collects 20 instead of 50 and the session flips PAID
+    30 short. Keys are schema-namespaced (voiditem:{schema}:{item}),
+    so scope by this schema's prefix: another tenant's colliding
+    order_number can never net off this bill. Best-effort like the
+    display readers in menu.views (a dead refund table reads gross,
+    logged, rather than breaking the bill)."""
+    numbers = [r.order_number for r in rounds
+               if isinstance(getattr(r, "order_number", None), str)
+               and r.order_number]
+    if not numbers:
+        return {}
+    try:
+        from accounts.models import WalletTransaction
+        from django.db import connection
+        from django.db.models import Q, Sum
+
+        schema = connection.schema_name
+        rows = (
+            WalletTransaction.objects.filter(
+                type=WalletTransaction.Type.REFUND,
+                reference__in=numbers,
+            )
+            .filter(
+                Q(idempotency_key__startswith=f"voiditem:{schema}:")
+                | Q(idempotency_key__startswith=f"compitem:{schema}:")
+            )
+            .values("reference")
+            .annotate(total=Sum("amount"))
+        )
+        return {row["reference"]: _money(row["total"]) for row in rows}
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "void/comp refunds unreadable for table bill - reading gross",
+            exc_info=True,
+        )
+        return {}
+
+
+def round_collected(order, prior_refunds=None) -> Decimal:
+    """Money already collected on one round, NET of void/comp wallet
+    refunds: OrderPayment ledger plus any wallet_amount_paid not
+    reflected in the ledger (place-order wallet debit writes no
+    ledger row), minus only the refund part not already reflected
+    in the decremented counter -- the R10-08 _net_collected_from_parts
+    formula, so legacy/mixed/ledger rounds all net exactly once.
+    ``prior_refunds`` lets bill() batch the refund read; None reads
+    this round's refunds alone."""
+    payments = list(order.payments.all())
+    ledger = sum((_money(p.amount) for p in payments), Decimal("0"))
     wallet_ledger = sum(
-        (_money(p.amount) for p in order.payments.all() if p.method == "wallet"),
+        (_money(p.amount) for p in payments if p.method == "wallet"),
         Decimal("0"),
     )
-    extra_wallet = max(Decimal("0"), _money(order.wallet_amount_paid) - wallet_ledger)
-    return _money(ledger + extra_wallet)
+    counter = _money(order.wallet_amount_paid)
+    gross = ledger + max(Decimal("0"), counter - wallet_ledger)
+    if prior_refunds is None:
+        prior_refunds = _void_comp_refunds([order]).get(
+            getattr(order, "order_number", ""), Decimal("0"))
+    unreflected = max(
+        Decimal("0"),
+        min(_money(prior_refunds), wallet_ledger - counter),
+    )
+    return _money(gross - unreflected)
 
 
 def bill(session) -> dict:
@@ -211,11 +275,17 @@ def bill(session) -> dict:
     pending = [r for r in rounds
                if r.confirm_state == Order.ConfirmState.PENDING_CONFIRM]
     total = sum((_money(r.total) for r in billable), Decimal("0"))
-    paid = sum((round_collected(r) for r in billable), Decimal("0"))
+    refunds = _void_comp_refunds(rounds)
+    collected_by_round = {
+        r.pk: round_collected(r, refunds.get(r.order_number, Decimal("0")))
+        for r in rounds
+    }
+    paid = sum((collected_by_round[r.pk] for r in billable), Decimal("0"))
     return {
         "rounds": rounds,
         "billable_rounds": billable,
         "pending_rounds": pending,
+        "collected_by_round": collected_by_round,
         "pending_total": _money(
             sum((_money(r.total) for r in pending), Decimal("0"))),
         "total": _money(total),
@@ -412,10 +482,11 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
     order.payment_status = Order.PaymentStatus.UNPAID
     order.paid_at = None
     order.applied_promotion_id = None
+    order.status_updated_at = timezone.now()
     order.save(update_fields=[
         "confirm_state", "status", "cancel_reason", "cancel_note",
         "handled_by_user_id", "payment_status", "paid_at",
-        "applied_promotion_id", "updated_at",
+        "applied_promotion_id", "status_updated_at", "updated_at",
     ])
     # Placement already decremented stock/ingredients: a rejected prank
     # round must give them back, like every other cancel path.
@@ -700,7 +771,8 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     # Allocate oldest round first. Track collected locally: the prefetched
     # payments cache on b["rounds"] goes stale as allocation rows land.
     remaining = amount
-    collected = {r.pk: round_collected(r) for r in b["billable_rounds"]}
+    collected = {
+        r.pk: b["collected_by_round"][r.pk] for r in b["billable_rounds"]}
     for rnd in b["billable_rounds"]:
         if remaining <= 0:
             break
@@ -812,7 +884,8 @@ def clean_table(session, *, waiter_user_id=None):
 
 
 @transaction.atomic
-def force_close(session, *, manager_user_id, reason, note=""):
+def force_close(session, *, manager_user_id, reason, note="",
+                tenant_id=None):
     """Walkout/void: manager-only at the view layer, reason mandatory."""
     from .models import Order, TableSession
 
@@ -824,11 +897,31 @@ def force_close(session, *, manager_user_id, reason, note=""):
     if session.status in (TableSession.Status.CLOSED, TableSession.Status.MERGED):
         raise SessionError("bad_transition", "Session is already closed.")
     now = timezone.now()
-    # Pending-confirm rounds never fired: cancel them, they are not shrinkage.
-    Order.objects.filter(
-        session_id=session.pk, confirm_state=Order.ConfirmState.PENDING_CONFIRM
-    ).update(status=Order.Status.CANCELLED,
-             confirm_state=Order.ConfirmState.REJECTED, status_updated_at=now)
+    # Pending-confirm rounds never fired: cancel them, they are not
+    # shrinkage. Route each through reject_round (21 Dec 2026
+    # next3-B): the old bulk .update() cancelled them with NO
+    # restoration, so a signed guest who had paid a pending round by
+    # wallet at placement lost the money, the promo/flash slot
+    # burned, loyalty earned/redeemed never reversed and stock never
+    # returned -- every other cancel path restores all four. A round
+    # a waiter confirmed/rejected in the race is no longer pending:
+    # reject_round refuses it and it stays billable shrinkage (or
+    # already-restored), exactly as the bulk update's confirm_state
+    # filter left it.
+    pending_ids = list(
+        Order.objects.filter(
+            session_id=session.pk,
+            confirm_state=Order.ConfirmState.PENDING_CONFIRM,
+        ).order_by("id").values_list("id", flat=True)
+    )
+    for order_id in pending_ids:
+        try:
+            reject_round(
+                Order(pk=order_id), waiter_user_id=manager_user_id,
+                reason=note or "Force-closed by manager",
+                tenant_id=tenant_id)
+        except SessionError:
+            pass  # raced confirm/reject: no longer pending, leave it
     if session.status == TableSession.Status.PAID:
         # Settled bill: leaving is not shrinkage; keep close_reason=paid
         # so Z walkout counts/amounts stay honest.
@@ -988,7 +1081,8 @@ def session_payload(session, *, include_rounds=True):
                 "participant_label": r.participant_label,
                 "signed": bool(r.customer_id),
                 "total": str(_money(r.total)),
-                "paid": str(round_collected(r)),
+                "paid": str(b["collected_by_round"].get(
+                    r.pk, round_collected(r))),
                 "payment_status": r.payment_status,
                 "stations": sorted({it.station for it in r.items.all() if it.station}),
                 "items": [

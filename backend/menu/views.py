@@ -4477,6 +4477,22 @@ class PlaceOrderView(APIView):
                                 total = total + _tip_amount  # re-apply tip
                                 _promo_discount = Decimal("0")
                                 _best_promo = None
+                                # next3-B: the COD guards approved the
+                                # DISCOUNTED total; the stripped total
+                                # must still fit the lane cap, or the
+                                # race places an over-cap COD order.
+                                from menu.guest_cod import (
+                                    cod_cap_error as _cod_cap_error,
+                                )
+                                _cap_err = None
+                                if _guest_cod or _confirmation_cod:
+                                    _cap_err = _cod_cap_error(
+                                        profile, lane="guest", total=total)
+                                elif _trusted_cod:
+                                    _cap_err = _cod_cap_error(
+                                        profile, lane="trusted", total=total)
+                                if _cap_err is not None:
+                                    raise _GuestCodRejected(_cap_err)
                                 # Wallet deduction must not exceed the corrected total
                                 if _use_wallet:
                                     _wallet_deduction = min(_wallet_deduction, total)
@@ -8842,13 +8858,14 @@ class StaffTransferItemsView(APIView):
                 # them back in one place.
                 _move_loyalty_points_to_destination(src, dest)
                 _move_promotion_to_destination(src, dest)
+                _move_tip_to_destination(src, dest)
                 # R9-05: the recompute above ran before the move, so dest.total
                 # still carries no moved discount - recompute again now that
                 # dest.loyalty_discount holds it.
                 _recompute_order_totals(dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
-                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS, *_TIP_MOVE_FIELDS])
+                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS, *_TIP_MOVE_FIELDS])
             else:
                 # R9-18: partial transfer moves earned points pro-rata with the
                 # moved items' subtotal share (same ratio as the void clawback).
@@ -8905,7 +8922,8 @@ class StaffMergeOrdersView(APIView):
     order is then cancelled (its total is zeroed). The source's loyalty discount
     follows the food (R9-05: redeemed points + loyalty_discount move onto the
     destination, so its total drops by the discount); the promotion
-    discount + consumed promo ids move too (next2-B; tips do not).
+    discount + consumed promo ids move too (next2-B), and so does
+    the source tip (next3-B) -- combined bill = sum of the bills.
 
     Body: { "src_order_id": int }
 
@@ -9015,14 +9033,15 @@ class StaffMergeOrdersView(APIView):
             # in one place.
             _move_loyalty_points_to_destination(src, dest)
             _move_promotion_to_destination(src, dest)
+            _move_tip_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS, *_TIP_MOVE_FIELDS])
 
             # Recalculate dest - runs after the move, so the moved
             # loyalty_discount reaches dest.total.
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS, *_TIP_MOVE_FIELDS])
 
         # R10-04 (inverse): merge cancels the source order — if it was the
         # table's last live order, release the table back to OPEN. Best-effort
@@ -12135,6 +12154,32 @@ def _move_promotion_to_destination(src, dest) -> bool:
         dest.applied_promotion_name = (
             getattr(src, "applied_promotion_name", "") or "")
     return _moved
+
+
+_TIP_MOVE_FIELDS = ("tip_amount",)
+
+
+def _move_tip_to_destination(src, dest) -> bool:
+    """Move a cancelled source order's tip onto the destination.
+
+    21 Dec 2026 next3-B: merge / full transfer moved the promotion
+    and loyalty discounts (next2-B / R9-05) but not the tip a guest
+    promised at placement, so the combined bill silently dropped
+    it -- sum-of-bills violated exactly as the dropped promo did,
+    and the waiter lost the tip. Tips ADD, like the discounts.
+    Partial transfer keeps the tip on the source (it still serves
+    food); only the emptied-source paths call this. Caller saves
+    both orders with _TIP_MOVE_FIELDS. Returns True when moved."""
+    try:
+        _tip = Decimal(str(getattr(src, "tip_amount", 0) or "0"))
+        _dest_tip = Decimal(str(getattr(dest, "tip_amount", 0) or "0"))
+    except Exception:
+        return False
+    if _tip <= Decimal("0"):
+        return False
+    dest.tip_amount = _dest_tip + _tip
+    src.tip_amount = Decimal("0")
+    return True
 
 
 _LOYALTY_MOVE_FIELDS = (

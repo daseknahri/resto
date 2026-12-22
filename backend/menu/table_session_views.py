@@ -257,6 +257,8 @@ class StaffTableSessionActionView(APIView):
                     session, manager_user_id=user.id,
                     reason=str(request.data.get("reason") or ""),
                     note=str(request.data.get("note") or ""),
+                    tenant_id=getattr(
+                        getattr(request, "tenant", None), "id", None),
                 )
             elif action == "merge":
                 target = _get_session(request.data.get("target_session_id"))

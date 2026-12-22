@@ -7284,6 +7284,22 @@ class MarketplacePlaceOrderView(APIView):
                             nonlocal total, _promo_discount, _wallet_deduction
                             total = max(Decimal("0"), food_subtotal + _delivery_fee - _loyalty_discount)
                             _promo_discount = Decimal("0")
+                            # next3-B: the COD guards approved the
+                            # DISCOUNTED total; the stripped total must
+                            # still fit the lane cap, or the race places
+                            # an over-cap COD order (direct parity).
+                            from menu.guest_cod import (
+                                cod_cap_error as _cod_cap_error,
+                            )
+                            _cap_err = None
+                            if _mkt_guest_cod or _mkt_confirmation_cod:
+                                _cap_err = _cod_cap_error(
+                                    profile, lane="guest", total=total)
+                            elif _mkt_trusted_cod:
+                                _cap_err = _cod_cap_error(
+                                    profile, lane="trusted", total=total)
+                            if _cap_err is not None:
+                                raise _GuestCodRejected(_cap_err)
                             # Re-check wallet balance for pay-now orders on the corrected total.
                             if use_wallet and _linked_customer and _requires_prepay:
                                 _wallet_avail_now = Decimal(str(_linked_customer.wallet_balance or "0"))
