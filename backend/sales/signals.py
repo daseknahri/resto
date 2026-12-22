@@ -1,0 +1,59 @@
+"""Keep SignupPhoneClaim current when an owner edits their Profile.
+
+The claim table is the signup phone-uniqueness authority (see
+sales.models.SignupPhoneClaim). Backfill covers numbers present at
+migration time; this signal claims a number an owner later puts on
+their profile (whatsapp or phone) so a subsequent self-signup with
+that number is refused atomically instead of squatting it. It never
+blocks the profile save itself: if another tenant already holds the
+claim, the edit stands and the first claim keeps priority.
+"""
+import logging
+
+from django.db import IntegrityError, transaction
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+from django_tenants.utils import get_public_schema_name, schema_context
+
+logger = logging.getLogger(__name__)
+
+
+@receiver(post_save, sender="tenancy.Profile", dispatch_uid="sales_claim_profile_phone")
+def claim_profile_phone(sender, instance, update_fields=None, **kwargs):
+    if kwargs.get("raw"):
+        return
+    if update_fields is not None and not ({"whatsapp", "phone"} & set(update_fields)):
+        return
+    from accounts.phone import normalize_e164
+
+    numbers = []
+    for raw in (getattr(instance, "whatsapp", ""), getattr(instance, "phone", "")):
+        phone = normalize_e164(raw or "", "212")
+        if phone and phone not in numbers:
+            numbers.append(phone)
+    if not numbers or not getattr(instance, "tenant_id", None):
+        return
+    from .models import SignupPhoneClaim
+
+    try:
+        with schema_context(get_public_schema_name()):
+            for phone in numbers:
+                try:
+                    with transaction.atomic():
+                        SignupPhoneClaim.objects.get_or_create(
+                            phone_e164=phone,
+                            defaults={
+                                "tenant_id": instance.tenant_id,
+                                "source": "profile",
+                            },
+                        )
+                except IntegrityError:
+                    # Lost a concurrent claim race; the unique row is
+                    # the authority and already exists.
+                    pass
+    except Exception:
+        # Best-effort: a claim-sync failure must never break saving a
+        # restaurant profile. Logged, not silent.
+        logger.exception(
+            "signup phone claim sync failed tenant_id=%s", instance.tenant_id
+        )

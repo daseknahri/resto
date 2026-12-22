@@ -12,6 +12,7 @@ from .models import (
     ProvisioningJob,
     ReservationReminder,
     ReservationTimelineEvent,
+    SignupPhoneClaim,
     Subscription,
     TierUpgradeRequest,
 )
@@ -181,4 +182,16 @@ class ReservationReminderAdmin(admin.ModelAdmin):
     list_display = ("created_at", "lead", "tenant", "channel", "status", "phone", "actor")
     list_filter = ("channel", "status", "created_at", "tenant")
     search_fields = ("lead__name", "phone", "message", "failure_reason", "tenant__slug")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(SignupPhoneClaim)
+class SignupPhoneClaimAdmin(admin.ModelAdmin):
+    """Signup WhatsApp-number claims. Deleting a row releases the
+    number (squatted / crashed-signup recovery) -- the only supported
+    release path, deliberately admin-only."""
+
+    list_display = ("phone_e164", "tenant", "source", "created_at")
+    list_filter = ("source",)
+    search_fields = ("phone_e164", "tenant__slug", "tenant__name")
     readonly_fields = ("created_at", "updated_at")

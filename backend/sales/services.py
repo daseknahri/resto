@@ -40,9 +40,11 @@ from .messaging import (
 )
 from .models import (
     ActivationToken,
+    AdminAuditLog,
     Lead,
     ProvisioningJob,
     Subscription,
+    SubscriptionInvoice,
     TierUpgradeRequest,
     account_is_activated,
 )
@@ -1141,6 +1143,18 @@ def decide_tier_upgrade_request(
                     f"Plan '{external_plan_code(target_plan.code)}' has no price set. Set price_monthly before approval."
                 )
 
+            # Materialise catch-up arrears at the CURRENT tier before
+            # quoting (21 Dec P1-next A): every elapsed unpaid period
+            # gets its invoice here, so the quote's base_amount_due is
+            # the full arrears and approval settles it -- an unpaid /
+            # expired base can never upgrade for only the difference.
+            # Sync may also apply a due scheduled downgrade, so refresh
+            # the tenant plan before the effective-tier checks below.
+            from .billing import sync_tenant_billing
+            sync_tenant_billing(tenant_obj)
+            tenant_obj.refresh_from_db(fields=["plan", "lifecycle_status", "is_active"])
+            previous_plan = tenant_obj.plan
+
             from tenancy.menu_only import tenant_menu_only_mode
             _menu_only = tenant_menu_only_mode(tenant_obj)
             _effective_code = "starter" if _menu_only else getattr(previous_plan, "code", "")
@@ -1162,11 +1176,18 @@ def decide_tier_upgrade_request(
             due = quote["amount"]
             if invoice_amount is None or str(invoice_amount).strip() == "":
                 if due > 0:
+                    _base = quote.get("base_amount_due") or 0
+                    _base_note = (
+                        f" (including {_base} {quote['currency']} of unpaid "
+                        f"subscription invoices, settled by this approval)"
+                        if _base else ""
+                    )
                     raise ValueError(
-                        f"Prorated upgrade payment of {due} {quote['currency']} is required "
-                        f"before approval ({quote['remaining_days']} of {quote['period_days']} "
-                        f"days remaining in the current period). Record the exact amount "
-                        f"collected; the request stays pending until then."
+                        f"Upgrade payment of {due} {quote['currency']} is required "
+                        f"before approval{_base_note} ({quote['remaining_days']} of "
+                        f"{quote['period_days']} days remaining in the current period). "
+                        f"Record the exact amount collected; the request stays "
+                        f"pending until then."
                     )
                 paid = due
             else:
@@ -1177,7 +1198,7 @@ def decide_tier_upgrade_request(
                     raise ValueError("Invoice amount must be a number.") from None
                 if paid != due:
                     raise ValueError(
-                        f"Prorated upgrade payment must equal {due} {quote['currency']} "
+                        f"Upgrade payment must equal {due} {quote['currency']} "
                         f"({quote['remaining_days']} of {quote['period_days']} days remaining "
                         f"in the current period); got {paid}. The request stays pending."
                     )
@@ -1194,6 +1215,81 @@ def decide_tier_upgrade_request(
             tenant_obj.plan = target_plan
             _set_menu_only_mode(tenant_obj.id, target_plan)
 
+            # Settle the arrears included in the collected amount: the
+            # base invoices the quote charged for are now PAID (never
+            # double-collected later), each with its own audit row.
+            _settled_period_end = None
+            _base_ids = quote.get("base_invoice_ids") or []
+            if _base_ids:
+                _method = (upgrade_request.payment_method or "cash").strip().lower()
+                if _method not in ("cash", "bank_transfer"):
+                    _method = "cash"
+                _now = timezone.now()
+                for _inv in (
+                    SubscriptionInvoice.objects.select_for_update()
+                    .filter(pk__in=_base_ids)
+                    .exclude(status__in=(
+                        SubscriptionInvoice.Status.PAID,
+                        SubscriptionInvoice.Status.VOID,
+                    ))
+                    .order_by("due_date", "id")
+                ):
+                    _inv.status = SubscriptionInvoice.Status.PAID
+                    _inv.payment_method = _method
+                    _inv.paid_at = _now
+                    _inv.recorded_by = (
+                        actor if getattr(actor, "pk", None) else None
+                    )
+                    _inv.payment_note = (
+                        f"Settled by tier upgrade approval #{upgrade_request.id}"
+                    )[:500]
+                    _inv.save(update_fields=[
+                        "status", "payment_method", "paid_at",
+                        "recorded_by", "payment_note", "updated_at",
+                    ])
+                    if _settled_period_end is None or _inv.period_end > _settled_period_end:
+                        _settled_period_end = _inv.period_end
+                    AdminAuditLog.objects.create(
+                        action=AdminAuditLog.Actions.SUBSCRIPTION_CASH_RECORDED,
+                        actor=actor if getattr(actor, "pk", None) else None,
+                        tenant_id=tenant_obj.id,
+                        target_repr=f"invoice:{_inv.id} {tenant_obj.slug}",
+                        metadata={
+                            "amount": str(_inv.amount),
+                            "currency": _inv.currency,
+                            "period_start": _inv.period_start.isoformat(),
+                            "period_end": _inv.period_end.isoformat(),
+                            "method": _method,
+                            "via": "tier_upgrade_approval",
+                            "upgrade_request_id": upgrade_request.id,
+                        },
+                    )
+            if quote["basis"] == "expired":
+                # The collected amount included a full target month from
+                # today: record it as a paid invoice so the ledger, not
+                # just the subscription end date, proves the period.
+                _method = (upgrade_request.payment_method or "cash").strip().lower()
+                if _method not in ("cash", "bank_transfer"):
+                    _method = "cash"
+                SubscriptionInvoice.objects.get_or_create(
+                    tenant_id=tenant_obj.id,
+                    period_start=quote["period_start"],
+                    defaults={
+                        "plan": target_plan,
+                        "amount": quote.get("prorated_amount") or paid,
+                        "currency": quote["currency"],
+                        "period_end": quote["period_end"],
+                        "due_date": quote["period_start"],
+                        "status": SubscriptionInvoice.Status.PAID,
+                        "payment_method": _method,
+                        "paid_at": timezone.now(),
+                        "recorded_by": actor if getattr(actor, "pk", None) else None,
+                        "payment_note": (
+                            f"Tier upgrade renewal month (request #{upgrade_request.id})"
+                        )[:500],
+                    },
+                )
+
             sub = quote["subscription"]
             if sub is None:
                 sub = Subscription.objects.create(
@@ -1206,15 +1302,29 @@ def decide_tier_upgrade_request(
                 # An approved upgrade supersedes any scheduled downgrade.
                 sub.pending_plan = None
                 sub.pending_plan_effective_date = None
-                if quote["basis"] == "open_ended":
-                    # Bound the previously open-ended subscription so
-                    # renewal bills the full target price.
+                if quote["basis"] in ("open_ended", "expired"):
+                    # Bound the previously open-ended / expired
+                    # subscription so renewal bills the full target price.
                     sub.end_date = quote["period_end"]
-                if quote["basis"] != "trial" and sub.status in ("ended", "canceled"):
+                if _settled_period_end is not None and (
+                    sub.end_date is None or _settled_period_end > sub.end_date
+                ):
+                    # Paying the base period extends to its end, exactly
+                    # like record_payment -- never shorten.
+                    sub.end_date = _settled_period_end
+                if quote["basis"] != "trial" and (
+                    _base_ids or quote["basis"] == "expired"
+                ):
+                    # Base settled / renewal month collected: the trial
+                    # is over and the subscription is paid-active.
+                    sub.trial_ends_at = None
+                    if sub.status in ("ended", "canceled", "trialing"):
+                        sub.status = "active"
+                elif quote["basis"] != "trial" and sub.status in ("ended", "canceled"):
                     sub.status = "active"
                 sub.save(update_fields=[
                     "plan", "pending_plan", "pending_plan_effective_date",
-                    "end_date", "status",
+                    "end_date", "status", "trial_ends_at",
                 ])
             # Future-period invoices (trial-end / renewal already
             # generated) bill the full target price; the running
@@ -1225,6 +1335,28 @@ def decide_tier_upgrade_request(
             _reprice_unpaid_invoices(
                 tenant_obj.id, target_plan, amount_from=None, today=today
             )
+
+            # Arrears settled by this approval reactivate a billing
+            # suspension immediately (admin hard stop is_active=False
+            # stays manual), instead of waiting for the next sync.
+            if _base_ids or quote["basis"] == "expired":
+                _still_due = SubscriptionInvoice.objects.filter(
+                    tenant_id=tenant_obj.id, due_date__lte=today,
+                ).exclude(status__in=(
+                    SubscriptionInvoice.Status.PAID,
+                    SubscriptionInvoice.Status.VOID,
+                )).exists()
+                if not _still_due:
+                    _updates = {"payment_overdue_since": None}
+                    if (
+                        tenant_obj.lifecycle_status == Tenant.LifecycleStatus.SUSPENDED
+                        and tenant_obj.is_active
+                    ):
+                        _updates.update(
+                            lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
+                            suspended_at=None,
+                        )
+                    Tenant.objects.filter(pk=tenant_obj.pk).update(**_updates)
 
             upgrade_request.status = TierUpgradeRequest.Status.APPROVED
             upgrade_request.admin_note = (admin_note or "").strip()

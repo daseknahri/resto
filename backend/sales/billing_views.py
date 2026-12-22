@@ -25,6 +25,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.text import slugify
 from django_tenants.utils import get_public_schema_name, schema_context
@@ -44,7 +45,7 @@ from .billing import (
     serialize_invoice,
     sync_tenant_billing,
 )
-from .models import AdminAuditLog, Lead, Subscription, SubscriptionInvoice
+from .models import AdminAuditLog, Lead, SignupPhoneClaim, Subscription, SubscriptionInvoice
 from .permissions import IsPlatformAdmin, IsTenantEditor
 from .services import is_reserved_slug, provision_lead
 
@@ -262,15 +263,22 @@ class PublicSignupView(APIView):
             return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
 
         # Per-identity abuse counters (distributed IPs, same email/phone).
+        # Atomic add+incr (the get+set this replaces raced under
+        # concurrent attempts); fail-open on a cache outage, matching
+        # activation_resend_allowed -- the per-IP throttle and the
+        # atomic phone claim below still bound provisioning.
         for label, value in (("email", email), ("phone", _phone_digits(phone_raw))):
             key = "signup:" + label + ":" + hashlib.sha256(value.encode()).hexdigest()
-            count = cache.get(key, 0)
-            if count >= 5:
+            try:
+                cache.add(key, 0, 3600)
+                count = cache.incr(key)
+            except Exception:
+                count = None
+            if count is not None and count > 5:
                 return Response(
                     {"detail": "Too many signup attempts. Try again later.", "code": "rate_limited"},
                     status=status.HTTP_429_TOO_MANY_REQUESTS,
                 )
-            cache.set(key, count + 1, timeout=3600)
 
         with schema_context(get_public_schema_name()):
             user, existing_tenant = _existing_tenant_for_retry(email, password)
@@ -287,21 +295,10 @@ class PublicSignupView(APIView):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
-            # Phone uniqueness across live restaurants (WhatsApp identity).
-            digits = _phone_digits(phone_raw)
-            phone_taken = any(
-                _phone_digits(p.whatsapp or p.phone) == digits
-                for p in Profile.objects.exclude(whatsapp="", phone="").only("whatsapp", "phone")
-                if digits
-            )
-            if phone_taken:
-                return Response(
-                    {
-                        "detail": "This WhatsApp number already has a restaurant. Sign in instead.",
-                        "code": "phone_exists",
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
+            # Phone uniqueness is claimed atomically below (unique
+            # SignupPhoneClaim row), after the plan sellability check
+            # so a refused tier never squats the number. The O(N)
+            # Profile scan this replaces also raced concurrent signups.
             if requested_slug and Tenant.objects.filter(slug=requested_slug).exists():
                 return Response(
                     {"detail": "This restaurant address is taken.", "code": "slug_taken"},
@@ -332,6 +329,40 @@ class PublicSignupView(APIView):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Atomic phone claim: one indexed INSERT decides ownership
+            # of the WhatsApp number. A stale in-flight claim (tenant
+            # null, >1h -- crashed provisioning) may be reclaimed; a
+            # live claim is a 409, and an admin can release a squatted
+            # number by deleting the claim row.
+            phone_claim = None
+            try:
+                with transaction.atomic():
+                    phone_claim = SignupPhoneClaim.objects.create(
+                        phone_e164=phone_e164, source="self_signup"
+                    )
+            except IntegrityError:
+                stale = SignupPhoneClaim.objects.filter(
+                    phone_e164=phone_e164,
+                    tenant__isnull=True,
+                    created_at__lt=timezone.now() - timedelta(hours=1),
+                ).first()
+                if stale is not None:
+                    SignupPhoneClaim.objects.filter(pk=stale.pk).delete()
+                    try:
+                        with transaction.atomic():
+                            phone_claim = SignupPhoneClaim.objects.create(
+                                phone_e164=phone_e164, source="self_signup"
+                            )
+                    except IntegrityError:
+                        phone_claim = None
+                if phone_claim is None:
+                    return Response(
+                        {
+                            "detail": "This WhatsApp number already has a restaurant. Sign in instead.",
+                            "code": "phone_exists",
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
             lead = Lead.objects.create(
                 name=restaurant_name[:150],
                 email=email,
@@ -347,6 +378,9 @@ class PublicSignupView(APIView):
                     requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
                 )
             except ValueError as exc:
+                # Provisioning refused: release the phone claim so the
+                # owner can retry (it was never a live restaurant).
+                SignupPhoneClaim.objects.filter(pk=phone_claim.pk).delete()
                 # A tier paused/unpriced between the pre-check above and
                 # provisioning is a waitlist lead, never a LOST one.
                 plan.refresh_from_db(fields=["is_active", "price_monthly"])
@@ -362,6 +396,9 @@ class PublicSignupView(APIView):
 
             tenant = result.tenant
             owner = result.user
+            SignupPhoneClaim.objects.filter(pk=phone_claim.pk).update(
+                tenant_id=tenant.id
+            )
             owner.set_password(password)
             owner.save(update_fields=["password"])
             Tenant.objects.filter(pk=tenant.pk).update(owner_id=owner.id)

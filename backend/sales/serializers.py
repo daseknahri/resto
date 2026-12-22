@@ -597,6 +597,11 @@ class TierUpgradeRequestSerializer(serializers.ModelSerializer):
     target_plan_code = serializers.SerializerMethodField()
     target_plan_name = serializers.SerializerMethodField()
     target_plan_is_active = serializers.BooleanField(source="target_plan.is_active", read_only=True)
+    # Live approval quote for PENDING requests (21 Dec P1-next A): the
+    # admin approve prompt is prefilled with exactly what decide() will
+    # require today (arrears base + prorated difference), instead of
+    # discovering it from a refusal toast. Resolved requests: null.
+    proration_quote = serializers.SerializerMethodField()
 
     class Meta:
         model = TierUpgradeRequest
@@ -609,6 +614,7 @@ class TierUpgradeRequestSerializer(serializers.ModelSerializer):
             "target_plan_code",
             "target_plan_name",
             "target_plan_is_active",
+            "proration_quote",
             "payment_method",
             "payment_reference",
             "invoice_amount",
@@ -635,6 +641,37 @@ class TierUpgradeRequestSerializer(serializers.ModelSerializer):
     def get_target_plan_name(self, obj):
         plan = getattr(obj, "target_plan", None)
         return plan_display_name(getattr(plan, "code", ""), fallback=getattr(plan, "name", ""))
+
+    def get_proration_quote(self, obj):
+        if getattr(obj, "status", None) != TierUpgradeRequest.Status.PENDING:
+            return None
+        tenant = getattr(obj, "tenant", None)
+        target_plan = getattr(obj, "target_plan", None)
+        if tenant is None or target_plan is None:
+            return None
+        if plan_not_sellable_reason(target_plan) is not None:
+            return None
+        # Effective current plan, exactly as decide() computes it: a
+        # menu-only tenant may sit on a higher Plan row while paying
+        # the starter product.
+        current_plan = getattr(tenant, "plan", None) or getattr(obj, "current_plan", None)
+        try:
+            from tenancy.menu_only import tenant_menu_only_mode
+
+            if tenant_menu_only_mode(tenant) and getattr(current_plan, "code", "") != "starter":
+                current_plan = Plan.objects.filter(code="starter").first() or current_plan
+        except Exception:
+            pass
+        if current_plan is None:
+            return None
+        from .billing import serialize_proration_quote, upgrade_proration_quote
+
+        try:
+            return serialize_proration_quote(
+                upgrade_proration_quote(tenant, current_plan, target_plan)
+            )
+        except ValueError:
+            return None
 
 
 class TierUpgradeRequestCreateSerializer(serializers.Serializer):

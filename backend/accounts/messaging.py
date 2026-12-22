@@ -161,7 +161,8 @@ def send_renewal_reminder_email(
 ) -> int:
     """Billing reminder to the restaurant owner (21 Dec cadence).
 
-    Stages: due_soon (invoice due within 3 days), grace (overdue,
+    Stages: trial_ending (3d/1d before trial end), due_soon (invoice
+    due within 3 days), grace (overdue,
     grace_days left before suspension), suspended (weekly repeat).
     Legacy callers pass only grace_days/subscription_end_date and get
     the original lapsed wording. Amount is the arrears total when
@@ -178,7 +179,16 @@ def send_renewal_reminder_email(
         + "\n"
         if amount_due else ""
     )
-    if stage == "due_soon":
+    if stage == "trial_ending":
+        subject = f"Your {tenant_name} free trial ends soon"
+        lead = (
+            f"Your free Kepoli trial for {tenant_name} ends"
+            f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
+            "Pay in cash or by bank transfer from your billing page before "
+            "it ends so your menu and ordering keep running without "
+            "interruption.\n\n"
+        )
+    elif stage == "due_soon":
         subject = f"Reminder: your {tenant_name} subscription payment is due soon"
         lead = (
             f"Your Kepoli subscription payment for {tenant_name} is due"

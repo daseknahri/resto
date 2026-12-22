@@ -1428,9 +1428,12 @@ def _notify_admins_car_docs(driver):
         from .models import User
         from .notifications import record_notification
 
+        # is_platform_admin is a @property (role == PLATFORM_SUPERADMIN),
+        # not a DB field: filtering on it raised FieldError, swallowed
+        # below, so admin car-docs emails silently never sent.
         admins = list(
             User.objects.filter(
-                Q(is_platform_admin=True) | Q(is_superuser=True)
+                Q(role=User.Roles.PLATFORM_SUPERADMIN) | Q(is_superuser=True)
             )
             .exclude(email="")
             .values_list("email", flat=True)

@@ -2824,6 +2824,11 @@ class TierUpgradeTargetsView(APIView):
 
         with schema_context(get_public_schema_name()):
             tenant_obj = Tenant.objects.select_related("plan").get(pk=tenant.id)
+            # Catch-up arrears first, so the owner quote includes every
+            # elapsed unpaid period (same total admin approval collects).
+            from .billing import sync_tenant_billing as _sync_billing
+            _sync_billing(tenant_obj)
+            tenant_obj.refresh_from_db(fields=["plan"])
             current_plan = tenant_obj.plan
             pending_exists = TierUpgradeRequest.objects.filter(
                 tenant_id=tenant_obj.id,
@@ -3833,7 +3838,26 @@ class AdminTierUpgradeRequestListView(APIView):
             ).order_by("-requested_at")
             if status_filter:
                 rows = rows.filter(status=status_filter)
-            data = TierUpgradeRequestSerializer(rows[:200], many=True).data
+            rows = list(rows[:200])
+            # Materialise catch-up arrears for pending rows so each
+            # serialized proration_quote is the exact approval total.
+            from .billing import sync_tenant_billing as _sync_billing
+
+            _synced = set()
+            for _row in rows:
+                if (
+                    _row.status == TierUpgradeRequest.Status.PENDING
+                    and _row.tenant_id not in _synced
+                ):
+                    _synced.add(_row.tenant_id)
+                    try:
+                        _sync_billing(_row.tenant)
+                    except Exception:
+                        logger.exception(
+                            "admin upgrade list: billing sync failed tenant_id=%s",
+                            _row.tenant_id,
+                        )
+            data = TierUpgradeRequestSerializer(rows, many=True).data
         return Response(data)
 
 

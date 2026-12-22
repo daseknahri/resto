@@ -75,6 +75,7 @@ const RouterLinkStub = { name: "RouterLink", props: ["to"], template: "<a><slot 
 import AdminConsole from "../AdminConsole.vue";
 import adminApi from "../../lib/adminApi";
 import { useConfirmModal } from "../../composables/useConfirmModal";
+import { usePromptModal } from "../../composables/usePromptModal";
 
 const mountConsole = () =>
   shallowMount(AdminConsole, {
@@ -790,5 +791,57 @@ describe("AdminConsole — Run 8 G3b W10 (A2-37..A2-53)", () => {
       .findAllComponents({ name: "AppIcon" })
       .filter((c) => c.props("name") === "eye");
     expect(eyeIcons.length).toBeGreaterThanOrEqual(1);
+  });
+
+  // ── P1-next A (21 Dec): approve prompt prefilled with live quote ────────
+  it("approve prompt is prefilled with the proration quote total", async () => {
+    _routes = {
+      "/leads/": { data: [] },
+      "/admin-tier-upgrade-requests/": {
+        data: [
+          {
+            id: 11,
+            requested_at: "2026-01-01T10:00:00Z",
+            status: "pending",
+            tenant_slug: "chez-test",
+            current_plan_name: "Basic",
+            target_plan_name: "Online ordering",
+            payment_method: "cash",
+            payment_reference: "",
+            target_plan_is_active: true,
+            proration_quote: {
+              amount: "124.00", base_amount_due: "99.00",
+              prorated_amount: "25.00", currency: "MAD",
+              basis: "invoice_period", remaining_days: 15, period_days: 30,
+              period_start: "2026-12-06", period_end: "2027-01-05",
+              renewal_amount: "149.00",
+            },
+          },
+        ],
+      },
+    };
+    wrapper = mountConsole();
+    await flushPromises();
+    const approveBtn = wrapper.findAll("button")
+      .find((b) => b.text().trim() === "adminConsole.approve");
+    expect(approveBtn).toBeTruthy();
+    await approveBtn.trigger("click");
+    await flushPromises();
+    const modal = usePromptModal();
+    // 1) payment reference, 2) internal note, 3) amount (prefilled).
+    modal._settle("");
+    await flushPromises();
+    modal._settle("");
+    await flushPromises();
+    expect(modal.options.value.title).toContain("adminConsole.invoiceAmountQuotePrompt");
+    expect(modal.options.value.title).toContain("124.00");
+    expect(modal.options.value.initialValue).toBe("124.00");
+    modal._settle("124.00");
+    await flushPromises();
+    await flushPromises();
+    expect(adminApi.put).toHaveBeenCalledWith(
+      "/admin-tier-upgrade-requests/11/decision/",
+      expect.objectContaining({ decision: "approve", invoice_amount: 124 })
+    );
   });
 });

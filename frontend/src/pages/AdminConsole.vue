@@ -2272,9 +2272,20 @@ const decideUpgradeRequest = async (requestItem, decision) => {
     });
     if (note === null) return;
     adminNote = note;
+    // Prefilled with the live proration quote (arrears base + prorated
+    // difference) serialized on the pending request -- the exact total
+    // approval requires today, never discovered via a refusal toast.
+    const quote = requestItem.proration_quote || null;
     const amountRaw = await prompt({
-      title: t("adminConsole.invoiceAmountOptionalPrompt"),
-      initialValue: "",
+      title: quote
+        ? t("adminConsole.invoiceAmountQuotePrompt", {
+            amount: quote.amount,
+            currency: quote.currency,
+            base: quote.base_amount_due,
+            prorated: quote.prorated_amount,
+          })
+        : t("adminConsole.invoiceAmountOptionalPrompt"),
+      initialValue: quote ? String(quote.amount) : "",
       confirmLabel: t("adminConsole.upgradeApproved"),
       danger: false,
     });
