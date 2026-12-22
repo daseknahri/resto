@@ -870,9 +870,13 @@ def _decode_ledger_cursor(raw):
         padded = raw + "=" * (-len(raw) % 4)
         data = jsonlib.loads(base64.urlsafe_b64decode(padded.encode()))
         rank, due, period, inv_id = data
-        if rank not in (0, 1) or isinstance(rank, bool):
+        # Next12 A: rank must be a real int (0.0 passed `in (0, 1)`)
+        # and the id must fit a Postgres bigint (a huge id 500'd the
+        # keyset filter instead of reading as a malformed cursor).
+        if not isinstance(rank, int) or isinstance(rank, bool) or rank not in (0, 1):
             return None
-        if not isinstance(inv_id, int) or isinstance(inv_id, bool) or inv_id < 1:
+        if (not isinstance(inv_id, int) or isinstance(inv_id, bool)
+                or not 1 <= inv_id <= 9223372036854775807):
             return None
         return rank, date.fromisoformat(due), date.fromisoformat(period), inv_id
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
@@ -890,12 +894,19 @@ class AdminBillingInvoicesView(APIView):
         # first, strictly, before any sync side effect.
         _limit_raw = (request.query_params.get("limit") or "200").strip()
         _offset_raw = (request.query_params.get("offset") or "0").strip()
-        if not _limit_raw.isdigit() or not 1 <= int(_limit_raw) <= 1000:
+        # Next12 A fresh: isdigit() accepts superscript digits that
+        # int() then raises on (500), a 5000-digit limit trips the
+        # int-conversion cap, and a huge offset overflows Postgres
+        # OFFSET. ASCII digits only, bounded lengths/offset.
+        _ascii_digits = lambda v: bool(v) and all(c in "0123456789" for c in v)
+        if (not _ascii_digits(_limit_raw) or len(_limit_raw) > 10
+                or not 1 <= int(_limit_raw) <= 1000):
             return Response(
                 {"detail": "limit must be an integer between 1 and 1000."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not _offset_raw.isdigit():
+        if (not _ascii_digits(_offset_raw) or len(_offset_raw) > 10
+                or int(_offset_raw) > 10000000):
             return Response(
                 {"detail": "offset must be a non-negative integer."},
                 status=status.HTTP_400_BAD_REQUEST,

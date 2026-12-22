@@ -1252,6 +1252,21 @@ class AdminTenantLifecycleView(APIView):
                         {"detail": "Canceled tenant cannot be suspended. Reactivate first if needed."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                # Next12 A: materialise arrears up to the hard stop
+                # first (cancel parity) -- accrual stops while
+                # hard-suspended and reactivation shifts the anchor,
+                # so an elapsed period never invoiced before the stop
+                # would be lost. Best-effort + logged.
+                try:
+                    from .billing import sync_tenant_billing
+
+                    sync_tenant_billing(tenant)
+                except Exception:
+                    logger.exception(
+                        "lifecycle suspend: pre-suspend billing sync "
+                        "failed tenant_id=%s slug=%s",
+                        tenant.id, tenant.slug,
+                    )
                 tenant.is_active = False
                 tenant.lifecycle_status = Tenant.LifecycleStatus.SUSPENDED
                 tenant.suspended_at = now
@@ -1259,10 +1274,15 @@ class AdminTenantLifecycleView(APIView):
                 detail = "Tenant suspended."
                 audit_action = AdminAuditLog.Actions.TENANT_DEACTIVATED
             elif action == "reactivate":
-                if tenant.lifecycle_status == Tenant.LifecycleStatus.CANCELED:
-                    # Billing stopped accruing while canceled; shift
-                    # the anchor so reactivation never back-bills the
-                    # canceled gap (pre-cancel arrears stay due).
+                if (tenant.lifecycle_status == Tenant.LifecycleStatus.CANCELED
+                        or (tenant.lifecycle_status
+                            == Tenant.LifecycleStatus.SUSPENDED
+                            and not tenant.is_active)):
+                    # Billing stopped accruing while canceled / hard-
+                    # suspended (next12 A); shift the anchor so
+                    # reactivation never back-bills the gap
+                    # (pre-stop arrears stay due). A billing suspension
+                    # (is_active=True) accrued throughout: no shift.
                     from .billing import shift_billing_anchor_after_cancel
 
                     shift_billing_anchor_after_cancel(tenant)
