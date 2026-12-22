@@ -50,8 +50,12 @@ class ConfirmationCodCountingMockTests(SimpleTestCase):
         from menu.guest_cod import check_guest_cod
 
         seen = []
+        seen_args = []
 
-        def _filter(**kw):
+        def _filter(*args, **kw):
+            # next2-B: quota counters pass a positional Q excluding
+            # restaurant-cancelled rows.
+            seen_args.append(args)
             seen.append(kw)
             qs = MagicMock()
             qs.count.return_value = 0
@@ -78,6 +82,9 @@ class ConfirmationCodCountingMockTests(SimpleTestCase):
         for kw in seen:
             self.assertTrue(kw.get("is_confirmation_cod"), kw)
             self.assertNotIn("is_guest_cod", kw)
+        # Phone + IP quota counters carry the restaurant-cancel
+        # exclusion Q; the duplicate-window guard does not.
+        self.assertEqual([len(a) for a in seen_args], [1, 1, 0])
 
     def test_risk_map_includes_signed_confirmation_order(self):
         from menu.guest_cod import guest_risk_map

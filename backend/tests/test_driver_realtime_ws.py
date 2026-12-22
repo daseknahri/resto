@@ -45,14 +45,21 @@ def _driver_app(session):
 class DriverConsumerTests(SimpleTestCase):
     def setUp(self):
         self._orig = rt_consumers._resolve_driver_id
+        self._orig_online = rt_consumers._driver_is_online
 
         async def _allow(session_customer_id):
             return 7 if session_customer_id == 7 else None
 
+        async def _online(driver_id):
+            return driver_id == 7
+
         rt_consumers._resolve_driver_id = _allow
+        # next2-C: offer_new frames re-check eligibility + online.
+        rt_consumers._driver_is_online = _online
 
     def tearDown(self):
         rt_consumers._resolve_driver_id = self._orig
+        rt_consumers._driver_is_online = self._orig_online
 
     def test_approved_driver_connects_gets_hello_and_offer(self):
         asyncio.run(self._ok())

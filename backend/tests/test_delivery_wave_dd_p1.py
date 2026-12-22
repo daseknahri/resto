@@ -168,8 +168,11 @@ class P1CashTests(_Base):
         from accounts.views import DriverJobStatusUpdateView
 
         driver = _mk_driver()
+        # next2-C: delivered-replay cash is capped at the collectable
+        # amount (expected COD snapshot); the fixture must declare it.
         job = _mk_job(driver, status=DeliveryJob.Status.PICKED_UP,
-                      picked_up_at=timezone.now())
+                      picked_up_at=timezone.now(),
+                      expected_cash_due=Decimal("120.00"))
         with patch("accounts.views._credit_driver_earnings"):
             complete_delivery_job_for_order(
                 TENANT, job.order_number, cash_collected="80.00")

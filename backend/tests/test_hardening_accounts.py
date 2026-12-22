@@ -65,6 +65,8 @@ class MarketplaceCancelConcurrencyTests(SimpleTestCase):
     (loyalty reversal + restock) ONLY on the call that actually flipped it to CANCELLED,
     while the idempotent wallet refund always replays and the driver is stood down."""
 
+    databases = {"default"}  # next2-B commission-reversal atomic
+
     def setUp(self):
         from django.core.cache import cache
         cache.clear()  # MarketplaceOrderStatusThrottle counts per-actor
@@ -106,6 +108,8 @@ class MarketplaceCancelConcurrencyTests(SimpleTestCase):
                    return_value=False), \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund_m, \
              patch("menu.views._reverse_loyalty_for_cancelled_order") as revloy_m, \
+             patch("menu.views._restore_promotion_for_cancelled_order"), \
+             patch("accounts.wallet_service.reverse_marketplace_commission"), \
              patch("menu.views._restock_cancelled_order") as restock_m, \
              patch("menu.views._broadcast_order_change"), \
              patch("accounts.delivery_service.cancel_delivery_job_for_order") as cancel_job_m:
