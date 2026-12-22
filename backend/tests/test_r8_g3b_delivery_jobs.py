@@ -125,6 +125,15 @@ class AdminDeliveryJobActionViewTests(SimpleTestCase):
         p_read = patch("accounts.views._read_admin_order_status", return_value="ready")
         p_read.start()
         self.addCleanup(p_read.stop)
+        # Next9-C: admin redispatch/rejob refuse P1 tenants; this
+        # harness is a P2/P3 job (the P1 refusal itself is pinned in
+        # test_next9_c_driver_2026_12_22). Without this, tests that
+        # mock tenancy.models.Tenant read as P1 (MagicMock plan code
+        # fails closed) and 409.
+        p_p1 = patch("accounts.delivery_service.tenant_is_p1",
+                     return_value=False)
+        p_p1.start()
+        self.addCleanup(p_p1.stop)
         return mock_dj, mock_wtx
 
     # ── Auth / validation ───────────────────────────────────────────────────
