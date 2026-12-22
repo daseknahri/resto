@@ -595,6 +595,27 @@ def _idem_norm_phone(value) -> str:
     return digits[-9:] if len(digits) >= 9 else digits
 
 
+def _idem_norm_coord(value) -> str:
+    """Coordinate spelling absorbed (33.5 == "33.500000"); a moved pin
+    is a different dropoff and must change the fingerprint (next7-B)."""
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        coord = Decimal(str(value))
+    except Exception:
+        return str(value or "")
+    if not coord.is_finite():
+        return str(value or "")
+    return str(coord.quantize(Decimal("0.000001")))
+
+
+def _idem_norm_token(value) -> str:
+    """Hash a bearer-ish token before it enters the canonical blob:
+    the fingerprint only needs equality, never the raw token."""
+    raw = str(value or "").strip()
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
+
+
 def _idem_norm_schedule(value) -> str:
     raw = str(value or "").strip()
     if not raw:
@@ -662,6 +683,27 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         "promo_code": str(data.get("promo_code") or "").strip().upper(),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
+        # next7-B: dropoff / attribution fields the first fingerprint
+        # missed -- same key with a moved pin, a different landmark or
+        # another table participant replayed the first order (driver
+        # sent to the old pin, round owned by the wrong phone).
+        "customer_note": _idem_norm_text(data.get("customer_note")),
+        "table_label": _idem_norm_text(data.get("table_label")),
+        "delivery_quarter": _idem_norm_text(data.get("delivery_quarter")),
+        "delivery_landmark": _idem_norm_text(data.get("delivery_landmark")),
+        "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
+        "delivery_instructions": _idem_norm_text(
+            data.get("delivery_instructions")),
+        "delivery_location_url": str(
+            data.get("delivery_location_url") or "").strip(),
+        "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
+        "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
+        "locale": _idem_norm_text(data.get("locale")),
+        "promo_opt_out": data.get("promo_opt_out") in (True, "true", "1", 1),
+        "fired_course": (
+            _idem_norm_int(data.get("fired_course"), 0)
+            if data.get("fired_course") is not None else None),
+        "participant_token": _idem_norm_token(data.get("participant_token")),
     }
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

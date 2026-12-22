@@ -7210,6 +7210,7 @@ class MarketplacePlaceOrderView(APIView):
                         _trusted_err = _check_trusted(
                             profile, phone=_mkt_cod_phone,
                             customer_id=_linked_customer.id, total=total,
+                            items=items_raw,
                             account_phone=(
                                 getattr(_linked_customer, "phone", "") or ""),
                         )
@@ -7219,6 +7220,8 @@ class MarketplacePlaceOrderView(APIView):
                                 if _trusted_err.get("code") == "guest_cod_blocked"
                                 else status.HTTP_429_TOO_MANY_REQUESTS
                                 if "rate_limited" in str(_trusted_err.get("code"))
+                                else status.HTTP_409_CONFLICT
+                                if _trusted_err.get("code") == "guest_cod_duplicate"
                                 else status.HTTP_400_BAD_REQUEST
                             )
                             return Response(_trusted_err, status=_tstatus)
@@ -7392,6 +7395,7 @@ class MarketplacePlaceOrderView(APIView):
                             _trusted_err = _recheck_trusted(
                                 profile, phone=_mkt_cod_phone,
                                 customer_id=_linked_customer.id, total=total,
+                                items=items_raw,
                                 account_phone=(
                                     getattr(_linked_customer, "phone", "")
                                     or ""),
@@ -7877,6 +7881,8 @@ class MarketplacePlaceOrderView(APIView):
                         status.HTTP_403_FORBIDDEN if _gcode == "guest_cod_blocked"
                         else status.HTTP_429_TOO_MANY_REQUESTS
                         if "rate_limited" in _gcode
+                        else status.HTTP_409_CONFLICT
+                        if _gcode == "guest_cod_duplicate"
                         else status.HTTP_400_BAD_REQUEST))
                 except _OutOfStock as _e:
                     return Response(
