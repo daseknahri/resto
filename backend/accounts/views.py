@@ -3606,6 +3606,35 @@ class AdminWalletBonusView(APIView):
         if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per bonus (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next12 B fresh: str()/bool()/int() coercion minted money to
+        # the wrong people -- customer_ids="12" iterated chars and
+        # credited customers 1 AND 2, [1.9]/[True] truncated to
+        # customer 1, all_customers="false" credited EVERY verified
+        # customer, a list note landed in the ledger as "['x']".
+        # Strict types before any query (digit-string ids still parse).
+        for _field in ("note", "idempotency_key"):
+            _val = request.data.get(_field)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        if ("all_customers" in request.data
+                and not isinstance(request.data.get("all_customers"), bool)):
+            return Response(
+                {"detail": "all_customers must be a boolean."},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_ids = request.data.get("customer_ids")
+        if _raw_ids is not None:
+            if not isinstance(_raw_ids, list) or any(
+                    isinstance(c, bool)
+                    or not (isinstance(c, int)
+                            or (isinstance(c, str) and c.strip().isdigit()
+                                and c.strip().isascii()))
+                    or int(c) < 1
+                    for c in _raw_ids):
+                return Response(
+                    {"detail": "customer_ids must be a list of positive integers."},
+                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "Bonus credits").strip()[:200]
         idempotency_key = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key so the cache mutex and WalletTransaction

@@ -579,6 +579,60 @@ def _loyalty_points_earned(food_subtotal, points_per_unit, tier_multiplier):
     return max(0, int(exact.to_integral_value(rounding=ROUND_FLOOR)))
 
 
+def _award_append_loyalty(order, appended_food_subtotal) -> int:
+    """Award loyalty for staff-appended food (22 Dec next12 B, carried).
+
+    Placement awards on the food subtotal; append awarded nothing, so
+    a linked customer under-earned on every appended round. Same
+    rate/tier math as placement, recorded on order.points_earned so
+    void/cancel clawback (proportional / full) stays exact. No
+    first-order/birthday bonus here -- those are placement events.
+    Caller holds the append atomic block (order row locked).
+    """
+    customer_id = getattr(order, "customer_id", None)
+    try:
+        appended = Decimal(str(appended_food_subtotal or "0"))
+    except Exception:
+        return 0
+    if not customer_id or appended <= Decimal("0"):
+        return 0
+    cfg = LoyaltyConfig.objects.filter(enabled=True).first()
+    if cfg is None:
+        return 0
+    from accounts.models import Customer as _CustAppend
+
+    cust = (
+        _CustAppend.objects.select_for_update()
+        .filter(pk=customer_id).first())
+    if cust is None:
+        return 0
+    if getattr(cfg, "tier_enabled", False):
+        lifetime = int(getattr(cust, "lifetime_loyalty_points", 0) or 0)
+        gold = int(getattr(cfg, "tier_gold_threshold", 2000) or 2000)
+        silver = int(getattr(cfg, "tier_silver_threshold", 500) or 500)
+        if lifetime >= gold:
+            tier_mul = Decimal(str(
+                getattr(cfg, "tier_gold_multiplier", "2.00") or "2.00"))
+        elif lifetime >= silver:
+            tier_mul = Decimal(str(
+                getattr(cfg, "tier_silver_multiplier", "1.50") or "1.50"))
+        else:
+            tier_mul = Decimal("1")
+    else:
+        tier_mul = Decimal("1")
+    pts = _loyalty_points_earned(appended, cfg.points_per_unit, tier_mul)
+    if pts <= 0:
+        return 0
+    _CustAppend.objects.filter(pk=customer_id).update(
+        loyalty_points=F("loyalty_points") + pts,
+        lifetime_loyalty_points=F("lifetime_loyalty_points") + pts,
+    )
+    Order.objects.filter(pk=order.pk).update(
+        points_earned=F("points_earned") + pts)
+    order.points_earned = int(getattr(order, "points_earned", 0) or 0) + pts
+    return pts
+
+
 class PublishAccessMixin:
     def _tenant(self):
         return getattr(self.request, "tenant", None)
@@ -7536,6 +7590,12 @@ class StaffAppendOrderItemsView(APIView):
                 order = Order.objects.prefetch_related("items").get(pk=order_id)
                 _recompute_order_totals(order)
                 order.save(update_fields=["total", "updated_at"])
+                # Next12 B carried: appended food earns loyalty like
+                # placement food (inside the same atomic block, so a
+                # rolled-back append never awards).
+                _award_append_loyalty(order, sum(
+                    (Decimal(str(d.get("subtotal") or "0"))
+                     for d in new_items_data), Decimal("0")))
 
         except _AppendBadState as exc:
             if _append_claimed:
