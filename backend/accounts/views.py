@@ -7067,10 +7067,14 @@ class MarketplacePlaceOrderView(APIView):
                 # ── Loyalty redemption at checkout (mirrors the direct flow) ──────────
                 _loyalty_discount = Decimal("0")
                 _loyalty_points_spent = 0
-                try:
-                    _redeem_points = int(request.data.get("redeem_points", 0) or 0)
-                except (TypeError, ValueError):
-                    _redeem_points = 0
+                from menu.order_service import strict_redeem_points as _strict_redeem_mkt
+                _redeem_points = _strict_redeem_mkt(
+                    request.data.get("redeem_points", 0))
+                if _redeem_points is None:
+                    return Response(
+                        {"detail": "redeem_points must be a whole number of points.",
+                         "code": "invalid_redeem_points"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 if _redeem_points > 0:
                     if _linked_customer is None:
                         return Response({"detail": "Sign in to redeem points.", "code": "auth_required"},
@@ -7097,9 +7101,14 @@ class MarketplacePlaceOrderView(APIView):
                 # never pay the tip. Commission base stays food-only;
                 # COD caps and wallet deduction see the tipped total
                 # because they run below.
-                from menu.order_service import compute_order_tip as _mkt_tip
+                from menu.order_service import strict_tip_amount as _mkt_tip
                 _tip_amount = _mkt_tip(
                     request.data.get("tip_amount", 0), food_subtotal)
+                if _tip_amount is None:
+                    return Response(
+                        {"detail": "tip_amount must be a valid amount.",
+                         "code": "invalid_tip_amount"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 total = total + _tip_amount
 
                 # A5: the platform's take rate is per-tenant (Profile.marketplace_commission_pct,

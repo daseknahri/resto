@@ -4183,10 +4183,13 @@ class PlaceOrderView(APIView):
         # transaction below (conditional UPDATE → rolls the order back if they're short).
         _loyalty_discount = Decimal("0")
         _loyalty_points_spent = 0
-        try:
-            _redeem_points = int(request.data.get("redeem_points", 0) or 0)
-        except (TypeError, ValueError):
-            _redeem_points = 0
+        from menu.order_service import strict_redeem_points as _strict_redeem
+        _redeem_points = _strict_redeem(request.data.get("redeem_points", 0))
+        if _redeem_points is None:
+            return Response(
+                {"detail": "redeem_points must be a whole number of points.",
+                 "code": "invalid_redeem_points"},
+                status=status.HTTP_400_BAD_REQUEST)
         if _redeem_points > 0:
             if _linked_customer is None:
                 return Response({"detail": "Sign in to redeem points.", "code": "auth_required"},
@@ -4210,8 +4213,13 @@ class PlaceOrderView(APIView):
 
         # Tip — optional gratuity; non-negative, capped at 100% of the food subtotal.
         # RISK STRUCT-1: extracted verbatim into menu.order_service (OrderService seam, slice 2).
-        from menu.order_service import compute_order_tip
-        _tip_amount = compute_order_tip(request.data.get("tip_amount", 0), _food_subtotal)
+        from menu.order_service import strict_tip_amount
+        _tip_amount = strict_tip_amount(request.data.get("tip_amount", 0), _food_subtotal)
+        if _tip_amount is None:
+            return Response(
+                {"detail": "tip_amount must be a valid amount.",
+                 "code": "invalid_tip_amount"},
+                status=status.HTTP_400_BAD_REQUEST)
         total = total + _tip_amount
 
         # Pickup & delivery are pay-now: for now the bill must be settled in full from
@@ -21861,16 +21869,25 @@ class DrawerOpenView(APIView):
     def post(self, request, *args, **kwargs):
         opening_float_raw = request.data.get("opening_float", "0")
         try:
-            opening_float = Decimal(str(opening_float_raw)).quantize(Decimal("0.01"))
-            if opening_float < 0 or opening_float > Decimal("99999999.99"):
+            # Next9 B: bool became 1.00 and sub-cent floats rounded
+            # silently, skewing the close over/short. Strict 2dp.
+            if isinstance(opening_float_raw, bool) or not isinstance(
+                    opening_float_raw, (int, float, str)):
+                raise ValueError("bad type")
+            opening_float = Decimal(str(opening_float_raw).strip())
+            if (not opening_float.is_finite()
+                    or opening_float != opening_float.quantize(Decimal("0.01"))
+                    or opening_float < 0
+                    or opening_float > Decimal("99999999.99")):
                 raise ValueError("out of range")
+            opening_float = opening_float.quantize(Decimal("0.01"))
         except Exception:
             return Response(
                 {"detail": "opening_float must be a non-negative number."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = (request.data.get("note") or "").strip()[:300]
+        note = str(request.data.get("note") or "").strip()[:300]
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
@@ -21929,7 +21946,7 @@ class DrawerTransactionView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        kind = (request.data.get("kind") or "").strip()
+        kind = str(request.data.get("kind") or "").strip()
         if kind not in (DrawerTransaction.Kind.PAY_IN, DrawerTransaction.Kind.PAY_OUT):
             return Response(
                 {"detail": "kind must be 'pay_in' or 'pay_out'."},
@@ -21949,7 +21966,7 @@ class DrawerTransactionView(APIView):
             )
         amount = _amt.validated_data["amount"]
 
-        reason = (request.data.get("reason") or "").strip()[:200]
+        reason = str(request.data.get("reason") or "").strip()[:200]
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
@@ -22018,9 +22035,17 @@ class DrawerCloseView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            counted_total = Decimal(str(counted_raw)).quantize(Decimal("0.01"))
-            if counted_total < 0 or counted_total > Decimal("99999999.99"):
+            # Next9 B: strict 2dp money, same as drawer open.
+            if isinstance(counted_raw, bool) or not isinstance(
+                    counted_raw, (int, float, str)):
+                raise ValueError("bad type")
+            counted_total = Decimal(str(counted_raw).strip())
+            if (not counted_total.is_finite()
+                    or counted_total != counted_total.quantize(Decimal("0.01"))
+                    or counted_total < 0
+                    or counted_total > Decimal("99999999.99")):
                 raise ValueError("out of range")
+            counted_total = counted_total.quantize(Decimal("0.01"))
         except Exception:
             return Response(
                 {"detail": "counted_total must be a non-negative number."},
