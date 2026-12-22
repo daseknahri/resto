@@ -7196,7 +7196,9 @@ class StaffAppendOrderItemsView(APIView):
                 # and overflowed the Decimal columns into a 500. bool is an
                 # int subclass; True must not silently mean qty 1.
                 _raw_qty = entry.get("qty") or 1
-                if isinstance(_raw_qty, bool):
+                # Next8 B: float qty truncated silently (1.9 -> 1
+                # dish fired); counts are strict integers.
+                if isinstance(_raw_qty, bool) or isinstance(_raw_qty, float):
                     raise ValueError
                 qty = int(_raw_qty)
                 if qty < 1 or qty > 99:
@@ -7207,6 +7209,12 @@ class StaffAppendOrderItemsView(APIView):
             note = str(entry.get("note") or "")[:120]
             option_ids = []
             for oid in (entry.get("option_ids") or []):
+                # Next8 B: bool option id meant option 1 and float
+                # truncated -- a different dish configuration than
+                # the waiter tapped. Refuse, never guess.
+                if isinstance(oid, bool) or isinstance(oid, float):
+                    return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
+                                    status=status.HTTP_400_BAD_REQUEST)
                 try:
                     option_ids.append(int(oid))
                 except (TypeError, ValueError):
@@ -14190,7 +14198,18 @@ class OwnerOrderMarkPaidView(APIView):
         _cash_raw = request.data.get("cash_amount", None)
         if _cash_raw is not None and str(_cash_raw).strip() != "":
             try:
+                # Next8 B: NaN/Infinity parse as Decimal but the
+                # comparison below raised InvalidOperation (500);
+                # sub-cent tenders recorded unquantized legs the
+                # drawer total then disagreed with by rounding.
+                if isinstance(_cash_raw, bool):
+                    raise ValueError("bool amount")
                 _cash_amount = Decimal(str(_cash_raw))
+                if not _cash_amount.is_finite():
+                    raise ValueError("non-finite amount")
+                if _cash_amount != _cash_amount.quantize(
+                        Decimal("0.01")):
+                    raise ValueError("sub-cent amount")
             except Exception:
                 return Response(
                     {"detail": "Invalid cash amount.", "code": "invalid_cash_amount"},
@@ -14211,7 +14230,18 @@ class OwnerOrderMarkPaidView(APIView):
         _card_raw = request.data.get("card_amount", None)
         if _card_raw is not None and str(_card_raw).strip() != "":
             try:
+                # Next8 B: NaN/Infinity parse as Decimal but the
+                # comparison below raised InvalidOperation (500);
+                # sub-cent tenders recorded unquantized legs the
+                # drawer total then disagreed with by rounding.
+                if isinstance(_card_raw, bool):
+                    raise ValueError("bool amount")
                 _card_amount = Decimal(str(_card_raw))
+                if not _card_amount.is_finite():
+                    raise ValueError("non-finite amount")
+                if _card_amount != _card_amount.quantize(
+                        Decimal("0.01")):
+                    raise ValueError("sub-cent amount")
             except Exception:
                 return Response(
                     {"detail": "Invalid card amount.", "code": "invalid_card_amount"},
@@ -18448,9 +18478,19 @@ class CustomerLoyaltyRedeemView(APIView):
         if not _cfg:
             return Response({"detail": "Loyalty programme is not active.", "code": "loyalty_disabled"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Parse requested points
+        # Parse requested points (next8 B: strict int -- float
+        # truncated silently and bool meant 1 point).
+        _raw_pts = request.data.get("points")
         try:
-            _requested_pts = max(1, int(request.data.get("points") or 0))
+            if isinstance(_raw_pts, bool) or isinstance(_raw_pts, float):
+                raise ValueError("non-integer points")
+            _requested_pts = max(1, int(_raw_pts or 0))
+            if isinstance(_raw_pts, str) and _raw_pts.strip() not in (
+                    str(_requested_pts), f"+{_requested_pts}"):
+                # int() accepts "1_0"/whitespace spellings; points are
+                # a plain integer count from the FE stepper.
+                if _raw_pts.strip().lstrip("+").isdigit() is False:
+                    raise ValueError("non-integer points")
         except (TypeError, ValueError):
             return Response({"detail": "Invalid points value."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -18522,6 +18562,16 @@ class CustomerLoyaltyRedeemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         _redeemable = min(_requested_pts, _customer.loyalty_points)
+        # Next8 B: the threshold binds the amount redeemed, not only
+        # the balance -- at/over threshold, 1-point micro-redemptions
+        # minted wallet credit below the intended minimum (the FE
+        # stepper min/step is the threshold).
+        if _redeemable < _cfg.redeem_threshold:
+            return Response(
+                {"detail": f"You need to redeem at least {_cfg.redeem_threshold} points at a time.",
+                 "code": "below_threshold"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         _credit_amount = (_Dec(str(_redeemable)) * _Dec(str(_cfg.points_value))).quantize(_Dec("0.01"))
         if _credit_amount <= _Dec("0"):
             return Response({"detail": "Redemption amount too small."}, status=status.HTTP_400_BAD_REQUEST)
