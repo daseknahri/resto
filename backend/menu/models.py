@@ -827,6 +827,14 @@ class Order(models.Model):
         db_index=True,
         help_text="Client-minted UUIDv4 sent at placement time; used for retry-safe dedup.",
     )
+    # next6-B: sha256 of the canonical checkout request that minted
+    # idempotency_key (menu.order_service.checkout_idempotency_
+    # fingerprint). A replay with a changed cart/customer/channel is
+    # refused idempotency_mismatch instead of returning the first
+    # order. Blank = legacy order placed before the stamp; replay
+    # then lane-checks customer/phone/fulfillment only.
+    idempotency_fingerprint = models.CharField(
+        max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ("-created_at",)

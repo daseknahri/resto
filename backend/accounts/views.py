@@ -6608,6 +6608,10 @@ class MarketplacePlaceOrderView(APIView):
         # return it immediately without re-decrementing stock or re-charging the
         # wallet. This closes the timeout+retry double-order / double-charge gap.
         _mkt_idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        from menu.order_service import (
+            checkout_idempotency_fingerprint as _mkt_checkout_fingerprint,
+            checkout_replay_mismatch as _mkt_checkout_mismatch,
+        )
 
         restaurant_slug = (request.data.get("restaurant") or "").strip().lower()
         if not restaurant_slug:
@@ -6628,6 +6632,12 @@ class MarketplacePlaceOrderView(APIView):
         # IDENTITY-1: the signed-in customer (if any) is request.user, hydrated by
         # CustomerSessionAuthentication. customer_or_none returns None for a guest order.
         _linked_customer = customer_or_none(request)
+        _mkt_idem_fingerprint = (
+            _mkt_checkout_fingerprint(
+                request.data,
+                customer_id=getattr(_linked_customer, "id", None),
+                source="marketplace")
+            if _mkt_idem_key else "")
 
         items_raw = request.data.get("items") or []
         if not items_raw or not isinstance(items_raw, list):
@@ -6696,6 +6706,17 @@ class MarketplacePlaceOrderView(APIView):
                 if _mkt_idem_key:
                     try:
                         _existing = _Order.objects.filter(idempotency_key=_mkt_idem_key).first()
+                        if _existing is not None and _mkt_checkout_mismatch(
+                                _existing, _mkt_idem_fingerprint,
+                                customer_id=getattr(_linked_customer, "id", None),
+                                phone=customer_phone,
+                                fulfillment_type=fulfillment_type):
+                            return Response(
+                                {"detail": "This idempotency key was already "
+                                           "used for a different order. Please "
+                                           "review your cart and try again.",
+                                 "code": "idempotency_mismatch"},
+                                status=status.HTTP_409_CONFLICT)
                         if _existing is not None:
                             return Response({
                                 "order_number": _existing.order_number,
@@ -7607,6 +7628,7 @@ class MarketplacePlaceOrderView(APIView):
                             guest_ip=(_mkt_guest_ip if (
                                 _mkt_guest_cod or _mkt_confirmation_cod) else None),
                             idempotency_key=_mkt_idem_key,
+                            idempotency_fingerprint=_mkt_idem_fingerprint,
                         )
                         # Insert all order lines in a single round-trip (mirrors the
                         # storefront path, menu/views.py #304). bulk_create is safe here:
@@ -7869,6 +7891,17 @@ class MarketplacePlaceOrderView(APIView):
                     if _mkt_idem_key:
                         try:
                             _winner = _Order.objects.filter(idempotency_key=_mkt_idem_key).first()
+                            if _winner is not None and _mkt_checkout_mismatch(
+                                    _winner, _mkt_idem_fingerprint,
+                                    customer_id=getattr(_linked_customer, "id", None),
+                                    phone=customer_phone,
+                                    fulfillment_type=fulfillment_type):
+                                return Response(
+                                    {"detail": "This idempotency key was already "
+                                               "used for a different order. Please "
+                                               "review your cart and try again.",
+                                     "code": "idempotency_mismatch"},
+                                    status=status.HTTP_409_CONFLICT)
                             if _winner is not None:
                                 return Response({
                                     "order_number": _winner.order_number,

@@ -3672,9 +3672,34 @@ class PlaceOrderView(APIView):
         # confirmed success.  If an Order with that key already exists, return it
         # immediately without decrementing stock or charging the wallet again.
         _idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        from menu.order_service import (
+            checkout_idempotency_fingerprint as _checkout_fingerprint,
+            checkout_replay_mismatch as _checkout_mismatch,
+        )
+        _idem_fingerprint = (
+            _checkout_fingerprint(
+                request.data if isinstance(request.data, dict) else {},
+                customer_id=getattr(_linked_customer, "id", None),
+                source="direct")
+            if _idem_key else "")
         if _idem_key:
             try:
                 _existing = Order.objects.filter(idempotency_key=_idem_key).first()
+                if _existing is not None and _checkout_mismatch(
+                        _existing, _idem_fingerprint,
+                        customer_id=getattr(_linked_customer, "id", None),
+                        phone=(request.data.get("customer_phone") or "")
+                        if isinstance(request.data, dict) else "",
+                        fulfillment_type=(request.data.get("fulfillment_type") or "")
+                        if isinstance(request.data, dict) else ""):
+                    # Same key, different checkout (next6-B): never hand
+                    # back the first order (or its tracking token).
+                    return Response(
+                        {"detail": "This idempotency key was already used "
+                                   "for a different order. Please review "
+                                   "your cart and try again.",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
                 if _existing is not None:
                     _existing.refresh_from_db(fields=["points_earned"])
                     return Response({
@@ -4632,6 +4657,7 @@ class PlaceOrderView(APIView):
                     redeemed_loyalty_points=(_loyalty_points_spent or None),
                     estimated_ready_minutes=_est_ready_at_placement,
                     idempotency_key=_idem_key,
+                    idempotency_fingerprint=_idem_fingerprint,
                     confirmation_state=(
                         Order.ConfirmationState.AWAITING_CALL
                         if (_guest_cod or _confirmation_cod)
@@ -4925,6 +4951,19 @@ class PlaceOrderView(APIView):
             if _idem_key:
                 try:
                     _race_winner = Order.objects.filter(idempotency_key=_idem_key).first()
+                    if _race_winner is not None and _checkout_mismatch(
+                        _race_winner, _idem_fingerprint,
+                        customer_id=getattr(_linked_customer, "id", None),
+                        phone=(request.data.get("customer_phone") or "")
+                        if isinstance(request.data, dict) else "",
+                        fulfillment_type=(request.data.get("fulfillment_type") or "")
+                        if isinstance(request.data, dict) else ""):
+                        return Response(
+                            {"detail": "This idempotency key was already used "
+                                       "for a different order. Please review "
+                                       "your cart and try again.",
+                             "code": "idempotency_mismatch"},
+                            status=status.HTTP_409_CONFLICT)
                     if _race_winner is not None:
                         _race_winner.refresh_from_db(fields=["points_earned"])
                         return Response({
@@ -7026,6 +7065,21 @@ def _recompute_marketplace_commission(order, remaining_food_subtotal):
     return True
 
 
+def _append_marker_verdict(marker, fingerprint):
+    """Verdict for a staff-append idempotency cache marker (next6-B).
+
+    Returns "replay" (exact retry, or a legacy True marker from before
+    fingerprints), "mismatch" (same key, different items), "pending"
+    (a same-key append is in flight), or None (no marker)."""
+    if not marker:
+        return None
+    if isinstance(marker, dict):
+        if marker.get("fingerprint") != fingerprint:
+            return "mismatch"
+        return "pending" if marker.get("state") == "pending" else "replay"
+    return "replay"  # legacy True marker
+
+
 class StaffAppendOrderItemsView(APIView):
     """POST /api/staff/orders/<order_id>/items/
 
@@ -7096,18 +7150,20 @@ class StaffAppendOrderItemsView(APIView):
 
         # ── Idempotency ───────────────────────────────────────────────────────
         # A double-tapped / network-retried append must not add the items twice (and
-        # double the stock decrement). Mirrors StaffOrderPaymentView: an optional client
-        # key + a short-TTL cache marker; a replay returns the order's current state
-        # without appending again. Best-effort for the common retry window — there is no
-        # OrderItem uniqueness backstop, so a rare truly-simultaneous same-key submit is
-        # not covered (a dedup-row migration would be the follow-up if that's ever needed).
+        # double the stock decrement). Optional client key + short-TTL cache marker
+        # carrying the append fingerprint (next6-B): an exact replay returns the
+        # order's current state without appending again, the same key with
+        # DIFFERENT items is a 409 mismatch (the old lane-blind marker returned
+        # 201 success while silently dropping the new items), and a cache.add
+        # claim taken before the atomic block makes a truly-simultaneous
+        # same-key submit refuse as in-progress instead of double-appending
+        # (within one cache backend; a dedup-row migration remains the
+        # cross-process backstop if that's ever needed).
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
         _append_idem_key = None
         if idempotency_key:
             from django.db import connection as _staff_append_conn
             _append_idem_key = f"staff_append_idem:{_staff_append_conn.schema_name}:{order_id}:{idempotency_key}"
-            if cache.get(_append_idem_key):
-                return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Input validation ──────────────────────────────────────────────────
         raw_items = request.data.get("items")
@@ -7182,6 +7238,33 @@ class StaffAppendOrderItemsView(APIView):
         # to cover the highest appended course so the new items fire immediately,
         # reusing the existing monotonic guard (never lowers fired_course).
         _send_now = bool(request.data.get("send_now", False))
+
+        _append_fingerprint = ""
+        _append_claimed = False
+        if _append_idem_key:
+            import hashlib as _append_hashlib
+            import json as _append_json
+            _append_fingerprint = _append_hashlib.sha256(
+                _append_json.dumps(
+                    {"items": parsed, "send_now": _send_now},
+                    sort_keys=True, separators=(",", ":"),
+                ).encode("utf-8")).hexdigest()
+            _append_verdict = _append_marker_verdict(
+                cache.get(_append_idem_key), _append_fingerprint)
+            if _append_verdict == "mismatch":
+                return Response(
+                    {"detail": "This idempotency key was already used for "
+                               "a different append. Refresh and retry.",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            if _append_verdict == "pending":
+                return Response(
+                    {"detail": "This append is already in progress. "
+                               "Refresh and retry.",
+                     "code": "idempotency_in_progress"},
+                    status=status.HTTP_409_CONFLICT)
+            if _append_verdict == "replay":
+                return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
 
         # ── Dish + option resolution (same criteria as PlaceOrderView) ────────
         slugs = [p["slug"] for p in parsed]
@@ -7316,6 +7399,26 @@ class StaffAppendOrderItemsView(APIView):
                 self.code = code
                 self.detail = detail
 
+        if _append_idem_key:
+            _append_claimed = cache.add(
+                _append_idem_key,
+                {"fingerprint": _append_fingerprint, "state": "pending"},
+                300)
+            if not _append_claimed:
+                _append_verdict = _append_marker_verdict(
+                    cache.get(_append_idem_key), _append_fingerprint)
+                if _append_verdict == "replay":
+                    return Response(_staff_order_payload(order, tenant_id=getattr(getattr(request, "tenant", None), "id", None)), status=status.HTTP_201_CREATED)
+                return Response(
+                    {"detail": "This idempotency key was already used for "
+                               "a different append. Refresh and retry."
+                     if _append_verdict == "mismatch" else
+                     "This append is already in progress. Refresh and retry.",
+                     "code": "idempotency_mismatch"
+                     if _append_verdict == "mismatch"
+                     else "idempotency_in_progress"},
+                    status=status.HTTP_409_CONFLICT)
+
         try:
             with transaction.atomic():
                 # Lock ALL appended dishes + combo components so we can re-validate
@@ -7409,12 +7512,16 @@ class StaffAppendOrderItemsView(APIView):
                 order.save(update_fields=["total", "updated_at"])
 
         except _AppendBadState as exc:
+            if _append_claimed:
+                cache.delete(_append_idem_key)
             return Response(
                 {"detail": exc.detail, "code": exc.code},
                 status=(status.HTTP_404_NOT_FOUND if exc.code == "not_found"
                         else status.HTTP_409_CONFLICT),
             )
         except _OutOfStock as exc:
+            if _append_claimed:
+                cache.delete(_append_idem_key)
             return Response(
                 {"detail": f"'{exc.name}' is out of stock.", "code": "out_of_stock", "dish": exc.name},
                 status=status.HTTP_409_CONFLICT,
@@ -7424,7 +7531,9 @@ class StaffAppendOrderItemsView(APIView):
         # covers any realistic network-retry window). Set AFTER commit so a rolled-back
         # (out-of-stock) attempt never blocks a legitimate retry.
         if _append_idem_key:
-            cache.set(_append_idem_key, True, 300)
+            cache.set(_append_idem_key,
+                      {"fingerprint": _append_fingerprint, "state": "done"},
+                      300)
 
         try:
             _broadcast_order_change(order)
@@ -8896,18 +9005,79 @@ class StaffTransferItemsView(APIView):
             else:
                 # R9-18: partial transfer moves earned points pro-rata with the
                 # moved items' subtotal share (same ratio as the void clawback).
-                # The redeemed side stays on the source - it keeps its discount.
+                # next6-B: the money adjustments follow the same ratio --
+                # promotion_discount, loyalty_discount (+ its redeemed
+                # points figure) and tip_amount used to stay WHOLE on the
+                # source, so moving most of the food off a discounted tab
+                # floored the source at 0 and re-charged the moved food at
+                # full price on the destination (food 100, promo 50, move
+                # 90 -> combined 90 instead of 50; sum-of-bills violated).
+                # Pro-rata shares keep combined == original exactly (the
+                # source keeps the rounding remainder). Promo/flash ids
+                # stay on the source: one consumed use cannot split, so a
+                # later source cancel still restores it (residual).
                 _moved_pts = _loyalty_points_for_moved_subtotal(
                     src.points_earned, _moved_subtotal, _pre_transfer_subtotal
                 )
                 if _moved_pts:
                     src.points_earned = _loyalty_points_int(src.points_earned) - _moved_pts
                     dest.points_earned = _loyalty_points_int(dest.points_earned) + _moved_pts
-                    src.save(update_fields=["total", "updated_at", "points_earned"])
-                    dest.save(update_fields=["total", "updated_at", "points_earned"])
-                else:
-                    src.save(update_fields=["total", "updated_at"])
-                    dest.save(update_fields=["total", "updated_at"])
+
+                def _pro_rata_money(_amount):
+                    try:
+                        _amt = Decimal(str(_amount or "0"))
+                    except Exception:
+                        return Decimal("0")
+                    if _amt <= 0 or _pre_transfer_subtotal <= 0 \
+                            or _moved_subtotal <= 0:
+                        return Decimal("0")
+                    _share = (_amt * _moved_subtotal
+                              / _pre_transfer_subtotal).quantize(
+                                  Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    return max(Decimal("0"), min(_share, _amt))
+
+                _moved_promo = _pro_rata_money(src.promotion_discount)
+                if _moved_promo:
+                    src.promotion_discount = (
+                        Decimal(str(src.promotion_discount or "0"))
+                        - _moved_promo)
+                    dest.promotion_discount = (
+                        Decimal(str(dest.promotion_discount or "0"))
+                        + _moved_promo)
+                _moved_loyalty_disc = _pro_rata_money(src.loyalty_discount)
+                _moved_redeemed = _loyalty_points_for_moved_subtotal(
+                    src.redeemed_loyalty_points, _moved_subtotal,
+                    _pre_transfer_subtotal)
+                if _moved_loyalty_disc:
+                    src.loyalty_discount = (
+                        Decimal(str(src.loyalty_discount or "0"))
+                        - _moved_loyalty_disc)
+                    dest.loyalty_discount = (
+                        Decimal(str(dest.loyalty_discount or "0"))
+                        + _moved_loyalty_disc)
+                if _moved_redeemed:
+                    src.redeemed_loyalty_points = (
+                        _loyalty_points_int(src.redeemed_loyalty_points)
+                        - _moved_redeemed)
+                    dest.redeemed_loyalty_points = (
+                        _loyalty_points_int(dest.redeemed_loyalty_points)
+                        + _moved_redeemed)
+                _moved_tip = _pro_rata_money(src.tip_amount)
+                if _moved_tip:
+                    src.tip_amount = (
+                        Decimal(str(src.tip_amount or "0")) - _moved_tip)
+                    dest.tip_amount = (
+                        Decimal(str(dest.tip_amount or "0")) + _moved_tip)
+                # Recompute again now the adjustments moved (the first
+                # recompute ran with them whole on the source).
+                _recompute_order_totals(src)
+                _recompute_order_totals(dest)
+                _partial_fields = [
+                    "total", "updated_at", "points_earned",
+                    "promotion_discount", "loyalty_discount",
+                    "redeemed_loyalty_points", "tip_amount"]
+                src.save(update_fields=_partial_fields)
+                dest.save(update_fields=_partial_fields)
 
         # R10-04 (inverse): a full transfer cancels the source order — if it
         # was the table's last live order, release the table back to OPEN.

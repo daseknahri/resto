@@ -237,11 +237,22 @@ def check_guest_cod(profile, *, phone, ip, total, items,
             }
 
     window = int(getattr(profile, "guest_cod_duplicate_window_minutes", 10) or 0)
-    if window > 0 and digits:
+    if window > 0 and (digits or customer_id):
+        # Duplicate guard binds the ACCOUNT too (next6-B): a signed-in
+        # confirmation-COD customer rotating contact phones shed the
+        # phone-keyed duplicate check exactly as they shed the quota
+        # before next5-B, and a trusted-lane first order never counted
+        # as the duplicate of a confirmation-lane repeat (lane-switch
+        # double kitchen ticket). Same cart + same total inside the
+        # window on either COD lane, matched by phone OR account.
+        _dup_lane = Q(is_confirmation_cod=True) | Q(is_trusted_cod=True)
+        _dup_who = Q(customer_phone_digits=digits) if digits else Q()
+        if customer_id:
+            _dup_who = _dup_who | Q(customer_id=customer_id)
         recent = (
             Order.objects.filter(
-                is_confirmation_cod=True,
-                customer_phone_digits=digits,
+                _dup_lane,
+                _dup_who,
                 created_at__gte=now - timedelta(minutes=window),
             )
             .exclude(status=Order.Status.CANCELLED)
