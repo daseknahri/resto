@@ -390,6 +390,109 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
     return cleaned
 
 
+def _validate_settings_import_payload(categories_payload, table_links_payload):
+    """Next14 A fresh: reject coerced types before the import wipes
+    the menu. bool("false") published hidden categories/dishes,
+    activated table links and made optional extras required;
+    int(1.9/True) truncated position/max_select; list names stored
+    as "['x']"; a bad dish price was only discovered after the
+    whole-menu delete (atomic rollback saved the DB, the wipe ran
+    first). Export-shaped payloads (real bools/ints/text, money as
+    decimal strings) pass unchanged."""
+    from decimal import Decimal, InvalidOperation
+
+    def _text(row, field, where):
+        value = row.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{where}.{field} must be text.")
+
+    def _bool(row, field, where):
+        if field in row and not isinstance(row[field], bool):
+            raise ValueError(f"{where}.{field} must be a boolean.")
+
+    def _int(row, field, where):
+        if field not in row or row[field] in (None, ""):
+            return
+        value = row[field]
+        if isinstance(value, bool) or not (
+                isinstance(value, int)
+                or (isinstance(value, str)
+                    and value.strip().lstrip("-").isascii()
+                    and value.strip().lstrip("-").isdigit())):
+            raise ValueError(f"{where}.{field} must be an integer.")
+
+    def _money(row, field, where, *, allow_negative=False):
+        if field not in row:
+            return
+        value = row[field]
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str)):
+            raise ValueError(f"{where}.{field} must be a number.")
+        try:
+            amount = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"{where}.{field} must be a number.")
+        if not amount.is_finite() or (amount < 0 and not allow_negative):
+            raise ValueError(f"{where}.{field} must be a number.")
+
+    for index, raw_category in enumerate(categories_payload or []):
+        where = f"categories[{index}]"
+        if not isinstance(raw_category, dict):
+            raise ValueError(f"{where} must be an object.")
+        for field in ("name", "slug", "description", "image_url",
+                      "super_category"):
+            _text(raw_category, field, where)
+        _bool(raw_category, "is_published", where)
+        _int(raw_category, "position", where)
+        _coerce_i18n_dict(raw_category.get("name_i18n"),
+                          field_name=f"{where}.name_i18n", max_length=150)
+        _coerce_i18n_dict(raw_category.get("description_i18n"),
+                          field_name=f"{where}.description_i18n",
+                          max_length=1000)
+        dishes = raw_category.get("dishes") or []
+        if not isinstance(dishes, list):
+            raise ValueError(f"{where}.dishes must be a list.")
+        for dish_index, raw_dish in enumerate(dishes):
+            dwhere = f"{where}.dishes[{dish_index}]"
+            if not isinstance(raw_dish, dict):
+                raise ValueError(f"{dwhere} must be an object.")
+            for field in ("name", "slug", "description", "image_url",
+                          "currency"):
+                _text(raw_dish, field, dwhere)
+            _bool(raw_dish, "is_published", dwhere)
+            _int(raw_dish, "position", dwhere)
+            _money(raw_dish, "price", dwhere)
+            _coerce_i18n_dict(raw_dish.get("name_i18n"),
+                              field_name=f"{dwhere}.name_i18n",
+                              max_length=200)
+            _coerce_i18n_dict(raw_dish.get("description_i18n"),
+                              field_name=f"{dwhere}.description_i18n",
+                              max_length=1500)
+            options = raw_dish.get("options") or []
+            if not isinstance(options, list):
+                raise ValueError(f"{dwhere}.options must be a list.")
+            for option_index, raw_option in enumerate(options):
+                owhere = f"{dwhere}.options[{option_index}]"
+                if not isinstance(raw_option, dict):
+                    raise ValueError(f"{owhere} must be an object.")
+                _text(raw_option, "name", owhere)
+                _bool(raw_option, "is_required", owhere)
+                _int(raw_option, "max_select", owhere)
+                _money(raw_option, "price_delta", owhere,
+                       allow_negative=True)
+                _coerce_i18n_dict(raw_option.get("name_i18n"),
+                                  field_name=f"{owhere}.name_i18n",
+                                  max_length=150)
+    for index, raw_table in enumerate(table_links_payload or []):
+        where = f"table_links[{index}]"
+        if not isinstance(raw_table, dict):
+            raise ValueError(f"{where} must be an object.")
+        for field in ("label", "slug"):
+            _text(raw_table, field, where)
+        _bool(raw_table, "is_active", where)
+        _int(raw_table, "position", where)
+
+
 def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     if not isinstance(payload, dict):
         raise ValueError("Import payload must be a JSON object.")
@@ -401,6 +504,8 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
         raise ValueError("Payload must include at least one of: profile, categories, table_links.")
     if profile_payload is not None and not isinstance(profile_payload, dict):
         raise ValueError("'profile' must be an object.")
+    # Next14 A fresh: strict-validate before any delete/create below.
+    _validate_settings_import_payload(categories_payload, table_links_payload)
 
     summary = {
         "profile_updated": False,
