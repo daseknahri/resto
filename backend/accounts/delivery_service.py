@@ -630,6 +630,23 @@ class DeliveryActionError(Exception):
         self.http_status = http_status
 
 
+def tenant_is_p1(tenant_id) -> bool:
+    """Positive-read P1 (menu_whatsapp) check (next9 C).
+
+    P1 is menu + WhatsApp only -- no platform delivery. Unreadable
+    tenant fails open (never strand a live P2/P3 job on a read
+    hiccup), mirroring manual_assign_delivery_job / dispatch.
+    """
+    try:
+        from tenancy.menu_only import tenant_product_code
+        from tenancy.models import Tenant
+
+        tenant = Tenant.objects.filter(pk=tenant_id).first()
+        return tenant is not None and tenant_product_code(tenant) == "menu_whatsapp"
+    except Exception:
+        return False
+
+
 def release_delivery_job(job_id, driver_id, *, reason=""):
     """Driver releases a pre-pickup job back to dispatch (Wave D-B).
 
@@ -668,7 +685,21 @@ def release_delivery_job(job_id, driver_id, *, reason=""):
         if driver_id not in declined:
             declined.append(driver_id)
         job.driver = None
-        job.status = DeliveryJob.Status.SEARCHING
+        # Next9 C: a P1 job must never re-enter SEARCHING (pool /
+        # accept / dispatch all refuse it, so it would cycle until
+        # refund-cancel). The releasing driver still stands down;
+        # the job lands FAILED awaiting the owner decision
+        # (refund_cancel / confirm_noshow).
+        _p1_release = tenant_is_p1(job.tenant_id)
+        job.status = (
+            DeliveryJob.Status.FAILED if _p1_release
+            else DeliveryJob.Status.SEARCHING)
+        if _p1_release:
+            job.failed_at = now
+            job.failure_reason = DeliveryJob.FailureReason.OTHER
+            job.failure_note = (
+                "Driver released a menu + WhatsApp (P1) job; "
+                "platform delivery is not included.")
         job.assigned_at = None
         job.at_restaurant_at = None
         job.owner_alerted_at = None
@@ -690,6 +721,7 @@ def release_delivery_job(job_id, driver_id, *, reason=""):
         job.pickup_code_locked_until = None
         job.save(update_fields=[
             "driver", "status", "assigned_at", "at_restaurant_at", "batch_id",
+            "failed_at", "failure_reason", "failure_note",
             "owner_alerted_at", "pickup_arrival_notified", "offered_to",
             "offer_expires_at", "offer_round", "is_open_pool", "declined_by",
             "released_at", "released_by_driver_id", "release_reason",

@@ -10475,6 +10475,26 @@ class OwnerDeliveryJobActionView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
+            # Next9 C: P1 (menu+WhatsApp) has no platform delivery.
+            # Redispatch / unassign / confirm-return-redispatch
+            # re-entered SEARCHING for a pre-downgrade job that pool,
+            # accept and dispatch then refuse/hide, so the row cycled
+            # until refund-cancel. Refuse before any mutation (and
+            # before confirm_return credits return pay);
+            # refund_cancel, confirm_noshow and completing an
+            # assigned delivery stay open. Positive read only.
+            if action in ("redispatch", "unassign") or (
+                    action == "confirm_return"
+                    and _return_outcome == "redispatch"):
+                from accounts.delivery_service import tenant_is_p1 as _is_p1_own
+                if _is_p1_own(tenant.id):
+                    return Response(
+                        {"detail": "This restaurant is on the menu + WhatsApp "
+                                   "product; platform delivery is not included. "
+                                   "Refund/cancel instead.",
+                         "code": "product_tier_blocked"},
+                        status=status.HTTP_409_CONFLICT)
+
             if action == "release_earnings_hold":
                 # Photo-COD 48h hold (ruling 21 Dec 2026): the owner
                 # releases the driver's held earnings early. Idempotent:
