@@ -358,12 +358,11 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
     decrements its counter. A failure anywhere rolls the whole
     reject back (round stays pending) instead of half-restoring.
     """
-    from django.db.models import F
-
-    from .models import Order, OrderPayment, Promotion
+    from .models import Order, OrderPayment
     from .views import (
         _record_cash_refund_for_cancelled_order,
         _refund_wallet_for_cancelled_order,
+        _restore_promotion_for_cancelled_order,
         _restock_cancelled_order,
         _reverse_loyalty_for_cancelled_order,
     )
@@ -399,10 +398,11 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
         )
     _refund_wallet_for_cancelled_order(order, tenant_id=tenant_id)
     _reverse_loyalty_for_cancelled_order(order)
-    _promo_id = getattr(order, "applied_promotion_id", None)
-    if _promo_id:
-        Promotion.objects.filter(pk=_promo_id, use_count__gt=0).update(
-            use_count=F("use_count") - 1)
+    # Shared restore (next2-B): promo + merged promos + flash slot,
+    # floored at 0, ids cleared so it can only ever run once. The
+    # wallet-ledger netting above already ran; _record_cash_refund
+    # now nets it too under the same key (get_or_create dedupes).
+    _restore_promotion_for_cancelled_order(order)
 
     order.confirm_state = Order.ConfirmState.REJECTED
     order.status = Order.Status.CANCELLED

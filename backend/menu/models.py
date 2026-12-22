@@ -675,6 +675,17 @@ class Order(models.Model):
     # (not FK) so deleting a promotion never cascades into order
     # history; cleared when the use is restored, so restore runs once.
     applied_promotion_id = models.IntegerField(null=True, blank=True)
+    # Exact platform flash sale whose redemption_count this order
+    # consumed (21 Dec 2026 next2-B): marketplace checkout claimed the
+    # slot but stamped only the sale NAME, so a cancellation could
+    # never give the capped slot back. Bare integer, same contract as
+    # applied_promotion_id; cleared when the use is restored.
+    applied_flash_sale_id = models.IntegerField(null=True, blank=True)
+    # Promotion ids merged in from other orders (staff merge / full
+    # transfer): their discounts were added onto this order, so a
+    # later cancel must restore EVERY consumed use, duplicates kept
+    # (the same auto-promo on two rounds consumed two uses).
+    merged_promotion_ids = models.JSONField(default=list, blank=True)
     owner_note = models.TextField(blank=True)
     estimated_ready_minutes = models.PositiveIntegerField(null=True, blank=True)
     # Absolute "ready by" target, stamped = now + estimated_ready_minutes whenever the ETA is

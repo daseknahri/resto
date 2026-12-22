@@ -7439,6 +7439,14 @@ class MarketplacePlaceOrderView(APIView):
                             promotion_discount=_promo_discount,
                             applied_promotion_name=_applied_promo_name,
                             applied_promotion_id=(_best_promo.id if _best_promo else None),
+                            # next2-B: stamp the exact flash sale whose
+                            # redemption slot was claimed above, so a
+                            # cancellation can give the slot back
+                            # (name-only stamp could not).
+                            applied_flash_sale_id=(
+                                _flash_sale_used.id
+                                if (_flash_applied and _flash_sale_used is not None)
+                                else None),
                             loyalty_discount=_loyalty_discount,
                             redeemed_loyalty_points=(_loyalty_points_spent or None),
                             estimated_ready_minutes=_mkt_est_ready,
@@ -8048,6 +8056,7 @@ class MarketplaceOrderCancelView(APIView):
                     _customer_can_cancel as _ccc,
                     _record_cash_refund_for_cancelled_order as _cash_refund,
                     _refund_wallet_for_cancelled_order as _refund,
+                    _restore_promotion_for_cancelled_order as _restore_promo,
                     _reverse_loyalty_for_cancelled_order as _revloy,
                     _restock_cancelled_order as _restock,
                     _broadcast_order_change as _broadcast,
@@ -8125,19 +8134,21 @@ class MarketplaceOrderCancelView(APIView):
                     # loyalty or double-restock inventory.
                     if newly_cancelled:
                         _revloy(order)
+                        _restore_promo(order)
                         _restock(order)
                     # Money rail (7 Dec 2026): marketplace self-cancel of a
                     # CONFIRMED order — same full reversal as §5.1 (same
                     # "cancel" key; the paths can never double-reverse).
                     if newly_cancelled:
-                        try:
-                            from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
-                            _reverse_comm(order, tenant_id=tenant.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
-                        except Exception:
-                            payments_logger.exception(
-                                "commission reversal failed order=%s tenant_id=%s",
-                                getattr(order, "order_number", "?"), tenant.id,
-                            )
+                        # R13-G3 parity (21 Dec 2026 next2-B): the
+                        # direct/owner/refund cancel paths un-swallowed
+                        # this reversal; marketplace still swallowed it,
+                        # leaving a CANCELLED order with the platform
+                        # holding its commission. Inside the atomic
+                        # block now: failure rolls the cancel back and
+                        # the caller retries (same "cancel" key).
+                        from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
+                        _reverse_comm(order, tenant_id=tenant.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
                 # Stand down any assigned delivery driver (public-schema job; best-effort,
                 # outside the lock so a hiccup doesn't roll back the cancel). Without this a
                 # cancelled+refunded marketplace delivery order leaves its live DeliveryJob

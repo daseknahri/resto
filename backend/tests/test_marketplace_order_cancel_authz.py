@@ -131,6 +131,8 @@ class MarketplaceOrderCancelLockedRecheckTests(SimpleTestCase):
                    return_value=picked_up_locked), \
              patch("menu.views._refund_wallet_for_cancelled_order") as refund, \
              patch("menu.views._reverse_loyalty_for_cancelled_order") as revloy, \
+             patch("menu.views._restore_promotion_for_cancelled_order"), \
+             patch("accounts.wallet_service.reverse_marketplace_commission"), \
              patch("menu.views._restock_cancelled_order") as restock, \
              patch("menu.views._broadcast_order_change") as broadcast, \
              patch("accounts.delivery_service.cancel_delivery_job_for_order") as cancel_job:
@@ -228,6 +230,8 @@ class MarketplaceOrderCancelRefundTenantScopingTests(SimpleTestCase):
                    return_value=False), \
              patch("menu.views._refund_wallet_for_cancelled_order") as mock_refund, \
              patch("menu.views._reverse_loyalty_for_cancelled_order"), \
+             patch("menu.views._restore_promotion_for_cancelled_order"), \
+             patch("accounts.wallet_service.reverse_marketplace_commission"), \
              patch("menu.views._restock_cancelled_order"), \
              patch("menu.views._broadcast_order_change"), \
              patch("accounts.delivery_service.cancel_delivery_job_for_order"):

@@ -48,7 +48,9 @@ class GuestGuardTests(SimpleTestCase):
         # filter() chains: phone count, ip count, duplicate recent list.
         counts = [phone_count, ip_count]
 
-        def _filter(**kw):
+        def _filter(*args, **kw):
+            # next2-B: quota counts pass a negated-Q positional arg
+            # (restaurant-cancelled exclusion) in the same filter().
             qs = MagicMock()
             qs.count.return_value = counts.pop(0) if counts else 0
             qs.exclude.return_value.prefetch_related.return_value \
