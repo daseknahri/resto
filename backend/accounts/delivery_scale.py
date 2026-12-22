@@ -276,6 +276,10 @@ def shift_state(driver_id, cfg=None, *, now=None, shifts=None) -> dict:
 def shift_blocks_online(driver_id, cfg=None, *, now=None, shifts=None) -> bool:
     """Enforcement on + driver has a schedule + outside it → blocked.
     Unscheduled drivers are never blocked (rollout safety)."""
+    from .delivery_config import shift_enforcement_enabled
+
+    if not shift_enforcement_enabled(cfg):
+        return False  # no DB read when the gate is off (default)
     state = shift_state(driver_id, cfg, now=now, shifts=shifts)
     return bool(
         state["enforcement_enabled"] and state["has_schedule"]
@@ -371,27 +375,90 @@ def gates_widened(job, cfg=None, *, now=None) -> bool:
     if widen <= 0 or created is None:
         return widen <= 0
     now = now or timezone.now()
-    return (now - created).total_seconds() >= widen * 60
+    try:
+        return (now - created).total_seconds() >= widen * 60
+    except Exception:
+        return False
 
 
 def driver_rating_map(driver_ids):
-    """{driver_id: (avg_rating|None, rating_count)} in one aggregate."""
-    from django.db.models import Avg, Count
+    """{driver_id: (avg_rating|None, rating_count)} in one aggregate.
+
+    Rolling 90 days (P1-next C): the dispatch rating gate must not be
+    permanently poisoned by one bad month. Legacy rows with no
+    delivered_at still count (they cannot be aged)."""
+    from datetime import timedelta
+
+    from django.db.models import Avg, Count, Q
+    from django.utils import timezone
 
     from .models import DeliveryJob
 
     out = {}
     if not driver_ids:
         return out
+    cutoff = timezone.now() - timedelta(days=90)
     for row in (
         DeliveryJob.objects.filter(
             driver_id__in=list(driver_ids),
             customer_driver_rating__isnull=False)
+        .filter(Q(delivered_at__gte=cutoff) | Q(delivered_at__isnull=True))
         .values("driver_id")
         .annotate(avg=Avg("customer_driver_rating"), n=Count("id"))
     ):
         out[row["driver_id"]] = (row["avg"], row["n"])
     return out
+
+
+def recent_decline_counts(driver_ids, cfg=None, *, now=None):
+    """{driver_id: declines in window} — one containment query per driver
+    is avoided by scanning recent declined jobs once and tallying only
+    the candidate set. Declines include lapsed exclusive offers (both
+    land in DeliveryJob.declined_by); job created_at approximates the
+    offer time (cascade runs within minutes of creation)."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from .delivery_config import decline_window_hours
+    from .models import DeliveryJob
+
+    ids = set(driver_ids or [])
+    out = {i: 0 for i in ids}
+    if not ids:
+        return out
+    window = decline_window_hours(cfg)
+    if window <= 0:
+        return out
+    since = (now or timezone.now()) - timedelta(hours=window)
+    rows = (
+        DeliveryJob.objects.filter(created_at__gte=since)
+        .exclude(declined_by=[])
+        .values_list("declined_by", flat=True)
+    )
+    for declined in rows:
+        for driver_id in declined or []:
+            if driver_id in out:
+                out[driver_id] += 1
+    return out
+
+
+def decline_penalty_km_for(count, cfg=None) -> float:
+    """Bounded ranking penalty (km-equivalent) for repeated declines.
+
+    Light + reversible, NO pay penalty: below the threshold nothing;
+    at/after it, penalty per decline from the threshold, capped. As
+    declines age out of the window the penalty disappears on its own."""
+    from .delivery_config import (
+        decline_deprioritise_threshold, decline_penalty_cap_km,
+        decline_penalty_km)
+
+    threshold = decline_deprioritise_threshold(cfg)
+    if threshold <= 0 or not count or count < threshold:
+        return 0.0
+    return min(
+        decline_penalty_cap_km(cfg),
+        (count - threshold + 1) * decline_penalty_km(cfg))
 
 
 def rating_gate_blocks(avg, count, cfg=None) -> bool:
@@ -463,8 +530,18 @@ def dispatch_eligibility(driver, job, cfg=None, *, active_jobs=None,
     if shift_blocks_online(driver.id, cfg, now=now, shifts=shifts):
         return False, "outside_shift", info
     if not info["widened"]:
-        avg, count = rating if rating is not None else driver_rating_map(
-            [driver.id]).get(driver.id, (None, 0))
+        if rating is not None:
+            avg, count = rating
+        else:
+            try:
+                avg, count = driver_rating_map(
+                    [driver.id]).get(driver.id, (None, 0))
+            except Exception:
+                # Quality gate only: an unreadable rating never blocks
+                # (same as a new driver with no ratings). Structural
+                # eligibility errors still fail closed at accept.
+                logger.debug("rating gate read failed", exc_info=True)
+                avg, count = None, 0
         info["avg_rating"] = round(float(avg), 2) if avg is not None else None
         info["rating_count"] = count or 0
         if rating_gate_blocks(avg, count, cfg):
@@ -480,23 +557,31 @@ def dispatch_eligibility(driver, job, cfg=None, *, active_jobs=None,
         if radius > 0 and km is not None and km > radius:
             return False, "dispatch_radius", info
         if zone_polygon_enforced(cfg):
-            zone = zone_for_job(job)
+            try:
+                zone = zone_for_job(job)
+            except Exception:
+                logger.debug("zone gate read failed", exc_info=True)
+                zone = None
             if zone is not None and getattr(driver, "driver_lat", None) is not None:
                 if not zone.contains_point(driver.driver_lat, driver.driver_lng):
                     return False, "outside_zone", info
     return True, "", info
 
 
-def dispatch_score(driver, job, distance_to_pickup_km, cfg=None) -> float:
+def dispatch_score(driver, job, distance_to_pickup_km, cfg=None,
+                   decline_count=0) -> float:
     """Ranking score (lower wins): distance to pickup, boosted toward
     the driver's pinned destination; a stackable second job from the
-    same restaurant gets a small extra pull (one pickup, two drops)."""
+    same restaurant gets a small extra pull (one pickup, two drops).
+    Repeated recent declines add a bounded deprioritisation penalty
+    (P1-next C; ranking only, never pay)."""
     from .delivery_config import destination_boost_km
 
     score = float(distance_to_pickup_km)
     toward, _km = destination_match(driver, job)
     if toward:
         score -= destination_boost_km(cfg)
+    score += decline_penalty_km_for(decline_count, cfg)
     return score
 
 

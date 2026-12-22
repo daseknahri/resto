@@ -731,7 +731,8 @@ class SerializeDriverActiveJobTests(SimpleTestCase):
         # include_contact=True because it's the driver's OWN accepted job
         self.assertEqual(out["customer_phone"], "0600000000")
         mock_summ.assert_called_once_with(1, "ORD-7", include_contact=True)
-        mock_ser.assert_called_once_with(job, business_type="pharmacy")
+        mock_ser.assert_called_once_with(
+            job, business_type="pharmacy", ratings_viewer="driver")
 
     @patch("accounts.views._job_order_summary", return_value={})
     @patch("accounts.views._serialize_delivery_job")
@@ -762,6 +763,18 @@ class DriverJobAcceptViewTests(SimpleTestCase):
                      return_value=False)
         _cap.start()
         self.addCleanup(_cap.stop)
+        # P1-next C overdue hand-in gate: readable/not-blocked here.
+        _cb = patch("accounts.cash_service.driver_cod_blocked",
+                    return_value=(False, "", {}))
+        _cb.start()
+        self.addCleanup(_cb.stop)
+        # P1-next C: eligibility fails closed at accept, so mock jobs
+        # (MagicMock coords) must stub it eligible — the real gates are
+        # covered DB-backed in test_delivery_wave_dd.
+        _elig = patch("accounts.delivery_scale.dispatch_eligibility",
+                      return_value=(True, "", {}))
+        _elig.start()
+        self.addCleanup(_elig.stop)
 
     def _post(self, job_id, customer=None):
         req = self.factory.post(f"/api/driver/jobs/{job_id}/accept/")
@@ -833,8 +846,9 @@ class DriverJobAcceptViewTests(SimpleTestCase):
             resp = self._post(9, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIsNone(job.owner_alerted_at)
-        _args, kwargs = job.save.call_args
-        self.assertIn("owner_alerted_at", kwargs["update_fields"])
+        # P1-next C: atomic conditional claim carries the latch reset.
+        _claim_kwargs = mock_dj.objects.filter.return_value.update.call_args.kwargs
+        self.assertIsNone(_claim_kwargs["owner_alerted_at"])
 
     @patch("accounts.models.DeliveryJob")
     @patch("accounts.models.Customer.objects")
@@ -938,7 +952,7 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIs(job.driver, customer)
         self.assertEqual(job.status, "assigned")
-        job.save.assert_called_once()
+        mock_dj.objects.filter.return_value.update.assert_called()
 
     @patch("accounts.views._serialize_driver_active_job", return_value={"id": 1, "status": "assigned"})
     @patch("accounts.views._notify_customer_milestone")
@@ -997,9 +1011,11 @@ class DriverJobAcceptViewTests(SimpleTestCase):
         with patch("django.db.transaction.atomic", return_value=_noop_atomic()):
             resp = self._post(9, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        mock_dj.objects.filter.return_value.update.assert_called_once_with(
-            offered_to=None, offer_expires_at=None
-        )
+        _update_calls = [
+            c.kwargs for c in
+            mock_dj.objects.filter.return_value.update.call_args_list]
+        self.assertIn(
+            {"offered_to": None, "offer_expires_at": None}, _update_calls)
         mock_offer.assert_called_once_with(42)
 
     # ── R8-24: accept refuses a job for a SCHEDULED order ─────────────────
@@ -1092,8 +1108,8 @@ class DriverJobAcceptViewTests(SimpleTestCase):
             resp = self._post(9, customer=customer)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertFalse(job.pickup_arrival_notified)
-        _args, kwargs = job.save.call_args
-        self.assertIn("pickup_arrival_notified", kwargs["update_fields"])
+        _claim_kwargs = mock_dj.objects.filter.return_value.update.call_args.kwargs
+        self.assertFalse(_claim_kwargs["pickup_arrival_notified"])
 
 
 # ── DriverJobStatusUpdateView ─────────────────────────────────────────────────

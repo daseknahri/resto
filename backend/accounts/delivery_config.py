@@ -210,9 +210,10 @@ def pickup_code_required(cfg=None) -> bool:
 def _cfg_value(cfg, key, row_attr, setting_name, default):
     if cfg is not None and key in cfg:
         return cfg[key]
-    row = _config_row()
-    if row is not None:
-        return getattr(row, row_attr)
+    if row_attr:
+        row = _config_row()
+        if row is not None:
+            return getattr(row, row_attr)
     return _setting(setting_name, default)
 
 
@@ -283,6 +284,26 @@ def destination_boost_km(cfg=None) -> float:
     return _as_float(_cfg_value(cfg, "destination_boost_km",
                                 "delivery_destination_boost_km",
                                 "DELIVERY_DESTINATION_BOOST_KM", "3"), 3.0)
+
+
+def decline_window_hours(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "decline_window_hours", None,
+                              "DELIVERY_DECLINE_WINDOW_HOURS", 24), 24)
+
+
+def decline_deprioritise_threshold(cfg=None) -> int:
+    return _as_int(_cfg_value(cfg, "decline_deprioritise_threshold", None,
+                              "DELIVERY_DECLINE_DEPRIORITISE_THRESHOLD", 3), 3)
+
+
+def decline_penalty_km(cfg=None) -> float:
+    return _as_float(_cfg_value(cfg, "decline_penalty_km", None,
+                                "DELIVERY_DECLINE_PENALTY_KM", "1.5"), 1.5)
+
+
+def decline_penalty_cap_km(cfg=None) -> float:
+    return _as_float(_cfg_value(cfg, "decline_penalty_cap_km", None,
+                                "DELIVERY_DECLINE_PENALTY_CAP_KM", "4.5"), 4.5)
 
 
 def shift_enforcement_enabled(cfg=None) -> bool:

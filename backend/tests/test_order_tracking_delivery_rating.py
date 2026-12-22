@@ -326,7 +326,8 @@ class DeliveryRatingViewTests(SimpleTestCase):
                 )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["score"], 5)
-        job.save.assert_called_once()
+        # P1-next C: conditional UPDATE ... WHERE leg IS NULL.
+        mock_dj.objects.filter.return_value.update.assert_called_once()
 
     def test_customer_role_already_rated_returns_400(self):
         """B14: a second customer-role POST for an already-rated leg 400s with
@@ -350,6 +351,7 @@ class DeliveryRatingViewTests(SimpleTestCase):
                  patch("django_tenants.utils.schema_context", _noop_sc), \
                  patch.object(mm.Order, "objects") as mock_order_objs:
                 mock_dj.objects.get.return_value = job
+                mock_dj.objects.filter.return_value.update.return_value = 0
                 mock_order_objs.filter.return_value = order_qs
                 resp = self._post_with_restaurant(
                     "ORD-001",
@@ -440,6 +442,7 @@ class DeliveryRatingViewTests(SimpleTestCase):
             mock_tenant.objects.get.return_value = tenant
             with patch("accounts.models.DeliveryJob") as mock_dj:
                 mock_dj.objects.get.return_value = job
+                mock_dj.objects.filter.return_value.update.return_value = 0
                 resp = self._post_with_restaurant(
                     "ORD-001",
                     {"role": "driver", "score": 5},
@@ -497,7 +500,7 @@ class DeliveryRatingViewTests(SimpleTestCase):
                 )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["score"], 5)
-        job.save.assert_called_once()
+        mock_dj.objects.filter.return_value.update.assert_called_once()
 
     def test_restaurant_role_rejects_customer_principal(self):
         """RISK IDENTITY-1 landmine: a Customer principal is authenticated too now
@@ -531,6 +534,7 @@ class DeliveryRatingViewTests(SimpleTestCase):
             mock_tenant.objects.get.return_value = tenant
             with patch("accounts.models.DeliveryJob") as mock_dj:
                 mock_dj.objects.get.return_value = job
+                mock_dj.objects.filter.return_value.update.return_value = 0
                 resp = self._post_with_restaurant(
                     "ORD-001",
                     {"role": "restaurant", "score": 1},

@@ -129,27 +129,30 @@ def pick_nearest_driver(job, exclude_ids):
         ).values_list("offered_to_id", flat=True)
     )
 
-    # Wave D-A cash cap: a driver at/over the COD cash cap is never
-    # offered a COD job (prepaid jobs still flow). The held map is two
-    # grouped aggregates over the candidate set; the order COD read only
-    # happens when somebody is actually at cap.
+    # Wave D-A cash cap + P1-next C overdue hand-in: a cod_blocked
+    # driver (at/over cap, or oldest held cash past the overdue block)
+    # is never offered a COD job (prepaid jobs still flow). The held
+    # map is two grouped aggregates over the candidate set; the order
+    # COD read only happens when somebody is actually blocked.
     at_cap = set()
     try:
-        from accounts.cash_service import cash_held_map, driver_cash_cap
+        from accounts.cash_service import (
+            cash_held_map, cod_blocked_map, driver_cash_cap)
 
         cap = driver_cash_cap()
+        held = cash_held_map([c.id for c in candidates])
+        # P1-9 amount-aware: held + this job's expected COD.
+        _expected = getattr(job, "expected_cash_due", 0) or 0
         if cap > 0:
-            held = cash_held_map([c.id for c in candidates])
-            # P1-9 amount-aware: held + this job's expected COD.
-            _expected = getattr(job, "expected_cash_due", 0) or 0
             at_cap = {
                 cid for cid, amount in held.items()
                 if amount + _expected > cap or amount >= cap
             }
-            if at_cap and _order_collects_cash(
-                getattr(job, "tenant_id", None), getattr(job, "order_number", None)
-            ) is False:
-                at_cap = set()  # prepaid job — cap does not apply
+        at_cap |= set(cod_blocked_map([c.id for c in candidates]))
+        if at_cap and _order_collects_cash(
+            getattr(job, "tenant_id", None), getattr(job, "order_number", None)
+        ) is False:
+            at_cap = set()  # prepaid job — cap does not apply
     except Exception:
         # P1-9 fail closed for COD/unknown jobs.
         logger.debug("dispatch cash-cap gate unreadable", exc_info=True)
@@ -177,6 +180,7 @@ def pick_nearest_driver(job, exclude_ids):
     # (busy = excluded, nearest wins) so dispatch never breaks.
     dd_active = {}
     dd_ratings = {}
+    dd_declines = {}
     dd_shifts = {}
     dd_cfg = None
     dd_ok = False
@@ -192,6 +196,14 @@ def pick_nearest_driver(job, exclude_ids):
         ).exclude(pk=getattr(job, "id", None) or 0):
             dd_active.setdefault(row.driver_id, []).append(row)
         dd_ratings = driver_rating_map(cand_ids)
+        # P1-next C: recent-decline deprioritisation (ranking only).
+        try:
+            from accounts.delivery_scale import recent_decline_counts
+
+            dd_declines = recent_decline_counts(cand_ids, dd_cfg)
+        except Exception:
+            logger.debug("dispatch decline counts unreadable", exc_info=True)
+            dd_declines = {}
         for row in _Shift.objects.filter(driver_id__in=cand_ids, is_active=True):
             dd_shifts.setdefault(row.driver_id, []).append(row)
         dd_ok = True
@@ -220,7 +232,9 @@ def pick_nearest_driver(job, exclude_ids):
             )
             if not eligible:
                 continue
-            score = dispatch_score(c, job, km, dd_cfg)
+            score = dispatch_score(
+                c, job, km, dd_cfg,
+                decline_count=dd_declines.get(c.id, 0))
             # A stackable second job from the same restaurant is one
             # pickup for two drops — pull it ahead of an equally near
             # solo driver.

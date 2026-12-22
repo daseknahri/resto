@@ -207,6 +207,7 @@ class PackageDriverAudienceCapTests(SimpleTestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class PooledDriverDispatchCleanupTests(SimpleTestCase):
+    @patch("accounts.cash_service.cod_blocked_map", return_value={})
     @patch("accounts.notifications.record_notification")
     @patch("menu.push._send_one")
     @patch("accounts.models.DeliveryJob")
@@ -214,14 +215,23 @@ class PooledDriverDispatchCleanupTests(SimpleTestCase):
     @patch("accounts.models.Customer")
     @patch("django_tenants.utils.schema_context")
     def test_pooled_dispatch_tallies_and_bulk_deletes_gone(
-        self, sc_m, cust_m, sub_m, job_m, send_m, rec_m
+        self, sc_m, cust_m, sub_m, job_m, send_m, rec_m, _cash_m
     ):
         sc_m.return_value = _noop_ctx()
-        # 3 free online drivers; driver 2's subscription (id 20) is expired ("gone").
-        cust_m.objects.filter.return_value.values_list.side_effect = [
-            [1, 2, 3],                                  # online ids
-            [(1, "en"), (2, "en"), (3, "en")],          # (id, locale) rows
+        # P1-next C audience: can_work_qs(Customer.objects.all())
+        # .filter(online).only(...) — 3 vetted free online drivers;
+        # driver 2's subscription (id 20) is expired ("gone").
+        drivers = [
+            SimpleNamespace(id=i, locale="en", driver_locale="",
+                            driver_lat=None, driver_lng=None,
+                            driver_position_updated_at=None)
+            for i in (1, 2, 3)
         ]
+        cand_qs = MagicMock()
+        cand_qs.filter.return_value = cand_qs
+        cand_qs.exclude.return_value = cand_qs
+        cand_qs.only.return_value = drivers
+        cust_m.objects.all.return_value = cand_qs
         job_m.objects.filter.return_value.values_list.return_value = []   # nobody busy
 
         subs = [_sub(1, 10), _sub(2, 20), _sub(3, 30)]

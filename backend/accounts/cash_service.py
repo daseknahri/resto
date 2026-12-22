@@ -27,6 +27,13 @@ Deadline: hand-in is due end-of-day (Africa/Casablanca by default,
 settings.DRIVER_CASH_TIMEZONE); cash collected before today that is still
 held reads as ``overdue`` on the driver payload and the admin board, aged
 FIFO (confirmed hand-ins clear the oldest collections first).
+
+Enforcement tail (P1-next C, 21 Dec 2026): ``cod_blocked`` = at/over cap
+OR oldest held cash aged past settings.DRIVER_CASH_OVERDUE_COD_BLOCK_HOURS
+(default 24h; 0 disables the overdue leg). A cod_blocked driver gets no
+NEW COD jobs (dispatch offer, pool list, pool broadcast, accept) until a
+hand-in is recorded/confirmed; prepaid jobs still flow. No liability or
+earnings deduction is created — short cash stays reason-only.
 """
 import logging
 from datetime import datetime, time, timedelta
@@ -199,10 +206,19 @@ def driver_cash_summary(driver_id, *, now=None) -> dict:
         tz = _cash_timezone()
         start_of_today = datetime.combine(now.astimezone(tz).date(), time.min, tzinfo=tz)
         overdue = oldest < start_of_today
+    at_cap = bool(cap > 0 and held_total >= cap)
+    overdue_blocked = bool(
+        held_total > 0 and age_hours is not None
+        and overdue_cod_block_hours() > 0
+        and age_hours >= overdue_cod_block_hours())
     return {
         "cash_held": held_total,
         "cash_cap": cap,
-        "at_cap": bool(cap > 0 and held_total >= cap),
+        "at_cap": at_cap,
+        "cod_blocked": bool(at_cap or overdue_blocked),
+        "cod_block_reason": (
+            "cash_cap" if at_cap else
+            "cash_handin_overdue" if overdue_blocked else ""),
         "pending_handin_total": _money(sum(pending.values(), _ZERO)),
         "by_tenant": by_tenant,
         "oldest_outstanding_at": oldest,
@@ -212,8 +228,71 @@ def driver_cash_summary(driver_id, *, now=None) -> dict:
     }
 
 
+def overdue_cod_block_hours() -> int:
+    try:
+        from django.conf import settings
+
+        return max(0, int(getattr(
+            settings, "DRIVER_CASH_OVERDUE_COD_BLOCK_HOURS", 24) or 0))
+    except Exception:
+        return 24
+
+
 def driver_at_cash_cap(driver_id) -> bool:
     return driver_cash_summary(driver_id)["at_cap"]
+
+
+def driver_cod_blocked(driver_id):
+    """(blocked, reason, summary) — new-COD gate (cap or overdue hand-in)."""
+    summary = driver_cash_summary(driver_id)
+    return summary["cod_blocked"], summary["cod_block_reason"], summary
+
+
+def cod_blocked_map(driver_ids, *, now=None):
+    """{driver_id: reason} for cod_blocked drivers in a candidate set.
+
+    Batched held map first; only drivers holding cash whose OLDEST cash
+    collection could be past the overdue threshold pay the per-driver
+    FIFO summary (a confirmed hand-in may have cleared that oldest job,
+    so the summary is the authority, never the raw min). At-cap needs no
+    summary. Prepaid callers must not apply this map.
+    """
+    from django.db.models import Min
+
+    from .models import DeliveryJob
+
+    ids = list(driver_ids or [])
+    if not ids:
+        return {}
+    now = now or timezone.now()
+    cap = driver_cash_cap()
+    held = cash_held_map(ids)
+    out = {}
+    suspects = []
+    block_hours = overdue_cod_block_hours()
+    for driver_id in ids:
+        amount = held.get(driver_id, _ZERO)
+        if cap > 0 and amount >= cap:
+            out[driver_id] = "cash_cap"
+        elif amount > 0 and block_hours > 0:
+            suspects.append(driver_id)
+    if suspects:
+        cutoff = now - timedelta(hours=block_hours)
+        oldest_raw = {
+            r["driver_id"]: r["oldest"]
+            for r in DeliveryJob.objects.filter(
+                driver_id__in=suspects,
+                status=DeliveryJob.Status.DELIVERED,
+                cash_collected__gt=0,
+            ).values("driver_id").annotate(oldest=Min("delivered_at"))
+        }
+        for driver_id in suspects:
+            raw = oldest_raw.get(driver_id)
+            if raw is not None and raw <= cutoff:
+                blocked, reason, _s = driver_cod_blocked(driver_id)
+                if blocked:
+                    out[driver_id] = reason
+    return out
 
 
 def cash_held_map(driver_ids):
@@ -707,6 +786,8 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
             "cash_held": str(summary["cash_held"]),
             "cash_cap": str(summary["cash_cap"]),
             "at_cap": summary["at_cap"],
+            "cod_blocked": summary["cod_blocked"],
+            "cod_block_reason": summary["cod_block_reason"],
             "overdue": summary["overdue"],
             "oldest_outstanding_at": (
                 summary["oldest_outstanding_at"].isoformat()

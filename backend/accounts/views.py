@@ -8752,6 +8752,54 @@ def _estimated_duration_minutes(job):
     return max(5, int(round(km / 25.0 * 60)))
 
 
+def _blind_ratings(job, viewer) -> dict:
+    """Three-way ratings with a blind/retaliation guard (P1-next C).
+
+    ``viewer``: "driver" | "customer" | "restaurant" | "admin" | None
+    (legacy internal/admin callers = full). A rater always sees their
+    OWN leg (so already-rated UI works); the counterpart leg stays
+    hidden until the viewer has rated too, or 7 days after delivery —
+    nobody can retaliate against a score they have not seen. Notes are
+    admin/owner-only: driver/customer payloads never carry them."""
+    from datetime import timedelta
+
+    from django.utils import timezone as _tz
+
+    legs = {
+        "customer_driver_rating": job.customer_driver_rating,
+        "customer_driver_note": job.customer_driver_note,
+        "driver_customer_rating": job.driver_customer_rating,
+        "driver_customer_note": job.driver_customer_note,
+        "restaurant_driver_rating": job.restaurant_driver_rating,
+        "restaurant_driver_note": job.restaurant_driver_note,
+    }
+    if viewer in (None, "admin", "restaurant"):
+        return legs
+    delivered_at = getattr(job, "delivered_at", None)
+    from datetime import datetime as _dt
+
+    revealed = bool(
+        isinstance(delivered_at, _dt)
+        and _tz.now() >= delivered_at + timedelta(days=7))
+    if viewer == "driver":
+        own = "driver_customer_rating"
+    elif viewer == "customer":
+        own = "customer_driver_rating"
+    else:
+        own = None
+    if own and legs.get(own) is not None:
+        revealed = True
+    out = {}
+    for key, value in legs.items():
+        if key.endswith("_note"):
+            out[key] = ""
+        elif key == own or revealed:
+            out[key] = value
+        else:
+            out[key] = None
+    return out
+
+
 def _serialize_delivery_job(
     job,
     include_driver_position: bool = False,
@@ -8762,6 +8810,7 @@ def _serialize_delivery_job(
     driver_rating_map=None,
     db_config=None,
     include_staff_code: bool = False,
+    ratings_viewer=None,
 ) -> dict:
     _slug, _name = _tenant_slug_name(job.tenant_id)
     # Merchant contact phone — lets the driver reach the restaurant when the
@@ -8917,14 +8966,7 @@ def _serialize_delivery_job(
         # Wave D-B payout previews (min floor / no-show / return rules) —
         # computed from config so the FE never hard-codes amounts.
         **_db_payout_preview(job, db_config),
-        "ratings": {
-            "customer_driver_rating": job.customer_driver_rating,
-            "customer_driver_note": job.customer_driver_note,
-            "driver_customer_rating": job.driver_customer_rating,
-            "driver_customer_note": job.driver_customer_note,
-            "restaurant_driver_rating": job.restaurant_driver_rating,
-            "restaurant_driver_note": job.restaurant_driver_note,
-        },
+        "ratings": _blind_ratings(job, ratings_viewer),
     }
     if include_staff_code:
         data["pickup_handover_code"] = getattr(job, "pickup_handover_code", "") or ""
@@ -9028,7 +9070,8 @@ def _serialize_driver_active_job(job, business_type: str = "restaurant") -> dict
     off the returned job). One order -> a single ``_job_order_summary`` query (no N+1);
     the summary helper is itself best-effort (errors -> {}), so this never fails the
     transition response."""
-    d = _serialize_delivery_job(job, business_type=business_type)
+    d = _serialize_delivery_job(
+        job, business_type=business_type, ratings_viewer="driver")
     d.update(_job_order_summary(job.tenant_id, job.order_number, include_contact=True))
     return d
 
@@ -9219,6 +9262,8 @@ def _driver_cash_payload(driver_id) -> dict:
             "cash_held": str(s["cash_held"]),
             "cash_cap": str(s["cash_cap"]),
             "cash_at_cap": s["at_cap"],
+            "cash_cod_blocked": s.get("cod_blocked", s["at_cap"]),
+            "cash_cod_block_reason": s.get("cod_block_reason", ""),
             "cash_overdue": s["overdue"],
             "cash_deadline": s["deadline"],
             "cash_oldest_outstanding_at": (
@@ -9243,6 +9288,7 @@ def _driver_cash_payload(driver_id) -> dict:
             # P1-9: unreadable cash state reads as at-cap (COD hidden),
             # never as a clean zero.
             "cash_held": "0.00", "cash_cap": "0.00", "cash_at_cap": True,
+            "cash_cod_blocked": True, "cash_cod_block_reason": "cash_unavailable",
             "cash_unavailable": True,
             "cash_overdue": False, "cash_deadline": "end_of_day",
             "cash_oldest_outstanding_at": None, "cash_oldest_age_hours": None,
@@ -9823,9 +9869,9 @@ _POOL_PII_KEYS = (
 
 
 def _minimize_pool_payload(data: dict) -> dict:
-    """P1-1: open-pool payload = coarse area/distance/payout/amount band.
-    Exact address/coords/floor/instructions release on accept (or to the
-    live exclusive offeree, who was ranked for this job)."""
+    """P1-1 + P1-next C: pre-accept payload (open pool AND live
+    exclusive offeree) = coarse quarter/distance/payout/COD amount.
+    Exact address/coords/floor/instructions/contact release on accept."""
     out = dict(data)
     for key in _POOL_PII_KEYS:
         out.pop(key, None)
@@ -9983,7 +10029,7 @@ class DriverJobListView(APIView):
             _bt = _biz_types.get(j.tenant_id, "restaurant")
             d = _serialize_delivery_job(
                 j, business_type=_bt, restaurant_phone=_phones.get(j.tenant_id, ""),
-                db_config=_db_cfg,
+                db_config=_db_cfg, ratings_viewer="driver",
             )
             d.update(_active_sum.get((j.tenant_id, j.order_number), {}))
             active_serialized.append(d)
@@ -10002,7 +10048,10 @@ class DriverJobListView(APIView):
         ):
             _drv_lat, _drv_lng = customer.driver_lat, customer.driver_lng
         _cash_payload = _driver_cash_payload(customer.id)
-        _cash_at_cap = bool(_cash_payload.get("cash_at_cap"))
+        # P1-next C: cap OR overdue hand-in hides COD pool jobs.
+        _cash_at_cap = bool(
+            _cash_payload.get("cash_cod_blocked")
+            or _cash_payload.get("cash_at_cap"))
         _pending_sum = _summaries_by_tenant(pending_jobs, False)
         pending_serialized = []
         for j in pending_jobs:
@@ -10063,6 +10112,7 @@ class DriverJobListView(APIView):
             d = _serialize_delivery_job(
                 j, business_type=_bt, driver_lat=_drv_lat, driver_lng=_drv_lng,
                 restaurant_phone=_phones.get(j.tenant_id, ""), db_config=_db_cfg,
+                ratings_viewer="driver",
             )
             d.update(_summ)
             # Is this job exclusively offered to *this* driver right now? (drives the
@@ -10078,8 +10128,23 @@ class DriverJobListView(APIView):
             d["stack_same_restaurant"] = bool(_dd_info.get("same_restaurant"))
             d["toward_destination"] = bool(_dd_info.get("toward_destination"))
             d["destination_distance_km"] = _dd_info.get("destination_distance_km")
-            if not d["offered_to_me"]:
-                d = _minimize_pool_payload(d)
+            # P1-next C: EVERY pre-accept payload is minimized, incl.
+            # the live exclusive offeree (coarse quarter/distance/
+            # payout/COD only). Exact address/coords/instructions/
+            # contact release on accept, when the job is theirs.
+            _offered = d["offered_to_me"]
+            _stacked = d["stacked"]
+            _stack_count = d["stack_active_count"]
+            _stack_same = d["stack_same_restaurant"]
+            _toward = d["toward_destination"]
+            _dest_km = d["destination_distance_km"]
+            d = _minimize_pool_payload(d)
+            d["offered_to_me"] = _offered
+            d["stacked"] = _stacked
+            d["stack_active_count"] = _stack_count
+            d["stack_same_restaurant"] = _stack_same
+            d["toward_destination"] = _toward
+            d["destination_distance_km"] = _dest_km
             pending_serialized.append(d)
         # Wave D-D ranking: exclusive offers first, then jobs heading
         # toward the pinned destination, then nearest pickup.
@@ -10337,8 +10402,14 @@ class DriverJobAcceptView(APIView):
                 from accounts.delivery_scale import (
                     dispatch_eligibility as _elig_accept)
 
+                # P1-next C: eligibility reads the LOCKED driver row,
+                # never the stale session principal.
+                _elig_driver = (
+                    _locked_driver
+                    if type(_locked_driver).__name__ == "Customer"
+                    else customer)
                 _eligible, _reason, _dd_info = _elig_accept(
-                    customer, job, _dd_cfg_accept,
+                    _elig_driver, job, _dd_cfg_accept,
                     active_jobs=_active_locked)
                 if not _eligible and _reason != "cash_cap":
                     _details = {
@@ -10358,7 +10429,15 @@ class DriverJobAcceptView(APIView):
                          "max_active_jobs": _dd_cfg_accept.get("max_active_jobs", 2)},
                         status=status.HTTP_409_CONFLICT)
             except Exception:
+                # P1-next C: eligibility fails CLOSED (was fail-open:
+                # rating/zone/shift/destination gates silently vanished
+                # on exception). Same shape as the cash-cap 503.
                 logger.exception("accept D-D eligibility failed job_id=%s", job_id)
+                return Response(
+                    {"detail": "Eligibility check unavailable — try again shortly.",
+                     "code": "eligibility_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
             # Wave D-A/D-D cash cap: held + expected COD across the
             # stack + this job's live amount due must stay within the
@@ -10392,6 +10471,25 @@ class DriverJobAcceptView(APIView):
                             customer.id, _active_locked,
                             _DecCap(str(_due_raw)), _dd_cfg_accept)
                         _blocked = _cap > 0 and _projected_cash > _cap
+                    # P1-next C: overdue hand-in blocks new COD even
+                    # under the cap, until a hand-in is recorded.
+                    _overdue_blocked = False
+                    if not _blocked:
+                        from accounts.cash_service import (
+                            driver_cod_blocked as _cod_blocked_fn)
+                        _cb, _cb_reason, _cb_summary = _cod_blocked_fn(
+                            customer.id)
+                        _overdue_blocked = bool(
+                            _cb and _cb_reason == "cash_handin_overdue")
+                    if _overdue_blocked:
+                        return Response(
+                            {"detail": "You are holding COD cash past the "
+                                       "hand-in deadline. Hand in cash before "
+                                       "accepting another cash-on-delivery job.",
+                             "code": "cash_handin_overdue",
+                             **_driver_cash_payload(customer.id)},
+                            status=status.HTTP_409_CONFLICT,
+                        )
                     if _blocked:
                         return Response(
                             {"detail": "You are holding the maximum COD cash. "
@@ -10426,18 +10524,43 @@ class DriverJobAcceptView(APIView):
             if not _live_offeree:
                 from accounts.dispatch import POSITION_FRESH_SECONDS as _FRESH_SECONDS
                 _fresh_since = _now - _td(seconds=_FRESH_SECONDS)
-                _pos_at = getattr(customer, "driver_position_updated_at", None)
+                # P1-next C: position read from the locked row.
+                _pos_driver = (
+                    _locked_driver
+                    if type(_locked_driver).__name__ == "Customer"
+                    else customer)
+                _pos_at = getattr(_pos_driver, "driver_position_updated_at", None)
                 if (
                     _pos_at is None
                     or _pos_at < _fresh_since
-                    or getattr(customer, "driver_lat", None) is None
-                    or getattr(customer, "driver_lng", None) is None
+                    or getattr(_pos_driver, "driver_lat", None) is None
+                    or getattr(_pos_driver, "driver_lng", None) is None
                 ):
                     return Response(
                         {"detail": "Your location is too old to accept jobs from the open pool. Share your location again and try once more.", "code": "stale_gps"},
                         status=status.HTTP_409_CONFLICT,
                     )
 
+            # P1-next C: offer expiry re-checked at the claim instant,
+            # under the job+driver locks. If the cascade moved the
+            # offer to another driver during the checks above (my
+            # window lapsed, theirs is live), this claim must lose.
+            # A merely-lapsed offer with no live successor stays
+            # claimable — that is the documented open-pool fallback,
+            # and the fresh-GPS gate above already applied to it.
+            _claim_now = _tz.now()
+            if (
+                not job.is_open_pool
+                and job.offered_to_id is not None
+                and job.offered_to_id != customer.id
+                and job.offer_expires_at is not None
+                and job.offer_expires_at > _claim_now
+            ):
+                return Response(
+                    {"detail": "This delivery is currently offered to another driver.", "code": "offered_elsewhere"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            _now = _claim_now
             job.driver = customer
             job.status = DeliveryJob.Status.ASSIGNED
             job.assigned_at = _now
@@ -10458,7 +10581,31 @@ class DriverJobAcceptView(APIView):
                 _ensure_batch(_active_locked, job)
             except Exception:
                 logger.exception("accept batch stamp failed job_id=%s", job_id)
-            job.save(update_fields=["driver", "status", "assigned_at", "offered_to", "offer_expires_at", "owner_alerted_at", "pickup_arrival_notified", "batch_id"])
+            # P1-next C: atomic conditional claim — the UPDATE only
+            # lands while the job is still SEARCHING + unassigned, so
+            # two racing accepts can never both win even if a lock is
+            # bypassed. (Mock harnesses return a non-int; only a real
+            # rowcount is enforced.)
+            _claimed = DeliveryJob.objects.filter(
+                pk=job.pk,
+                status=DeliveryJob.Status.SEARCHING,
+                driver__isnull=True,
+            ).update(
+                driver=customer,
+                status=DeliveryJob.Status.ASSIGNED,
+                assigned_at=_now,
+                offered_to=None,
+                offer_expires_at=None,
+                owner_alerted_at=None,
+                pickup_arrival_notified=False,
+                batch_id=getattr(job, "batch_id", "") or "",
+            )
+            if isinstance(_claimed, int) and _claimed != 1:
+                return Response(
+                    {"detail": "Job not available.",
+                     "code": "job_not_available"},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             # R6-12: clear any OTHER live exclusive offers held by this driver
             # (SEARCHING jobs offered to them, still inside their window) so
@@ -12674,7 +12821,8 @@ class OrderTrackingView(APIView):
 
         if _is_owner:
             _payload = _serialize_delivery_job(
-                job, include_driver_position=True, business_type=_tracking_bt
+                job, include_driver_position=True, business_type=_tracking_bt,
+                ratings_viewer="customer",
             )
             # Only the owner mints/shares the guest link.
             _payload["guest_tracking_token"] = make_guest_tracking_token(
@@ -12739,32 +12887,49 @@ class DeliveryRatingView(APIView):
 
     Body (restaurant/owner rates driver):
       { "role": "restaurant", "score": 5, "note": "On time" }
+
+    P1-next C (21 Dec 2026):
+    - Restaurant leg is reachable: staff SessionAuthentication is mounted
+      (customer session first — a request carries one principal or the
+      other), the tenant may come from the owner session/host context
+      when ?restaurant= is absent (OwnerOrders never sent it), and the
+      rater must be owner/staff-with-manage-orders on THAT tenant.
+    - Duplicate race closed: conditional UPDATE ... WHERE leg IS NULL;
+      the loser of a concurrent double-post gets already_rated.
+    - Strict integer score (bool/float/string-float rejected, no
+      truncation), 14-day rating window from delivered_at.
+    - Blind reveal lives in _blind_ratings (serializer side).
     """
 
-    # IDENTITY-1 sweep: MULTI-ROLE, so it stays AllowAny and each role branch gates
-    # itself. CustomerSessionAuthentication hydrates the customer/driver principal onto
-    # request.user; a staff owner (role=restaurant) is force_authenticated in tests and,
-    # in production, is not reachable through this AllowAny path (request.user stays
-    # anonymous without SessionAuthentication) — behavior preserved. The role=restaurant
-    # branch is hardened below so a Customer principal can't pass its staff gate.
-    authentication_classes = [CustomerSessionAuthentication]
+    authentication_classes = None  # set below (needs SessionAuthentication)
     permission_classes = [AllowAny]
     throttle_classes = [DeliveryRatingThrottle]
 
+    RATING_WINDOW_DAYS = 14
+
     def post(self, request, order_number, *args, **kwargs):
+        from datetime import timedelta
+
+        from django.utils import timezone as _tz
+
         from tenancy.models import Tenant
         from .models import DeliveryJob
 
         slug = (request.query_params.get("restaurant") or "").strip().lower()
         order_number = (order_number or "").strip().upper()
+        role = str(request.data.get("role") or "").strip()
 
-        if not slug:
+        tenant = None
+        if slug:
+            try:
+                tenant = Tenant.objects.get(slug=slug)
+            except Tenant.DoesNotExist:
+                return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
+        elif role == "restaurant":
+            # Owner session/host context is the tenant authority.
+            tenant = getattr(request, "tenant", None)
+        if tenant is None:
             return Response({"detail": "restaurant query param required."}, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            tenant = Tenant.objects.get(slug=slug)
-        except Tenant.DoesNotExist:
-            return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
 
         try:
             job = DeliveryJob.objects.get(
@@ -12775,27 +12940,36 @@ class DeliveryRatingView(APIView):
         except DeliveryJob.DoesNotExist:
             return Response({"detail": "Delivery job not found or not yet delivered."}, status=status.HTTP_404_NOT_FOUND)
 
-        role = request.data.get("role", "").strip()
-        try:
-            score = int(request.data.get("score", 0))
-            if not 1 <= score <= 5:
-                raise ValueError
-        except (ValueError, TypeError):
+        # Strict integer 1-5: int(4.5)=4 / int(True)=1 truncation is a
+        # rating-integrity bug, not coercion. Digit strings accepted.
+        _raw_score = request.data.get("score")
+        if isinstance(_raw_score, bool):
+            score = None
+        elif isinstance(_raw_score, int):
+            score = _raw_score
+        elif isinstance(_raw_score, str) and _raw_score.strip().isdigit():
+            score = int(_raw_score.strip())
+        else:
+            score = None
+        if score is None or not 1 <= score <= 5:
             return Response({"detail": "score must be an integer 1–5."}, status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
 
-        update_fields = []
+        from datetime import datetime as _dt_rating
+
+        delivered_at = getattr(job, "delivered_at", None)
+        if isinstance(delivered_at, _dt_rating) and _tz.now() > delivered_at + timedelta(
+                days=self.RATING_WINDOW_DAYS):
+            return Response(
+                {"detail": "The rating window for this delivery has closed.",
+                 "code": "rating_window_closed"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         if role == "customer":
-            # IDENTITY-1: the rater is the signed-in customer principal (request.user).
             _rater = customer_or_none(request)
             if _rater is None:
                 return Response({"detail": "Customer session required."}, status=status.HTTP_401_UNAUTHORIZED)
             customer_id = _rater.id
-            # OPS-5f: ownership gate. Without this, any session holder who guesses a
-            # delivered order number could write the customer→driver rating (review
-            # fraud / driver-reputation tampering). The order's customer_id lives in the
-            # tenant schema (the DeliveryJob is public-schema), so resolve it there and
-            # require the customer to OWN the order (mirrors CustomerOrderRate).
             from django_tenants.utils import schema_context as _sc
             from menu.models import Order as _O
             with _sc(tenant.schema_name):
@@ -12806,58 +12980,57 @@ class DeliveryRatingView(APIView):
                     {"detail": "You can only rate your own order.", "code": "not_order_owner"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
-            # B14: idempotency guard — a second POST for an already-rated leg must
-            # not silently overwrite the first rating (contrast CustomerOrderRateView's
-            # already_rated 400 for order ratings).
-            if job.customer_driver_rating is not None:
-                return Response(
-                    {"detail": "This delivery has already been rated.", "code": "already_rated"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            job.customer_driver_rating = score
-            job.customer_driver_note = note
-            update_fields = ["customer_driver_rating", "customer_driver_note"]
+            rating_field, note_field = (
+                "customer_driver_rating", "customer_driver_note")
         elif role == "driver":
-            # IDENTITY-1: the rater is the signed-in driver (a Customer principal). The gate
-            # is that the principal IS this job's assigned driver.
             _rater = customer_or_none(request)
             driver = getattr(job, "driver", None)
             if _rater is None or not driver or driver.id != _rater.id:
                 return Response({"detail": "Driver session required."}, status=status.HTTP_403_FORBIDDEN)
-            if job.driver_customer_rating is not None:
-                return Response(
-                    {"detail": "This delivery has already been rated.", "code": "already_rated"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            job.driver_customer_rating = score
-            job.driver_customer_note = note
-            update_fields = ["driver_customer_rating", "driver_customer_note"]
+            rating_field, note_field = (
+                "driver_customer_rating", "driver_customer_note")
         elif role == "restaurant":
             user = getattr(request, "user", None)
-            tenant_ctx = getattr(request, "tenant", None)
-            # RISK IDENTITY-1 landmine: this branch requires a STAFF owner, but a Customer
-            # principal is now also authenticated (Customer.is_authenticated is True), so a
-            # bare is_authenticated check would let a customer through. customer_or_none is
-            # non-None iff the principal is a Customer — reject that here so only a real
-            # staff User can rate as the restaurant.
+            # A Customer principal is also authenticated — reject it so
+            # only a real staff User can rate as the restaurant, and
+            # require owner / manage-orders staff ON THIS tenant
+            # (mirrors menu._can_edit_tenant_order).
             if not user or not user.is_authenticated or customer_or_none(request) is not None:
                 return Response({"detail": "Owner session required."}, status=status.HTTP_401_UNAUTHORIZED)
-            if not tenant_ctx or tenant_ctx.id != tenant.id:
-                return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
-            if job.restaurant_driver_rating is not None:
-                return Response(
-                    {"detail": "This delivery has already been rated.", "code": "already_rated"},
-                    status=status.HTTP_400_BAD_REQUEST,
+            if not (
+                getattr(user, "is_superuser", False)
+                or getattr(user, "is_platform_admin", False)
+                or (
+                    getattr(user, "tenant_id", None) == tenant.id
+                    and getattr(user, "role", "") in ("tenant_owner", "tenant_staff")
+                    and callable(getattr(user, "effective_perm_manage_orders", None))
+                    and user.effective_perm_manage_orders()
                 )
-            job.restaurant_driver_rating = score
-            job.restaurant_driver_note = note
-            update_fields = ["restaurant_driver_rating", "restaurant_driver_note"]
+            ):
+                return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
+            rating_field, note_field = (
+                "restaurant_driver_rating", "restaurant_driver_note")
         else:
             return Response({"detail": "role must be customer, driver, or restaurant."}, status=status.HTTP_400_BAD_REQUEST)
 
-        job.save(update_fields=update_fields)
+        # Conditional claim: first writer wins, concurrent duplicate
+        # updates zero rows. (Mock harnesses return non-int; only a
+        # real rowcount is enforced.)
+        updated = DeliveryJob.objects.filter(
+            pk=job.pk, **{f"{rating_field}__isnull": True},
+        ).update(**{rating_field: score, note_field: note})
+        if isinstance(updated, int) and updated != 1:
+            return Response(
+                {"detail": "This delivery has already been rated.", "code": "already_rated"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response({"detail": "Rating saved.", "score": score})
 
+
+from rest_framework.authentication import SessionAuthentication as _SessionAuth
+
+DeliveryRatingView.authentication_classes = [
+    CustomerSessionAuthentication, _SessionAuth]
 
 class MarketplaceOrderRatingView(APIView):
     """POST /api/marketplace/order/<order_number>/rate/?restaurant=<slug>
