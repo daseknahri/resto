@@ -5,6 +5,19 @@
       <p class="ui-subtle text-sm">{{ t("adminBilling.subtitle") }}</p>
     </header>
 
+    <form class="flex flex-wrap gap-2" @submit.prevent="setSearch">
+      <input
+        v-model.trim="searchInput"
+        type="search"
+        class="ui-input max-w-xs text-sm"
+        :placeholder="t('adminBilling.searchPlaceholder')"
+        :aria-label="t('adminBilling.searchPlaceholder')"
+      />
+      <button type="submit" class="ui-btn-outline ui-touch-target px-4 py-2 text-sm">
+        {{ t("adminBilling.search") }}
+      </button>
+    </form>
+
     <div class="flex flex-wrap gap-2">
       <button
         v-for="f in filters"
@@ -22,6 +35,15 @@
     <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
     <p v-if="!loading && !invoices.length" class="text-sm text-slate-400">{{ t("adminBilling.empty") }}</p>
     <p v-if="hasMore" class="text-xs text-slate-400">{{ t("adminBilling.showingTruncated", { shown: invoices.length, total }) }}</p>
+    <button
+      v-if="hasMore"
+      type="button"
+      class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+      :disabled="loading"
+      @click="loadMore"
+    >
+      {{ t("adminBilling.loadMore") }}
+    </button>
 
     <div class="space-y-3">
       <article v-for="inv in invoices" :key="inv.id" class="ui-panel-soft space-y-3 p-4">
@@ -99,19 +121,24 @@ const error = ref("");
 
 const total = ref(0);
 const hasMore = ref(false);
+const searchInput = ref("");
+const search = ref("");
+const PAGE_LIMIT = 500;
 
 // Server-side status filter + explicit limit (21 Dec next2 A): the
 // ledger endpoint returns unpaid-oldest-first and pages; filtering a
 // flat latest-200 client-side hid the oldest suspended arrears once
 // the ledger grew past one page.
-const load = async () => {
+const load = async (append = false) => {
   loading.value = true;
   error.value = "";
   try {
-    const params = { limit: 500 };
+    const params = { limit: PAGE_LIMIT, offset: append ? invoices.value.length : 0 };
     if (filter.value) params.status = filter.value;
+    if (search.value) params.q = search.value;
     const { data } = await api.get("/admin/billing/invoices/", { params });
-    invoices.value = data.invoices || [];
+    const rows = data.invoices || [];
+    invoices.value = append ? [...invoices.value, ...rows] : rows;
     total.value = data.total ?? invoices.value.length;
     hasMore.value = Boolean(data.has_more);
   } catch {
@@ -121,8 +148,15 @@ const load = async () => {
   }
 };
 
+const loadMore = () => load(true);
+
 const setFilter = (f) => {
   filter.value = f;
+  load();
+};
+
+const setSearch = () => {
+  search.value = searchInput.value;
   load();
 };
 

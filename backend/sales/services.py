@@ -1385,6 +1385,7 @@ def decide_tier_upgrade_request(
                 sub = Subscription.objects.create(
                     tenant=tenant_obj, plan=target_plan, status="active",
                     start_date=today, end_date=quote["period_end"],
+                    billing_anchor_day=today.day,
                 )
             else:
                 sub = Subscription.objects.select_for_update().get(pk=sub.pk)
@@ -1396,6 +1397,7 @@ def decide_tier_upgrade_request(
                     # Bound the previously open-ended / expired
                     # subscription so renewal bills the full target price.
                     sub.end_date = quote["period_end"]
+                    sub.billing_anchor_day = today.day
                 if _settled_period_end is not None and (
                     sub.end_date is None or _settled_period_end > sub.end_date
                 ):
@@ -1415,6 +1417,7 @@ def decide_tier_upgrade_request(
                 sub.save(update_fields=[
                     "plan", "pending_plan", "pending_plan_effective_date",
                     "end_date", "status", "trial_ends_at",
+                    "billing_anchor_day",
                 ])
             # Future-period invoices (trial-end / renewal already
             # generated) bill the full target price; the running

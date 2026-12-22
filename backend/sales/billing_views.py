@@ -218,7 +218,10 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
     sub.status = "trialing"
     sub.trial_ends_at = trial_ends
     sub.end_date = timezone.localtime(trial_ends).date()
-    sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+    sub.billing_anchor_day = sub.end_date.day
+    sub.save(update_fields=[
+        "status", "trial_ends_at", "end_date", "billing_anchor_day",
+    ])
     if lead.tenant_id != tenant.id:
         lead.tenant_id = tenant.id
         lead.save(update_fields=["tenant", "updated_at"])
@@ -364,8 +367,10 @@ class PublicSignupView(APIView):
         # Key the phone counter on the NORMALIZED number: 06... and
         # +212... are the same WhatsApp number and must share one
         # bucket, or rotating formats multiplies the allowance.
+        _counter_keys = []
         for label, value in (("email", email), ("phone", phone_e164)):
             key = "signup:" + label + ":" + hashlib.sha256(value.encode()).hexdigest()
+            _counter_keys.append(key)
             try:
                 cache.add(key, 0, 3600)
                 count = cache.incr(key)
@@ -395,6 +400,17 @@ class PublicSignupView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
             if existing_tenant is not None:
+                # Idempotent retry is not abuse (22 Dec next6 A): the
+                # counters above counted before the existing-account
+                # check, so an owner retrying a crashed signup burned
+                # their 5/hour bucket and then read rate_limited.
+                # Refund this attempt; probing (email_exists) still
+                # counts.
+                for _key in _counter_keys:
+                    try:
+                        cache.decr(_key)
+                    except Exception:
+                        pass
                 payload = self._payload(existing_tenant, user, created=False)
                 if _heal_partial_self_signup(existing_tenant, user, email, phone_e164):
                     payload["billing"] = sync_tenant_billing(existing_tenant)
@@ -408,32 +424,61 @@ class PublicSignupView(APIView):
                     # trial, and write off any invoice issued for the
                     # period they could not use.
                     tenant = stranded[1]
+                    # The plan chosen on THIS submission wins (22 Dec
+                    # next6 A): reclaim silently kept the stranded
+                    # plan, and an unsellable plan finished into a
+                    # trial sync could never invoice (free forever).
+                    chosen_plan = Plan.objects.filter(
+                        code=SIGNUP_PLANS[plan_code_raw]
+                    ).first()
+                    if chosen_plan is None or (
+                        plan_not_sellable_reason(chosen_plan) is not None
+                    ):
+                        return Response(
+                            {
+                                "detail": "This plan is not available yet. Choose another plan.",
+                                "code": "plan_unavailable",
+                                "reason": (
+                                    plan_not_sellable_reason(chosen_plan)
+                                    if chosen_plan is not None
+                                    else "plan_unavailable"
+                                ),
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    # Snapshot the write-off set BEFORE restarting the
+                    # trial: voiding syncs billing, and with the old
+                    # lapsed trial still in place that sync minted
+                    # fresh catch-up arrears the reclaim then left
+                    # due -- the owner reclaimed into suspension.
+                    _write_off_ids = list(
+                        SubscriptionInvoice.objects.filter(tenant_id=tenant.id)
+                        .exclude(
+                            status__in=(
+                                SubscriptionInvoice.Status.PAID,
+                                SubscriptionInvoice.Status.VOID,
+                            )
+                        )
+                        .values_list("id", flat=True)
+                    )
                     user.set_password(password)
                     user.save(update_fields=["password"])
                     Tenant.objects.filter(pk=tenant.pk).update(
                         owner_id=user.id,
+                        plan_id=chosen_plan.id,
                         lifecycle_status=Tenant.LifecycleStatus.ACTIVE,
                         suspended_at=None,
                         payment_overdue_since=None,
                     )
                     tenant.owner_id = user.id
+                    tenant.plan = chosen_plan
                     tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
-                    for inv in SubscriptionInvoice.objects.filter(
-                        tenant_id=tenant.id
-                    ).exclude(
-                        status__in=(
-                            SubscriptionInvoice.Status.PAID,
-                            SubscriptionInvoice.Status.VOID,
-                        )
-                    ):
-                        void_invoice(
-                            inv.id,
-                            actor=user,
-                            reason="Stranded self-signup reclaim: owner never had access.",
-                        )
+                    from .billing import cancel_pending_tier_intents
+
+                    cancel_pending_tier_intents(tenant)
                     profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
                     profile.menu_only_mode = (
-                        canonical_plan_code(getattr(tenant.plan, "code", ""))
+                        canonical_plan_code(getattr(chosen_plan, "code", ""))
                         == "starter"
                     )
                     profile.whatsapp = phone_e164
@@ -452,12 +497,29 @@ class PublicSignupView(APIView):
                     )
                     trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
                     sub, _ = Subscription.objects.get_or_create(
-                        tenant_id=tenant.id, plan_id=tenant.plan_id
+                        tenant_id=tenant.id, plan_id=chosen_plan.id
                     )
                     sub.status = "trialing"
                     sub.trial_ends_at = trial_ends
                     sub.end_date = timezone.localtime(trial_ends).date()
-                    sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+                    sub.billing_anchor_day = sub.end_date.day
+                    sub.pending_plan = None
+                    sub.pending_plan_effective_date = None
+                    sub.save(update_fields=[
+                        "status", "trial_ends_at", "end_date",
+                        "billing_anchor_day", "pending_plan",
+                        "pending_plan_effective_date",
+                    ])
+                    # Write off the stranded period only now that the
+                    # trial restarted: each void syncs billing, and
+                    # that sync must see the new trial, never mint
+                    # catch-up arrears for the unusable period.
+                    for _inv_id in _write_off_ids:
+                        void_invoice(
+                            _inv_id,
+                            actor=user,
+                            reason="Stranded self-signup reclaim: owner never had access.",
+                        )
                     SignupPhoneClaim.objects.update_or_create(
                         phone_e164=phone_e164,
                         defaults={"tenant_id": tenant.id, "source": "self_signup"},
@@ -469,7 +531,7 @@ class PublicSignupView(APIView):
                         target_repr=f"{tenant.slug} ({tenant.name})",
                         metadata={
                             "plan": external_plan_code(
-                                getattr(tenant.plan, "code", "")
+                                getattr(chosen_plan, "code", "")
                             ),
                             "trial_days": TRIAL_DAYS,
                             "reclaimed_stranded_signup": True,
@@ -673,7 +735,10 @@ class PublicSignupView(APIView):
             sub.status = "trialing"
             sub.trial_ends_at = trial_ends
             sub.end_date = timezone.localtime(trial_ends).date()
-            sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+            sub.billing_anchor_day = sub.end_date.day
+            sub.save(update_fields=[
+                "status", "trial_ends_at", "end_date", "billing_anchor_day",
+            ])
             lead.tenant_id = tenant.id
             lead.save(update_fields=["tenant", "updated_at"])
             AdminAuditLog.objects.create(
@@ -762,6 +827,10 @@ class AdminBillingInvoicesView(APIView):
                     subscriptions__pending_plan__isnull=False,
                     subscriptions__pending_plan_effective_date__lte=_today,
                 )
+                | Q(
+                    subscriptions__pending_plan__isnull=False,
+                    subscriptions__pending_plan_effective_date__isnull=True,
+                )
                 | Q(subscriptions__trial_ends_at__date__lte=_horizon)
                 | Q(subscriptions__end_date__lte=_horizon)
                 | Q(
@@ -797,6 +866,14 @@ class AdminBillingInvoicesView(APIView):
                     )
                     continue
             qs = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by")
+            # Tenant search (22 Dec next6 A): the ledger had no way to
+            # find one restaurant's rows once it outgrew a page.
+            search = (request.query_params.get("q") or "").strip()[:120]
+            if search:
+                qs = qs.filter(
+                    Q(tenant__name__icontains=search)
+                    | Q(tenant__slug__icontains=search)
+                )
             status_filter = (request.query_params.get("status") or "").strip().lower()
             if status_filter:
                 if status_filter not in SubscriptionInvoice.Status.values:

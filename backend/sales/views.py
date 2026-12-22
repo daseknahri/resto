@@ -2797,6 +2797,29 @@ class TierUpgradeRequestListCreateView(APIView):
                 .filter(tenant_id=tenant.id)
                 .order_by("-requested_at")
             )
+            # Materialise catch-up arrears so the serialized quote is
+            # the exact approval total, exactly as the admin list does
+            # (22 Dec next6 A: the owner list quoted stale arrears).
+            _pending_row = next(
+                (
+                    r for r in rows
+                    if r.status == TierUpgradeRequest.Status.PENDING
+                ),
+                None,
+            )
+            if _pending_row is not None:
+                from .billing import sync_tenant_billing as _sync_billing
+
+                try:
+                    # The row's tenant instance: the serializer quotes
+                    # from obj.tenant, so a downgrade sync applies
+                    # must land on that same object.
+                    _sync_billing(_pending_row.tenant)
+                except Exception:
+                    logger.exception(
+                        "owner upgrade list: billing sync failed tenant_id=%s",
+                        tenant.id,
+                    )
             data = TierUpgradeRequestSerializer(rows, many=True).data
         return Response(data)
 

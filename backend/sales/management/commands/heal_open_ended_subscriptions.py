@@ -151,7 +151,11 @@ class Command(BaseCommand):
                 sub.status = "trialing"
                 sub.trial_ends_at = trial_ends
                 sub.end_date = timezone.localtime(trial_ends).date()
-                sub.save(update_fields=["status", "trial_ends_at", "end_date"])
+                sub.billing_anchor_day = sub.end_date.day
+                sub.save(update_fields=[
+                    "status", "trial_ends_at", "end_date",
+                    "billing_anchor_day",
+                ])
                 if not tenant.owner_id:
                     from django.contrib.auth import get_user_model
                     # Owner role only: the first user row for a tenant
