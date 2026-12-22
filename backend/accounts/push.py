@@ -595,6 +595,36 @@ _DELIVERED_PROOF_BODY = {
 }
 
 
+
+def _milestone_still_current(event, order_status, job_status):
+    """Send-time state gate for queued customer milestone pushes."""
+    order_status = order_status or ""
+    job_status = job_status or ""
+    if event == "ready":
+        return order_status in ("confirmed", "preparing", "ready") and job_status not in (
+            "delivered", "returned", "cancelled", "failed")
+    if event == "assigned":
+        return job_status in (
+            "assigned", "at_restaurant", "picked_up", "arrived_at_customer")
+    if event == "out_for_delivery":
+        return job_status in ("picked_up", "arrived_at_customer") or (
+            order_status == "out_for_delivery" and job_status not in (
+                "delivered", "returned", "cancelled", "failed"))
+    if event == "arrived":
+        return job_status == "arrived_at_customer"
+    if event == "delivered":
+        return job_status == "delivered" or order_status == "completed"
+    if event == "returning":
+        return job_status == "returning"
+    if event == "returned":
+        return job_status == "returned"
+    if event == "cancelled":
+        return order_status == "cancelled" or job_status == "cancelled"
+    if event == "failed":
+        return job_status in ("failed", "frozen")
+    return False
+
+
 def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
     """Push a delivery milestone to the order's customer (assigned / out_for_delivery /
     delivered / failed). Respects ``notify_order_updates``. Cross-schema: resolves the
@@ -608,7 +638,7 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
     from django_tenants.utils import schema_context
     from menu.push import _send_one
     from tenancy.models import Tenant
-    from .models import Customer, CustomerPushSubscription
+    from .models import Customer, CustomerPushSubscription, DeliveryJob
 
     copy = _MILESTONE_MESSAGES.get(event)
     if not copy:
@@ -623,10 +653,11 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
         from menu.models import Order as _O
         _order = (
             _O.objects.filter(order_number=order_number)
-            .only("id", "customer_id", "delivery_proof_photo_url")
+            .only("id", "customer_id", "delivery_proof_photo_url", "status")
             .first()
         )
         customer_id = getattr(_order, "customer_id", None)
+        _order_status = getattr(_order, "status", "") or ""
         if (
             event == "delivered" and _order is not None
             and getattr(_order, "delivery_proof_photo_url", "")
@@ -644,6 +675,27 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
                 proof_signed_url = None
     if not customer_id:
         return 0  # guest order — nobody to push
+
+    # Next4-C: a queued milestone must still describe the world at send
+    # time; assigned/arrived pushes after cancel/delivery are noise and
+    # can send a customer to the door for a dead order.
+    try:
+        with schema_context("public"):
+            _job_status = (
+                DeliveryJob.objects.filter(
+                    tenant_id=tenant_id, order_number=order_number)
+                .values_list("status", flat=True)
+                .first()
+            ) or ""
+    except Exception:
+        # Best-effort notification path: a job-lookup hiccup must not
+        # strand a legitimate milestone. The order-status leg below
+        # still suppresses known terminal mismatches.
+        _job_status = None
+    if _job_status is not None or _order_status:
+        if not _milestone_still_current(
+                event, _order_status, _job_status or ""):
+            return 0
 
     with schema_context("public"):
         cust = Customer.objects.filter(pk=customer_id).first()
@@ -951,6 +1003,14 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
         ride = RideRequest.objects.filter(pk=ride_id).first()
         if ride is None or ride.kind != RideRequest.Kind.PACKAGE:
             return False
+        # Next4-C send-time gate: queued SMS must not announce dispatch
+        # or collection after the package was cancelled/completed.
+        _allowed_statuses = (
+            (RideRequest.Status.SEARCHING, RideRequest.Status.SCHEDULED)
+            if event == "dispatched"
+            else (RideRequest.Status.IN_PROGRESS,))
+        if ride.status not in _allowed_statuses:
+            return False
         token = ride.recipient_track_token or ""
         phone = ride.recipient_phone or ""
         rider_locale = ""
@@ -966,12 +1026,36 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
 
     loc = rider_locale if rider_locale in pool else "en"
     body = pool[loc].format(link=_recipient_track_link(token))
-    return send_sms(
-        phone, body,
-        event=f"recipient.track.{event}",
-        reference=str(ride_id),
-        detail="package",
-    )
+    # Duplicate enqueue/retry must not repeatedly SMS (and bill) the
+    # recipient for the same milestone. A failed send releases the
+    # claim so a genuine retry can still go out.
+    _dedupe_key = f"recipient-track-sms:{ride_id}:{event}"
+    _claimed = False
+    try:
+        from django.core.cache import cache
+
+        _claimed = bool(cache.add(_dedupe_key, 1, 3600))
+        if not _claimed:
+            return False
+    except Exception:
+        _claimed = False
+    try:
+        sent = send_sms(
+            phone, body,
+            event=f"recipient.track.{event}",
+            reference=str(ride_id),
+            detail="package",
+        )
+    except Exception:
+        sent = False
+    if not sent and _claimed:
+        try:
+            from django.core.cache import cache
+
+            cache.delete(_dedupe_key)
+        except Exception:
+            pass
+    return bool(sent)
 
 
 def push_recipient_track_sms(ride_id, event) -> None:

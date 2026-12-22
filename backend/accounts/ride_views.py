@@ -145,13 +145,36 @@ def _serialize_ride(ride, *, include_driver_pii=False, include_delivery_code=Fal
     driver = None
     if ride.driver_id:
         drv = ride.driver
+        # Next4-C: the rider gets live GPS only while the trip is live
+        # and the fix is fresh, and driver phone only through a short
+        # terminal grace. The driver's own payload is unchanged.
+        _rider_view = viewer == "rider"
+        _terminal = ride.status in ("completed", "cancelled")
+        _ended_at = (
+            getattr(ride, "completed_at", None)
+            or getattr(ride, "cancelled_at", None))
+        _phone_expired = bool(
+            _rider_view and _terminal and (
+                _ended_at is None
+                or (_tz.now() - _ended_at).total_seconds() > 7200))
+        _pos_at = getattr(drv, "driver_position_updated_at", None)
+        _live_gps = bool(
+            include_driver_pii and (
+                not _rider_view or (
+                    not _terminal and _pos_at is not None
+                    and 0 <= (_tz.now() - _pos_at).total_seconds() <= 300
+                    and getattr(drv, "driver_lat", None) is not None
+                    and getattr(drv, "driver_lng", None) is not None)))
         driver = {
             "name": drv.name or "",
-            "phone": drv.phone if include_driver_pii else None,
+            "phone": (
+                drv.phone if include_driver_pii and not _phone_expired
+                else None),
             "driver_vehicle": drv.driver_vehicle or "",
-            "driver_lat": drv.driver_lat if include_driver_pii else None,
-            "driver_lng": drv.driver_lng if include_driver_pii else None,
-            "driver_position_updated_at": _ts(drv.driver_position_updated_at) if include_driver_pii else None,
+            "driver_lat": drv.driver_lat if _live_gps else None,
+            "driver_lng": drv.driver_lng if _live_gps else None,
+            "driver_position_updated_at": (
+                _ts(_pos_at) if _live_gps else None),
         }
     data = {
         "id": ride.id,
@@ -568,6 +591,7 @@ class RideActiveView(APIView):
     # IDENTITY-1 sweep: single-role rider read; no driver/staff branch.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [RideRequestThrottle]
 
     def get(self, request, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
@@ -1669,6 +1693,7 @@ class DriverRateRideView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [RideDriverThrottle]
 
     def post(self, request, ride_id, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
@@ -1742,6 +1767,7 @@ class RideHistoryView(APIView):
     # IDENTITY-1 sweep: single-role rider read; no driver/staff branch.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    throttle_classes = [RideRequestThrottle]
 
     def get(self, request, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
@@ -1794,6 +1820,7 @@ class DriverRideHistoryView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [RideDriverThrottle]
 
     def get(self, request, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
