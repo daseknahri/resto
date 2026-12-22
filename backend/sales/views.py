@@ -1271,7 +1271,27 @@ class AdminTenantLifecycleView(APIView):
                 tenant.suspended_at = None
                 tenant.canceled_at = None
                 tenant.canceled_reason = ""
-                tenant.payment_overdue_since = None  # back in good standing — clear the grace marker
+                # Next8 A: only clear the grace marker when no arrears
+                # are due. Erasing it on every admin override reset
+                # the overdue-age clock while the debt stood (sync
+                # re-stamped it as today), hiding how long the tenant
+                # had actually been in arrears.
+                from .models import SubscriptionInvoice as _SubInv
+
+                try:
+                    _arrears_due = _SubInv.objects.filter(
+                        tenant_id=tenant.id,
+                        due_date__lte=timezone.localdate(),
+                    ).exclude(
+                        status__in=(
+                            _SubInv.Status.PAID, _SubInv.Status.VOID)
+                    ).exists()
+                except Exception:
+                    # Unreadable ledger: keep the marker (fail-safe,
+                    # never reset the clock on a guess).
+                    _arrears_due = getattr(tenant, "payment_overdue_since", None) is not None
+                if not _arrears_due:
+                    tenant.payment_overdue_since = None
                 update_fields = ["is_active", "lifecycle_status", "suspended_at", "canceled_at", "canceled_reason", "payment_overdue_since"]
                 detail = "Tenant reactivated."
                 audit_action = AdminAuditLog.Actions.TENANT_REACTIVATED

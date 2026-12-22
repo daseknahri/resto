@@ -83,7 +83,7 @@
           <button
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="recordingId === inv.id"
+            :disabled="recordingId === inv.id || voidingId === inv.id"
             @click="recordCash(inv)"
           >
             {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
@@ -91,7 +91,7 @@
           <button
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="voidingId === inv.id"
+            :disabled="voidingId === inv.id || recordingId === inv.id"
             @click="voidInvoice(inv)"
           >
             {{ voidingId === inv.id ? t("adminBilling.voiding") : t("adminBilling.voidInvoice") }}
