@@ -58,6 +58,9 @@ export function normalizeCashHeld(data) {
     cashHeld,
     cap: cap !== null && cap > 0 ? cap : DRIVER_CASH_DEFAULT_CAP,
     atCap: typeof data.cash_at_cap === "boolean" ? data.cash_at_cap : null,
+    // P1-next C: cap OR overdue hand-in blocks new COD jobs.
+    codBlocked: Boolean(data.cash_cod_blocked ?? data.cod_blocked),
+    codBlockReason: data.cash_cod_block_reason ?? data.cod_block_reason ?? "",
     overdue: Boolean(data.cash_overdue ?? data.overdue),
     // BE sends the symbolic "end_of_day", not an ISO instant.
     deadline: data.cash_deadline ?? data.deadline ?? data.hand_in_deadline ?? null,
@@ -84,6 +87,8 @@ export const useDriverCashStore = defineStore("driverCash", {
     cashHeld: null,
     cap: DRIVER_CASH_DEFAULT_CAP,
     atCap: null, // server flag; null = derive from cashHeld >= cap
+    codBlocked: false,
+    codBlockReason: "",
     overdue: false,
     deadline: null,
     agedSince: null,
@@ -127,6 +132,8 @@ export const useDriverCashStore = defineStore("driverCash", {
       this.cashHeld = normalized.cashHeld;
       this.cap = normalized.cap;
       this.atCap = normalized.atCap;
+      this.codBlocked = normalized.codBlocked;
+      this.codBlockReason = normalized.codBlockReason;
       this.overdue = normalized.overdue;
       this.deadline = normalized.deadline;
       this.agedSince = normalized.agedSince;

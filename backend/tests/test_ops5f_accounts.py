@@ -344,8 +344,11 @@ class DeliveryRatingOwnershipTests(SimpleTestCase):
 
         with patch("tenancy.models.Tenant") as MockTenant, \
              patch.object(am.DeliveryJob.objects, "get", return_value=job), \
+             patch.object(am.DeliveryJob.objects, "filter") as MockJobFilter, \
              patch("django_tenants.utils.schema_context", _noop_sc()), \
              patch.object(mm.Order, "objects") as MockOrderObjs:
+            MockJobFilter.return_value.update.return_value = 1
+            job._mock_filter = MockJobFilter
             MockTenant.DoesNotExist = _FakeDNE
             MockTenant.objects.get.return_value = tenant
             MockOrderObjs.filter.return_value = order_qs
@@ -375,8 +378,9 @@ class DeliveryRatingOwnershipTests(SimpleTestCase):
     def test_owner_session_can_rate(self):
         resp, job = self._drive(session_cid=5, order_customer_id=5)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(job.customer_driver_rating, 5)
-        job.save.assert_called_once()
+        # P1-next C: conditional UPDATE ... WHERE leg IS NULL.
+        _upd = job._mock_filter.return_value.update.call_args
+        self.assertEqual(_upd.kwargs["customer_driver_rating"], 5)
 
     def test_throttle_wired(self):
         from accounts.views import DeliveryRatingView

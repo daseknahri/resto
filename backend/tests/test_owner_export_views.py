@@ -611,7 +611,8 @@ class OwnerDeliveryTrackViewTests(SimpleTestCase):
                                          is_owner=True, staff_branches=None)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data, {"order_number": "ORD-1", "driver": "D"})
-        ser.assert_called_once_with(job, include_driver_position=True)
+        ser.assert_called_once_with(
+            job, include_driver_position=True, ratings_viewer="restaurant")
 
     def test_delivery_track_own_section_200(self):
         """Regression: same-section staff still get 200."""
@@ -619,4 +620,5 @@ class OwnerDeliveryTrackViewTests(SimpleTestCase):
         resp, job, ser = self._get_track(order=order, user=_staff())
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data, {"order_number": "ORD-1", "driver": "D"})
-        ser.assert_called_once_with(job, include_driver_position=True)
+        ser.assert_called_once_with(
+            job, include_driver_position=True, ratings_viewer="restaurant")

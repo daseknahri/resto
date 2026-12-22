@@ -5308,7 +5308,9 @@ class CustomerOrderStatusView(APIView):
                     .first()
                 )
                 if _djob is not None:
-                    delivery_block = _ser_job(_djob, include_driver_position=True)
+                    delivery_block = _ser_job(
+                        _djob, include_driver_position=True,
+                        ratings_viewer="customer")
                     # Wave D-C: only the signed-in owner mints a FRESH guest
                     # tracking link; a token holder re-minting on every poll
                     # would keep their own token alive forever (audit A1).
@@ -10717,7 +10719,8 @@ class OwnerDeliveryTrackView(APIView):
         if job is None:
             return Response({"detail": "No delivery job for this order.", "code": "no_job"}, status=status.HTTP_404_NOT_FOUND)
         from accounts.views import _serialize_delivery_job
-        return Response(_serialize_delivery_job(job, include_driver_position=True))
+        return Response(_serialize_delivery_job(
+            job, include_driver_position=True, ratings_viewer="restaurant"))
 
 
 class OwnerNotificationsView(APIView):

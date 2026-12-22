@@ -694,6 +694,15 @@ DRIVER_CASH_CAP_MAD = os.getenv("DRIVER_CASH_CAP_MAD", "1000").strip() or "1000"
 # Hand-in deadline is end-of-day in this timezone; cash collected before
 # today and still held reads as overdue on the driver + admin board.
 DRIVER_CASH_TIMEZONE = os.getenv("DRIVER_CASH_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"
+# P1-next C (21 Dec 2026): COD cash still held this many hours after the
+# oldest collection blocks NEW COD jobs (prepaid still flows) until a
+# hand-in is recorded. FLAGGED reversible default 24h; 0 disables the
+# overdue block (the cap above still applies). No liability/deduction.
+DRIVER_CASH_OVERDUE_COD_BLOCK_HOURS = parse_int_env("DRIVER_CASH_OVERDUE_COD_BLOCK_HOURS", 24)
+# P1-next C: open-pool broadcast fan-out cap (nearest vetted drivers) and
+# per-(job, driver) re-broadcast dedupe window. FLAGGED defaults.
+DRIVER_POOL_BROADCAST_CAP = parse_int_env("DRIVER_POOL_BROADCAST_CAP", 10)
+DRIVER_POOL_BROADCAST_DEDUPE_SECONDS = parse_int_env("DRIVER_POOL_BROADCAST_DEDUPE_SECONDS", 600)
 # Wave D-B delivery daily-fluidity config. Admin-editable live values live
 # on PlatformConfig (driver_min_payout etc.); these env values apply until
 # that row exists — see accounts/delivery_config.py. Defaults are FLAGGED
@@ -720,6 +729,16 @@ DELIVERY_MIN_RATING_COUNT = parse_int_env("DELIVERY_MIN_RATING_COUNT", 5)
 DELIVERY_DISPATCH_RADIUS_KM = os.getenv("DELIVERY_DISPATCH_RADIUS_KM", "10").strip() or "10"
 DELIVERY_DISPATCH_WIDEN_AFTER_MINUTES = parse_int_env("DELIVERY_DISPATCH_WIDEN_AFTER_MINUTES", 5)
 DELIVERY_DESTINATION_BOOST_KM = os.getenv("DELIVERY_DESTINATION_BOOST_KM", "3").strip() or "3"
+# P1-next C decline consequence (21 Dec 2026): light + reversible, NO pay
+# penalty. At/after THRESHOLD declines (incl. lapsed offers) inside the
+# window, exclusive-offer ranking adds PENALTY_KM per extra decline,
+# bounded by CAP_KM; the penalty decays away as declines age out of the
+# window. Open-pool claiming is unaffected. THRESHOLD 0 disables.
+# FLAGGED reversible defaults pending owner ruling.
+DELIVERY_DECLINE_WINDOW_HOURS = parse_int_env("DELIVERY_DECLINE_WINDOW_HOURS", 24)
+DELIVERY_DECLINE_DEPRIORITISE_THRESHOLD = parse_int_env("DELIVERY_DECLINE_DEPRIORITISE_THRESHOLD", 3)
+DELIVERY_DECLINE_PENALTY_KM = os.getenv("DELIVERY_DECLINE_PENALTY_KM", "1.5").strip() or "1.5"
+DELIVERY_DECLINE_PENALTY_CAP_KM = os.getenv("DELIVERY_DECLINE_PENALTY_CAP_KM", "4.5").strip() or "4.5"
 DELIVERY_SHIFT_ENFORCEMENT_ENABLED = parse_bool_env("DELIVERY_SHIFT_ENFORCEMENT_ENABLED", False)
 DELIVERY_SHIFT_REMINDER_MINUTES = parse_int_env("DELIVERY_SHIFT_REMINDER_MINUTES", 30)
 DELIVERY_SHIFT_TIMEZONE = os.getenv("DELIVERY_SHIFT_TIMEZONE", "Africa/Casablanca").strip() or "Africa/Casablanca"

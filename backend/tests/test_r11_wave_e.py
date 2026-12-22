@@ -520,6 +520,15 @@ class AcceptTerminalOrderTests(SimpleTestCase):
                      return_value=False)
         _cap.start()
         self.addCleanup(_cap.stop)
+        # P1-next C: eligibility fails closed; stub eligible + cash gate.
+        _elig = patch("accounts.delivery_scale.dispatch_eligibility",
+                      return_value=(True, "", {}))
+        _elig.start()
+        self.addCleanup(_elig.stop)
+        _cb = patch("accounts.cash_service.driver_cod_blocked",
+                    return_value=(False, "", {}))
+        _cb.start()
+        self.addCleanup(_cb.stop)
 
     def _post(self, job_id, customer=None):
         req = self.factory.post(f"/api/driver/jobs/{job_id}/accept/")

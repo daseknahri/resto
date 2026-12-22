@@ -209,37 +209,130 @@ def _live_offer_for_driver(driver_id):
 
 
 def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
-    """Web-push every ONLINE, FREE driver that a new delivery is up for grabs, deep-linking
-    to the /driver dashboard. Free = no active (assigned/at_restaurant/picked_up) job, so we
-    don't ping drivers mid-delivery. SYNCHRONOUS; returns the number of pushes delivered.
+    """Web-push the open-pool nudge to a BOUNDED, vetted audience.
+
+    P1-next C (21 Dec 2026): previously every online driver platform-wide
+    was pushed (no approval/papers/suspended/declined/cash/zone filter).
+    Audience now = driver_can_work predicate (can_work_qs) + online +
+    not busy (any ACTIVE status) + not declined/released-excluded for
+    this job + not cod_blocked when the job collects cash (unknown COD
+    reads as cash — money safety; prepaid still flows), nearest-first
+    when pickup coords + fresh GPS exist, hard-capped at
+    settings.DRIVER_POOL_BROADCAST_CAP (default 10, like rides).
+    Re-broadcast of the same job to the same driver inside
+    DRIVER_POOL_BROADCAST_DEDUPE_SECONDS is deduped via cache claim.
+    Drivers outside the cap still see the job in the pool list.
+    SYNCHRONOUS; returns the number of pushes delivered.
     """
     from django_tenants.utils import schema_context
     from menu.push import _fan_out, _send_one
     from .models import Customer, CustomerPushSubscription, DeliveryJob
 
+    job = None
+    job_id = (offer or {}).get("job_id")
     with schema_context("public"):
-        online_ids = list(
-            Customer.objects.filter(is_driver=True, is_driver_online=True).values_list("id", flat=True)
+        if job_id:
+            job = DeliveryJob.objects.filter(pk=job_id).first()
+            if job is not None and (
+                job.status != DeliveryJob.Status.SEARCHING
+                or job.driver_id is not None
+            ):
+                return 0  # stale broadcast — job already taken/resolved
+        from .driver_gates import can_work_qs as _can_work_qs
+
+        candidates = list(
+            _can_work_qs(Customer.objects.all())
+            .filter(is_driver_online=True)
+            .only(
+                "id", "locale", "driver_locale", "driver_lat", "driver_lng",
+                "driver_position_updated_at")
         )
-        if not online_ids:
+        if not candidates:
             return 0
+        cand_ids = [c.id for c in candidates]
         busy_ids = set(
             DeliveryJob.objects.filter(
-                driver_id__in=online_ids,
-                status__in=[
-                    DeliveryJob.Status.ASSIGNED,
-                    DeliveryJob.Status.AT_RESTAURANT,
-                    DeliveryJob.Status.PICKED_UP,
-                ],
+                driver_id__in=cand_ids,
+                status__in=DeliveryJob.ACTIVE_STATUSES,
             ).values_list("driver_id", flat=True)
         )
-        free_ids = [i for i in online_ids if i not in busy_ids]
-        if not free_ids:
+        excluded = set(busy_ids)
+        if job is not None:
+            excluded |= set(job.declined_by or [])
+            from django.utils import timezone as _tz
+
+            if (
+                getattr(job, "released_by_driver_id", None) is not None
+                and getattr(job, "release_exclusion_until", None) is not None
+                and job.release_exclusion_until > _tz.now()
+            ):
+                excluded.add(job.released_by_driver_id)
+        # COD gate: only a positively-prepaid offer skips it.
+        if not offer or offer.get("collect_cash") is not False:
+            try:
+                from .cash_service import cod_blocked_map
+
+                excluded |= set(cod_blocked_map(cand_ids))
+            except Exception:
+                logger.debug("pool broadcast cash gate unreadable", exc_info=True)
+        free = [c for c in candidates if c.id not in excluded]
+        if not free:
             return 0
+        # Nearest-first when we can rank; fresh GPS only for distance,
+        # stale/no fix sorts last (never excluded on GPS alone here —
+        # the accept gate owns freshness).
+        if job is not None:
+            try:
+                from datetime import timedelta
+
+                from django.utils import timezone as _tz2
+                from tenancy.delivery_pricing import haversine_km, valid_coord
+
+                if valid_coord(job.pickup_lat, job.pickup_lng):
+                    fresh_since = _tz2.now() - timedelta(seconds=300)
+
+                    def _dist(c):
+                        pos_at = getattr(c, "driver_position_updated_at", None)
+                        if (
+                            pos_at is not None and pos_at >= fresh_since
+                            and valid_coord(c.driver_lat, c.driver_lng)
+                        ):
+                            return haversine_km(
+                                job.pickup_lat, job.pickup_lng,
+                                c.driver_lat, c.driver_lng)
+                        return 1e9
+
+                    free.sort(key=_dist)
+            except Exception:
+                logger.debug("pool broadcast ranking failed", exc_info=True)
+        try:
+            from django.conf import settings as _cfg
+
+            cap = int(getattr(_cfg, "DRIVER_POOL_BROADCAST_CAP", 10) or 0)
+        except Exception:
+            cap = 10
+        if cap > 0:
+            free = free[:cap]
+        # Dedupe re-broadcasts of the same job (sweep re-open, retries).
+        if job_id:
+            try:
+                from django.conf import settings as _cfg2
+                from django.core.cache import cache
+
+                ttl = int(getattr(
+                    _cfg2, "DRIVER_POOL_BROADCAST_DEDUPE_SECONDS", 600) or 0)
+                if ttl > 0:
+                    free = [
+                        c for c in free
+                        if cache.add(f"pool-broadcast:{job_id}:{c.id}", 1, ttl)
+                    ]
+            except Exception:
+                logger.debug("pool broadcast dedupe unavailable", exc_info=True)
+        if not free:
+            return 0
+        free_ids = [c.id for c in free]
         locales = {
-            row["id"]: _driver_push_locale(
-                type("C", (), row)(), _NEW_JOB_MESSAGES)
-            for row in Customer.objects.filter(id__in=free_ids).values("id", "locale", "driver_locale")
+            c.id: _driver_push_locale(c, _NEW_JOB_MESSAGES) for c in free
         }
         subs = list(CustomerPushSubscription.objects.filter(customer_id__in=free_ids))
     if not subs:
@@ -270,7 +363,6 @@ def notify_online_drivers_new_job_sync(restaurant_name=None, offer=None) -> int:
     except Exception:
         pass
     return sent
-
 
 def push_new_job_to_drivers(restaurant_name=None, offer=None) -> None:
     """Dispatch nudge to online drivers — enqueued on the Celery worker when a broker is
@@ -442,10 +534,26 @@ _MILESTONE_MESSAGES = {
 }
 
 
+# P1-next C: photo-completed delivery — the customer is told a proof
+# photo exists and can view it (signed URL in push data + order page
+# re-mints on view; the stored private path is never sent).
+_DELIVERED_PROOF_BODY = {
+    "en": "Your order from {r} has arrived — tap to see the delivery photo.",
+    "fr": "Votre commande de {r} est arrivee — touchez pour voir la photo de livraison.",
+    "ar": "وصل طلبك من {r} — اضغط لرؤية صورة التسليم.",
+}
+
+
 def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
     """Push a delivery milestone to the order's customer (assigned / out_for_delivery /
     delivered / failed). Respects ``notify_order_updates``. Cross-schema: resolves the
-    customer id inside the tenant schema, then pushes from the public schema. SYNCHRONOUS."""
+    customer id inside the tenant schema, then pushes from the public schema. SYNCHRONOUS.
+
+    On a photo-completed delivery the body says so and the push data
+    carries a freshly minted 300s signed proof URL (private media);
+    the durable inbox row deep-links to the order page, which re-mints
+    a signed URL for the owner on every view — no public/stored URL is
+    ever put in a notification."""
     from django_tenants.utils import schema_context
     from menu.push import _send_one
     from tenancy.models import Tenant
@@ -459,13 +567,30 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
         return 0
     restaurant_name = tenant.name or "the restaurant"
 
+    proof_signed_url = None
     with schema_context(tenant.schema_name):
         from menu.models import Order as _O
-        customer_id = (
+        _order = (
             _O.objects.filter(order_number=order_number)
-            .values_list("customer_id", flat=True)
+            .only("id", "customer_id", "delivery_proof_photo_url")
             .first()
         )
+        customer_id = getattr(_order, "customer_id", None)
+        if (
+            event == "delivered" and _order is not None
+            and getattr(_order, "delivery_proof_photo_url", "")
+        ):
+            try:
+                from .private_media import mint_proof_url
+
+                # request=None -> root-relative signed path; the push
+                # payload is same-origin data for the service worker.
+                proof_signed_url = mint_proof_url(
+                    None, order=_order, tenant_schema=tenant.schema_name,
+                    viewer="customer_push")
+            except Exception:
+                logger.debug("proof mint for milestone failed", exc_info=True)
+                proof_signed_url = None
     if not customer_id:
         return 0  # guest order — nobody to push
 
@@ -480,7 +605,11 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
         loc = "en"
     msg = copy[loc]
     title = msg["title"].format(r=restaurant_name)
-    body = msg["body"].format(r=restaurant_name)
+    if event == "delivered" and proof_signed_url:
+        body = _DELIVERED_PROOF_BODY.get(
+            loc, _DELIVERED_PROOF_BODY["en"]).format(r=restaurant_name)
+    else:
+        body = msg["body"].format(r=restaurant_name)
     url = f"/orders/{order_number}"
 
     # Persist a durable inbox row mirroring this push (the source of truth even if the
@@ -498,9 +627,13 @@ def notify_customer_order_milestone_sync(order_number, tenant_id, event) -> int:
     if not subs:
         return 0
 
+    _extra = (
+        {"proof_photo_url": proof_signed_url, "order_number": order_number}
+        if proof_signed_url else None)
     gone, sent = [], 0
     for s in subs:
-        result = _send_one(s.endpoint, s.p256dh, s.auth, title, body, url)
+        result = _send_one(s.endpoint, s.p256dh, s.auth, title, body, url,
+                           extra=_extra)
         if result == "gone":
             gone.append(s.id)
         elif result == "ok":
