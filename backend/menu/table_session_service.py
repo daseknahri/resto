@@ -403,7 +403,23 @@ def attach_round(order, *, participant_token="", staff_created=False):
 def confirm_round(order, *, waiter_user_id):
     from .models import Order, TableSession
 
+    # Lock order session -> round (next5-B): force_close / merge /
+    # pay_session all hold the session lock and then touch rounds, so
+    # confirm taking round -> session deadlocked against them (PG
+    # aborted one side). Peek the session id unlocked, lock the
+    # session first, then the round; a merge that moved the round
+    # meanwhile is a clean retryable refusal.
+    _peek_session_id = (Order.objects.filter(pk=order.pk)
+                        .values_list("session_id", flat=True).first())
+    session = None
+    if _peek_session_id:
+        session = (TableSession.objects.select_for_update()
+                   .filter(pk=_peek_session_id).first())
     order = Order.objects.select_for_update().get(pk=order.pk)
+    if _peek_session_id and order.session_id != _peek_session_id:
+        raise SessionError(
+            "session_moved",
+            "Round moved to another table session; refresh and retry.")
     if order.confirm_state != Order.ConfirmState.PENDING_CONFIRM:
         raise SessionError("not_pending_confirm", "Round is not awaiting confirmation.")
     # A pending round cancelled/completed by another path (legacy rows
@@ -414,8 +430,7 @@ def confirm_round(order, *, waiter_user_id):
             "round_terminal",
             f"Round is {order.status}; it cannot be confirmed.")
     if order.session_id:
-        _sess_status = (TableSession.objects.filter(pk=order.session_id)
-                        .values_list("status", flat=True).first())
+        _sess_status = session.status if session is not None else None
         if _sess_status not in (TableSession.Status.OPEN,
                                 TableSession.Status.DINING,
                                 TableSession.Status.BILLING):
@@ -425,8 +440,7 @@ def confirm_round(order, *, waiter_user_id):
     order.confirm_state = Order.ConfirmState.CONFIRMED
     order.handled_by_user_id = waiter_user_id or order.handled_by_user_id
     order.save(update_fields=["confirm_state", "handled_by_user_id"])
-    if order.session_id:
-        session = TableSession.objects.select_for_update().get(pk=order.session_id)
+    if order.session_id and session is not None:
         if session.waiter_verified_at is None:
             session.waiter_verified_at = timezone.now()
             session.waiter_verified_by_user_id = waiter_user_id
@@ -569,6 +583,54 @@ def _split_basis(session, mode, balance):
     return _money(balance + already)
 
 
+
+def _split_remaining(session, mode, shares):
+    """Remaining due per split share, given ``[(key, share_amount)]``.
+
+    Split-mode money already collected is allocated to its own share
+    first; any EXCESS (a share paid, then a void/comp shrank that
+    share -- or two sessions merged and both had paid "seat:1" /
+    "equal:1/3") carries to the other shares in order, so the
+    remainings always sum to the live balance instead of reading
+    high and stranding the last share behind the overpay guard
+    (next5-B, carried split-basis residual). Returns
+    ``{key: (paid_allocated, remaining)}``.
+    """
+    paid_by_key = {}
+    pool = Decimal("0")
+    for pay in session.payments.all():
+        if pay.split_mode != mode:
+            continue
+        amt = _money(pay.amount)
+        pool += amt
+        if pay.split_key:
+            paid_by_key[pay.split_key] = (
+                paid_by_key.get(pay.split_key, Decimal("0")) + amt)
+    allocated = {}
+    excess = Decimal("0")
+    for key, amount in shares:
+        own = paid_by_key.get(key, Decimal("0"))
+        allocated[key] = min(own, amount)
+        excess += max(Decimal("0"), own - amount)
+    # Payments whose key no longer names a share (share count changed,
+    # seat vanished after a void) are excess too.
+    known = {key for key, _ in shares}
+    excess += sum(
+        (amt for key, amt in paid_by_key.items() if key not in known),
+        Decimal("0"))
+    # Unkeyed split payments (equal next-share picks always key, but
+    # legacy rows may not) join the excess pool.
+    keyed = sum(paid_by_key.values(), Decimal("0"))
+    excess += max(Decimal("0"), pool - keyed)
+    out = {}
+    for key, amount in shares:
+        remaining = amount - allocated[key]
+        carry = min(excess, remaining)
+        allocated[key] += carry
+        excess -= carry
+        out[key] = (_money(allocated[key]), _money(amount - allocated[key]))
+    return out
+
 def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     """Server-computed split shares. Amounts are never trusted from client."""
     b = bill(session)
@@ -584,12 +646,17 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         base = (basis / n).quantize(CENT, rounding=ROUND_HALF_UP)
         amounts = [base] * n
         amounts[0] = _money(basis - base * (n - 1))
-        already = session.payments.filter(split_mode="equal").count()
+        remaining = _split_remaining(
+            session, "equal",
+            [(f"equal:{i + 1}/{n}", a) for i, a in enumerate(amounts)])
         return {
             "mode": mode, "balance": str(balance),
             "shares": [
                 {"index": i + 1, "amount": str(a),
-                 "paid": i < already, "split_key": f"equal:{i + 1}/{n}"}
+                 "paid_amount": str(remaining[f"equal:{i + 1}/{n}"][0]),
+                 "remaining": str(remaining[f"equal:{i + 1}/{n}"][1]),
+                 "paid": remaining[f"equal:{i + 1}/{n}"][1] <= 0,
+                 "split_key": f"equal:{i + 1}/{n}"}
                 for i, a in enumerate(amounts)
             ],
         }
@@ -612,8 +679,6 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         # so the seats always sum to the basis (no stranded cent).
         food_total = sum(seat_totals.values(), Decimal("0"))
         basis = _split_basis(session, "seat", balance)
-        paid_keys = set(session.payments.filter(split_mode="seat")
-                        .values_list("split_key", flat=True))
         amounts = {}
         for seat in sorted(seat_totals):
             amount = seat_totals[seat]
@@ -625,9 +690,14 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
             drift = _money(basis - sum(amounts.values(), Decimal("0")))
             last = sorted(amounts)[-1]
             amounts[last] = _money(amounts[last] + drift)
+        remaining = _split_remaining(
+            session, "seat",
+            [(f"seat:{seat}", amounts[seat]) for seat in sorted(amounts)])
         out = [{
             "seat": seat, "amount": str(amounts[seat]),
-            "paid": f"seat:{seat}" in paid_keys,
+            "paid_amount": str(remaining[f"seat:{seat}"][0]),
+            "remaining": str(remaining[f"seat:{seat}"][1]),
+            "paid": remaining[f"seat:{seat}"][1] <= 0,
             "split_key": f"seat:{seat}",
         } for seat in sorted(amounts)]
         return {"mode": mode, "balance": str(balance), "seats": out}
@@ -770,7 +840,10 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
                 seat_no = row["seat"]
                 if row["paid"]:
                     raise SessionError("seat_already_paid", "That seat already paid.")
-                amount = Decimal(row["amount"])
+                # Charge what is still due on the seat, not the gross
+                # share: a merged/void-shrunk seat may already carry
+                # part of its share (next5-B split remaining).
+                amount = Decimal(row.get("remaining", row["amount"]))
         if seat_no is None:
             raise SessionError("seat_not_found", "Seat is not on this bill.", 400)
     elif split_mode == "item":
@@ -790,7 +863,8 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
             row = next((s for s in preview["shares"] if not s["paid"]), None)
         if row is None:
             raise SessionError("already_paid", "All equal shares are paid.")
-        amount, split_key = Decimal(row["amount"]), row["split_key"]
+        amount = Decimal(row.get("remaining", row["amount"]))
+        split_key = row["split_key"]
     else:
         split_mode = "full"
         amount = b["balance"] if amount is None else _money(amount)
@@ -1016,9 +1090,15 @@ def force_close(session, *, manager_user_id, reason, note="",
                 tenant_id=tenant_id)
         except SessionError:
             pass  # raced confirm/reject: no longer pending, leave it
-    if session.status == TableSession.Status.PAID:
+    if (session.status == TableSession.Status.PAID
+            and bill(session)["balance"] <= 0):
         # Settled bill: leaving is not shrinkage; keep close_reason=paid
-        # so Z walkout counts/amounts stay honest.
+        # so Z walkout counts/amounts stay honest. A PAID session whose
+        # balance re-opened (void/comp refund, appended items) is NOT
+        # settled: force-closing it as "paid" stranded the money --
+        # DIRTY is not payable and clean/leave refuse a paid-reason
+        # balance (next5-B). It records the manager's walkout/void
+        # shrinkage reason below instead.
         _transition(session, TableSession.Status.DIRTY, dirty_at=now,
                     close_note=note[:300])
     else:

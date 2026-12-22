@@ -49,7 +49,7 @@ class CheckoutIntentTests(SimpleTestCase):
         )
         DummyCheckoutIntentView.test_profile = self.profile
         DummyCheckoutIntentView.test_dishes = {
-            "burger": SimpleNamespace(slug="burger", name="Burger", price=Decimal("10.00"), currency="USD"),
+            "burger": SimpleNamespace(slug="burger", name="Burger", price=Decimal("10.00"), currency="USD", option_groups=SimpleNamespace(all=lambda: [])),
         }
         DummyCheckoutIntentView.test_options = {
             1: SimpleNamespace(id=1, name="Cheese", price_delta=Decimal("2.00"), dish=SimpleNamespace(slug="burger"))
@@ -87,8 +87,8 @@ class CheckoutIntentTests(SimpleTestCase):
 
     def test_mixed_currency_cart_is_rejected(self):
         DummyCheckoutIntentView.test_dishes = {
-            "burger": SimpleNamespace(slug="burger", name="Burger", price=Decimal("10.00"), currency="USD"),
-            "sushi": SimpleNamespace(slug="sushi", name="Sushi", price=Decimal("12.00"), currency="EUR"),
+            "burger": SimpleNamespace(slug="burger", name="Burger", price=Decimal("10.00"), currency="USD", option_groups=SimpleNamespace(all=lambda: [])),
+            "sushi": SimpleNamespace(slug="sushi", name="Sushi", price=Decimal("12.00"), currency="EUR", option_groups=SimpleNamespace(all=lambda: [])),
         }
         response = self._request(
             self._non_table_payload(items=[{"slug": "burger", "qty": 1}, {"slug": "sushi", "qty": 1}])

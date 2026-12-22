@@ -59,7 +59,9 @@ class GuestGuardTests(SimpleTestCase):
 
         order_qs.filter.side_effect = _filter
         flag_qs = MagicMock()
-        flag_qs.filter.return_value.first.return_value = flag
+        # next5-B: blocklist reads every matching flag (contact +
+        # account phone) as a list, not .first().
+        flag_qs.filter.return_value = [flag] if flag is not None else []
         with patch("menu.models.Order") as order_model, \
                 patch("menu.models.GuestCodPhoneFlag") as flag_model:
             order_model.objects = order_qs

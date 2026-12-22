@@ -7070,6 +7070,17 @@ class MarketplacePlaceOrderView(APIView):
                                          "code": _loy_err}, status=status.HTTP_400_BAD_REQUEST)
                     total = max(Decimal("0"), total - _loyalty_discount)
 
+                # Tip parity with direct checkout (next5-B, carried
+                # residual): optional gratuity, same clamp (100% of
+                # food subtotal), added AFTER loyalty sizing so points
+                # never pay the tip. Commission base stays food-only;
+                # COD caps and wallet deduction see the tipped total
+                # because they run below.
+                from menu.order_service import compute_order_tip as _mkt_tip
+                _tip_amount = _mkt_tip(
+                    request.data.get("tip_amount", 0), food_subtotal)
+                total = total + _tip_amount
+
                 # A5: the platform's take rate is per-tenant (Profile.marketplace_commission_pct,
                 # a fraction — 0.10 = 10%), defaulting to 0.10 so behaviour is unchanged unless
                 # the platform overrides it for this tenant. Fall back to 0.10 if the field is
@@ -7178,6 +7189,8 @@ class MarketplacePlaceOrderView(APIView):
                         _trusted_err = _check_trusted(
                             profile, phone=_mkt_cod_phone,
                             customer_id=_linked_customer.id, total=total,
+                            account_phone=(
+                                getattr(_linked_customer, "phone", "") or ""),
                         )
                         if _trusted_err:
                             _tstatus = (
@@ -7211,6 +7224,9 @@ class MarketplacePlaceOrderView(APIView):
                         _conf_err = _check_conf_cod(
                             profile, phone=_mkt_cod_phone, ip=_mkt_guest_ip,
                             total=total, items=items_raw,
+                            customer_id=_linked_customer.id,
+                            account_phone=(
+                                getattr(_linked_customer, "phone", "") or ""),
                         )
                         if _conf_err:
                             return Response(_conf_err, status=status.HTTP_429_TOO_MANY_REQUESTS)
@@ -7327,10 +7343,21 @@ class MarketplacePlaceOrderView(APIView):
                             from menu.guest_cod import check_guest_cod as _recheck_guest_cod
                             from menu.guest_cod import lock_guest_cod as _lock_guest_cod
                             _lock_phone = customer_phone if _mkt_guest_cod else _mkt_cod_phone
-                            _lock_guest_cod(phone=_lock_phone, ip=_mkt_guest_ip)
+                            _lock_guest_cod(
+                                phone=_lock_phone, ip=_mkt_guest_ip,
+                                customer_id=(_linked_customer.id
+                                             if _mkt_confirmation_cod
+                                             and _linked_customer else None))
                             _guest_err = _recheck_guest_cod(
                                 profile, phone=_lock_phone, ip=_mkt_guest_ip,
                                 total=total, items=items_raw,
+                                customer_id=(_linked_customer.id
+                                             if _mkt_confirmation_cod
+                                             and _linked_customer else None),
+                                account_phone=(
+                                    getattr(_linked_customer, "phone", "")
+                                    or "" if _mkt_confirmation_cod
+                                    and _linked_customer else None),
                             )
                             if _guest_err:
                                 raise _GuestCodRejected(_guest_err)
@@ -7344,6 +7371,9 @@ class MarketplacePlaceOrderView(APIView):
                             _trusted_err = _recheck_trusted(
                                 profile, phone=_mkt_cod_phone,
                                 customer_id=_linked_customer.id, total=total,
+                                account_phone=(
+                                    getattr(_linked_customer, "phone", "")
+                                    or ""),
                             )
                             if _trusted_err:
                                 raise _GuestCodRejected(_trusted_err)
@@ -7384,7 +7414,7 @@ class MarketplacePlaceOrderView(APIView):
                             # debited — dropping it would burn the customer's points AND overcharge).
                             # Mirrors the direct-checkout strip (menu/views.py ~L3288).
                             nonlocal total, _promo_discount, _wallet_deduction
-                            total = max(Decimal("0"), food_subtotal + _delivery_fee - _loyalty_discount)
+                            total = max(Decimal("0"), food_subtotal + _delivery_fee - _loyalty_discount) + _tip_amount
                             _promo_discount = Decimal("0")
                             # next3-B: the COD guards approved the
                             # DISCOUNTED total; the stripped total must
@@ -7549,6 +7579,7 @@ class MarketplacePlaceOrderView(APIView):
                             delivery_code=(_gen_delivery_code() if fulfillment_type == "delivery" else ""),
                             total=total,
                             delivery_fee=_delivery_fee,
+                            tip_amount=_tip_amount,
                             currency=currency,
                             source=_Order.Source.MARKETPLACE,
                             branch=_mkt_order_branch,
@@ -7951,6 +7982,7 @@ class MarketplacePlaceOrderView(APIView):
             "status": order.status,
             "total": str(order.total),
             "delivery_fee": str(order.delivery_fee),
+            "tip_amount": str(getattr(order, "tip_amount", "0.00")),
             "wallet_amount_paid": str(order.wallet_amount_paid),
             "commission_amount": str(order.commission_amount),
             "promotion_discount": str(order.promotion_discount),
