@@ -96,6 +96,26 @@ def lock_guest_cod(*, phone, ip, customer_id=None):
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [key])
 
 
+# Restaurant-side cancellations never burn the customer's COD quota
+# (21 Dec 2026 next2-B): the kitchen being out of stock / too busy /
+# closing, or never confirming, is not customer abuse. Customer-side
+# cancels (customer_request / confirmation_failed / other / blank)
+# still count, so place-cancel churn keeps hitting the rate guard.
+_RESTAURANT_CANCEL_REASONS = (
+    "out_of_stock", "too_busy", "closing_soon", "item_unavailable",
+    "no_response",
+)
+
+
+def _quota_q():
+    """Q excluding restaurant-cancelled rows (quota counters).
+
+    Negated inside the caller's single filter() so the count query
+    stays one chain (mock harnesses pin filter().count())."""
+    return ~Q(status="cancelled",
+              cancel_reason__in=_RESTAURANT_CANCEL_REASONS)
+
+
 def check_guest_cod(profile, *, phone, ip, total, items):
     """Return an error dict {detail, code, ...} or None when allowed."""
     from .models import GuestCodPhoneFlag, Order
@@ -123,6 +143,7 @@ def check_guest_cod(profile, *, phone, ip, total, items):
     per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
     if per_phone > 0 and digits:
         count = Order.objects.filter(
+            _quota_q(),
             is_confirmation_cod=True,
             customer_phone_digits=digits,
             created_at__gte=now - timedelta(days=1),
@@ -136,6 +157,7 @@ def check_guest_cod(profile, *, phone, ip, total, items):
     per_ip = int(getattr(profile, "guest_cod_max_orders_per_ip_per_hour", 5) or 0)
     if per_ip > 0 and ip:
         count = Order.objects.filter(
+            _quota_q(),
             is_confirmation_cod=True,
             guest_ip=ip,
             created_at__gte=now - timedelta(hours=1),
@@ -232,6 +254,7 @@ def check_trusted_cod(profile, *, phone, customer_id, total):
     if per_day > 0 and customer_id:
         try:
             count = int(Order.objects.filter(
+                _quota_q(),
                 is_trusted_cod=True,
                 customer_id=customer_id,
                 created_at__gte=timezone.now() - timedelta(days=1),

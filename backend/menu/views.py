@@ -5566,6 +5566,7 @@ class CustomerOrderCancelView(APIView):
             _refund_wallet_for_cancelled_order(order, tenant_id=_cancel_tenant_id)  # idempotent wallet credit
             if _newly_cancelled:
                 _reverse_loyalty_for_cancelled_order(order)  # claw back earned / restore spent points
+                _restore_promotion_for_cancelled_order(order)
                 _restock_cancelled_order(order)
                 # Money rail (7 Dec 2026): customer self-cancel of a
                 # CONFIRMED order — same full reversal as §5.1 (same
@@ -8840,13 +8841,14 @@ class StaffTransferItemsView(APIView):
                 # onto the destination so a later destination cancel claws
                 # them back in one place.
                 _move_loyalty_points_to_destination(src, dest)
+                _move_promotion_to_destination(src, dest)
                 # R9-05: the recompute above ran before the move, so dest.total
                 # still carries no moved discount - recompute again now that
                 # dest.loyalty_discount holds it.
                 _recompute_order_totals(dest)
                 src.status = Order.Status.CANCELLED
-                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
-                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+                src.save(update_fields=["total", "status", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
+                dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
             else:
                 # R9-18: partial transfer moves earned points pro-rata with the
                 # moved items' subtotal share (same ratio as the void clawback).
@@ -8902,8 +8904,8 @@ class StaffMergeOrdersView(APIView):
     All non-voided items from the source are moved to the destination; the source
     order is then cancelled (its total is zeroed). The source's loyalty discount
     follows the food (R9-05: redeemed points + loyalty_discount move onto the
-    destination, so its total drops by the discount); promo discounts / tips on
-    the source order are NOT transferred.
+    destination, so its total drops by the discount); the promotion
+    discount + consumed promo ids move too (next2-B; tips do not).
 
     Body: { "src_order_id": int }
 
@@ -9012,14 +9014,15 @@ class StaffMergeOrdersView(APIView):
             # destination, so a later destination cancel claws them back
             # in one place.
             _move_loyalty_points_to_destination(src, dest)
+            _move_promotion_to_destination(src, dest)
             src.status = Order.Status.CANCELLED
             src.total = Decimal("0")
-            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+            src.save(update_fields=["status", "total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
 
             # Recalculate dest - runs after the move, so the moved
             # loyalty_discount reaches dest.total.
             _recompute_order_totals(dest)
-            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS])
+            dest.save(update_fields=["total", "updated_at", *_LOYALTY_ALL_MOVE_FIELDS, *_PROMOTION_MOVE_FIELDS])
 
         # R10-04 (inverse): merge cancels the source order — if it was the
         # table's last live order, release the table back to OPEN. Best-effort
@@ -11962,6 +11965,30 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
             held[OrderPayment.Method.CASH] = (
                 held.get(OrderPayment.Method.CASH, _Dec("0")) + uncovered
             ).quantize(_Dec("0.01"))
+    # Wallet ledger rows net to zero too (21 Dec 2026 next2-B): only
+    # the waiter-reject path wrote the cancelwalletrefund correction,
+    # so every other cancel left positive WALLET OrderPayment rows on
+    # a refunded order (ledger sum != money held). Same idempotency
+    # key reject_round uses -- get_or_create dedupes the two paths.
+    # The money itself returns via _refund_wallet_for_cancelled_order;
+    # this row is ledger-only, exactly like the cash/card rows below.
+    _wallet_net = sum(
+        (_Dec(str(p.amount or "0")) for p in rows
+         if p.method == OrderPayment.Method.WALLET),
+        _Dec("0"),
+    )
+    if _wallet_net > _Dec("0"):
+        OrderPayment.objects.get_or_create(
+            idempotency_key=f"cancelwalletrefund:{_conn.schema_name}:{order.id}",
+            defaults={
+                "order_id": order.id,
+                "amount": -_wallet_net.quantize(_Dec("0.01")),
+                "method": OrderPayment.Method.WALLET,
+                "recorded_by_user_id": actor_user_id,
+                "recorded_by_name": (actor_name or "")[:80],
+                "note": "wallet refund on cancellation",
+            },
+        )
     recorded = {}
     for method, amount in held.items():
         key = f"cancelcashrefund:{_conn.schema_name}:{order.id}:{method}"
@@ -11979,6 +12006,135 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
         if created:
             recorded[method] = amount
     return recorded
+
+
+def _restore_promotion_for_cancelled_order(order) -> None:
+    """Give back every capped discount slot this order consumed.
+
+    21 Dec 2026 next2-B: only waiter-reject restored promo use_count;
+    customer / owner / refund / marketplace cancels burned the slot
+    forever, so a max_uses promo (or capped platform flash sale)
+    exhausted itself on cancelled orders. Restores the exact stamped
+    promotion, every merged-in promotion (duplicates = multiple
+    uses), and the stamped flash sale, each floored at 0. Ids are
+    cleared on the row in the same call, so a replayed cancel can
+    never restore twice. Legacy name-only rows (no stamp) cannot be
+    restored exactly and are left alone -- no name lookup, names are
+    not unique. Call once, inside the cancel atomic block, on the
+    newly-cancelled transition only.
+    """
+    if not isinstance(getattr(order, "id", None), int) or isinstance(order.id, bool):
+        return
+    from collections import Counter
+
+    from django.db.models import F as _F
+
+    promo_ids = []
+    _pid = getattr(order, "applied_promotion_id", None)
+    if isinstance(_pid, int) and not isinstance(_pid, bool):
+        promo_ids.append(_pid)
+    _merged = getattr(order, "merged_promotion_ids", None)
+    if isinstance(_merged, (list, tuple)):
+        promo_ids.extend(
+            i for i in _merged
+            if isinstance(i, int) and not isinstance(i, bool))
+    for promo_id, uses in Counter(promo_ids).items():
+        # Floor at 0 per use: decrement only while use_count covers it.
+        for _ in range(uses):
+            Promotion.objects.filter(pk=promo_id, use_count__gt=0).update(
+                use_count=_F("use_count") - 1)
+    _flash_id = getattr(order, "applied_flash_sale_id", None)
+    if isinstance(_flash_id, int) and not isinstance(_flash_id, bool):
+        from accounts.models import PlatformFlashSale
+
+        PlatformFlashSale.objects.filter(
+            pk=_flash_id, redemption_count__gt=0).update(
+            redemption_count=_F("redemption_count") - 1)
+    if promo_ids or isinstance(_flash_id, int):
+        Order.objects.filter(pk=order.pk).update(
+            applied_promotion_id=None, applied_flash_sale_id=None,
+            merged_promotion_ids=[])
+        order.applied_promotion_id = None
+        order.applied_flash_sale_id = None
+        order.merged_promotion_ids = []
+
+
+_PROMOTION_MOVE_FIELDS = (
+    "promotion_discount",
+    "applied_promotion_name",
+    "applied_promotion_id",
+    "applied_flash_sale_id",
+    "merged_promotion_ids",
+)
+
+
+def _move_promotion_to_destination(src, dest) -> bool:
+    """Move a cancelled source order's discount onto the destination.
+
+    21 Dec 2026 next2-B: staff merge / full transfer moved loyalty
+    figures but not the promotion, so the destination recompute
+    silently dropped the source discount (table overpaid vs the two
+    separate bills) and the consumed use_count was stranded on the
+    cancelled source. Discounts ADD (combined bill = sum of the two
+    bills); every consumed promo id travels (merged_promotion_ids,
+    duplicates kept) so a later destination cancel restores each
+    use exactly once via _restore_promotion_for_cancelled_order.
+    Returns True when anything moved. Caller saves both orders with
+    _PROMOTION_MOVE_FIELDS.
+    """
+    _moved = False
+    try:
+        _discount = Decimal(str(getattr(src, "promotion_discount", 0) or "0"))
+        _dest_discount = Decimal(
+            str(getattr(dest, "promotion_discount", 0) or "0"))
+    except Exception:
+        _discount = _dest_discount = Decimal("0")
+    if _discount > Decimal("0"):
+        dest.promotion_discount = _dest_discount + _discount
+        src.promotion_discount = Decimal("0")
+        _moved = True
+    src_ids = []
+    _pid = getattr(src, "applied_promotion_id", None)
+    if isinstance(_pid, int) and not isinstance(_pid, bool):
+        src_ids.append(_pid)
+    _merged = getattr(src, "merged_promotion_ids", None)
+    if isinstance(_merged, (list, tuple)):
+        src_ids.extend(
+            i for i in _merged
+            if isinstance(i, int) and not isinstance(i, bool))
+    if src_ids:
+        dest_merged = list(getattr(dest, "merged_promotion_ids", None) or [])
+        if getattr(dest, "applied_promotion_id", None) is None:
+            dest.applied_promotion_id = src_ids[0]
+            dest_merged.extend(src_ids[1:])
+        else:
+            dest_merged.extend(src_ids)
+        dest.merged_promotion_ids = dest_merged
+        src.applied_promotion_id = None
+        src.merged_promotion_ids = []
+        _moved = True
+    _flash_id = getattr(src, "applied_flash_sale_id", None)
+    if isinstance(_flash_id, int) and not isinstance(_flash_id, bool):
+        if getattr(dest, "applied_flash_sale_id", None) is None:
+            dest.applied_flash_sale_id = _flash_id
+        else:
+            # Two flash slots cannot ride one order stamp; the source
+            # discount already added above, so give its slot back
+            # rather than strand it (unreachable via table merge --
+            # flash orders are marketplace pickup/delivery).
+            from django.db.models import F as _F
+
+            from accounts.models import PlatformFlashSale
+
+            PlatformFlashSale.objects.filter(
+                pk=_flash_id, redemption_count__gt=0).update(
+                redemption_count=_F("redemption_count") - 1)
+        src.applied_flash_sale_id = None
+        _moved = True
+    if _moved and not (getattr(dest, "applied_promotion_name", "") or ""):
+        dest.applied_promotion_name = (
+            getattr(src, "applied_promotion_name", "") or "")
+    return _moved
 
 
 _LOYALTY_MOVE_FIELDS = (
@@ -12492,6 +12648,7 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
         _refund_wallet_for_cancelled_order(order, tenant_id=tenant_id)
         if newly_cancelled:
             _reverse_loyalty_for_cancelled_order(order)
+            _restore_promotion_for_cancelled_order(order)
             _restock_cancelled_order(order)
             # R13-G3 (C-3a): the commission reversal is part of the cancel —
             # it used to run AFTER this block committed, swallowed on
@@ -12971,6 +13128,7 @@ class OwnerOrderStatusUpdateView(APIView):
                 _ct = getattr(request, "tenant", None)
                 _refund_wallet_for_cancelled_order(order, tenant_id=_ct.id if _ct else None)
                 _reverse_loyalty_for_cancelled_order(order)
+                _restore_promotion_for_cancelled_order(order)
                 _restock_cancelled_order(order)
                 # Money rail (7 Dec 2026): owner-board cancel — same full
                 # reversal as refund_and_cancel_delivery_order (§5.1).
