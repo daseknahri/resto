@@ -123,7 +123,7 @@ describe("AdminBilling", () => {
   it("searches by tenant and loads more pages (next6 A)", async () => {
     api.get
       .mockResolvedValueOnce({
-        data: { invoices: [invoice({ id: 1 })], total: 2, has_more: true },
+        data: { invoices: [invoice({ id: 1 })], total: 2, has_more: true, next_cursor: "cur1" },
       })
       .mockResolvedValueOnce({
         data: { invoices: [invoice({ id: 2 })], total: 2, has_more: false },
@@ -140,7 +140,7 @@ describe("AdminBilling", () => {
     await loadMore.trigger("click");
     await flushPromises();
     expect(api.get).toHaveBeenLastCalledWith("/admin/billing/invoices/", {
-      params: { limit: 500, offset: 1 },
+      params: { limit: 500, cursor: "cur1" },
     });
     expect(wrapper.findAll("article")).toHaveLength(2);
 
