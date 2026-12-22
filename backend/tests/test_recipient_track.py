@@ -13,6 +13,7 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -51,7 +52,7 @@ def _make_customer(pk=1, is_driver=False, driver_approved=False,
     c.driver_vehicle = driver_vehicle
     c.driver_lat = driver_lat
     c.driver_lng = driver_lng
-    c.driver_position_updated_at = None
+    c.driver_position_updated_at = timezone.now()  # fresh fix (next3-C)
     c.locale = locale
     return c
 
@@ -189,6 +190,7 @@ class RecipientTrackViewTests(SimpleTestCase):
     def test_completed_hides_code_and_gps(self, mock_objs, _t):
         driver = _make_customer(pk=7, name="Karim B", driver_lat=33.54, driver_lng=-7.64)
         ride = _make_package_ride(status_val="completed", driver=driver)
+        ride.completed_at = timezone.now()  # inside 2h grace (next3-C)
         mock_objs.filter.return_value.select_related.return_value.first.return_value = ride
         tok = ride.recipient_track_token
         resp = self.view(self._get(tok), token=tok)

@@ -273,13 +273,16 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
         lic_exp = datetime.date(2027, 6, 1)
         ins_exp = datetime.date(2027, 12, 31)
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=False,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=False,
             driver_licence_expiry=None, driver_insurance_expiry=None,
             driver_licence_url="https://cdn/lic.jpg",
             driver_insurance_url="https://cdn/ins.jpg",
             name="Test Driver", phone="+2126000",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post(
             "/api/admin/drivers/11/car-approve/",
@@ -300,12 +303,15 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
     @patch("accounts.ride_views.Customer")
     def test_bad_date_format_returns_400(self, mock_cust_cls, mock_throttle, mock_perm):
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=False,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=False,
             driver_licence_expiry=None, driver_insurance_expiry=None,
             driver_licence_url="https://cdn/lic.jpg", driver_insurance_url="",
             name="", phone="",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post(
             "/api/admin/drivers/11/car-approve/",
@@ -324,13 +330,16 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
     ):
         original_expiry = datetime.date(2027, 1, 1)
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=True,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=True,
             driver_licence_expiry=original_expiry,
             driver_insurance_expiry=None,
             driver_licence_url="", driver_insurance_url="",
             name="", phone="",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post(
             "/api/admin/drivers/11/car-reject/",
@@ -353,13 +362,16 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
     @patch("accounts.ride_views.Customer")
     def test_past_supplied_expiry_returns_400(self, mock_cust_cls, mock_throttle, mock_perm):
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=False,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=False,
             driver_licence_expiry=None, driver_insurance_expiry=None,
             driver_licence_url="https://cdn/lic.jpg",
             driver_insurance_url="https://cdn/ins.jpg",
             name="", phone="",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post(
             "/api/admin/drivers/11/car-approve/",
@@ -378,7 +390,9 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
         self, mock_cust_cls, mock_throttle, mock_perm
     ):
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=False,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=False,
             driver_licence_expiry=datetime.date(2020, 1, 1),
             driver_insurance_expiry=datetime.date(2027, 12, 31),
             driver_licence_url="https://cdn/lic.jpg",
@@ -386,6 +400,7 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
             name="", phone="",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post("/api/admin/drivers/11/car-approve/", {}, format="json")
         resp = self._view()(req, driver_id=11)
@@ -401,7 +416,9 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
         self, mock_cust_cls, mock_log, mock_throttle, mock_perm
     ):
         driver = MagicMock(
-            id=11, is_driver=True, driver_car_approved=False,
+            id=11, is_driver=True, is_suspended=False,
+            driver_verification_status="approved",
+            driver_vehicle_type="car", driver_car_approved=False,
             driver_licence_expiry=datetime.date(2020, 1, 1),
             driver_insurance_expiry=datetime.date(2027, 12, 31),
             driver_licence_url="https://cdn/lic.jpg",
@@ -409,6 +426,7 @@ class TestAdminCarApprovalViewExpiryDates(SimpleTestCase):
             name="", phone="",
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         req = self.factory.post(
             "/api/admin/drivers/11/car-approve/",
@@ -445,6 +463,7 @@ class TestDriverDocUploadClearsExpiry(SimpleTestCase):
             driver_insurance_expiry=datetime.date(2026, 6, 1),
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         from django.core.files.uploadedfile import SimpleUploadedFile
         img = SimpleUploadedFile("lic.jpg", b"img", content_type="image/jpeg")
@@ -475,6 +494,7 @@ class TestDriverDocUploadClearsExpiry(SimpleTestCase):
             driver_insurance_expiry=datetime.date(2025, 3, 1),
         )
         mock_cust_cls.objects.get.return_value = driver
+        mock_cust_cls.VEHICLE_TYPE_CAR = "car"  # next3-C car gate
 
         from django.core.files.uploadedfile import SimpleUploadedFile
         img = SimpleUploadedFile("ins.jpg", b"img", content_type="image/jpeg")

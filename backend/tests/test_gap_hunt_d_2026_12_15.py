@@ -229,6 +229,8 @@ class OwnerDriverCashCapTests(SimpleTestCase):
             driver_position_updated_at=timezone.now(),
         )
         qs = MagicMock()
+        qs.filter.return_value = qs  # next3-C can_work_qs chain
+        qs.exclude.return_value = qs
         qs.order_by.return_value = qs
         qs.count.return_value = 1
         qs.__getitem__.return_value = [driver]
@@ -246,7 +248,7 @@ class OwnerDriverCashCapTests(SimpleTestCase):
                       return_value={7: Decimal("600")}), \
                 patch("accounts.cash_service.driver_cash_cap",
                       return_value=Decimal("500")):
-            mock_customer.objects.filter.return_value = qs
+            mock_customer.objects.all.return_value = qs
             mock_job.objects.filter.return_value.values.return_value \
                 .annotate.return_value = []
             resp = OwnerDriverListView.as_view()(req)

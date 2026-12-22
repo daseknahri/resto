@@ -131,9 +131,18 @@ def _assert_claim_transition(testcase, mock_dj):
 
 
 class DriverArrivalPushTests(SimpleTestCase):
+    databases = {"default"}  # next3-C position row lock
     def setUp(self):
         self.factory = APIRequestFactory()
         self.view = DriverPositionUpdateView.as_view()
+        # Next3-C row lock: no locked row -> view judges the principal
+        # (mock harness; a real pk=1 row in the test DB must not leak in).
+        _lock_qs = MagicMock()
+        _lock_qs.filter.return_value.first.return_value = None
+        _patcher = patch.object(
+            Customer.objects, "select_for_update", return_value=_lock_qs)
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def _post(self, data, customer=None):
         req = self.factory.post("/api/driver/position/", data, format="json")
