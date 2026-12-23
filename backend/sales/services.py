@@ -1010,6 +1010,33 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
     )
 
 
+
+def _strict_upgrade_request_id(request_id):
+    """Next35 A fresh: tier doors filter(pk=request_id) coerced
+    True -> request 1 (approve/reject/cancel the wrong request).
+    Only int / digit-string ids are judged; anything else is not
+    found (next33 invoice-id precedent)."""
+    if isinstance(request_id, bool) or isinstance(request_id, float):
+        raise ValueError("Upgrade request not found.")
+    if isinstance(request_id, int):
+        return request_id
+    if isinstance(request_id, str):
+        text = request_id.strip()
+        if text and text.isascii() and text.isdigit():
+            return int(text)
+    raise ValueError("Upgrade request not found.")
+
+
+def _strict_upgrade_text(value, field):
+    """Next35 A fresh: tier doors .strip()ed raw values, so a
+    list/int decision/note/reference crashed instead of a clean
+    refusal. Text fields must be text at the service boundary."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be text.")
+    return value.strip()
+
 def create_tier_upgrade_request(
     *,
     tenant: Tenant,
@@ -1021,6 +1048,13 @@ def create_tier_upgrade_request(
 ) -> TierUpgradeRequest:
     if tenant is None:
         raise ValueError("Tenant not resolved.")
+    target_plan_code = _strict_upgrade_text(
+        target_plan_code, "target_plan_code")
+    payment_method = _strict_upgrade_text(
+        payment_method, "payment_method") or "cash"
+    payment_reference = _strict_upgrade_text(
+        payment_reference, "payment_reference")
+    customer_note = _strict_upgrade_text(customer_note, "customer_note")
 
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
@@ -1099,7 +1133,14 @@ def decide_tier_upgrade_request(
     invoice_amount=None,
     invoice_currency: str = "",
 ) -> TierUpgradeDecisionResult:
-    normalized_decision = (decision or "").strip().lower()
+    request_id = _strict_upgrade_request_id(request_id)
+    admin_note = _strict_upgrade_text(admin_note, "admin_note")
+    payment_reference = _strict_upgrade_text(
+        payment_reference, "payment_reference")
+    invoice_currency = _strict_upgrade_text(
+        invoice_currency, "invoice_currency")
+    normalized_decision = _strict_upgrade_text(
+        decision, "decision").lower()
     if normalized_decision not in {"approve", "reject"}:
         raise ValueError("Decision must be 'approve' or 'reject'.")
 
@@ -1504,6 +1545,7 @@ def cancel_tier_upgrade_request(*, tenant, request_id: int) -> TierUpgradeReques
     """
     if tenant is None:
         raise ValueError("Tenant not resolved.")
+    request_id = _strict_upgrade_request_id(request_id)
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
             upgrade_request = (
