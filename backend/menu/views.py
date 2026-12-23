@@ -3968,7 +3968,8 @@ class PlaceOrderView(APIView):
         # The SPA mints a UUIDv4 when the checkout modal opens and clears it on
         # confirmed success.  If an Order with that key already exists, return it
         # immediately without decrementing stock or charging the wallet again.
-        _idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        _idem_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 64) or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _checkout_fingerprint,
             checkout_replay_mismatch as _checkout_mismatch,
@@ -7631,7 +7632,8 @@ class StaffAppendOrderItemsView(APIView):
         # same-key submit refuse as in-progress instead of double-appending
         # (within one cache backend; a dedup-row migration remains the
         # cross-process backstop if that's ever needed).
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        idempotency_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
         # Next29 B carried: reserved ledger prefixes are
         # server-minted only -- the remaining cache-only lanes
         # (append/mark-paid/drawer) refuse them at write too.
@@ -14190,7 +14192,8 @@ class OwnerOrderStatusUpdateView(APIView):
         # stale-retry case ("already_at_target" / "already_advanced"), so this
         # is purely belt-and-suspenders: it avoids acquiring the select_for_update
         # lock on a fast-path cache hit for duplicate in-flight retries.
-        _idem_key = str(request.data.get("idempotency_key") or "")[:64] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        _idem_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 64) or None
         _idem_cache_key = None
         if _idem_key and new_status:
             from django.db import connection as _stu_conn
@@ -15258,7 +15261,8 @@ class OwnerOrderMarkPaidView(APIView):
         # The SPA mints a key when the settle action is triggered and resends it on retry.
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        idempotency_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
         # Next29 B carried: reserved-prefix block (see append lane).
         if idempotency_key and idempotency_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
@@ -19922,8 +19926,10 @@ class CustomerLoyaltyRedeemView(APIView):
         # legitimate tenant-B redemption would be silently refused (credits nothing). Build
         # the namespaced key ONCE; the pre-flight read, the create, and the IntegrityError
         # refetch all use _idem.
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
-        _idem = f"loyalty:{_dbc.schema_name}:{_raw_idem}" if _raw_idem else None
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
+        _idem = _bik(f"loyalty:{_dbc.schema_name}:{_raw_idem}") if _raw_idem else None
         if _idem is None:
             # W P2-7: no client key — mint a deterministic server fingerprint so a
             # double-tap (same customer, same requested points, same minute) replays
@@ -21631,7 +21637,9 @@ class OwnerWalletChargeView(APIView):
                         and (cr.expires_at is None
                              or cr.expires_at > _tz.now()):
                     break
-                _cr_key = f"{idem}:r{cr.id}"[:120]
+                from accounts.wallet_service import bounded_idempotency_key as _bik
+
+                _cr_key = _bik(f"{idem}:r{cr.id}")
             else:
                 return Response(
                     {"detail": "Charge request could not be created "
@@ -22310,9 +22318,11 @@ class OwnerWalletTopupView(APIView):
         # like OwnerWalletCharge (ownercharge:) and AdminFundTenant (adminfund:) — so a
         # chosen value can't collide with another tenant's transfer (silent no-op +
         # cross-tenant balance leak on the idempotent-replay path).
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
         if _raw_idem:
-            idempotency_key = f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
+            idempotency_key = _bik(f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}")
         else:
             # H-1: no client key — mint a deterministic server fingerprint so a
             # double-submit replays instead of crediting twice. Mirrors
@@ -23612,6 +23622,15 @@ class DrawerTransactionView(APIView):
         # session/kind/amount/reason refuses idempotency_mismatch.
         _drawer_raw_key = str(
             request.data.get("idempotency_key") or "").strip() or None
+        # Heavy27 B: no server fingerprint fallback exists for drawer
+        # movements, so a keyless exact retry double-recorded cash.
+        # The FE always sends a payload-bound key (heavy26).
+        if not _drawer_raw_key:
+            return Response(
+                {"detail": "idempotency_key is required.",
+                 "code": "idempotency_key_required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Heavy26 B: hash long keys (128-char column) instead of
         # truncating -- truncation aliased distinct movements.
         idempotency_key = (
@@ -24354,8 +24373,10 @@ class OwnerSharedWalletView(APIView):
             amount = request.data.get("amount")
         except (TypeError, ValueError):
             return Response({"detail": "customer_id and amount are required."}, status=400)
-        raw = str(request.data.get("idempotency_key") or "").strip()[:100]
-        key = (f"countertopup:{tenant.schema_name}:{raw}" if raw else
+        raw = str(request.data.get("idempotency_key") or "").strip()
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
+        key = (_bik(f"countertopup:{tenant.schema_name}:{raw}", 158) if raw else
                server_idempotency_fingerprint(
                    f"countertopup:{tenant.schema_name}",
                    getattr(request.user, "id", None), customer_id, amount))
@@ -24404,11 +24425,13 @@ class OwnerSharedWalletReverseView(APIView):
             customer_id = int(request.data.get("customer_id"))
         except (TypeError, ValueError):
             return Response({"detail": "customer_id is required."}, status=400)
-        original = str(request.data.get("topup_group_key") or "").strip()[:160]
+        original = str(request.data.get("topup_group_key") or "").strip()
         if not original:
             return Response({"detail": "topup_group_key is required."}, status=400)
-        raw = str(request.data.get("idempotency_key") or "").strip()[:100]
-        key = f"countertopup-rev:{tenant.schema_name}:{raw or original}"
+        raw = str(request.data.get("idempotency_key") or "").strip()
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
+        key = _bik(f"countertopup-rev:{tenant.schema_name}:{raw or original}", 158)
         try:
             tx, _entries = sw.reverse_counter_topup(
                 tenant_id=tenant.id, customer_id=customer_id,

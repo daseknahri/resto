@@ -1035,7 +1035,9 @@ def log_contact_attempt(job_id, driver_id, *, channel, target="customer",
         raise DeliveryActionError(
             "target must be 'customer' or 'restaurant'.",
             code="bad_target", http_status=400)
-    key = (idempotency_key or "").strip()[:120] or None
+    from .wallet_service import bounded_idempotency_key as _bik
+
+    key = _bik((idempotency_key or "").strip()) or None
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update()

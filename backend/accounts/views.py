@@ -3612,8 +3612,10 @@ class CustomerWalletTransferView(APIView):
         # patterns (voucher:, earning:, admincredit:, etc.).
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
         if raw_idem:
-            idem = f"p2p:{customer_id}:{raw_idem}"[:120]
+            idem = _bik(f"p2p:{customer_id}:{raw_idem}", 117)
         else:
             # H-1: no client key — deterministic server fingerprint. P2P is
             # flag-off (WALLET_P2P_ENABLED) — fix it anyway so enabling the
@@ -3672,7 +3674,7 @@ class AdminWalletBonusView(APIView):
     throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from accounts.wallet_service import (
             MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletTransaction
@@ -3686,10 +3688,11 @@ class AdminWalletBonusView(APIView):
                 status=status.HTTP_403_FORBIDDEN)
         raw_amount = request.data.get("amount")
         try:
-            amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+            # Heavy27 B: sub-cent refused, not rounded.
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(raw_amount)
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
@@ -3733,7 +3736,8 @@ class AdminWalletBonusView(APIView):
         # so the per-customer variant never exceeds the DB max_length=120
         # (109 + 1 colon + up to 10-digit cid = 120).  Truncation is deterministic:
         # the same client key always yields the same namespaced key.
-        bonus_idem = f"adminbonus:{idempotency_key}"[:109] if idempotency_key else None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        bonus_idem = _bik(f"adminbonus:{idempotency_key}", 109) if idempotency_key else None
         customer_ids = request.data.get("customer_ids")
         all_customers = bool(request.data.get("all_customers"))
 
@@ -3978,25 +3982,27 @@ class AdminFundTenantView(APIView):
             )
         # H-2: cap at the same 100,000 as the three sibling money views (S2).
         # Quantize first so the fingerprint below is on the quantized value.
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from decimal import Decimal as _Dec
         from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
         try:
-            _fund_amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not _fund_amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (_InvOp, TypeError, ValueError):
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            _fund_amount = parse_cent_exact_amount(request.data.get("amount"))
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if _fund_amount <= _Dec("0") or _fund_amount > MAX_SINGLE_MONEY_CREDIT:
             return Response(
                 {"detail": "Amount must be between 0 and 100000."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         # Server-namespace the caller-supplied key so a chosen value can't collide
         # with another tenant's funding (idempotency is global on the key). Prefix
         # with a server-controlled string scoped to this tenant.
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
         if raw_idem:
-            idempotency_key = f"adminfund:{tenant_id}:{raw_idem}"
+            idempotency_key = _bik(f"adminfund:{tenant_id}:{raw_idem}")
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -4098,7 +4104,7 @@ class AdminCashTopupView(APIView):
     throttle_classes = [AdminSettlementThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from decimal import Decimal as _Dec
 
         from django.db import IntegrityError as _IntegrityError
         from django.utils import timezone as _tz
@@ -4132,10 +4138,10 @@ class AdminCashTopupView(APIView):
             )
 
         try:
-            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (_InvOp, TypeError, ValueError):
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(request.data.get("amount"))
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4162,17 +4168,21 @@ class AdminCashTopupView(APIView):
         settle_up_to = None
         if request.data.get("settle_up_to") is not None:
             try:
-                settle_up_to = _Dec(str(request.data.get("settle_up_to"))).quantize(_Dec("0.01"))
-                if not settle_up_to.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (_InvOp, TypeError, ValueError):
+                from accounts.wallet_service import parse_cent_exact_amount
+
+                settle_up_to = parse_cent_exact_amount(
+                    request.data.get("settle_up_to"))
+            except ValueError:
                 return Response({"detail": "Invalid settle_up_to."}, status=status.HTTP_400_BAD_REQUEST)
             if settle_up_to < _Dec("0"):
                 return Response({"detail": "settle_up_to must not be negative."}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
-            idempotency_key = f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}"[:120]
+            from accounts.wallet_service import bounded_idempotency_key as _bik
+
+            idempotency_key = _bik(
+                f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}")
         else:
             # H-1: no client key — deterministic server fingerprint.
             idempotency_key = _fp(
@@ -4263,7 +4273,7 @@ class AdminSettleCommissionView(APIView):
     throttle_classes = [AdminSettlementThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from decimal import Decimal as _Dec
 
         from accounts.models import Customer as _Customer
         from accounts.wallet_service import (
@@ -4292,10 +4302,10 @@ class AdminSettleCommissionView(APIView):
         amount = None
         if request.data.get("amount") is not None:
             try:
-                amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-                if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (_InvOp, TypeError, ValueError):
+                from accounts.wallet_service import parse_cent_exact_amount
+
+                amount = parse_cent_exact_amount(request.data.get("amount"))
+            except ValueError:
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
                 return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4310,7 +4320,7 @@ class AdminSettleCommissionView(APIView):
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
 
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
             idempotency_key = raw_idem
         else:
@@ -4965,7 +4975,7 @@ class AdminCustomerCreditView(APIView):
     throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, customer_id, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
 
         from accounts.wallet_service import (
             credit_wallet, WalletError, UnverifiedWallet, MAX_SINGLE_MONEY_CREDIT,
@@ -4973,10 +4983,10 @@ class AdminCustomerCreditView(APIView):
         from accounts.models import WalletTransaction
 
         try:
-            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(request.data.get("amount"))
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4988,8 +4998,10 @@ class AdminCustomerCreditView(APIView):
         # idempotency_key column.  Mirrors adminfund/ownertopup namespacing.
         # Truncate to 120 after constructing the full namespaced key so that
         # long client keys (or high-ID customers) never exceed the DB max_length.
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+
         if raw_idem:
-            idem = f"admincredit:{customer_id}:{raw_idem}"[:120]
+            idem = _bik(f"admincredit:{customer_id}:{raw_idem}")
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -5144,7 +5156,7 @@ class AdminWalletVoucherView(APIView):
 
     def post(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from django.utils import timezone as _tz
         import datetime
         from accounts.wallet_service import (
@@ -5161,10 +5173,10 @@ class AdminWalletVoucherView(APIView):
 
         raw_amount = request.data.get("amount")
         try:
-            amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(raw_amount)
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
@@ -5227,7 +5239,8 @@ class AdminWalletVoucherView(APIView):
         from django.core.cache import cache as _idem_cache
         from django.db import IntegrityError, transaction as _idem_tx
         from .models import VoucherBatch
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:128] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        raw_idem = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
         idem_result_key = f"adminvoucher:result:{raw_idem}" if raw_idem else None
         idem_lock_key = f"adminvoucher:lock:{raw_idem}" if raw_idem else None
         # Heavy24 B: bind the batch payload (amount/count/note/expiry
@@ -6920,7 +6933,8 @@ class MarketplacePlaceOrderView(APIView):
         # prior Order with this key already exists inside the tenant schema we
         # return it immediately without re-decrementing stock or re-charging the
         # wallet. This closes the timeout+retry double-order / double-charge gap.
-        _mkt_idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        _mkt_idem_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 64) or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _mkt_checkout_fingerprint,
             checkout_replay_mismatch as _mkt_checkout_mismatch,
@@ -13005,8 +13019,10 @@ class DriverJobStatusUpdateView(APIView):
                     if isinstance(_raw_cash, bool):
                         raise ValueError("bool cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
-                    if not _cash_collected_input.is_finite():
-                        raise ValueError("non-finite cash_collected")
+                    if not _cash_collected_input.is_finite() or (
+                            _cash_collected_input
+                            != _cash_collected_input.quantize(_D("0.01"))):
+                        raise ValueError("sub-cent cash_collected")
                     _cash_collected_input = _cash_collected_input.quantize(_D("0.01"))
                 except Exception:
                     return Response(
@@ -15212,7 +15228,8 @@ class AdminDriverEarningsView(APIView):
         method = str(request.data.get("method") or "cash").strip()
         note = str(request.data.get("note") or "").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
-        idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
         if not idem:
             # H-1: no client key — deterministic server fingerprint. `reference`
             # is part of the fingerprint: two payouts with the same amount but
@@ -15392,7 +15409,7 @@ class DriverCashoutView(APIView):
             return err
         from .driver_service import cashout_error_payload, create_cashout_request, CashoutError
         from .wallet_service import WalletError
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:100]
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()
         try:
             req = create_cashout_request(
                 cust.id, request.data.get("amount"),
@@ -15549,7 +15566,8 @@ class DriverCashHandInView(APIView):
         from .cash_service import CashHandInError, _serialize_handin, initiate_handin
         from .wallet_service import WalletError, server_idempotency_fingerprint
 
-        idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
         if not idem:
             # H-1 pattern: deterministic server fingerprint so a double-tap
             # replays instead of reserving the same cash twice. A genuinely
@@ -17746,13 +17764,13 @@ class CustomerTopUpIntentView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        from decimal import Decimal as _D, InvalidOperation as _IO
+        from decimal import Decimal as _D
         raw = str(request.data.get("amount") or "").strip()
         try:
-            amount = _D(raw).quantize(_D("0.01"))
-            if not amount.is_finite():
-                raise ValueError("non-finite amount")
-        except (_IO, ValueError):
+            from accounts.wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(raw)
+        except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount < _D("10.00") or amount > _D("2000.00"):
             return Response(
@@ -18492,11 +18510,16 @@ class AdminSharedWalletSettlementView(APIView):
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
         try:
+            _tid = request.data.get("tenant_id")
+            if isinstance(_tid, bool) or isinstance(_tid, float):
+                raise ValueError("invalid tenant_id")
+            if not isinstance(request.data.get("idempotency_key"), str):
+                raise ValueError("idempotency_key is required")
             payout, balance = sw.record_owner_payout(
-                tenant_id=int(request.data.get("tenant_id")),
+                tenant_id=int(_tid),
                 amount=request.data.get("amount"),
                 actor_user_id=getattr(request.user, "id", None),
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:160],
+                idempotency_key=request.data.get("idempotency_key"),
                 method=str(request.data.get("method") or "cash"),
                 reference=str(request.data.get("reference") or "")[:160])
         except WalletRealMoneyDisabled as exc:

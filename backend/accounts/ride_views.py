@@ -842,7 +842,7 @@ class RideRateView(APIView):
 
 # Tip guardrails: a tip is optional, positive, and bounded so a fat-fingered or
 # malicious amount can't drain a wallet. Mirrors the courier-fare decimal scale.
-from decimal import Decimal as _Decimal, ROUND_HALF_UP as _ROUND_HALF_UP
+from decimal import Decimal as _Decimal
 
 _TIP_MAX = _Decimal("1000.00")
 _TIP_CENT = _Decimal("0.01")
@@ -875,13 +875,11 @@ class RideTipView(APIView):
             # Gap 15 Dec: quantize inside the try — NaN/Infinity/1e999
             # parse as Decimal but quantize raises InvalidOperation,
             # which previously escaped as a 500 on a money endpoint.
-            if isinstance(request.data.get("amount"), bool):
-                raise ValueError("bool amount")
-            amount = _Decimal(str(request.data.get("amount", "")).strip()).quantize(
-                _TIP_CENT, rounding=_ROUND_HALF_UP
-            )
-            if not amount.is_finite():
-                raise ValueError("non-finite amount")
+            # Heavy27 B: sub-cent refused, not rounded up to a cent
+            # the rider never agreed to pay.
+            from .wallet_service import parse_cent_exact_amount
+
+            amount = parse_cent_exact_amount(request.data.get("amount", ""))
         except Exception:
             return Response(
                 {"detail": "Tip amount must be a number.", "code": "bad_amount"},

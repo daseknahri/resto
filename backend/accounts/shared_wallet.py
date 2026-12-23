@@ -23,6 +23,7 @@ from django.db.models import Sum
 from .models import Customer, OwnerSettlementPayout, SharedWalletEntry
 from .wallet_service import (
     WalletError,
+    bounded_idempotency_key,
     WalletRealMoneyDisabled,
     credit_wallet,
     debit_wallet,
@@ -58,13 +59,13 @@ def _cfg(name, default):
 
 
 def _amount(value):
+    # Heavy27 B: sub-cent refused, not rounded (wallet parity).
+    from .wallet_service import parse_cent_exact_amount
+
     try:
-        amount = Decimal(str(value)).quantize(CENT)
-    except (InvalidOperation, ValueError, TypeError):
-        raise WalletError("invalid amount")
-    if not amount.is_finite():
-        raise WalletError("invalid amount")
-    return amount
+        return parse_cent_exact_amount(value)
+    except ValueError:
+        raise WalletError("invalid amount") from None
 
 
 def _require_enabled():
@@ -154,6 +155,9 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     _require_enabled()
     _require_p2_tenant(tenant_id)
     amount = _amount(amount)
+    if not str(idempotency_key or "").strip():
+        raise WalletError("counter top-up requires an idempotency_key")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 158)
     _existing = SharedWalletEntry.objects.filter(
         group_key=idempotency_key,
         account=SharedWalletEntry.Account.CUSTOMER).first()
@@ -238,6 +242,12 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
+    if not str(idempotency_key or "").strip():
+        raise WalletError("reversal requires an idempotency_key")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 158)
+    if original_group_key:
+        original_group_key = bounded_idempotency_key(
+            original_group_key, 158)
     _replay = _existing_group(
         idempotency_key, SharedWalletEntry.Kind.REVERSAL,
         [(SharedWalletEntry.Account.CUSTOMER, -amount),
@@ -309,6 +319,9 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
+    if not str(idempotency_key or "").strip():
+        raise WalletError("payout requires an idempotency_key")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 160)
     # Serialise concurrent payouts for one tenant on its row lock, so the
     # balance check below cannot be raced into an overdraft.
     from tenancy.models import Tenant
@@ -337,7 +350,8 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
         tenant_id=tenant_id, amount=amount, method=method,
         reference=reference or "", idempotency_key=idempotency_key,
         actor_user_id=actor_user_id)
-    _post(f"payout:{idempotency_key}", SharedWalletEntry.Kind.OWNER_PAYOUT, [
+    _post(bounded_idempotency_key(f"payout:{idempotency_key}", 160),
+          SharedWalletEntry.Kind.OWNER_PAYOUT, [
         (SharedWalletEntry.Account.OWNER, -amount),
         (SharedWalletEntry.Account.PLATFORM, amount),
     ], tenant_id=tenant_id, actor_user_id=actor_user_id, reference=reference)

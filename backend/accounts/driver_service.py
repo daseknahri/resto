@@ -407,6 +407,10 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
+    if idempotency_key:
+        from .wallet_service import bounded_idempotency_key as _bik
+
+        idempotency_key = _bik(str(idempotency_key).strip()) or None
 
     def _replay_or_reject(existing):
         # DriverPayout.idempotency_key is a GLOBAL unique column on the shared schema and the
@@ -632,7 +636,9 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         raise CashoutError(
             "Cash-out code lifetime is invalid", code="bad_ttl")
     amount = _money(amount)
-    _idem_key = str(idempotency_key or "").strip()[:120] or None
+    from .wallet_service import bounded_idempotency_key as _bik
+
+    _idem_key = _bik(str(idempotency_key or "").strip()) or None
 
     def _cashout_replay(existing):
         if existing.driver_id != int(driver_id) or _money(existing.amount) != amount:
