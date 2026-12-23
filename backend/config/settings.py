@@ -508,7 +508,13 @@ CELERY_BEAT_SCHEDULE = {
     "prune-customer-ratings": {
         "task": "cron.prune_customer_ratings",
         "schedule": 86400.0,  # daily — delete rows older than 365 days (command default)
+    },    # Next19 C carried: blank terminal-job dropoff addresses after
+    # the 30-day dispute window (command default); was unscheduled.
+    "prune-driver-history-addresses": {
+        "task": "cron.prune_driver_history_addresses",
+        "schedule": 86400.0,  # daily
     },
+
 }
 
 # ── Session store ──────────────────────────────────────────────────────────────
