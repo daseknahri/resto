@@ -101,6 +101,10 @@ class Command(BaseCommand):
             for driver in Customer.objects.filter(
                 is_driver=True, driver_car_approved=True,
             ).filter(warn_q):
+                # Next23 C carried: only an actually-sent warning
+                # counts -- a held claim (already warned this expiry)
+                # sent nothing, and counting it overstated the log.
+                _sent_any = dry_run
                 if not dry_run:
                     for _kind, _expiry in (
                         ("licence", driver.driver_licence_expiry),
@@ -135,6 +139,10 @@ class Command(BaseCommand):
                                 cache.delete(_claim)
                             except Exception:
                                 pass
+                        else:
+                            _sent_any = True
+                if not _sent_any:
+                    continue
                 warned += 1
                 self.stdout.write(
                     f"[check_car_doc_expiry] {'(dry) ' if dry_run else ''}warned driver {driver.id}"
