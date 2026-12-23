@@ -244,6 +244,17 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
          (SharedWalletEntry.Account.OWNER, amount)],
         customer_id=int(customer_id), tenant_id=int(tenant_id))
     if _replay is not None:
+        # Heavy24 B: the reversal is bound to its ORIGINAL top-up group;
+        # replaying the key against a different original is a changed
+        # payload, not a retry.
+        if original_group_key and any(
+                str(e.reference or "") != f"reverses:{original_group_key}"[:160]
+                for e in _replay):
+            err = WalletError(
+                "idempotency key mismatch: already used for a different "
+                "counter top-up reversal payload")
+            err.code = "idempotency_mismatch"
+            raise err
         from .models import WalletTransaction
         tx = WalletTransaction.objects.filter(
             idempotency_key=f"{idempotency_key}:w").first()
@@ -305,8 +316,19 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
     existing = OwnerSettlementPayout.objects.filter(
         idempotency_key=idempotency_key).first()
     if existing:
-        if existing.tenant_id != int(tenant_id) or existing.amount != amount:
-            raise WalletError("idempotency key collision: different payout")
+        # Heavy24 B: method/reference are payout identity too (driver
+        # payout parity) -- a bank payout re-recorded as cash under
+        # the same key reconciles wrong.
+        if (existing.tenant_id != int(tenant_id)
+                or existing.amount != amount
+                or str(existing.method or "cash") != str(method or "cash")
+                or (reference and str(existing.reference or "").strip()
+                    != str(reference).strip())):
+            err = WalletError(
+                "idempotency key mismatch: already used for a different "
+                "owner payout payload")
+            err.code = "idempotency_mismatch"
+            raise err
         return existing, owner_settlement_balance(tenant_id)
     balance = owner_settlement_balance(tenant_id)
     if amount > balance:

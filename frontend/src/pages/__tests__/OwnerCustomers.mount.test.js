@@ -483,10 +483,15 @@ describe("OwnerCustomers — G4b-C (B-22 / B-23)", () => {
     await findButtonByText(wrapper, "ownerCustomers.grantPointsSubmit").trigger("click");
     await flushPromises();
     expect(useConfirmModal().visible.value).toBe(false);
-    expect(api.post).toHaveBeenCalledWith("/owner/customers/101/loyalty-grant/", {
-      delta: 25,
-      reason: "Good customer",
-    });
+    // Heavy24 B: the grant carries a payload-bound idempotency key.
+    expect(api.post).toHaveBeenCalledWith(
+      "/owner/customers/101/loyalty-grant/",
+      expect.objectContaining({
+        delta: 25,
+        reason: "Good customer",
+        idempotency_key: expect.any(String),
+      }),
+    );
     expect(wrapper.text()).not.toContain("ownerCustomers.grantPointsTitle");
   });
 
@@ -501,10 +506,14 @@ describe("OwnerCustomers — G4b-C (B-22 / B-23)", () => {
     useConfirmModal()._settle(true);
     await flushPromises();
     await flushPromises();
-    expect(api.post).toHaveBeenCalledWith("/owner/customers/101/loyalty-grant/", {
-      delta: -5,
-      reason: "",
-    });
+    expect(api.post).toHaveBeenCalledWith(
+      "/owner/customers/101/loyalty-grant/",
+      expect.objectContaining({
+        delta: -5,
+        reason: "",
+        idempotency_key: expect.any(String),
+      }),
+    );
   });
 
   // ── B-23: declining the negative-grant confirm posts nothing ─────────────

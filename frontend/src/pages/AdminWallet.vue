@@ -483,7 +483,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import adminApi from '../lib/adminApi';
 import { formatCurrencyString } from '../lib/intlFormatters';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
@@ -528,6 +528,7 @@ const fetchVouchers = async () => {
 };
 
 const generateVouchers = async () => {
+  if (voucherGenerating.value) return; // double-tap guard
   voucherGenError.value = '';
   const amount = parseFloat(voucherAmount.value);
   if (!amount || amount <= 0) {
@@ -555,12 +556,16 @@ const generateVouchers = async () => {
   });
   if (!okVouchers) return;
   voucherGenerating.value = true;
-  if (!voucherKey) voucherKey = newIdempotencyKey();
+  // Payload-bound: editing count/amount/note/expiry after a failure
+  // mints a fresh key instead of replaying the old batch.
+  voucherKey = boundIdempotencyKey(voucherKey, [
+    count, amount.toFixed(2), voucherNote.value.trim(), voucherExpiry.value,
+  ]);
   try {
     const payload = {
       count,
       amount: amount.toFixed(2),
-      idempotency_key: voucherKey,
+      idempotency_key: voucherKey.key,
     };
     if (voucherNote.value.trim()) payload.note = voucherNote.value.trim();
     if (voucherExpiry.value) payload.expires_at = new Date(voucherExpiry.value).toISOString();
@@ -617,6 +622,7 @@ const fetchTenants = async () => {
 };
 
 const fundFloat = async () => {
+  if (fundSaving.value) return; // double-tap guard
   fundError.value = '';
   const amount = parseFloat(fundAmount.value);
   if (!fundTenantId.value) {
@@ -636,13 +642,15 @@ const fundFloat = async () => {
   });
   if (!okFund) return;
   fundSaving.value = true;
-  if (!fundKey) fundKey = newIdempotencyKey();
+  fundKey = boundIdempotencyKey(fundKey, [
+    fundTenantId.value, amount.toFixed(2), fundNote.value.trim(),
+  ]);
   try {
     const res = await adminApi.post('/admin/wallet/fund-tenant/', {
       tenant_id: fundTenantId.value,
       amount: amount.toFixed(2),
       note: fundNote.value.trim() || t('adminWallet.fundDefaultNote'),
-      idempotency_key: fundKey,
+      idempotency_key: fundKey.key,
     });
     // Reflect the new float on the selected tenant in the dropdown.
     const idx = fundTenants.value.findIndex((tn) => tn.id === fundTenantId.value);
@@ -779,6 +787,7 @@ const openBonus = (c) => {
 };
 
 const issueBonus = async () => {
+  if (bonusSaving.value) return; // double-tap guard
   bonusError.value = '';
   const amount = parseFloat(bonusAmount.value);
   if (!amount || amount <= 0) {
@@ -793,13 +802,15 @@ const issueBonus = async () => {
   });
   if (!okBonus) return;
   bonusSaving.value = true;
-  if (!bonusKey) bonusKey = newIdempotencyKey();
+  bonusKey = boundIdempotencyKey(bonusKey, [
+    bonusTarget.value.id, amount.toFixed(2), bonusNote.value.trim(),
+  ]);
   try {
     await api.post('/admin/wallet/bonus/', {
       customer_ids: [bonusTarget.value.id],
       amount: amount.toFixed(2),
       note: bonusNote.value.trim() || t('adminWallet.defaultNote'),
-      idempotency_key: bonusKey,
+      idempotency_key: bonusKey.key,
     });
     bonusKey = null; // confirmed — next bonus gets a fresh key
     toast.show(t('adminWallet.bonusSuccess'));

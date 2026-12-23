@@ -3768,10 +3768,65 @@ class AdminWalletBonusView(APIView):
                 # wins. Acquired AFTER the empty-batch check (OPS-5d review) so a no-op 400 never
                 # holds the lock and a corrected retry isn't falsely deduped; NOT released on
                 # success — it expires, and the DB unique key is the permanent durable guard.
+                # Heavy24 B: payload fingerprint + prior-row check, shared
+                # by the mutex-miss path and the under-lock re-check. The
+                # mutex is held 60s after success, so a replay inside that
+                # window lands on the mutex path -- it must still prove
+                # the payload matches before answering duplicate.
+                from accounts.wallet_service import payload_fingerprint as _pfp
+                # all_customers binds the INTENT ("all"), not the
+                # resolved set: a retry after a new customer verifies
+                # is the same payload and must duplicate, not refuse
+                # (and never re-credit the originals).
+                _bonus_fp = _pfp(
+                    "bonus", amount,
+                    "all" if all_customers and not customer_ids
+                    else ",".join(str(i) for i in ids))
+
+                def _bonus_prior_response():
+                    _prior_rows = list(WalletTransaction.objects.filter(
+                        idempotency_key__startswith=f"{bonus_idem}:"
+                    ))
+                    if not _prior_rows:
+                        return None
+                    _prior_fp = next(
+                        (r.idempotency_fingerprint for r in _prior_rows
+                         if isinstance(r.idempotency_fingerprint, str)
+                         and r.idempotency_fingerprint), "")
+                    _same = (
+                        _prior_fp == _bonus_fp if _prior_fp else (
+                            # Legacy rows: an all_customers retry cannot
+                            # prove the original set (it grows), so bind
+                            # amount+type only there.
+                            (all_customers and not customer_ids
+                             or sorted(r.customer_id for r in _prior_rows)
+                             == ids)
+                            and all(r.amount == amount for r in _prior_rows)
+                            and all(
+                                r.type == WalletTransaction.Type.BONUS
+                                for r in _prior_rows)))
+                    if not _same:
+                        return Response(
+                            {"detail": "idempotency key mismatch: already "
+                                       "used for a different bonus payload",
+                             "code": "idempotency_mismatch"},
+                            status=status.HTTP_409_CONFLICT)
+                    return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+
                 _lock_key = f"walletbonus:{bonus_idem}"
                 _lock_holder["key"] = _lock_key
                 if not cache.add(_lock_key, "1", 60):
-                    return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                    _prior_resp = _bonus_prior_response()
+                    if _prior_resp is not None:
+                        return _prior_resp
+                    # No committed rows yet: the first submit is still in
+                    # flight. A duplicate success here would lie about a
+                    # payload nobody has verified -- refuse retryable.
+                    return Response(
+                        {"detail": "A bonus with this idempotency key is "
+                                   "already being processed.",
+                         "code": "idempotency_in_progress"},
+                        status=status.HTTP_409_CONFLICT)
                 # R13 M-5: lock every target customer row BEFORE the dedup
                 # check, in ascending id order. The old order (exists() check,
                 # then bulk F() update + read-back) let a racing same-key
@@ -3788,12 +3843,11 @@ class AdminWalletBonusView(APIView):
                     cid: Customer.objects.select_for_update().get(pk=cid)
                     for cid in ids
                 }
-                # Idempotency: a repeated submit with the same key (double-click, retry) must
-                # not credit real money twice. Per-customer keys are derived from the batch key.
-                if WalletTransaction.objects.filter(
-                    idempotency_key__startswith=f"{bonus_idem}:"
-                ).exists():
-                    return Response({"issued_to": 0, "amount": str(amount), "note": note, "duplicate": True})
+                # Idempotency re-check under the row locks (payload-bound,
+                # see _bonus_prior_response above).
+                _prior_resp = _bonus_prior_response()
+                if _prior_resp is not None:
+                    return _prior_resp
                 # OPS-5b: populate balance_after for ledger reconcilability.
                 # Per-customer increment under the row lock (see above); the
                 # idempotency key format {idempotency_key}:{cid} is preserved.
@@ -3813,6 +3867,7 @@ class AdminWalletBonusView(APIView):
                         # bonus_idem is always set now (client key or server fingerprint),
                         # so every ledger row is durably deduped on this per-customer key.
                         idempotency_key=f"{bonus_idem}:{cid}",
+                        idempotency_fingerprint=_bonus_fp,
                     )
                     for cid in ids
                 ])
@@ -4116,6 +4171,8 @@ class AdminCashTopupView(APIView):
                 {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
                 status=(status.HTTP_403_FORBIDDEN
                         if _wcode == "wallet_real_money_disabled"
+                        else status.HTTP_409_CONFLICT
+                        if _wcode == "idempotency_mismatch"
                         else status.HTTP_400_BAD_REQUEST))
         except _IntegrityError:
             # Concurrent same-reference race: the unique constraint is the backstop.
@@ -5126,17 +5183,62 @@ class AdminWalletVoucherView(APIView):
         raw_idem = str(request.data.get("idempotency_key") or "").strip()[:128] or None
         idem_result_key = f"adminvoucher:result:{raw_idem}" if raw_idem else None
         idem_lock_key = f"adminvoucher:lock:{raw_idem}" if raw_idem else None
+        # Heavy24 B: bind the batch payload (amount/count/note/expiry
+        # spec). A replay with a changed payload refuses 409 instead of
+        # handing back the first batch's codes as if it were the new one.
+        from accounts.wallet_service import payload_fingerprint as _pfp
+        _expiry_spec = (
+            str(expires_at_raw) if expires_at_raw
+            else f"days:{expires_days}" if expires_days is not None
+            and str(expires_days) != "" else "none")
+        _voucher_fp = _pfp("voucher_batch", amount, count, note, _expiry_spec)
+
+        def _voucher_mismatch():
+            return Response(
+                {"detail": "idempotency key mismatch: already used for a "
+                           "different voucher batch payload",
+                 "code": "idempotency_mismatch"},
+                status=status.HTTP_409_CONFLICT)
+
+        def _voucher_payload_matches(result, stored_fp=""):
+            if isinstance(stored_fp, str) and stored_fp:
+                return stored_fp == _voucher_fp
+            # Legacy batch (no fingerprint): compare the stored result.
+            # Expiry only when an absolute expires_at was requested --
+            # expires_days recomputes from now on every retry.
+            if str(result.get("amount")) != str(amount):
+                return False
+            if int(result.get("created") or 0) != count:
+                return False
+            if expires_at_raw and result.get("expires_at") != (
+                    expires_at.isoformat() if expires_at else None):
+                return False
+            return True
+
         if raw_idem:
             cached = _idem_cache.get(idem_result_key)
             if cached is not None:
+                if not _voucher_payload_matches(
+                        cached, cached.get("_fp", "")):
+                    return _voucher_mismatch()
                 # Exact replay of an already-completed batch — return the same codes
                 # without minting a second batch.
-                return Response({**cached, "idempotent_replay": True}, status=status.HTTP_200_OK)
+                _cached_out = {k: v for k, v in cached.items() if k != "_fp"}
+                return Response({**_cached_out, "idempotent_replay": True}, status=status.HTTP_200_OK)
             # Cache miss can mean "never seen" OR "seen but evicted". Consult the durable
             # record before minting: a committed batch replays even with a cold cache.
             prior = VoucherBatch.objects.filter(idempotency_key=raw_idem).first()
             if prior is not None:
-                _idem_cache.set(idem_result_key, prior.result, ADMIN_VOUCHER_IDEM_TTL)
+                if not _voucher_payload_matches(
+                        prior.result, prior.idempotency_fingerprint):
+                    return _voucher_mismatch()
+                _idem_cache.set(
+                    idem_result_key,
+                    {**prior.result, "_fp": (
+                        prior.idempotency_fingerprint
+                        if isinstance(prior.idempotency_fingerprint, str)
+                        else "")},
+                    ADMIN_VOUCHER_IDEM_TTL)
                 return Response({**prior.result, "idempotent_replay": True}, status=status.HTTP_200_OK)
             if not _idem_cache.add(idem_lock_key, "1", ADMIN_VOUCHER_IDEM_TTL):
                 # This key is already in flight (a true concurrent double-submit) and its
@@ -5167,13 +5269,24 @@ class AdminWalletVoucherView(APIView):
                     # Claim the key durably. A prior COMMITTED batch with this key (or a
                     # racing insert) violates the unique constraint → IntegrityError rolls
                     # back these just-minted vouchers and we replay the original below.
-                    VoucherBatch.objects.create(idempotency_key=raw_idem, result=payload)
+                    VoucherBatch.objects.create(
+                        idempotency_key=raw_idem, result=payload,
+                        idempotency_fingerprint=_voucher_fp)
         except IntegrityError:
             if idem_lock_key:
                 _idem_cache.delete(idem_lock_key)
             prior = VoucherBatch.objects.filter(idempotency_key=raw_idem).first()
             if prior is not None:
-                _idem_cache.set(idem_result_key, prior.result, ADMIN_VOUCHER_IDEM_TTL)
+                if not _voucher_payload_matches(
+                        prior.result, prior.idempotency_fingerprint):
+                    return _voucher_mismatch()
+                _idem_cache.set(
+                    idem_result_key,
+                    {**prior.result, "_fp": (
+                        prior.idempotency_fingerprint
+                        if isinstance(prior.idempotency_fingerprint, str)
+                        else "")},
+                    ADMIN_VOUCHER_IDEM_TTL)
                 return Response({**prior.result, "idempotent_replay": True}, status=status.HTTP_200_OK)
             raise
         except Exception:
@@ -5191,7 +5304,9 @@ class AdminWalletVoucherView(APIView):
         )
         if raw_idem:
             # Warm the cache so an exact replay returns the same codes without a DB hit.
-            _idem_cache.set(idem_result_key, payload, ADMIN_VOUCHER_IDEM_TTL)
+            _idem_cache.set(
+                idem_result_key, {**payload, "_fp": _voucher_fp},
+                ADMIN_VOUCHER_IDEM_TTL)
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
@@ -15196,8 +15311,12 @@ class DriverCashoutView(APIView):
             return err
         from .driver_service import cashout_error_payload, create_cashout_request, CashoutError
         from .wallet_service import WalletError
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:100]
         try:
-            req = create_cashout_request(cust.id, request.data.get("amount"))
+            req = create_cashout_request(
+                cust.id, request.data.get("amount"),
+                idempotency_key=(
+                    f"cashout:{cust.id}:{_raw_idem}" if _raw_idem else None))
         except CashoutError as e:
             return Response(cashout_error_payload(e), status=status.HTTP_400_BAD_REQUEST)
         except WalletError as e:

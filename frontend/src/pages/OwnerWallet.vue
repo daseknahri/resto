@@ -388,7 +388,7 @@ import { useToastStore } from '../stores/toast';
 import { useTenantStore } from '../stores/tenant';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 
 const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
@@ -466,11 +466,15 @@ const doCounterTopup = async () => {
   });
   if (!okCounter) return;
   saving.value = true;
-  if (!counterTopupKey) counterTopupKey = newIdempotencyKey();
+  // Payload-bound: editing customer/amount/note after a failure mints
+  // a fresh key instead of replaying the old counter top-up.
+  counterTopupKey = boundIdempotencyKey(counterTopupKey, [
+    selected.value.id, amount.toFixed(2), topupNote.value.trim(),
+  ]);
   try {
     const res = await api.post('/owner/wallet/shared/', {
       customer_id: selected.value.id, amount: amount.toFixed(2),
-      note: topupNote.value.trim(), idempotency_key: counterTopupKey,
+      note: topupNote.value.trim(), idempotency_key: counterTopupKey.key,
     });
     selected.value = { ...selected.value, wallet_balance: res.data.new_balance };
     const idx = searchResults.value.findIndex((c) => c.id === selected.value.id);
@@ -774,13 +778,15 @@ const doTopup = async () => {
   });
   if (!okTopup) return;
   saving.value = true;
-  if (!topupKey) topupKey = newIdempotencyKey();
+  topupKey = boundIdempotencyKey(topupKey, [
+    selected.value.id, amount.toFixed(2), topupNote.value.trim(),
+  ]);
   try {
     const res = await api.post('/owner/wallet/topup/', {
       customer_id: selected.value.id,
       amount: amount.toFixed(2),
       note: topupNote.value.trim() || t('ownerWallet.defaultNote'),
-      idempotency_key: topupKey,
+      idempotency_key: topupKey.key,
     });
     // Update the displayed balance
     selected.value = { ...selected.value, wallet_balance: res.data.new_balance };

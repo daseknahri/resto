@@ -15,3 +15,21 @@ export function newIdempotencyKey() {
   }
   return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
+
+/**
+ * Payload-bound idempotency key (heavy24 B).
+ *
+ * Keep the returned object between attempts: an exact retry (same
+ * fingerprint parts) reuses the key so the server replays instead of
+ * moving money twice, while editing the amount/target/etc. after a
+ * failure mints a FRESH key -- the changed payload is a new money
+ * movement and must never replay under the old key (the server now
+ * refuses that as idempotency_mismatch). Discard (null) on success.
+ */
+export function boundIdempotencyKey(current, fingerprintParts) {
+  const fingerprint = JSON.stringify(fingerprintParts);
+  if (current && current.key && current.fingerprint === fingerprint) {
+    return current;
+  }
+  return { key: newIdempotencyKey(), fingerprint };
+}

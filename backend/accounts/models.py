@@ -266,6 +266,10 @@ class WalletTransaction(models.Model):
     # webhook): a repeat with the same key reuses the original row instead of
     # double-crediting. balance_after snapshots the running balance for audit.
     idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    # Heavy24 B: hash of the money payload this key was minted for.
+    # A replay with a different payload refuses instead of silently
+    # returning this row. Blank = legacy row (stored-field checks).
+    idempotency_fingerprint = models.CharField(max_length=64, blank=True, default="")
     balance_after = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     currency = models.CharField(max_length=8, default="MAD")
     # Consumer vertical (food/shops/pharmacy/rides/courier/driver) this money
@@ -388,6 +392,9 @@ class DriverCashoutRequest(models.Model):
     tenant_id = models.IntegerField(null=True, blank=True, db_index=True)
     actor_user_id = models.IntegerField(null=True, blank=True)
     wallet_tx_id = models.IntegerField(null=True, blank=True)
+    # Heavy24 B: client dedupe for the create call -- a lost-response
+    # retry replays this request (same code) instead of already_pending.
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(db_index=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
@@ -856,6 +863,10 @@ class TenantFloatTransaction(models.Model):
     # Who initiated the movement (platform admin for FUND, owner/staff for DISTRIBUTION).
     actor_user_id = models.IntegerField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    # Heavy24 B: hash of the money payload this key was minted for.
+    # A replay with a different payload refuses instead of silently
+    # returning this row. Blank = legacy row (stored-field checks).
+    idempotency_fingerprint = models.CharField(max_length=64, blank=True, default="")
     reference = models.CharField(max_length=120, blank=True)
     note = models.CharField(max_length=200, blank=True)
     currency = models.CharField(max_length=8, default="MAD")
@@ -922,6 +933,10 @@ class PlatformBalanceTransaction(models.Model):
     # Who initiated it (platform admin for PAYOUT/ADJUSTMENT; None for system CAPTURE/REVERSAL).
     actor_user_id = models.IntegerField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    # Heavy24 B: hash of the money payload this key was minted for.
+    # A replay with a different payload refuses instead of silently
+    # returning this row. Blank = legacy row (stored-field checks).
+    idempotency_fingerprint = models.CharField(max_length=64, blank=True, default="")
     reference = models.CharField(max_length=120, blank=True)
     note = models.CharField(max_length=200, blank=True)
     currency = models.CharField(max_length=8, default="MAD")
@@ -1005,6 +1020,10 @@ class PartnerCashReceipt(models.Model):
     received_at = models.DateTimeField()
     wallet_transaction_id = models.IntegerField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=120, unique=True)
+    # Heavy24 B: hash of the money payload this key was minted for.
+    # A replay with a different payload refuses instead of silently
+    # returning this row. Blank = legacy row (stored-field checks).
+    idempotency_fingerprint = models.CharField(max_length=64, blank=True, default="")
     note = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -1079,6 +1098,10 @@ class VoucherBatch(models.Model):
     """
 
     idempotency_key = models.CharField(max_length=160, unique=True)
+    # Heavy24 B: hash of the money payload this key was minted for.
+    # A replay with a different payload refuses instead of silently
+    # returning this row. Blank = legacy row (stored-field checks).
+    idempotency_fingerprint = models.CharField(max_length=64, blank=True, default="")
     result = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
 

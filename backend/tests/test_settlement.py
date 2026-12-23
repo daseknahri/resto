@@ -405,7 +405,10 @@ class TestCashTopup(_SettlementDBBase):
         )
         self.assertEqual(self._wallet(cust), Decimal("100.00"))
 
-    def test_replay_different_amount_returns_original(self):
+    def test_replay_different_amount_refused(self):
+        # Heavy24 B: replaying a key with a DIFFERENT amount refuses
+        # (409 idempotency_mismatch) instead of silently returning the
+        # original receipt as if the new amount had been recorded.
         cust = self._customer()
         self._link(cust)
         r1 = self._post_cash(
@@ -415,8 +418,8 @@ class TestCashTopup(_SettlementDBBase):
         r2 = self._post_cash(
             self._cash_body(amount="150.00", idempotency_key="k-replay-2")
         )
-        self.assertEqual(r2.status_code, status.HTTP_200_OK, r2.data)
-        self.assertTrue(r2.data.get("duplicate"))
+        self.assertEqual(r2.status_code, status.HTTP_409_CONFLICT, r2.data)
+        self.assertEqual(r2.data.get("code"), "idempotency_mismatch")
         self.assertEqual(PartnerCashReceipt.objects.count(), 1)
         self.assertEqual(PartnerCashReceipt.objects.get().amount, Decimal("100.00"))
         self.assertEqual(self._wallet(cust), Decimal("100.00"))

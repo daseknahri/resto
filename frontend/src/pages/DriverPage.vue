@@ -1306,6 +1306,7 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import { usePromptModal } from '../composables/usePromptModal';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import api, { extractApiErrorMessage } from '../lib/api';
+import { boundIdempotencyKey } from '../lib/idempotency';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
 import { DRIVER_LOCALE_OPTIONS, DRIVER_DEFAULT_LOCALE } from '../i18n/config';
@@ -2006,6 +2007,9 @@ const cashoutModalError = ref('');
 // The cash-out modal UI (dialog + focus trap) lives in DriverCashoutModal; the parent
 // keeps the amount / error state (read+written by submitCashout) and open/return-focus.
 let _cashoutReturnFocus = null;
+// Payload-bound cash-out create key: a lost-response retry replays the
+// same request/code; editing the amount mints a fresh key.
+let cashoutKey = null;
 
 const closeCashoutModal = () => {
   cashoutModalOpen.value = false;
@@ -2022,8 +2026,12 @@ const submitCashout = async () => {
   }
   cashoutModalError.value = '';
   busy.value = true;
+  cashoutKey = boundIdempotencyKey(cashoutKey, [amount.toFixed(2)]);
   try {
-    const { data } = await api.post('/driver/cashout/', { amount });
+    const { data } = await api.post('/driver/cashout/', {
+      amount, idempotency_key: cashoutKey.key,
+    });
+    cashoutKey = null; // confirmed — next cash-out gets a fresh key
     cashout.value = data;
     closeCashoutModal();
     toast.show(t('driver.cashOutSubmitted'), 'success');

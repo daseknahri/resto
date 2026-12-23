@@ -1406,7 +1406,7 @@ import { useTenantStore } from '../stores/tenant';
 import { useToastStore } from '../stores/toast';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { safeExternalUrl } from '../lib/escape';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 import { useCustomerPush } from '../composables/useCustomerPush';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useReorder } from '../composables/useReorder';
@@ -2061,9 +2061,11 @@ const redeemPoints = async () => {
     return;
   }
   redeeming.value = true;
-  if (!redeemKey) redeemKey = newIdempotencyKey();
+  // Payload-bound: editing the points after a failure mints a fresh
+  // key instead of replaying the old redemption.
+  redeemKey = boundIdempotencyKey(redeemKey, [pts]);
   try {
-    const res = await api.post('/customer/loyalty/redeem/', { points: pts, idempotency_key: redeemKey });
+    const res = await api.post('/customer/loyalty/redeem/', { points: pts, idempotency_key: redeemKey.key });
     if (customerStore.customer) {
       customerStore.setCustomer({
         ...customerStore.customer,
@@ -2386,13 +2388,15 @@ const sendCredit = async () => {
   });
   if (!ok) return;
   sending.value = true;
-  if (!sendKey) sendKey = newIdempotencyKey();
+  sendKey = boundIdempotencyKey(sendKey, [
+    recipientPhone, amount.toFixed(2), sendNote.value.trim(),
+  ]);
   try {
     const res = await api.post('/customer/wallet/transfer/', {
       recipient_phone: recipientPhone,
       amount: amount.toFixed(2),
       note: sendNote.value.trim(),
-      idempotency_key: sendKey,
+      idempotency_key: sendKey.key,
     });
     if (res.data.new_balance !== undefined && customerStore.customer) {
       customerStore.setCustomer({ ...customerStore.customer, wallet_balance: res.data.new_balance });

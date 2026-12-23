@@ -605,9 +605,16 @@ def _raise_if_cashout_exceeds_net(driver_id, amount, balance):
     return net, held
 
 
-def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS):
+def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS,
+                           idempotency_key=None):
     """Driver requests a cash-out: validates wallet ≥ CASHOUT_MIN and amount ≤ balance,
-    then creates a PENDING request with a short code. Returns the DriverCashoutRequest."""
+    then creates a PENDING request with a short code. Returns the DriverCashoutRequest.
+
+    Heavy24 B: with an idempotency_key, a lost-response retry replays
+    the original request (same code, even if already paid) instead of
+    already_pending; the same key with a different driver/amount
+    refuses idempotency_mismatch. The key is namespaced per driver by
+    the caller view; the identity check here is the authority."""
     from datetime import timedelta
     from django.db import IntegrityError
     from django.utils import timezone
@@ -615,6 +622,20 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
     from .models import Customer, DriverCashoutRequest
 
     amount = _money(amount)
+    _idem_key = str(idempotency_key or "").strip()[:120] or None
+
+    def _cashout_replay(existing):
+        if existing.driver_id != int(driver_id) or _money(existing.amount) != amount:
+            raise CashoutError(
+                "This idempotency key was already used for a different "
+                "cash-out.", code="idempotency_mismatch")
+        return existing
+
+    if _idem_key:
+        _prior = DriverCashoutRequest.objects.filter(
+            idempotency_key=_idem_key).first()
+        if _prior is not None:
+            return _cashout_replay(_prior)
     # Lock the driver's row so the "one live cash-out at a time" check + create are
     # ATOMIC. Without the lock, two concurrent requests (double-tap / two tabs) can
     # each pass the duplicate-pending check and mint two live codes against one
@@ -623,6 +644,11 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         cust = Customer.objects.select_for_update().filter(pk=driver_id).first()
         if cust is None:
             raise CashoutError("driver not found", code="not_found")
+        if _idem_key:
+            _prior = DriverCashoutRequest.objects.filter(
+                idempotency_key=_idem_key).first()
+            if _prior is not None:
+                return _cashout_replay(_prior)
         # Only approved drivers may extract cash (defense-in-depth; earning already requires approval).
         if not getattr(cust, "driver_approved", False):
             raise CashoutError("Your driver account isn't approved yet", code="not_approved")
@@ -702,6 +728,7 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
                         driver_id=driver_id,
                         amount=amount,
                         code=candidate,
+                        idempotency_key=_idem_key,
                         expires_at=timezone.now() + timedelta(seconds=ttl_seconds),
                     )
             except IntegrityError:
@@ -768,6 +795,18 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             .first()
         )
         if req is None:
+            # Heavy24 B double-tap / lost-response guard: the SAME tenant
+            # re-confirming a code it already paid replays the paid
+            # request (no second debit, no brute-force failure count --
+            # an honest retry must not lock the actor out). A paid code
+            # probed by a DIFFERENT tenant stays not_found + failure.
+            _paid = (
+                DriverCashoutRequest.objects.select_for_update()
+                .filter(code=code, status=DriverCashoutRequest.Status.PAID,
+                        tenant_id=tenant_id)
+                .order_by("-resolved_at", "-id").first())
+            if _paid is not None:
+                return _paid
             _record_failure()
             raise CashoutError("No pending cash-out for that code", code="not_found")
         if _cashout_request_dead(req, now) or (

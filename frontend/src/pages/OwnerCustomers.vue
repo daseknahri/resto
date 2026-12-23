@@ -455,6 +455,7 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
+import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { toWaPhone } from "../lib/phone";
 
@@ -715,6 +716,9 @@ const grantModal = reactive({
 // Focus moves into the dialog on open, Tab stays inside, focus returns
 // to the grant button on close (aria-modal without this was a lie).
 useFocusTrap(grantDialogRef, () => grantModal.open);
+// Payload-bound grant key: exact retry replays server-side, editing
+// customer/delta/reason after a failure mints a fresh key.
+let grantKey = null;
 const openGrantPoints = (c) => {
   grantModal.open = true;
   grantModal.customerId = c.customer_id;
@@ -754,11 +758,16 @@ const submitGrantPoints = async () => {
   }
   grantModal.loading = true;
   grantModal.error = "";
+  grantKey = boundIdempotencyKey(grantKey, [
+    grantModal.customerId, delta, grantModal.reason.trim(),
+  ]);
   try {
     const res = await api.post(`/owner/customers/${grantModal.customerId}/loyalty-grant/`, {
       delta,
       reason: grantModal.reason.trim(),
+      idempotency_key: grantKey.key,
     });
+    grantKey = null; // confirmed — next grant gets a fresh key
     // update in-place so the card reflects the new balance immediately
     const idx = customers.value.findIndex((x) => x.customer_id === grantModal.customerId);
     if (idx >= 0) customers.value[idx] = { ...customers.value[idx], loyalty_points: res.data.loyalty_points };
