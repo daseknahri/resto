@@ -5191,12 +5191,33 @@ class AdminWalletVoucherView(APIView):
         if amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount exceeds the maximum allowed per voucher (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Heavy28 B: garbage count coerced into a real mint
+        # (count="abc" -> 1, 2.9 -> 2, True -> 1, 0/51 clamped).
+        for _field in ("note", "idempotency_key"):
+            _val = request.data.get(_field)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
 
-        try:
-            count = max(1, min(50, int(request.data.get("count") or 1)))
-        except (ValueError, TypeError):
+        _raw_count = request.data.get("count")
+        if _raw_count is None or _raw_count == "":
             count = 1
+        elif isinstance(_raw_count, bool) or isinstance(_raw_count, float) \
+                or not (isinstance(_raw_count, int)
+                        or (isinstance(_raw_count, str)
+                            and _raw_count.strip().isascii()
+                            and _raw_count.strip().isdigit())):
+            return Response(
+                {"detail": "count must be a whole number."},
+                status=status.HTTP_400_BAD_REQUEST)
+        else:
+            count = int(_raw_count)
+            if count < 1 or count > 50:
+                return Response(
+                    {"detail": "count must be between 1 and 50."},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         expires_at = None
         # Accept either an ISO datetime string (expires_at) or a day count (expires_days)
@@ -5220,13 +5241,19 @@ class AdminWalletVoucherView(APIView):
                     {"detail": "expires_at must be in the future."}, status=status.HTTP_400_BAD_REQUEST
                 )
         elif expires_days is not None and str(expires_days) != "":
-            try:
-                days = int(expires_days)
-            except (ValueError, TypeError):
+            # Heavy28 B: int(1.9)=1 / int(True)=1 silently shortened
+            # the voucher life the admin asked for.
+            if isinstance(expires_days, bool) or isinstance(
+                    expires_days, float) or not (
+                    isinstance(expires_days, int)
+                    or (isinstance(expires_days, str)
+                        and expires_days.strip().isascii()
+                        and expires_days.strip().lstrip("-").isdigit())):
                 return Response(
                     {"detail": "expires_days must be a whole number of days."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            days = int(expires_days)
             if days <= 0:
                 return Response(
                     {"detail": "expires_days must be at least 1."}, status=status.HTTP_400_BAD_REQUEST
