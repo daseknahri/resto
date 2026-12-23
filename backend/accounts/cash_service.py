@@ -687,9 +687,14 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
     # Gap round 14 Dec 2026: expire a stale pending hand-in in its OWN
     # transaction first — expiring inside the confirm atomic and then
     # raising would roll the expiry back with everything else.
+    # Next25 C fresh: a future-dated pending hand-in (beyond clock
+    # skew) reserves nothing and the sweep expires it (next24), but
+    # confirm still accepted it -- expire + refuse it here too.
+    _confirm_now = timezone.now()
     _stale_qs = DriverCashHandIn.objects.filter(
-        status=DriverCashHandIn.Status.PENDING,
-        created_at__lte=timezone.now() - HANDIN_TTL,
+        Q(status=DriverCashHandIn.Status.PENDING)
+        & (Q(created_at__lte=_confirm_now - HANDIN_TTL)
+           | Q(created_at__gt=_confirm_now + HANDIN_FUTURE_SKEW))
     )
     if handin_id is not None:
         _stale_qs = _stale_qs.filter(pk=handin_id)
@@ -735,7 +740,10 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         # not only in the sweep — an expired code must not confirm or
         # top up if the sweep has not run. Expire the row here so the
         # reservation releases and the driver re-initiates.
-        if handin.created_at and handin.created_at <= timezone.now() - HANDIN_TTL:
+        if handin.created_at and (
+                handin.created_at <= timezone.now() - HANDIN_TTL
+                or handin.created_at
+                > timezone.now() + HANDIN_FUTURE_SKEW):
             # Race guard (became stale after the pre-check above); the
             # sweep / next confirm attempt expires the row for real.
             raise CashHandInError(
@@ -896,7 +904,9 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
         ).values_list("driver_id", flat=True)
     ) | set(
         DriverCashHandIn.objects.filter(
-            status=DriverCashHandIn.Status.PENDING
+            status=DriverCashHandIn.Status.PENDING,
+            created_at__gt=now - HANDIN_TTL,
+            created_at__lte=now + HANDIN_FUTURE_SKEW,
         ).values_list("driver_id", flat=True)
     )
     names = {
@@ -934,10 +944,15 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
         })
     drivers.sort(key=lambda d: Decimal(d["cash_held"]), reverse=True)
 
+    # Next25 C carried: stale/future pending rows listed forever,
+    # oldest first, crowding fresh hand-ins out of the board limit.
+    # Same validity window as the reserve rule.
     pending = [
         _serialize_handin(h)
         for h in DriverCashHandIn.objects.filter(
-            status=DriverCashHandIn.Status.PENDING
+            status=DriverCashHandIn.Status.PENDING,
+            created_at__gt=now - HANDIN_TTL,
+            created_at__lte=now + HANDIN_FUTURE_SKEW,
         ).order_by("created_at")[:limit]
     ]
     # Confirmed hand-ins whose partner top-up still needs follow-up.
