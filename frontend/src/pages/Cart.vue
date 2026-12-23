@@ -935,7 +935,6 @@
         v-if="showMapModal"
         class="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/85 p-3 sm:items-center sm:p-5"
         @click.self="closeMapModal"
-        @keydown.esc="closeMapModal"
       >
         <div ref="mapDialogRef" role="dialog" aria-modal="true" aria-labelledby="cart-map-dialog-title" class="w-full max-w-2xl rounded-2xl border border-slate-700/70 bg-slate-950 shadow-2xl shadow-black/50">
           <header class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
@@ -1010,6 +1009,7 @@ import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import QuickAddSheet from '../components/QuickAddSheet.vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useCartStore } from '../stores/cart';
 import { useCustomerStore } from '../stores/customer';
@@ -1297,24 +1297,12 @@ const mapDialogRef = ref(null);
 // can be restored to it when the dialog closes.
 const mapTriggerEl = ref(null);
 
-const FOCUSABLE_MAP = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapMapFocus = (e) => {
-  if (!mapDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(mapDialogRef.value.querySelectorAll(FOCUSABLE_MAP));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
+// Heavy29-A: shared stack-aware trap; Escape closes only the map
+// layer. CustomerAuthModal above it carries its own trap/Escape, so
+// the old window Escape handler (which closed auth AND map in one
+// press) is gone.
+useFocusTrap(mapDialogRef, showMapModal, { onEscape: () => closeMapModal() });
 const leafletMap = ref(null);
 const leafletMarker = ref(null);
 const leafletModuleRef = ref(null);
@@ -2022,7 +2010,6 @@ watch(showMapModal, async (value) => {
       leafletMap.value = null;
       leafletMarker.value = null;
     }
-    document.removeEventListener('keydown', trapMapFocus);
     // APG: restore focus to the control that opened the dialog.
     const trigger = mapTriggerEl.value;
     mapTriggerEl.value = null;
@@ -2032,8 +2019,6 @@ watch(showMapModal, async (value) => {
     return;
   }
   await nextTick();
-  mapDialogRef.value?.querySelector(FOCUSABLE_MAP)?.focus();
-  document.addEventListener('keydown', trapMapFocus);
   try {
     await initLeafletMap();
   } catch {
@@ -2881,16 +2866,6 @@ const onCustomerAuthenticated = (customer) => {
   toast.show(t('cartPage.signedIn'), 'success');
 };
 
-const handleEscapeKey = (event) => {
-  if (showAuthModal.value) {
-    if (event?.key === 'Escape') showAuthModal.value = false;
-    return;
-  }
-  if (!showMapModal.value) return;
-  if (event?.key !== 'Escape') return;
-  closeMapModal();
-};
-
 // Pre-apply the remembered express-checkout context. Returns true when it
 // applied something (so the reorder-context restore below is skipped to avoid a
 // conflicting double-apply). DEFAULT-OFF: loadExpressCheckout() returns null
@@ -2955,16 +2930,9 @@ onMounted(async () => {
     { source: 'customer_cart' },
     { onceKey: 'cart:view' }
   );
-  if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', handleEscapeKey);
-  }
 });
 
 onBeforeUnmount(() => {
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('keydown', handleEscapeKey);
-  }
-  document.removeEventListener('keydown', trapMapFocus);
   clearTimeout(waitingForPasteTimer);
   if (leafletMap.value) {
     leafletMap.value.remove();

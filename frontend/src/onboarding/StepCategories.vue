@@ -236,7 +236,6 @@
         v-if="editorOpen && editingCategory"
         class="fixed inset-0 z-[2100] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         @click.self="closeEditor"
-        @keydown.esc="closeEditor"
       >
         <div ref="editorDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-categories-editor-dialog-title" class="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
@@ -392,7 +391,6 @@
         v-if="quickModalOpen"
         class="fixed inset-0 z-[2100] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
         @click.self="closeQuickModal"
-        @keydown.esc="closeQuickModal"
       >
         <div ref="quickDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-categories-quick-dialog-title" class="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4">
@@ -533,7 +531,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import api from "../lib/api";
@@ -576,8 +574,8 @@ const quickFieldLocales = reactive({ name: "en", description: "en" });
 const quickModalOpen = ref(false);
 const quickNameInputRef = ref(null);
 
-useFocusTrap(editorDialogRef, editorOpen);
-useFocusTrap(quickDialogRef, quickModalOpen);
+useFocusTrap(editorDialogRef, editorOpen, { onEscape: () => closeEditor() });
+useFocusTrap(quickDialogRef, quickModalOpen, { onEscape: () => closeQuickModal() });
 const quickAddErrors = reactive({ name: "", superCategory: "" });
 const quickCategory = reactive({
   local_id: "quick-category",
@@ -1149,14 +1147,6 @@ const saveAll = async () => {
     saving.value = false;
   }
 };
-
-const onModalEscape = (e) => {
-  if (e.key !== "Escape") return;
-  if (quickModalOpen.value) closeQuickModal();
-  else if (editorOpen.value) closeEditor();
-};
-onMounted(() => document.addEventListener("keydown", onModalEscape));
-onUnmounted(() => document.removeEventListener("keydown", onModalEscape));
 
 onMounted(load);
 

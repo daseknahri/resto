@@ -97,8 +97,10 @@ describe("AdminConsoleDryRunImportModal", () => {
 
   it("emits cancel on Escape", async () => {
     const w = mountModal();
-    const backdrop = w.findAll("div").find((d) => d.classes().includes("bg-black/70"));
-    await backdrop.trigger("keydown.esc");
+    // Heavy29-A: Escape is handled by the shared stack-aware focus trap
+    // (document-level), not the backdrop.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
     expect(w.emitted("cancel")).toBeTruthy();
   });
 

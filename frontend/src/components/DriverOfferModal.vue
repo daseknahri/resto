@@ -175,6 +175,7 @@
 import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { offerFeeRows, offerPaymentType } from '../lib/deliveryWaveDc';
 import { offerAmounts } from '../lib/dailyReadiness';
 import { stackedOfferSummary } from '../lib/deliveryWaveDd';
@@ -213,47 +214,13 @@ defineEmits(['accept', 'pass']);
 
 const dialogRef = ref(null);
 
-const FOCUSABLE = [
-  'button:not([disabled])', 'a[href]',
-  'input:not([disabled])', 'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapFocus = (e) => {
-  if (!dialogRef.value) return;
-  // Escape is intentionally inert: a stray Escape must NOT pass (decline) a
-  // time-critical exclusive offer — passing is only via the explicit Pass control.
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-let _prevFocus = null;
-watch(
-  () => props.offer?.id,
-  async (id) => {
-    if (id != null) {
-      _prevFocus = document.activeElement;
-      await nextTick();
-      const focusable = dialogRef.value?.querySelectorAll(FOCUSABLE);
-      focusable?.[0]?.focus();
-      document.addEventListener('keydown', trapFocus);
-    } else {
-      document.removeEventListener('keydown', trapFocus);
-      _prevFocus?.focus();
-      _prevFocus = null;
-    }
-  },
-);
-
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFocus));
+// Heavy29-A: shared stack-aware trap. Escape is intentionally inert:
+// a stray Escape must NOT pass (decline) a time-critical exclusive
+// offer — passing is only via the explicit Pass control. The no-op
+// onEscape still swallows the press as the topmost layer, so a
+// dialog underneath the takeover cannot close in the same press.
+useFocusTrap(dialogRef, () => !!props.offer, { onEscape: () => {} });
 
 const RADIUS = 52;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;

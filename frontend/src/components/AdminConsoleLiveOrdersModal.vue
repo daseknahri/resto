@@ -12,13 +12,13 @@
         tabindex="-1"
         class="fixed inset-0 z-[2100] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         @click.self="emit('close')"
-        @keydown.esc="emit('close')"
       >
         <div
           ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="admin-live-orders-dialog-title"
+          :aria-describedby="error ? 'admin-live-orders-error' : undefined"
           class="flex max-h-[85dvh] w-full max-w-2xl flex-col rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl"
         >
           <div class="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
@@ -46,7 +46,7 @@
             <div v-if="loading" class="space-y-2">
               <div v-for="n in 5" :key="`lo-sk-${n}`" class="ui-skeleton h-12 rounded-lg"></div>
             </div>
-            <div v-else-if="error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
+            <div v-else-if="error" id="admin-live-orders-error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
               <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
               <p class="flex-1 text-sm text-red-300">{{ error }}</p>
             </div>
@@ -130,8 +130,9 @@
 // directly-supporting a11y logic for this modal, so it lives here
 // self-contained (its own dialog ref + keydown listener, cleaned up on unmount)
 // exactly like AdminConsoleDryRunImportModal.
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { ref } from "vue";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const props = defineProps({
   /** Whether the modal is open (parent-owned open/close state). */
@@ -156,38 +157,10 @@ const { t, formatCurrency } = useI18n();
 
 const dialogRef = ref(null);
 
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapFocus = (e) => {
-  if (!dialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last) { e.preventDefault(); first.focus(); }
-  }
-};
+// Heavy29-A: shared stack-aware trap; Escape closes only this layer.
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit("close") });
 
-watch(() => props.open, async (open) => {
-  if (open) {
-    await nextTick();
-    dialogRef.value?.querySelector(FOCUSABLE)?.focus();
-    document.addEventListener('keydown', trapFocus);
-  } else {
-    document.removeEventListener('keydown', trapFocus);
-  }
-});
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', trapFocus);
-});
 
 const liveOrderStatusClass = (status) => {
   if (status === "ready") return "bg-emerald-500/20 text-emerald-200";

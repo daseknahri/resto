@@ -12,13 +12,13 @@
         tabindex="-1"
         class="fixed inset-0 z-[2100] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         @click.self="emit('close')"
-        @keydown.esc="emit('close')"
       >
         <div
           ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="admin-delivery-dialog-title"
+          :aria-describedby="error ? 'admin-delivery-error' : undefined"
           class="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl"
         >
           <div class="flex items-center justify-between border-b border-slate-800 px-5 py-4">
@@ -36,7 +36,7 @@
             <div v-for="n in 6" :key="`dl-sk-${n}`" class="ui-skeleton h-8 rounded-lg"></div>
           </div>
           <div v-else class="max-h-[70dvh] space-y-4 overflow-y-auto px-5 py-4">
-            <div v-if="error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
+            <div v-if="error" id="admin-delivery-error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
               <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
               <p class="flex-1 text-sm text-red-300">{{ error }}</p>
             </div>
@@ -183,8 +183,9 @@
 //
 // The a11y focus trap moved in self-contained (own dialog ref + keydown listener +
 // open watch + onBeforeUnmount cleanup), mirroring the other extracted modals.
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
@@ -208,34 +209,7 @@ const emit = defineEmits(['close', 'submit']);
 // Focus trap (mirrors the parent's original delivery trap).
 const dialogRef = ref(null);
 
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapFocus = (e) => {
-  if (!dialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-watch(() => props.open, async (open) => {
-  if (open) {
-    await nextTick();
-    dialogRef.value?.querySelector(FOCUSABLE)?.focus();
-    document.addEventListener('keydown', trapFocus);
-  } else {
-    document.removeEventListener('keydown', trapFocus);
-  }
-});
-
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFocus));
+// Heavy29-A: shared stack-aware trap; Escape closes only this layer.
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 </script>
