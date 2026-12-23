@@ -3845,15 +3845,20 @@ class AdminFundTenantView(APIView):
         from accounts.wallet_service import credit_tenant_float, WalletError
         from tenancy.models import Tenant
 
-        tenant_id = request.data.get("tenant_id")
-        if not tenant_id:
+        # Next15 A fresh: int() truncated tenant_id (1.9/True
+        # funded tenant 1) and str() coerced list note/reference
+        # into the ledger. Strict id + text before any credit.
+        if request.data.get("tenant_id") is None:
             return Response({"detail": "tenant_id is required."}, status=status.HTTP_400_BAD_REQUEST)
-        # Coerce before credit_tenant_float → Tenant.objects.get(pk=...); a non-numeric id raises
-        # ValueError there (before DoesNotExist), and the except below catches only DoesNotExist/WalletError.
-        try:
-            tenant_id = int(tenant_id)
-        except (TypeError, ValueError):
+        tenant_id = _strict_positive_id(request.data.get("tenant_id"))
+        if tenant_id is None:
             return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("note", "reference", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Platform funding").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
@@ -3941,9 +3946,10 @@ def _resolve_settlement_customer(tenant_id, customer_id):
     """
     from tenancy.models import Tenant
 
-    try:
-        tenant_id = int(tenant_id)
-    except (TypeError, ValueError):
+    # Next15 A fresh: int(1.9/True) settled tenant 1's cash /
+    # commission. Strict positive-int ids only.
+    tenant_id = _strict_positive_id(tenant_id)
+    if tenant_id is None:
         return None, Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
     if not Tenant.objects.filter(pk=tenant_id).exists():
         return None, Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -3956,9 +3962,8 @@ def _resolve_settlement_customer(tenant_id, customer_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
     if customer_id is not None:
-        try:
-            customer_id = int(customer_id)
-        except (TypeError, ValueError):
+        customer_id = _strict_positive_id(customer_id)
+        if customer_id is None:
             return None, Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
         if customer_id != partner.id:
             return None, Response(
@@ -4010,7 +4015,7 @@ class AdminCashTopupView(APIView):
         )
         if err is not None:
             return err
-        tenant_id = int(request.data.get("tenant_id"))
+        tenant_id = _strict_positive_id(request.data.get("tenant_id"))
 
         # H-6: never credit a suspended customer's wallet (target-side).
         if _Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
@@ -4027,6 +4032,13 @@ class AdminCashTopupView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("currency", "receipt_reference", "received_at",
+                       "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4160,7 +4172,7 @@ class AdminSettleCommissionView(APIView):
         )
         if err is not None:
             return err
-        tenant_id = int(request.data.get("tenant_id"))
+        tenant_id = _strict_positive_id(request.data.get("tenant_id"))
 
         if _Customer.objects.filter(pk=customer_id, is_suspended=True).exists():
             return Response(
@@ -4178,6 +4190,12 @@ class AdminSettleCommissionView(APIView):
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
                 return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("reference", "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         reference = str(request.data.get("reference") or "").strip()[:100]
         if not reference:
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4274,13 +4292,17 @@ class AdminTenantCustomerLinkView(APIView):
             tenant = Tenant.objects.get(pk=tenant_id)
         except Tenant.DoesNotExist:
             return Response({"detail": "Restaurant not found."}, status=status.HTTP_404_NOT_FOUND)
-        customer_id = request.data.get("customer_id")
-        if not customer_id:
+        # Next15 A fresh: int(1.9/True) linked customer 1 as the
+        # tenant's settlement partner. Strict positive-int id.
+        if request.data.get("customer_id") is None:
             return Response({"detail": "customer_id is required."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            customer_id = int(customer_id)
-        except (TypeError, ValueError):
+        customer_id = _strict_positive_id(request.data.get("customer_id"))
+        if customer_id is None:
             return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+        _raw_note = request.data.get("note")
+        if _raw_note is not None and not isinstance(_raw_note, str):
+            return Response({"detail": "note must be text."},
+                            status=status.HTTP_400_BAD_REQUEST)
         try:
             customer = _Customer.objects.get(pk=customer_id)
         except _Customer.DoesNotExist:

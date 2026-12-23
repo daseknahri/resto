@@ -1640,7 +1640,13 @@ _BLOCKED_SHARED_PREFIXES = (
 # middleware carves the owner out of the public GET block.
 _PUBLIC_MENU_PREFIXES = (
     "/api/categories/", "/api/dishes/", "/api/menus/",
-    "/api/super-categories/")
+    "/api/super-categories/",
+    # Next15 A carried (guard bucketing): dish options / option
+    # groups are the same public menu surface (shared bucket) and
+    # stayed readable while billing-suspended. Anonymous GET blocks
+    # like categories/dishes; owner builder mutations stay open
+    # (the middleware carve-out uses this same tuple).
+    "/api/dish-options/", "/api/option-groups/")
 # p2 read exceptions: owner order/reservation/customer history +
 # exports + fiscal receipts, customer wallet balance/status reads
 # (shared wallet is the customer's money, not the tenant's trading),
