@@ -206,6 +206,38 @@ def _invoice_effective_due_date(invoice):
     return invoice.due_date
 
 
+def _strict_invoice_id(invoice_id):
+    """Next33 A fresh: billing doors filter(pk=invoice_id) coerced a
+    float id (12.9 -> invoice 12, True -> invoice 1), so a payment
+    or void could land on the wrong invoice. Only int / digit-string
+    ids are judged; anything else is not found."""
+    if isinstance(invoice_id, bool) or isinstance(invoice_id, float):
+        raise ValueError("Invoice not found.")
+    if isinstance(invoice_id, int):
+        return invoice_id
+    if isinstance(invoice_id, str):
+        text = invoice_id.strip()
+        if text and text.isascii() and text.isdigit():
+            return int(text)
+    raise ValueError("Invoice not found.")
+
+
+def _collectable_cover_exists(tenant_id, period_start) -> bool:
+    """Next33 A carried: cover for catch-up minting. An amount-invalid
+    row covering the period is unpayable drift, not cover (next31
+    ruled the same for the cleared-price block); a VOID write-off
+    still covers so a written-off period is never re-billed."""
+    return any(
+        i.status == SubscriptionInvoice.Status.VOID
+        or not _invoice_amount_invalid(i)
+        for i in SubscriptionInvoice.objects.filter(
+            tenant_id=tenant_id,
+            period_start__lt=period_start,
+            period_end__gt=period_start,
+        )
+    )
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -897,14 +929,7 @@ def _ensure_catchup_invoices(
         # creating it would double-bill the overlap. Skip covered
         # starts; the walk rejoins the anchor day once the drifted
         # chain ends (one short gap, never a duplicate).
-        covered = (
-            SubscriptionInvoice.objects.filter(
-                tenant_id=tenant.id,
-                period_start__lt=period_start,
-                period_end__gt=period_start,
-            ).exists()
-        )
-        if covered:
+        if _collectable_cover_exists(tenant.id, period_start):
             walked += 1
             period_start = add_one_month(period_start, anchor_day)
             continue
@@ -925,11 +950,7 @@ def _ensure_catchup_invoices(
     elif period_start <= today + timedelta(days=grace_days()):
         # Renewal invoice for the next period, generated once its start
         # is within the grace horizon (cash collection needs lead time).
-        if not SubscriptionInvoice.objects.filter(
-            tenant_id=tenant.id,
-            period_start__lt=period_start,
-            period_end__gt=period_start,
-        ).exists():
+        if not _collectable_cover_exists(tenant.id, period_start):
             ensure_invoice_for_period(
                 tenant, plan, period_start, anchor_day=anchor_day
             )
@@ -1617,7 +1638,7 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
@@ -1811,7 +1832,7 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
@@ -1867,7 +1888,7 @@ def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
@@ -1941,7 +1962,7 @@ def heal_invoice_period(invoice_id: int, actor, period_end,
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
@@ -2043,7 +2064,7 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
@@ -2070,6 +2091,24 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
             raise ValueError(
                 "Healed amount must not exceed the plan price "
                 f"({_cap} {invoice.currency}).")
+        # Next33 A carried: catch-up now mints a collectable invoice
+        # for an elapsed period an amount-invalid row overlapped, so
+        # healing that drift row afterwards would double-bill the
+        # same days. Refuse while another collectable (non-void,
+        # amount-valid) invoice overlaps this period; void the
+        # overlapping row first if the drift row is the true one.
+        if any(
+            other.status != SubscriptionInvoice.Status.VOID
+            and not _invoice_amount_invalid(other)
+            for other in SubscriptionInvoice.objects.filter(
+                tenant_id=invoice.tenant_id,
+                period_start__lt=invoice.period_end,
+                period_end__gt=invoice.period_start,
+            ).exclude(pk=invoice.pk)
+        ):
+            raise ValueError(
+                "Another collectable invoice already covers this "
+                "period; void it first if this row is the true one.")
         old_amount = invoice.amount
         invoice.amount = new_amount
         note = f"Amount healed: {reason}"
@@ -2115,7 +2154,7 @@ def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
             .select_related("tenant", "plan")
-            .filter(pk=invoice_id)
+            .filter(pk=_strict_invoice_id(invoice_id))
             .first()
         )
         if invoice is None:
