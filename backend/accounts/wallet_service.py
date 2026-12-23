@@ -49,6 +49,41 @@ def server_idempotency_fingerprint(prefix: str, *parts) -> str:
     return f"{prefix}:fp:{hashlib.sha256(src.encode('utf-8')).hexdigest()[:32]}"
 
 
+def bounded_idempotency_key(key, max_length=120):
+    """Heavy27 B: fit a key into its ledger column WITHOUT truncation.
+
+    Truncating aliased distinct long keys differing only in the tail
+    (a second movement replayed/mismatched against the first), and
+    namespaced keys overflowed the 120-char columns outright. Short
+    keys stay verbatim (legacy rows replay); long keys hash whole.
+    """
+    import hashlib
+
+    key = str(key or "")
+    if len(key) <= max_length:
+        return key
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return f"h:{digest[:max_length - 2]}"
+
+
+def parse_cent_exact_amount(raw):
+    """Heavy27 B: parse a client money amount, refusing sub-cent.
+
+    Views used to quantize first, so 10.005 silently moved 10.01 (or
+    10.00) while the wallet service refuses sub-cent (next33). Bool,
+    non-finite and unparseable raise ValueError like the old lanes.
+    """
+    if isinstance(raw, bool):
+        raise ValueError("invalid amount")
+    try:
+        amount = Decimal(str(raw).strip())
+        if not amount.is_finite() or amount != amount.quantize(_CENT):
+            raise ValueError("invalid amount")
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("invalid amount") from None
+    return amount.quantize(_CENT)
+
+
 # R15: dedicated money-failure channel. Every failure on a money mutation (insufficient
 # funds, idempotency-key collision, unexpected DB error) is emitted here so it can be
 # alerted on as its own rate. Messages carry the tenant schema + the relevant id only —
@@ -359,6 +394,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("credit amount must be positive")
+    idempotency_key = bounded_idempotency_key(idempotency_key) or None
     _fp = payload_fingerprint(
         "credit", customer_id, getattr(tx_type, "value", tx_type), amount,
         str(currency or "MAD").upper(), tenant_id, reference or "")
@@ -449,6 +485,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("debit amount must be positive")
+    idempotency_key = bounded_idempotency_key(idempotency_key) or None
     _fp = payload_fingerprint(
         "debit", customer_id, getattr(tx_type, "value", tx_type), amount,
         str(currency or "MAD").upper(), tenant_id, reference or "",
@@ -558,6 +595,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("funding amount must be positive")
+    idempotency_key = bounded_idempotency_key(idempotency_key) or None
     _fp = payload_fingerprint(
         "float_fund", tenant_id, amount, str(currency or "MAD").upper(),
         reference or "")
@@ -632,6 +670,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 118) or None
     _fp = payload_fingerprint(
         "float_transfer", tenant_id, customer_id, amount,
         str(currency or "MAD").upper(), reference or "")
@@ -777,6 +816,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 117) or None
     if str(sender_id) == str(recipient_id):
         raise WalletError("cannot transfer to yourself")
     _fp = payload_fingerprint(
@@ -1359,6 +1399,7 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         raise WalletError("payout amount must be positive")
     if not idempotency_key:
         raise WalletError("payout requires an idempotency_key")
+    idempotency_key = bounded_idempotency_key(idempotency_key, 118)
     _fp = payload_fingerprint(
         "platform_payout", customer_id, amount, reference or "")
 
@@ -1576,6 +1617,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         raise WalletError("receipt_reference is required")
     if not idempotency_key:
         raise WalletError("record_cash_topup requires an idempotency_key")
+    idempotency_key = bounded_idempotency_key(idempotency_key)
     if amount > SETTLEMENT_SECOND_APPROVAL_THRESHOLD:
         payments_logger.warning(
             "cash top-up above second-approval threshold schema=%s tenant_id=%s customer_id=%s",
@@ -1730,8 +1772,9 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         requested = _money(amount)
         if requested <= 0:
             raise WalletError("settle amount must be positive")
-    platform_key = f"settle:{tenant_id}:{idempotency_key}"[:120]
-    wallet_key = f"{platform_key}:w"[:120]
+    platform_key = bounded_idempotency_key(
+        f"settle:{tenant_id}:{idempotency_key}", 118)
+    wallet_key = f"{platform_key}:w"
     # Heavy24 B: bind the REQUESTED amount (or settle-all) + reference;
     # the stored target may be clamped below the request, so amount
     # identity alone cannot tell a retry from a changed payload.
@@ -1851,8 +1894,9 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     reference = (reference or "").strip()
     if not reference:
         raise WalletError("settle reversal requires a reference")
-    rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"[:120]
-    wallet_key = f"{rev_key}:w"[:120]
+    rev_key = bounded_idempotency_key(
+        f"settle-rev:{tenant_id}:{idempotency_key}", 118)
+    wallet_key = f"{rev_key}:w"
     _fp = payload_fingerprint(
         "settle_rev", tenant_id, customer_id, amount, reference)
 

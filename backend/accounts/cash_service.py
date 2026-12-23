@@ -517,7 +517,9 @@ def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
                 code="idempotency_mismatch",
             )
         if existing.status in _TERMINAL_HANDIN_STATUSES:
-            candidate = f"{key}:retry:{existing.id}"[:120]
+            from .wallet_service import bounded_idempotency_key as _bik
+
+            candidate = _bik(f"{key}:retry:{existing.id}")
             continue
         if existing.status == DriverCashHandIn.Status.PENDING:
             # Next26 C fresh: a stale/future pending hand-in reserves
@@ -537,7 +539,9 @@ def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
                 ).update(
                     status=DriverCashHandIn.Status.EXPIRED,
                     resolved_at=_now)
-                candidate = f"{key}:retry:{existing.id}"[:120]
+                from .wallet_service import bounded_idempotency_key as _bik
+
+                candidate = _bik(f"{key}:retry:{existing.id}")
                 continue
         return existing, candidate
     raise CashHandInError("Could not allocate a hand-in, try again.", code="retry")
@@ -594,6 +598,10 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
     if amount <= 0:
         raise CashHandInError("Hand-in amount must be positive.", code="bad_amount")
 
+    if idempotency_key:
+        from .wallet_service import bounded_idempotency_key as _bik
+
+        idempotency_key = _bik(str(idempotency_key).strip()) or None
     _effective_key = idempotency_key
     if idempotency_key:
         existing, _effective_key = _resolve_handin_idempotency(

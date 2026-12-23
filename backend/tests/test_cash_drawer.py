@@ -297,8 +297,12 @@ class DrawerTransactionViewTests(SimpleTestCase):
         tx.recorded_by_name = "Owner Test"
         tx.at = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
         mock_dt.objects.create.return_value = tx
+        # Heavy27 B: key is required; no existing row under it.
+        mock_dt.objects.filter.return_value.first.return_value = None
 
-        req = _make_owner_request("POST", {"kind": "pay_in", "amount": "25.00", "reason": "Petty cash"})
+        req = _make_owner_request("POST", {"kind": "pay_in", "amount": "25.00",
+                                           "reason": "Petty cash",
+                                           "idempotency_key": "drawer-pay-in-1"})
         with patch("menu.views.timezone") as mock_tz, patch("menu.views.transaction"):
             mock_tz.now.return_value = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
             resp = DrawerTransactionView().post(req)
