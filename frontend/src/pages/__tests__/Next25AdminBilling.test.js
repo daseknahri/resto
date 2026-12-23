@@ -29,6 +29,15 @@ vi.mock("../../lib/api", () => ({
   },
 }));
 
+const confirmMock = vi.fn(() => Promise.resolve(true));
+const promptMock = vi.fn(() => Promise.resolve("reason text"));
+vi.mock("../../composables/useConfirmModal", () => ({
+  useConfirmModal: () => ({ confirm: confirmMock }),
+}));
+vi.mock("../../composables/usePromptModal", () => ({
+  usePromptModal: () => ({ prompt: promptMock }),
+}));
+
 import AdminBilling from "../AdminBilling.vue";
 import api from "../../lib/api";
 
@@ -63,6 +72,9 @@ beforeEach(() => {
   api.post.mockClear();
   api.post.mockResolvedValue({ data: {} });
   window.confirm = vi.fn(() => true);
+  window.prompt = vi.fn(() => "native");
+  confirmMock.mockClear(); confirmMock.mockResolvedValue(true);
+  promptMock.mockClear(); promptMock.mockResolvedValue("reason text");
 });
 afterEach(() => {
   wrapper?.unmount();
@@ -74,10 +86,10 @@ const buttonsWith = (key) =>
 describe("AdminBilling next25 heal/reissue", () => {
   it("flags period_invalid, hides record-payment, heals via prompts", async () => {
     _rows = [invoice({ id: 7 })];
-    window.prompt = vi
-      .fn()
-      .mockReturnValueOnce("2027-01-01")
-      .mockReturnValueOnce("legacy import fixed the period");
+    // Integrator union (uiux23-d): app PromptModal, not window.prompt.
+    promptMock
+      .mockResolvedValueOnce("2027-01-01")
+      .mockResolvedValueOnce("legacy import fixed the period");
     wrapper = shallowMount(AdminBilling);
     await flushPromises();
     expect(wrapper.text()).toContain("adminBilling.periodInvalid");
@@ -86,7 +98,8 @@ describe("AdminBilling next25 heal/reissue", () => {
     expect(heal).toHaveLength(1);
     await heal[0].trigger("click");
     await flushPromises();
-    expect(window.prompt).toHaveBeenCalledTimes(2);
+    expect(promptMock).toHaveBeenCalledTimes(2);
+    expect(window.prompt).not.toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledWith(
       "/admin/billing/invoices/7/heal-period/",
       { period_end: "2027-01-01", reason: "legacy import fixed the period" }
@@ -96,7 +109,7 @@ describe("AdminBilling next25 heal/reissue", () => {
 
   it("does not heal when the period end is not a date", async () => {
     _rows = [invoice({ id: 7 })];
-    window.prompt = vi.fn(() => "next month");
+    promptMock.mockResolvedValue("next month");
     wrapper = shallowMount(AdminBilling);
     await flushPromises();
     await buttonsWith("adminBilling.healPeriod")[0].trigger("click");
@@ -114,7 +127,7 @@ describe("AdminBilling next25 heal/reissue", () => {
         period_end: "2027-01-01",
       }),
     ];
-    window.prompt = vi.fn(() => "voided by mistake");
+    promptMock.mockResolvedValue("voided by mistake");
     wrapper = shallowMount(AdminBilling);
     await flushPromises();
     expect(buttonsWith("adminBilling.healPeriod")).toHaveLength(0);

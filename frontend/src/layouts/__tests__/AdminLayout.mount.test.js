@@ -42,6 +42,10 @@ import { setActivePinia, createPinia } from "pinia";
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({
     t: (k, p) => (p ? `${k}(${JSON.stringify(p)})` : k),
+    // LanguageSwitcher (uiux23-d: admin chrome language switch)
+    currentLocale: { value: "en" },
+    localeOptions: [{ code: "en", nativeLabel: "EN" }],
+    setLocale: vi.fn(),
   }),
 }));
 

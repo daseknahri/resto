@@ -25,14 +25,21 @@
         type="button"
         class="ui-pill-nav"
         :data-active="filter === f"
+        :aria-pressed="filter === f"
         @click="setFilter(f)"
       >
-        {{ f === "" ? t("adminBilling.filterAll") : f }}
+        {{ statusLabel(f) }}
       </button>
     </div>
 
     <p v-if="message" role="status" class="text-sm text-emerald-300">{{ message }}</p>
-    <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
+    <div v-if="error" class="flex flex-wrap items-center gap-3">
+      <p role="alert" class="text-sm text-red-300">{{ error }}</p>
+      <button type="button" class="ui-btn-outline ui-touch-target px-4 py-2 text-sm" @click="load()">
+        {{ t("common.retry") }}
+      </button>
+    </div>
+    <p v-if="loading && !invoices.length" role="status" aria-busy="true" class="text-sm text-slate-400">{{ t("common.loading") }}</p>
     <p v-if="!loading && !invoices.length" class="text-sm text-slate-400">{{ t("adminBilling.empty") }}</p>
     <p v-if="hasMore" class="text-xs text-slate-400">{{ t("adminBilling.showingTruncated", { shown: invoices.length, total }) }}</p>
     <button
@@ -61,10 +68,12 @@
           </div>
           <div class="text-end">
             <p class="text-lg font-bold tabular-nums text-white">{{ inv.amount }} {{ inv.currency }}</p>
-            <span class="ui-status-pill">{{ inv.status }}</span>
-            <span v-if="inv.period_invalid" class="ui-status-pill">{{ t("adminBilling.periodInvalid") }}</span>
+            <span class="ui-status-pill">{{ statusLabel(inv.status) }}</span>
           </div>
         </div>
+        <p v-if="inv.period_invalid" role="alert" class="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+          {{ t("adminBilling.periodInvalid") }}
+        </p>
         <div v-if="inv.status !== 'paid' && inv.status !== 'void'" class="flex flex-wrap items-center gap-2">
           <select
             v-if="!inv.period_invalid"
@@ -97,7 +106,7 @@
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
             :disabled="healingId === inv.id || voidingId === inv.id"
-            @click="healPeriod(inv)"
+            @click="healInvoice(inv)"
           >
             {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
           </button>
@@ -129,8 +138,12 @@
 import { onMounted, reactive, ref } from "vue";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
+import { useConfirmModal } from "../composables/useConfirmModal";
+import { usePromptModal } from "../composables/usePromptModal";
 
 const { t } = useI18n();
+const { confirm } = useConfirmModal();
+const { prompt } = usePromptModal();
 const invoices = ref([]);
 const loading = ref(true);
 const filter = ref("");
@@ -141,6 +154,18 @@ const recordingId = ref(null);
 const voidingId = ref(null);
 const healingId = ref(null);
 const reissuingId = ref(null);
+
+// Raw status codes are English; label them through i18n (uiux23-d).
+const STATUS_KEYS = {
+  "": "adminBilling.filterAll",
+  due: "adminBilling.statusDue",
+  overdue: "adminBilling.statusOverdue",
+  grace: "adminBilling.statusGrace",
+  suspended: "adminBilling.statusSuspended",
+  paid: "adminBilling.statusPaid",
+  void: "adminBilling.statusVoid",
+};
+const statusLabel = (status) => t(STATUS_KEYS[status] || "adminBilling.statusDue");
 const message = ref("");
 const error = ref("");
 
@@ -197,14 +222,15 @@ const recordCash = async (inv) => {
   // void/reverse API), so a misclick must not become a ledger entry:
   // confirm tenant + amount + method first.
   const method = methods[inv.id] || "cash";
-  if (
-    typeof window !== "undefined" &&
-    !window.confirm(
-      `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency} - ${method}`
-    )
-  ) {
-    return;
-  }
+  const ok = await confirm({
+    title: t("adminBilling.recordPayment"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency} - ${
+      method === "bank_transfer" ? t("adminBilling.methodWire") : t("adminBilling.methodCash")
+    }`,
+    confirmLabel: t("adminBilling.recordPayment"),
+    danger: false,
+  });
+  if (!ok) return;
   recordingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -228,12 +254,14 @@ const recordCash = async (inv) => {
 const voidInvoice = async (inv) => {
   // Voiding writes off the period (audited, reason required by the
   // backend): prompt for the reason, which doubles as confirmation.
-  const reason =
-    typeof window !== "undefined"
-      ? window.prompt(
-          `${t("adminBilling.voidPrompt")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`
-        )
-      : "";
+  const reason = await prompt({
+    title: t("adminBilling.voidInvoice"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`,
+    label: t("adminBilling.voidPrompt"),
+    required: true,
+    confirmLabel: t("adminBilling.voidInvoice"),
+    danger: true,
+  });
   if (!reason || !reason.trim()) return;
   voidingId.value = inv.id;
   message.value = "";
@@ -251,25 +279,28 @@ const voidInvoice = async (inv) => {
   }
 };
 
-const healPeriod = async (inv) => {
-  // Next25 A carried: next24 added the heal-period API + the
-  // period_invalid flag, but this page never showed the flag,
-  // offered record-payment on an unpayable invalid row, and had no
-  // heal door (void/write-off was the only button). Prompt for the
-  // corrected period end, then the audited reason.
-  const periodEnd =
-    typeof window !== "undefined"
-      ? window.prompt(
-          `${t("adminBilling.healPromptEnd")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start}`
-        )
-      : "";
+const healInvoice = async (inv) => {
+  // next24 heal surface: next25 A added the flag/banner + heal door
+  // with an explicit corrected period end; uiux23-d moved admin
+  // dialogs onto the app PromptModal. Integrator union: ask the
+  // corrected period end, then the audited reason, both in-app.
+  const periodEnd = await prompt({
+    title: t("adminBilling.healPeriod"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start} \u2192 ${inv.period_end}`,
+    label: t("adminBilling.healPromptEnd"),
+    required: true,
+    confirmLabel: t("adminBilling.healPeriod"),
+    danger: false,
+  });
   if (!periodEnd || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd.trim())) return;
-  const reason =
-    typeof window !== "undefined"
-      ? window.prompt(
-          `${t("adminBilling.healPromptReason")} ${inv.tenant_name} (${inv.tenant_slug})`
-        )
-      : "";
+  const reason = await prompt({
+    title: t("adminBilling.healPeriod"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start} \u2192 ${periodEnd.trim()}`,
+    label: t("adminBilling.healPromptReason"),
+    required: true,
+    confirmLabel: t("adminBilling.healPeriod"),
+    danger: false,
+  });
   if (!reason || !reason.trim()) return;
   healingId.value = inv.id;
   message.value = "";
@@ -291,13 +322,15 @@ const healPeriod = async (inv) => {
 const reissueInvoice = async (inv) => {
   // Next25 A fresh: the reissue API exists since next19 but void
   // rows had no door back from this page, so an admin void was
-  // final here. Prompt for the audited reason, like void.
-  const reason =
-    typeof window !== "undefined"
-      ? window.prompt(
-          `${t("adminBilling.reissuePrompt")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`
-        )
-      : "";
+  // final here. Prompt for the audited reason (app modal, uiux23-d).
+  const reason = await prompt({
+    title: t("adminBilling.reissueInvoice"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`,
+    label: t("adminBilling.reissuePrompt"),
+    required: true,
+    confirmLabel: t("adminBilling.reissueInvoice"),
+    danger: false,
+  });
   if (!reason || !reason.trim()) return;
   reissuingId.value = inv.id;
   message.value = "";

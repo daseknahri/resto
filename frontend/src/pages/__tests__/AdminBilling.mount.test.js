@@ -27,6 +27,15 @@ vi.mock("../../lib/api", () => ({
   },
 }));
 
+const confirmMock = vi.fn(() => Promise.resolve(true));
+const promptMock = vi.fn(() => Promise.resolve("issued by mistake"));
+vi.mock("../../composables/useConfirmModal", () => ({
+  useConfirmModal: () => ({ confirm: confirmMock }),
+}));
+vi.mock("../../composables/usePromptModal", () => ({
+  usePromptModal: () => ({ prompt: promptMock }),
+}));
+
 import AdminBilling from "../AdminBilling.vue";
 import api from "../../lib/api";
 
@@ -58,7 +67,8 @@ beforeEach(() => {
   );
   api.post.mockClear();
   api.post.mockResolvedValue({ data: {} });
-  window.confirm = vi.fn(() => true);
+  confirmMock.mockClear(); confirmMock.mockResolvedValue(true);
+  promptMock.mockClear(); promptMock.mockResolvedValue("issued by mistake");
 });
 afterEach(() => {
   wrapper?.unmount();
@@ -83,7 +93,7 @@ describe("AdminBilling", () => {
 
   it("confirms before recording a payment and honours cancel", async () => {
     _rows = [invoice({ id: 1, status: "due" })];
-    window.confirm = vi.fn(() => false);
+    confirmMock.mockResolvedValue(false);
     wrapper = shallowMount(AdminBilling);
     await flushPromises();
     const button = wrapper
@@ -91,10 +101,10 @@ describe("AdminBilling", () => {
       .find((b) => b.text().includes("adminBilling.recordPayment"));
     await button.trigger("click");
     await flushPromises();
-    expect(window.confirm).toHaveBeenCalled();
+    expect(confirmMock).toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
 
-    window.confirm = vi.fn(() => true);
+    confirmMock.mockResolvedValue(true);
     await button.trigger("click");
     await flushPromises();
     expect(api.post).toHaveBeenCalledWith(
@@ -105,7 +115,6 @@ describe("AdminBilling", () => {
 
   it("voids an unpaid invoice with a prompted reason", async () => {
     _rows = [invoice({ id: 1, status: "due" }), invoice({ id: 2, status: "paid" })];
-    window.prompt = vi.fn(() => "issued by mistake");
     wrapper = shallowMount(AdminBilling);
     await flushPromises();
     const buttons = wrapper
@@ -114,7 +123,7 @@ describe("AdminBilling", () => {
     expect(buttons).toHaveLength(1);
     await buttons[0].trigger("click");
     await flushPromises();
-    expect(window.prompt).toHaveBeenCalled();
+    expect(promptMock).toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledWith("/admin/billing/invoices/1/void/", {
       reason: "issued by mistake",
     });

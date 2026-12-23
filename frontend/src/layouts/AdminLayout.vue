@@ -30,6 +30,8 @@
           </RouterLink>
         </nav>
 
+        <LanguageSwitcher compact dropdown />
+
         <!-- Sign out -->
         <button
           type="button"
@@ -55,6 +57,7 @@ import { useRouter } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import { useSessionStore } from "../stores/session";
 import { PLATFORM_NAME } from "../lib/brand";
+import LanguageSwitcher from "../components/LanguageSwitcher.vue";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -140,6 +143,7 @@ const handleSignOut = async () => {
   display: inline-flex;
   align-items: center;
   padding: 0.375rem 0.75rem;
+  min-height: 2.75rem;
   border-radius: 0.625rem;
   border: 1px solid transparent;
   font-size: 0.8rem;
@@ -172,6 +176,7 @@ const handleSignOut = async () => {
   display: inline-flex;
   align-items: center;
   padding: 0.35rem 0.7rem;
+  min-height: 2.75rem;
   border-radius: 0.625rem;
   border: 1px solid rgba(51, 65, 85, 0.7);
   background: transparent;
