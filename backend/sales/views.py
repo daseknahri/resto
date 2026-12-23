@@ -3233,7 +3233,13 @@ class TierDowngradeView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
-        target_code = str((request.data or {}).get("target_plan_code") or "").strip()
+        _target_raw = (request.data or {}).get("target_plan_code")
+        if _target_raw is not None and not isinstance(_target_raw, str):
+            return Response(
+                {"detail": "target_plan_code must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target_code = (_target_raw or "").strip()
         if not target_code:
             return Response(
                 {"detail": "target_plan_code is required."},
