@@ -21,13 +21,33 @@ const normalizedLineKey = (item) => {
   return `${slug}::${optionSig}::${noteSig}`;
 };
 
+// Heavy26 C: by-weight lines keep qty=1 (legacy line count, mirroring
+// the backend OrderItem) and carry the real kg in qty_decimal, plus
+// the step/min snapshot so the cart stepper moves in sellable steps
+// even after a reload (dish definition may not be loaded).
+const normalizeWeight = (item) => {
+  const qtyDecimal = Number(item?.qty_decimal);
+  if (item?.selling_mode !== "weight" || !Number.isFinite(qtyDecimal) || qtyDecimal <= 0) {
+    return { selling_mode: "piece", qty_decimal: null, unit_step: null, min_qty: null };
+  }
+  const step = Number(item?.unit_step) > 0 ? Number(item.unit_step) : 0.25;
+  const min = Number(item?.min_qty) > 0 ? Number(item.min_qty) : step;
+  return {
+    selling_mode: "weight",
+    qty_decimal: Math.round(Math.min(qtyDecimal, 999) * 1000) / 1000,
+    unit_step: step,
+    min_qty: min,
+  };
+};
+
 const normalizeCartItem = (item) => ({
   key: normalizedLineKey(item),
   slug: String(item?.slug || "").trim(),
   name: String(item?.name || "").trim() || "Item",
   price: Number(item?.price || 0),
   currency: String(item?.currency || "MAD").trim().toUpperCase() || "MAD",
-  qty: clampQty(item?.qty ?? 1),
+  qty: normalizeWeight(item).selling_mode === "weight" ? 1 : clampQty(item?.qty ?? 1),
+  ...normalizeWeight(item),
   note: typeof item?.note === "string" ? item.note.trim() : "",
   option_ids: normalizeOptionIds(item?.option_ids),
   option_labels: Array.isArray(item?.option_labels) ? item.option_labels.map((x) => String(x)).filter(Boolean) : [],
@@ -270,7 +290,8 @@ export const useCartStore = defineStore("cart", {
   state: initialCartState,
   getters: {
     total(state) {
-      return state.items.reduce((sum, item) => sum + item.price * item.qty, 0);
+      return state.items.reduce(
+        (sum, item) => sum + item.price * (item.qty_decimal ?? item.qty), 0);
     },
     count(state) {
       return state.items.reduce((sum, item) => sum + item.qty, 0);
@@ -429,7 +450,14 @@ export const useCartStore = defineStore("cart", {
       if (!normalized.slug) return;
       const existing = this.items.find((i) => i.key === normalized.key);
       if (existing) {
-        existing.qty = clampQty(existing.qty + normalized.qty);
+        if (normalized.qty_decimal != null && existing.qty_decimal != null) {
+          existing.qty_decimal = Math.round(
+            Math.min(existing.qty_decimal + normalized.qty_decimal, 999) * 1000) / 1000;
+          existing.unit_step = normalized.unit_step;
+          existing.min_qty = normalized.min_qty;
+        } else {
+          existing.qty = clampQty(existing.qty + normalized.qty);
+        }
         if (normalized.note) existing.note = normalized.note;
         if (normalized.option_ids.length) existing.option_ids = normalized.option_ids;
         if (normalized.option_labels.length) existing.option_labels = normalized.option_labels;
@@ -449,12 +477,32 @@ export const useCartStore = defineStore("cart", {
     increment(lineKey) {
       const existing = this.items.find((i) => i.key === lineKey);
       if (!existing) return;
-      existing.qty = clampQty(existing.qty + 1);
+      if (existing.qty_decimal != null) {
+        const step = Number(existing.unit_step) > 0 ? Number(existing.unit_step) : 0.25;
+        existing.qty_decimal = Math.round(
+          Math.min(existing.qty_decimal + step, 999) * 1000) / 1000;
+      } else {
+        existing.qty = clampQty(existing.qty + 1);
+      }
       this.persist();
     },
     decrement(lineKey) {
       const existing = this.items.find((i) => i.key === lineKey);
       if (!existing) return;
+      if (existing.qty_decimal != null) {
+        const step = Number(existing.unit_step) > 0 ? Number(existing.unit_step) : 0.25;
+        const min = Number(existing.min_qty) > 0 ? Number(existing.min_qty) : step;
+        // At (or below) the sellable minimum, one more tap removes the
+        // line - same contract as qty<=1 for piece lines.
+        if (existing.qty_decimal <= min + 1e-9) {
+          this.remove(lineKey);
+          return;
+        }
+        existing.qty_decimal = Math.round(
+          Math.max(existing.qty_decimal - step, min) * 1000) / 1000;
+        this.persist();
+        return;
+      }
       if (existing.qty <= 1) {
         this.remove(lineKey);
         return;
@@ -490,7 +538,14 @@ export const useCartStore = defineStore("cart", {
       if (collisionIndex !== -1) {
         // Merge qty into the colliding line, drop the old line.
         const target = this.items[collisionIndex];
-        target.qty = clampQty(target.qty + normalized.qty);
+        if (normalized.qty_decimal != null && target.qty_decimal != null) {
+          target.qty_decimal = Math.round(
+            Math.min(target.qty_decimal + normalized.qty_decimal, 999) * 1000) / 1000;
+          target.unit_step = normalized.unit_step;
+          target.min_qty = normalized.min_qty;
+        } else {
+          target.qty = clampQty(target.qty + normalized.qty);
+        }
         target.note = normalized.note;
         target.option_ids = normalized.option_ids;
         target.option_labels = normalized.option_labels;

@@ -67,18 +67,21 @@
                   type="radio"
                   :name="`qa-group-${group.id}`"
                   :checked="groupIsSelected(group.id, opt.id)"
-                  class="h-4 w-4 accent-[var(--color-secondary)]"
+                  :disabled="!variantAvailable(opt)"
+                  class="h-4 w-4 accent-[var(--color-secondary)] disabled:opacity-40"
                   @change="toggleInGroup(group.id, opt.id, group.max_select, group.min_select)"
                 />
                 <input
                   v-else
                   type="checkbox"
                   :checked="groupIsSelected(group.id, opt.id)"
-                  class="h-4 w-4 rounded accent-[var(--color-secondary)]"
+                  :disabled="!variantAvailable(opt)"
+                  class="h-4 w-4 rounded accent-[var(--color-secondary)] disabled:opacity-40"
                   @change="toggleInGroup(group.id, opt.id, group.max_select, group.min_select)"
                 />
-                <p class="min-w-0 flex-1 font-medium text-slate-100">{{ opt.name }}</p>
-                <span v-if="Number(opt.price_delta) > 0" class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
+                <p class="min-w-0 flex-1 font-medium text-slate-100" :class="variantAvailable(opt) ? '' : 'opacity-50 line-through'">{{ opt.name }}</p>
+                <span v-if="!variantAvailable(opt)" class="shrink-0 text-[11px] font-semibold text-red-300">{{ t('menu.soldOut') }}</span>
+                <span v-else-if="Number(opt.price_delta) > 0" class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
               </label>
             </li>
           </ul>
@@ -103,11 +106,12 @@
               :data-warning="opt.is_required && !selectedOptionIds.includes(opt.id)"
             >
               <label class="flex w-full cursor-pointer items-center gap-2.5">
-                <input v-model="selectedOptionIds" type="checkbox" :value="opt.id" class="h-4 w-4 rounded accent-[var(--color-secondary)]" />
+                <input v-model="selectedOptionIds" type="checkbox" :value="opt.id" :disabled="!variantAvailable(opt)" class="h-4 w-4 rounded accent-[var(--color-secondary)] disabled:opacity-40" />
                 <div class="min-w-0 flex-1">
-                  <p class="font-medium text-slate-100">{{ opt.name }}</p>
+                  <p class="font-medium text-slate-100" :class="variantAvailable(opt) ? '' : 'opacity-50 line-through'">{{ opt.name }}</p>
                 </div>
-                <span v-if="opt.is_required" class="ui-chip-strong shrink-0">{{ t('dishPage.required') }}</span>
+                <span v-if="!variantAvailable(opt)" class="shrink-0 text-[11px] font-semibold text-red-300">{{ t('menu.soldOut') }}</span>
+                <span v-else-if="opt.is_required" class="ui-chip-strong shrink-0">{{ t('dishPage.required') }}</span>
                 <span v-if="Number(opt.price_delta) > 0" class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
               </label>
             </li>
@@ -138,11 +142,11 @@
       <!-- Footer: quantity + add -->
       <div class="flex items-center gap-3 px-4 pt-3" style="padding-bottom: calc(var(--safe-bottom) + 1rem)">
         <div class="ui-qty-control inline-flex shrink-0 items-center rounded-full border p-1">
-          <QtyStepperButton :aria-label="t('dishPage.decreaseQuantity')" @click="qty = Math.max(1, qty - 1)">
+          <QtyStepperButton :aria-label="t('dishPage.decreaseQuantity')" @click="stepQty(-1)">
             <AppIcon name="minus" class="h-3.5 w-3.5" aria-hidden="true" />
           </QtyStepperButton>
-          <span class="w-7 text-center text-sm font-bold tabular-nums text-slate-100" aria-live="polite" :aria-label="`${t('dishPage.qty')}: ${qty}`">{{ qty }}</span>
-          <QtyStepperButton :aria-label="t('dishPage.increaseQuantity')" @click="qty = Math.min(99, qty + 1)">
+          <span class="min-w-7 px-1 text-center text-sm font-bold tabular-nums text-slate-100" aria-live="polite" :aria-label="`${t('dishPage.qty')}: ${qtyLabel}`">{{ qtyLabel }}</span>
+          <QtyStepperButton :aria-label="t('dishPage.increaseQuantity')" @click="stepQty(1)">
             <AppIcon name="plus" class="h-3.5 w-3.5" aria-hidden="true" />
           </QtyStepperButton>
         </div>
@@ -165,6 +169,10 @@ import QtyStepperButton from './QtyStepperButton.vue';
 import { useI18n } from '../composables/useI18n';
 import { useCartStore } from '../stores/cart';
 import { useToastStore } from '../stores/toast';
+import {
+  firstAvailableOption, formatWeightQty, isWeightMode, nextWeightQty,
+  snapWeightQty, variantAvailable, weightMinOf, weightStepOf,
+} from '../lib/shopCatalog';
 
 const props = defineProps({
   dish: { type: Object, required: true },
@@ -179,6 +187,7 @@ const props = defineProps({
   editKey: { type: String, default: '' },
   initialOptionIds: { type: Array, default: () => [] },
   initialQty: { type: Number, default: 1 },
+  initialQtyDecimal: { type: Number, default: null },
   initialNote: { type: String, default: '' },
 });
 const emit = defineEmits(['close', 'save']);
@@ -269,9 +278,13 @@ const allOptionIds = new Set([
 if (isEditMode.value) {
   // ── Seed from the existing cart line ──────────────────────────────────────
   qty.value = Number(props.initialQty) > 0 ? Math.min(99, Math.floor(Number(props.initialQty))) : 1;
+  const deadIds = new Set([
+    ...(props.dish.options || []),
+    ...(props.dish.option_groups || []).flatMap((g) => g.options || []),
+  ].filter((o) => !variantAvailable(o)).map((o) => o.id));
   const seedIds = (Array.isArray(props.initialOptionIds) ? props.initialOptionIds : [])
     .map((x) => Number(x))
-    .filter((x) => Number.isInteger(x) && x > 0 && allOptionIds.has(x));
+    .filter((x) => Number.isInteger(x) && x > 0 && allOptionIds.has(x) && !deadIds.has(x));
   const seedSet = new Set(seedIds);
   // Restore ungrouped/legacy options.
   (props.dish.options || []).forEach((opt) => {
@@ -291,23 +304,26 @@ if (isEditMode.value) {
   const optionsPrefix = `${t('dishPage.options')}:`;
   if (note && !note.startsWith(optionsPrefix)) specialInstructions.value = note.slice(0, 140);
   // Backfill any required selections the seed didn't cover (defensive).
+  // Heavy26 C: never backfill a dead variant - backend refuses it.
   (props.dish.options || []).forEach((opt) => {
-    if (opt.is_required && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
+    if (opt.is_required && variantAvailable(opt) && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
   });
   (props.dish.option_groups || []).forEach((group) => {
-    if (group.min_select > 0 && group.options?.length && groupSelectedCount(group.id) === 0) {
-      groupSelections.value = { ...groupSelections.value, [group.id]: [group.options[0].id] };
+    const first = firstAvailableOption(group.options);
+    if (group.min_select > 0 && first && groupSelectedCount(group.id) === 0) {
+      groupSelections.value = { ...groupSelections.value, [group.id]: [first.id] };
     }
   });
 } else {
   // Pre-select required defaults exactly like DishPage: all required flat options, plus the
   // first option of each required group — so the diner can add in one tap, then change.
   (props.dish.options || []).forEach((opt) => {
-    if (opt.is_required && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
+    if (opt.is_required && variantAvailable(opt) && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
   });
   (props.dish.option_groups || []).forEach((group) => {
-    if (group.min_select > 0 && group.options?.length && groupSelectedCount(group.id) === 0) {
-      groupSelections.value = { ...groupSelections.value, [group.id]: [group.options[0].id] };
+    const first = firstAvailableOption(group.options);
+    if (group.min_select > 0 && first && groupSelectedCount(group.id) === 0) {
+      groupSelections.value = { ...groupSelections.value, [group.id]: [first.id] };
     }
   });
 }
@@ -343,10 +359,21 @@ const dishBasePrice = computed(() => {
   return Number(d?.price) || 0;
 });
 const unitPriceWithOptions = computed(() => dishBasePrice.value + unitOptionTotal.value);
-const totalWithOptions = computed(() => unitPriceWithOptions.value * (qty.value || 1));
+// Heavy26 C fractional picker: weight dishes step in kg from min_qty.
+const isWeightDish = computed(() => isWeightMode(props.dish));
+const weightQty = ref(snapWeightQty(props.dish,
+  Number(props.initialQtyDecimal) > 0 ? Number(props.initialQtyDecimal) : weightMinOf(props.dish)));
+const qtyLabel = computed(() => (isWeightDish.value
+  ? `${formatWeightQty(weightQty.value)} kg` : String(qty.value)));
+const stepQty = (direction) => {
+  if (isWeightDish.value) weightQty.value = nextWeightQty(props.dish, weightQty.value, direction);
+  else qty.value = direction < 0 ? Math.max(1, qty.value - 1) : Math.min(99, qty.value + 1);
+};
+const totalWithOptions = computed(() => unitPriceWithOptions.value
+  * (isWeightDish.value ? weightQty.value : (qty.value || 1)));
 
 const hasUngroupedRequiredMissing = computed(() =>
-  (props.dish.options || []).some((o) => o.is_required && !selectedOptionIds.value.includes(o.id)));
+  (props.dish.options || []).some((o) => o.is_required && variantAvailable(o) && !selectedOptionIds.value.includes(o.id)));
 const hasGroupMissing = computed(() =>
   (props.dish.option_groups || []).some((g) => g.min_select > 0 && groupSelectedCount(g.id) < g.min_select));
 const hasRequiredMissing = computed(() => hasUngroupedRequiredMissing.value || hasGroupMissing.value);
@@ -366,7 +393,13 @@ const add = () => {
     name: props.dish.name,
     price: Number(unitPriceWithOptions.value),
     currency: props.dish.currency || props.currency,
-    qty: qty.value > 0 ? qty.value : 1,
+    qty: isWeightDish.value ? 1 : (qty.value > 0 ? qty.value : 1),
+    ...(isWeightDish.value ? {
+      selling_mode: 'weight',
+      qty_decimal: weightQty.value,
+      unit_step: weightStepOf(props.dish),
+      min_qty: weightMinOf(props.dish),
+    } : {}),
     // Keep the readable options summary appended after any user instruction so
     // the kitchen still sees the chosen options when there is no separate
     // option_labels render (back-compat with note-only surfaces).

@@ -567,6 +567,25 @@
                       :placeholder="t('stepDishes.galleryUrlsPlaceholder')"
                       @input="editingDish.gallery_urls = $event.target.value.split('\n').map((u) => u.trim()).filter(Boolean)"
                     ></textarea>
+                    <!-- Heavy26 C: upload gallery photos instead of pasting URLs -->
+                    <div v-if="(editingDish.gallery_urls || []).length" class="flex flex-wrap gap-2 pt-1">
+                      <span v-for="(url, gi) in editingDish.gallery_urls" :key="url" class="relative">
+                        <img :src="url" alt="" loading="lazy" decoding="async" class="h-14 w-14 rounded-xl border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
+                        <button
+                          type="button"
+                          class="absolute -end-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-[11px] text-slate-200 ring-1 ring-slate-600"
+                          :aria-label="t('stepDishes.removeImage')"
+                          @click="editingDish.gallery_urls = editingDish.gallery_urls.filter((_, i) => i !== gi)"
+                        >x</button>
+                      </span>
+                    </div>
+                    <label
+                      v-if="(editingDish.gallery_urls || []).length < 8"
+                      class="mt-1 inline-block rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-100 cursor-pointer hover:border-brand-secondary"
+                    >
+                      {{ uploadingRows[editingDish.local_id] ? t("stepDishes.uploadingProgress", { progress: uploadProgressRows[editingDish.local_id] || 0 }) : t("stepDishes.uploadImage") }}
+                      <input type="file" accept="image/*" multiple class="hidden" :disabled="uploadingRows[editingDish.local_id]" @change="uploadGalleryImages(editingDish, $event)" />
+                    </label>
                   </div>
                   <div class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.attrUnit") }}</p>
@@ -1541,6 +1560,7 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
+import { appendGalleryUrls } from "../lib/shopCatalog";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
@@ -3192,6 +3212,37 @@ const uploadImage = async (dish, event) => {
   const file = fileFromEvent(event);
   if (event?.target) event.target.value = "";
   await uploadImageFile(dish, file);
+};
+
+// Heavy26 C: gallery upload - appends uploaded photos (max 8 total,
+// deduped) instead of forcing the owner to paste URLs. Sequential so
+// progress/errors stay attributable; a failed file stops the batch
+// with the photos already added kept.
+const uploadGalleryImages = async (dish, event) => {
+  const files = Array.from(event?.target?.files || []);
+  if (event?.target) event.target.value = "";
+  if (!files.length) return;
+  uploadingRows[dish.local_id] = true;
+  uploadProgressRows[dish.local_id] = 0;
+  try {
+    for (const file of files) {
+      if ((dish.gallery_urls || []).length >= 8) break;
+      const result = await uploadApi.image(file, {
+        variant: "dish",
+        onProgress: (pct) => { uploadProgressRows[dish.local_id] = pct; },
+      });
+      if (result?.url) {
+        dish.gallery_urls = appendGalleryUrls(dish.gallery_urls || [], [result.url]);
+      }
+    }
+    toast.show(t("stepDishes.imageUploaded"), "success");
+  } catch (e) {
+    mapServerErrorsToRow(dish.local_id, e?.fieldErrors || {});
+    globalError.value = e?.message || t("stepDishes.imageUploadFailed");
+    toast.show(globalError.value, "error");
+  } finally {
+    uploadingRows[dish.local_id] = false;
+  }
 };
 
 const dropImage = async (dish, event) => {

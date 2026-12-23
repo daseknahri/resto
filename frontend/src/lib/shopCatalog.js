@@ -54,6 +54,43 @@ export function estimateWeightLine(pricePerKg, qtyKg, tolerancePct = 10) {
   };
 }
 
+export function weightStepOf(dish) {
+  return Number(dish?.unit_step) > 0 ? Number(dish.unit_step) : 0.25;
+}
+
+export function weightMinOf(dish) {
+  return snapWeightQty(dish, Number(dish?.min_qty) > 0 ? Number(dish.min_qty) : weightStepOf(dish));
+}
+
+/** Step a kg qty up/down one unit_step, never below the sellable min. */
+export function nextWeightQty(dish, currentKg, direction) {
+  const step = weightStepOf(dish);
+  const current = snapWeightQty(dish, Number(currentKg) || weightMinOf(dish));
+  const next = current + (direction < 0 ? -step : step);
+  return snapWeightQty(dish, Math.min(next, 999));
+}
+
+/** 0.5 -> "0.5", 1.25 -> "1.25", 2 -> "2" (no trailing zeros). */
+export function formatWeightQty(qtyKg) {
+  const qty = Math.round((Number(qtyKg) || 0) * 1000) / 1000;
+  return String(qty);
+}
+
+/** First sellable variant, or null when every variant is dead. */
+export function firstAvailableOption(options) {
+  return (options || []).find((opt) => variantAvailable(opt)) || null;
+}
+
+/** Append gallery URLs deduped, capped at max (backend holds max 8). */
+export function appendGalleryUrls(existing, urls, max = 8) {
+  const out = [];
+  for (const raw of [...(existing || []), ...(urls || [])]) {
+    const url = String(raw || "").trim();
+    if (url && !out.includes(url)) out.push(url);
+  }
+  return out.slice(0, max);
+}
+
 /** Snap a kg qty to the dish step, respecting the minimum. */
 export function snapWeightQty(dish, qtyKg) {
   const step = Number(dish?.unit_step) > 0 ? Number(dish.unit_step) : 0.25;

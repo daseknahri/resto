@@ -37,14 +37,14 @@
         :style="dish.image_url ? 'height:min(70vw,400px)' : 'height:min(44vw,240px)'"
       >
         <DishImage
-          :src="dish.image_url"
+          :src="selectedGalleryImage || dish.image_url"
           :name="dish.name"
           :seed="dish.slug"
           img-class="h-full w-full object-cover transition-transform duration-500"
-          :class="dish.image_url ? 'cursor-zoom-in' : ''"
+          :class="selectedGalleryImage ? 'cursor-zoom-in' : ''"
           loading="eager"
           fetchpriority="high"
-          @click="dish.image_url && (lightboxOpen = true)"
+          @click="selectedGalleryImage && (lightboxOpen = true)"
         />
         <!-- gradient from top so controls are always readable -->
         <div class="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/65 to-transparent" />
@@ -73,7 +73,7 @@
 
         <!-- Zoom hint — only shown when a real image exists -->
         <div
-          v-if="dish.image_url"
+          v-if="selectedGalleryImage"
           class="pointer-events-none absolute bottom-3 end-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-white/70 backdrop-blur-sm"
         >
           <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -84,6 +84,23 @@
       </div>
 
       <!-- ── Content ──────────────────────────────────────────── -->
+      <!-- Heavy26 C gallery carousel: thumbnails switch the hero/lightbox -->
+      <div v-if="galleryList.length > 1" class="flex gap-2 overflow-x-auto px-4 pt-3" role="listbox" :aria-label="t('menu.photos')">
+        <button
+          v-for="(src, idx) in galleryList"
+          :key="src"
+          type="button"
+          role="option"
+          :aria-selected="idx === selectedGalleryIndex"
+          :aria-label="`${t('menu.photos')} ${idx + 1}/${galleryList.length}`"
+          class="h-16 w-16 shrink-0 overflow-hidden rounded-xl border-2 transition"
+          :class="idx === selectedGalleryIndex ? 'border-[var(--color-secondary)]' : 'border-slate-800 opacity-70'"
+          @click="selectedGalleryIndex = idx"
+        >
+          <img :src="src" :alt="dish.name" loading="lazy" decoding="async" class="h-full w-full object-cover" />
+        </button>
+      </div>
+
       <div class="px-4 pt-5 space-y-6 ui-reveal">
 
         <!-- Chips / status badges -->
@@ -231,12 +248,12 @@
           <div class="flex items-center gap-3">
             <span class="ui-qty-control inline-flex items-center rounded-full border p-1">
               <button class="ui-press h-9 w-9 rounded-full text-base font-bold text-slate-200" :aria-label="t('dishPage.decreaseQuantity')" @click="decrementQty">−</button>
-              <input v-model.number="qty" type="number" min="1" max="99" aria-valuemin="1" aria-valuemax="99" class="w-10 border-0 bg-transparent text-center text-sm font-semibold text-slate-100 focus:outline-none" :aria-label="t('dishPage.qty')" />
+              <input v-model.number="qty" type="number" :min="isWeightDish ? weightMinOf(dish) : 1" :max="isWeightDish ? 999 : 99" :step="isWeightDish ? weightStepOf(dish) : 1" class="w-14 border-0 bg-transparent text-center text-sm font-semibold text-slate-100 focus:outline-none" :aria-label="t('dishPage.qty')" />
               <button class="ui-press h-9 w-9 rounded-full text-base font-bold text-slate-200" :aria-label="t('dishPage.increaseQuantity')" @click="incrementQty">+</button>
             </span>
             <div class="min-w-0">
               <p class="text-xl font-extrabold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(totalWithOptions) }}</p>
-              <p v-if="qty > 1" class="text-[11px] text-slate-500 tabular-nums">{{ qty }} × {{ formatPrice(unitPriceWithOptions) }}</p>
+              <p v-if="isWeightDish || qty > 1" class="text-[11px] text-slate-500 tabular-nums">{{ qtyDisplay }} × {{ formatPrice(unitPriceWithOptions) }}</p>
             </div>
             <button
               class="ui-btn-primary ms-auto px-7 py-3 text-sm font-bold tracking-tight"
@@ -304,7 +321,7 @@
         >
           <h2 id="dish-lightbox-dialog-title" class="sr-only">{{ dish.name }}</h2>
           <img
-            :src="dish.image_url"
+            :src="selectedGalleryImage || dish.image_url"
             :alt="dish.name"
             loading="lazy"
             decoding="async"
@@ -360,7 +377,7 @@
         <!-- price block -->
         <div class="shrink-0 text-end">
           <p class="text-base font-extrabold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(totalWithOptions) }}</p>
-          <p v-if="qty > 1" class="text-[11px] tabular-nums text-slate-500">{{ qty }} × {{ formatPrice(unitPriceWithOptions) }}</p>
+          <p v-if="isWeightDish || qty > 1" class="text-[11px] tabular-nums text-slate-500">{{ qtyDisplay }} × {{ formatPrice(unitPriceWithOptions) }}</p>
         </div>
       </div>
 
@@ -368,7 +385,7 @@
       <div class="mt-3 flex items-center gap-2">
         <span class="ui-qty-control inline-flex items-center rounded-full border p-1">
           <QtyStepperButton :aria-label="t('dishPage.decreaseQuantity')" @click="decrementQty">−</QtyStepperButton>
-          <input v-model.number="qty" type="number" min="1" max="99" aria-valuemin="1" aria-valuemax="99" class="w-10 border-0 bg-transparent text-center text-sm font-semibold text-slate-100 focus:outline-none" :aria-label="t('dishPage.qty')" />
+          <input v-model.number="qty" type="number" :min="isWeightDish ? weightMinOf(dish) : 1" :max="isWeightDish ? 999 : 99" :step="isWeightDish ? weightStepOf(dish) : 1" class="w-14 border-0 bg-transparent text-center text-sm font-semibold text-slate-100 focus:outline-none" :aria-label="t('dishPage.qty')" />
           <QtyStepperButton :aria-label="t('dishPage.increaseQuantity')" @click="incrementQty">+</QtyStepperButton>
         </span>
         <button
@@ -407,7 +424,11 @@ import { useToastStore } from '../stores/toast';
 import { useTenantStore } from '../stores/tenant';
 import { useVisibility } from '../composables/useVisibility';
 import { canAddToCartNow } from '../lib/businessHours';
-import { galleryImages, isQuoteMode, isWeightMode, variantAvailable } from '../lib/shopCatalog';
+import {
+  firstAvailableOption, formatWeightQty, galleryImages, isQuoteMode,
+  isWeightMode, nextWeightQty, snapWeightQty, variantAvailable,
+  weightMinOf, weightStepOf,
+} from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
 
 const props = defineProps({ category: String, dish: String });
@@ -558,7 +579,7 @@ const groupSelectedCount = (groupId) => {
 };
 
 const hasUngroupedRequiredMissing = computed(() =>
-  dish.value?.options?.some((opt) => opt.is_required && !selectedOptionIds.value.includes(opt.id)) || false
+  dish.value?.options?.some((opt) => opt.is_required && variantAvailable(opt) && !selectedOptionIds.value.includes(opt.id)) || false
 );
 const hasGroupMissing = computed(() =>
   dish.value?.option_groups?.some((g) => g.min_select > 0 && groupSelectedCount(g.id) < g.min_select) || false
@@ -569,16 +590,30 @@ const isDishSoldOut       = computed(() => dish.value?.is_available === false);
 // used to add it to the cart at a fixed price (checkout then refused).
 const isQuoteDish         = computed(() => isQuoteMode(dish.value));
 const isWeightDish        = computed(() => isWeightMode(dish.value));
-const galleryCount        = computed(() => galleryImages(dish.value).length);
+const galleryList         = computed(() => galleryImages(dish.value));
+const galleryCount        = computed(() => galleryList.value.length);
+const selectedGalleryIndex = ref(0);
+const selectedGalleryImage = computed(() =>
+  galleryList.value[Math.min(selectedGalleryIndex.value, galleryList.value.length - 1)] || '');
 const isDishScheduleUnavailable = computed(() => dish.value?.is_schedule_available === false);
 const isComboUnavailable  = computed(() => dish.value?.combo_unavailable === true);
 const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value || isQuoteDish.value);
 const isOptionSelected    = (optionId) => selectedOptionIds.value.includes(optionId);
 
 // ── Qty ───────────────────────────────────────────────────────────────────────
-const normalizeQty  = (v) => { const p = Number(v); return !Number.isFinite(p) ? 1 : Math.min(99, Math.max(1, Math.round(p))); };
-const incrementQty  = () => { qty.value = normalizeQty((qty.value || 1) + 1); };
-const decrementQty  = () => { qty.value = normalizeQty((qty.value || 1) - 1); };
+// Heavy26 C: qty is kg (fractional, step/min snapped) for weight
+// dishes, whole units otherwise. Backend validates the same rules.
+const normalizeQty  = (v) => {
+  if (isWeightDish.value) return snapWeightQty(dish.value, Number(v) > 0 ? Number(v) : weightMinOf(dish.value));
+  const p = Number(v); return !Number.isFinite(p) ? 1 : Math.min(99, Math.max(1, Math.round(p)));
+};
+const incrementQty  = () => {
+  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, 1) : normalizeQty((qty.value || 1) + 1);
+};
+const decrementQty  = () => {
+  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, -1) : normalizeQty((qty.value || 1) - 1);
+};
+const qtyDisplay = computed(() => (isWeightDish.value ? `${formatWeightQty(qty.value)} kg` : String(qty.value)));
 
 // ── Cart ──────────────────────────────────────────────────────────────────────
 const addToCart = () => {
@@ -590,7 +625,8 @@ const addToCart = () => {
   if (isBrowseOnlyPlan.value)         { toast.show(t('dishPage.orderingDisabledForPlan'), 'info'); return; }
   if (!dish.value) return;
   if (hasRequiredMissing.value)       { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
-  const quantity = qty.value > 0 ? qty.value : 1;
+  const quantity = isWeightDish.value ? 1 : (qty.value > 0 ? qty.value : 1);
+  const weightQty = isWeightDish.value ? snapWeightQty(dish.value, qty.value) : null;
   const optionSig = allSelectedOptionIdsSorted.value.join(',');
   cart.add({
     key:              `${dish.value.slug}::${optionSig}`,
@@ -599,6 +635,10 @@ const addToCart = () => {
     price:            Number(unitPriceWithOptions.value),
     currency:         dish.value.currency,
     qty:              quantity,
+    ...(weightQty != null ? {
+      selling_mode: 'weight', qty_decimal: weightQty,
+      unit_step: weightStepOf(dish.value), min_qty: weightMinOf(dish.value),
+    } : {}),
     note:             selectedOptionNote.value,
     option_ids:       allSelectedOptionIdsSorted.value,
     option_labels:    selectedOptionObjects.value.map((opt) => opt.name),
@@ -631,7 +671,11 @@ const shareDish = async () => {
 };
 
 // ── Watches ───────────────────────────────────────────────────────────────────
-watch(() => dish.value?.id, () => { qty.value = 1; selectedOptionIds.value = []; groupSelections.value = {}; });
+watch(() => dish.value?.id, () => {
+  qty.value = isWeightDish.value ? weightMinOf(dish.value) : 1;
+  selectedGalleryIndex.value = 0;
+  selectedOptionIds.value = []; groupSelections.value = {};
+});
 
 watch(() => dish.value?.slug, (slug) => {
   if (!slug) return;
@@ -658,13 +702,14 @@ watchEffect(() => {
   qty.value = normalizeQty(qty.value);
   if (dish.value?.options?.length) {
     dish.value.options.forEach((opt) => {
-      if (opt.is_required && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
+      if (opt.is_required && variantAvailable(opt) && !selectedOptionIds.value.includes(opt.id)) selectedOptionIds.value.push(opt.id);
     });
   }
   if (dish.value?.option_groups?.length) {
     dish.value.option_groups.forEach((group) => {
-      if (group.min_select > 0 && group.options?.length && groupSelectedCount(group.id) === 0) {
-        groupSelections.value = { ...groupSelections.value, [group.id]: [group.options[0].id] };
+      const first = firstAvailableOption(group.options);
+      if (group.min_select > 0 && first && groupSelectedCount(group.id) === 0) {
+        groupSelections.value = { ...groupSelections.value, [group.id]: [first.id] };
       }
     });
   }

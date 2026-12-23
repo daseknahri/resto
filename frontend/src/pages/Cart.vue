@@ -923,6 +923,7 @@
         :edit-key="editingLine.key"
         :initial-option-ids="editingLine.optionIds"
         :initial-qty="editingLine.qty"
+        :initial-qty-decimal="editingLine.qtyDecimal"
         :initial-note="editingLine.note"
         @save="onEditLineSave"
         @close="editingLine = null"
@@ -1225,7 +1226,8 @@ const isLineEditable = (item) => {
   const dish = dishBySlug.value[item?.slug];
   if (!dish) return false;
   const hasOptions = (dish.options?.length || 0) > 0 || (dish.option_groups?.length || 0) > 0;
-  return hasOptions || (item?.option_ids?.length || 0) > 0;
+  // Heavy26 C: weight lines are editable (kg picker) even with no options.
+  return hasOptions || (item?.option_ids?.length || 0) > 0 || item?.qty_decimal != null;
 };
 
 const editingLine = ref(null); // { key, dish, currency, optionIds, qty, note }
@@ -1244,6 +1246,7 @@ const openEditLine = async (item) => {
     currency: item.currency || dish.currency || '',
     optionIds: Array.isArray(item.option_ids) ? [...item.option_ids] : [],
     qty: Number(item.qty) > 0 ? Number(item.qty) : 1,
+    qtyDecimal: item.qty_decimal != null ? Number(item.qty_decimal) : null,
     note: typeof item.note === 'string' ? item.note : '',
   };
 };
@@ -2316,6 +2319,7 @@ const buildPayload = () => {
     items: cart.items.map((item) => ({
       slug: item.slug,
       qty: item.qty,
+      ...(item.qty_decimal != null ? { qty_decimal: item.qty_decimal } : {}),
       ...(Array.isArray(item.option_ids) && item.option_ids.length
         ? { option_ids: item.option_ids }
         : {}),

@@ -14,21 +14,21 @@
         <p class="truncate text-sm font-semibold leading-snug text-slate-100 tracking-tight" :title="item.name">{{ item.name }}</p>
         <p v-if="item.note" class="mt-1 text-[11px] text-slate-400 truncate" :title="item.note">{{ item.note }}</p>
         <p v-else-if="item.option_labels?.length" class="mt-1 text-[11px] text-slate-400 truncate" :title="item.option_labels.join(' · ')">{{ item.option_labels.join(' · ') }}</p>
-        <p class="mt-1 text-[11px] text-slate-500">{{ formatPrice(item.price) }} {{ t('cartPage.each') }}</p>
+        <p class="mt-1 text-[11px] text-slate-500">{{ formatPrice(item.price) }} {{ item.qty_decimal != null ? t('menu.perKg') : t('cartPage.each') }}</p>
       </div>
       <!-- Stepper pill -->
       <div class="inline-flex shrink-0 items-center rounded-full border border-slate-700/60 bg-slate-900/60">
         <QtyStepperButton :aria-label="t('cartPage.decreaseQuantity')" @click="emit('decrement')">
           <span class="text-base leading-none" aria-hidden="true">−</span>
         </QtyStepperButton>
-        <span class="w-7 text-center text-sm font-bold text-slate-100 select-none tabular-nums" aria-live="polite">{{ item.qty }}</span>
+        <span class="min-w-7 px-1 text-center text-sm font-bold text-slate-100 select-none tabular-nums" aria-live="polite">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : item.qty }}</span>
         <QtyStepperButton :aria-label="t('cartPage.increaseQuantity')" @click="emit('increment')">
           <span class="text-base leading-none" aria-hidden="true">+</span>
         </QtyStepperButton>
       </div>
       <!-- Subtotal + edit/remove -->
       <div class="shrink-0 min-w-[4.5rem] text-end">
-        <p class="text-sm font-bold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(item.price * item.qty) }}</p>
+        <p class="text-sm font-bold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(item.price * (item.qty_decimal ?? item.qty)) }}</p>
         <div class="mt-1 flex items-center justify-end gap-1.5">
           <button
             v-if="editable"
@@ -59,6 +59,7 @@
 // computed in the parent. No pricing, payment or checkout logic lives here.
 import QtyStepperButton from './QtyStepperButton.vue';
 import { useI18n } from '../composables/useI18n';
+import { formatWeightQty } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 
