@@ -15023,6 +15023,127 @@ def _release_table_for_cancelled_order(order):
         return False
 
 
+class OwnerOrderWeightRepriceView(APIView):
+    """POST /api/owner/orders/<order_id>/items/<item_id>/weight-reprice/
+
+    Heavy26 C final weighing: replace a by-weight line's ESTIMATED
+    subtotal with the weighed amount at the snapshotted per-kg price.
+    Body: {"actual_kg": "1.625", "customer_confirmed": bool}.
+
+    Guards (all refuse, never partially apply): tenant editor + clocked
+    in + branch access (same gates as mark-paid/void), order not
+    terminal, not pending confirmation, UNPAID with no payment rows and
+    no wallet money taken, no loyalty points already earned on the
+    order (clawback math is a separate decision), line is a live
+    (non-voided, non-comped) weight line. Outside the agreed tolerance
+    band, customer_confirmed=true is required. Totals + marketplace
+    commission recompute via the shared helpers; the original estimate
+    band stays on the line as the audit record of what was agreed.
+    """
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [OrderPaymentThrottle]
+    _TERMINAL_STATUSES = {Order.Status.COMPLETED, Order.Status.CANCELLED}
+
+    def post(self, request, order_id, item_id, *args, **kwargs):
+        if not _can_edit_tenant_order(request):
+            return Response({"detail": "Access denied.", "code": "forbidden"},
+                            status=status.HTTP_403_FORBIDDEN)
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT)
+        from menu.shop_pricing import reprice_weight_line
+
+        customer_confirmed = str(
+            request.data.get("customer_confirmed", "")).strip().lower() in (
+                "1", "true", "yes") or request.data.get("customer_confirmed") is True
+        with transaction.atomic():
+            order = (Order.objects.select_for_update()
+                     .prefetch_related("items").filter(pk=order_id).first())
+            if order is None:
+                return Response({"detail": "Order not found.", "code": "not_found"},
+                                status=status.HTTP_404_NOT_FOUND)
+            _denied = _access_denied_response(request, order)
+            if _denied is not None:
+                return _denied
+            item = order.items.filter(pk=item_id).first()
+            if item is None:
+                return Response({"detail": "Item not found.", "code": "not_found"},
+                                status=status.HTTP_404_NOT_FOUND)
+            _pending = _pending_confirm_response(order)
+            if _pending is not None:
+                return _pending
+            if order.status in self._TERMINAL_STATUSES:
+                return Response(
+                    {"detail": "Order is in a terminal state and cannot be modified.",
+                     "code": "bad_status"}, status=status.HTTP_409_CONFLICT)
+            if (order.payment_status == Order.PaymentStatus.PAID
+                    or Decimal(str(order.wallet_amount_paid or "0")) > 0
+                    or order.payments.exists()):
+                return Response(
+                    {"detail": "This order already has money taken; re-price "
+                               "before payment or issue an explicit correction.",
+                     "code": "cannot_reprice_paid"},
+                    status=status.HTTP_409_CONFLICT)
+            if int(getattr(order, "points_earned", 0) or 0) > 0:
+                return Response(
+                    {"detail": "Loyalty points were already earned on this "
+                               "order; re-pricing needs a points correction.",
+                     "code": "cannot_reprice_loyalty"},
+                    status=status.HTTP_409_CONFLICT)
+            if getattr(item, "is_voided", False) or getattr(item, "is_comped", False) is True:
+                return Response(
+                    {"detail": "Item is voided or comped.", "code": "item_not_live"},
+                    status=status.HTTP_409_CONFLICT)
+            if getattr(item, "qty_decimal", None) is None:
+                return Response(
+                    {"detail": "Item is not a by-weight line.",
+                     "code": "not_weight_line"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            try:
+                result = reprice_weight_line(
+                    unit_price=item.unit_price,
+                    estimated_low=item.estimated_low,
+                    estimated_high=item.estimated_high,
+                    actual_kg=request.data.get("actual_kg"),
+                    customer_confirmed=customer_confirmed)
+            except ValueError as exc:
+                code = str(exc)
+                if code == "weight_outside_tolerance":
+                    return Response(
+                        {"detail": "Weighed total is outside the agreed "
+                                   "tolerance band; confirm with the customer first.",
+                         "code": code,
+                         "estimated_low": str(item.estimated_low) if item.estimated_low is not None else None,
+                         "estimated_high": str(item.estimated_high) if item.estimated_high is not None else None},
+                        status=status.HTTP_409_CONFLICT)
+                return Response(
+                    {"detail": "Invalid actual_kg.", "code": "invalid_weight_qty"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            OrderItem.objects.filter(pk=item.pk).update(
+                qty_decimal=result["actual_kg"], subtotal=result["subtotal"])
+            item.qty_decimal = result["actual_kg"]
+            item.subtotal = result["subtotal"]
+            food_subtotal = _recompute_order_totals(order)
+            update_fields = ["total", "updated_at"]
+            if order.source == Order.Source.MARKETPLACE:
+                if _recompute_marketplace_commission(order, food_subtotal):
+                    update_fields.append("commission_amount")
+            order.save(update_fields=update_fields)
+            return Response({
+                "order_id": order.pk,
+                "item_id": item.pk,
+                "actual_kg": str(result["actual_kg"]),
+                "subtotal": str(result["subtotal"]),
+                "total": str(order.total),
+                "within_tolerance": result["within_tolerance"],
+                "estimated_low": str(item.estimated_low) if item.estimated_low is not None else None,
+                "estimated_high": str(item.estimated_high) if item.estimated_high is not None else None,
+            })
+
+
 class OwnerOrderMarkPaidView(APIView):
     """
     POST /api/owner/orders/<order_id>/mark-paid/

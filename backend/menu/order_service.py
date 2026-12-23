@@ -440,7 +440,10 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
     # Heavy24 A variant stock/availability: a sold-out or disabled variant
     # (size/colour) blocks the line even when the parent product has stock.
     for opt in bound_options:
-        if getattr(opt, "is_available", True) is False or getattr(opt, "stock_qty", None) == 0:
+        _stock = getattr(opt, "stock_qty", None)
+        if getattr(opt, "is_available", True) is False or (
+                isinstance(_stock, (int, float)) and not isinstance(_stock, bool)
+                and _stock <= 0):
             return None, None, {
                 "detail": f"'{opt.name}' is sold out for '{dish.name}'.",
                 "code": "variant_unavailable",

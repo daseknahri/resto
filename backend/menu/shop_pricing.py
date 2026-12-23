@@ -68,3 +68,32 @@ def estimate_weight_line(unit_price_per_kg, qty_decimal, tolerance_pct) -> dict:
         _CENT, rounding=ROUND_HALF_UP)
     return {"estimated": estimated, "low": low, "high": high,
             "tolerance_pct": pct}
+
+
+def reprice_weight_line(unit_price, estimated_low, estimated_high,
+                        actual_kg, customer_confirmed=False) -> dict:
+    """Heavy26 C: final-weighing re-price for an estimated weight line.
+
+    The weighed amount replaces the estimate at the SAME snapshotted
+    per-kg unit price. Inside the tolerance band the customer already
+    agreed to, staff may re-price freely; outside it the new total was
+    never agreed, so an explicit customer confirmation is required
+    (ValueError "weight_outside_tolerance" otherwise). Actual kg uses
+    the same gram-precision parse as ordering (no sub-gram rounding).
+    """
+    qty = parse_qty_decimal(actual_kg)
+    price = Decimal(str(unit_price))
+    if not price.is_finite() or price < 0:
+        raise ValueError("unit_price must be a non-negative number.")
+    subtotal = (price * qty).quantize(_CENT, rounding=ROUND_HALF_UP)
+    low = Decimal(str(estimated_low)) if estimated_low is not None else None
+    high = Decimal(str(estimated_high)) if estimated_high is not None else None
+    within = True
+    if low is not None and subtotal < low:
+        within = False
+    if high is not None and subtotal > high:
+        within = False
+    if not within and not customer_confirmed:
+        raise ValueError("weight_outside_tolerance")
+    return {"actual_kg": qty, "subtotal": subtotal,
+            "within_tolerance": within}
