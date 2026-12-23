@@ -5715,6 +5715,7 @@ ownerOrders: {
   tip: "Pourboire",
   walletPaid: "Portefeuille",
   refundDue: "Remboursement du {amount}",
+  refundHandedBack: "Remboursement rendu",
   deliveryJobTitle: "Livraison",
   djStatus_searching: "Recherche",
   djStatus_assigned: "Assigne",

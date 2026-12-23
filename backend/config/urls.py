@@ -146,6 +146,7 @@ from menu.views import (
     StaffMyShiftView,
     StaffOrderPaymentView,
     StaffPaymentMethodCorrectionView,
+    StaffRefundHandedBackView,
     StaffSeatSplitView,
     StaffShiftSummaryView,
     SuperCategoryViewSet,
@@ -219,6 +220,7 @@ urlpatterns = [
     path("api/staff/orders/<int:order_id>/fire-course/", StaffFireCourseView.as_view(), name="staff-order-fire-course"),
     path("api/staff/orders/<int:order_id>/payments/", StaffOrderPaymentView.as_view(), name="staff-order-payments"),
     path("api/staff/orders/<int:order_id>/payments/<int:payment_id>/correct-method/", StaffPaymentMethodCorrectionView.as_view(), name="staff-payment-correct-method"),
+    path("api/staff/orders/<int:order_id>/refund-handed-back/", StaffRefundHandedBackView.as_view(), name="staff-refund-handed-back"),
     path("api/staff/orders/<int:order_id>/seat-split/", StaffSeatSplitView.as_view(), name="staff-order-seat-split"),
     path("api/staff/tables/", StaffTableListView.as_view(), name="staff-tables"),
     # P3 table sessions (POS): floor, open, detail, actions, split, pay, Z.

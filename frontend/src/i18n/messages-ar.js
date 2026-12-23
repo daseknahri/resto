@@ -3045,6 +3045,7 @@ const arabicMessages = {
   },
   "ownerOrders": {
     "refundDue": "\u0645\u0628\u0644\u063a \u0645\u0633\u062a\u0631\u062f \u0645\u0633\u062a\u062d\u0642 {amount}",
+    "refundHandedBack": "\u062a\u0645 \u0625\u0631\u062c\u0627\u0639 \u0627\u0644\u0645\u0628\u0644\u063a",
     "guestCodBadge": "ضيف نقدي",
     "confirmationCodBadge": "نقدي — اتصل للتأكيد",
     "awaitingCallTitle": "بانتظار مكالمة التأكيد",

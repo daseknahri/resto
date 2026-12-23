@@ -6909,14 +6909,21 @@ def _staff_order_payload(order, tenant_id=None):
     # showed, so the money owed back to the customer was invisible
     # where staff work. Surface the total + per-method split.
     _refund_due_by_method = {}
+    _refund_handed_back = set()
     for _p in payment_rows:
-        if str(getattr(_p, "idempotency_key", "") or "").startswith(
-                "cancelcashrefund:"):
+        _key = str(getattr(_p, "idempotency_key", "") or "")
+        if _key.startswith("refundhandedback:"):
+            # Next22 B carried: staff recorded the cash/card handed
+            # back (zero-amount marker, ledger sums unchanged).
+            _refund_handed_back.add(_p.method)
+        elif _key.startswith("cancelcashrefund:"):
             _amt = _finite_money(_p.amount)
             if _amt < 0:
                 _refund_due_by_method[_p.method] = (
                     _refund_due_by_method.get(_p.method, Decimal("0"))
                     - _amt)
+    for _m in _refund_handed_back:
+        _refund_due_by_method.pop(_m, None)
     _refund_due = sum(
         _refund_due_by_method.values(), Decimal("0")).quantize(_CENT)
     # Outstanding must reflect ALL real payments, not just the ledger (M4). The legacy
@@ -16288,6 +16295,100 @@ class StaffPaymentMethodCorrectionView(APIView):
             "original_method": payment.original_method or None,
             "corrected_at": payment.corrected_at.isoformat() if payment.corrected_at else None,
             "corrected_by_name": payment.corrected_by_name or None,
+        })
+
+
+class StaffRefundHandedBackView(APIView):
+    """POST /api/staff/orders/<order_id>/refund-handed-back/
+
+    Next22 B carried (mark-refunded action): next20/21 surfaced the
+    cash/card refund due on a cancelled order, but staff had no way
+    to record handing it back, so the drawer line stayed red forever.
+    Writes a zero-amount marker OrderPayment per tender due
+    (idempotency-keyed refundhandedback:{schema}:{order}:{method};
+    ledger sums unchanged -- the marker attests the hand-back, it
+    moves no money), after which the staff payload nets that tender's
+    due to zero. Replay is a no-op; nothing due and no marker = 409.
+    Auth mirrors StaffPaymentMethodCorrectionView.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, order_id, *args, **kwargs):
+        if not _can_edit_tenant_order(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        if not _staff_clocked_in(request):
+            return Response(
+                {"detail": "You are not clocked in. Clock in before handling orders.",
+                 "code": "not_clocked_in"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        order = Order.objects.filter(pk=order_id).first()
+        if order is None:
+            return Response({"detail": "Order not found.", "code": "not_found"},
+                            status=status.HTTP_404_NOT_FOUND)
+        _denied = _access_denied_response(request, order)
+        if _denied is not None:
+            return _denied
+
+        user = request.user
+        actor_name = ""
+        if hasattr(user, "get_full_name"):
+            actor_name = (user.get_full_name() or "").strip()
+        if not actor_name:
+            actor_name = getattr(user, "username", "") or getattr(user, "email", "") or "staff"
+
+        from django.db import connection as _conn
+
+        with transaction.atomic():
+            locked = (
+                Order.objects.select_for_update().filter(pk=order_id).first()
+            )
+            if locked is None:
+                return Response({"detail": "Order not found.", "code": "not_found"},
+                                status=status.HTTP_404_NOT_FOUND)
+            rows = list(OrderPayment.objects.filter(order_id=order_id))
+            due = {}
+            marked_methods = set()
+            for _p in rows:
+                _key = str(getattr(_p, "idempotency_key", "") or "")
+                if _key.startswith("refundhandedback:"):
+                    marked_methods.add(_p.method)
+                elif _key.startswith("cancelcashrefund:"):
+                    _amt = _finite_money(_p.amount)
+                    if _amt < 0:
+                        due[_p.method] = due.get(_p.method, Decimal("0")) - _amt
+            for _m in marked_methods:
+                due.pop(_m, None)
+            if not due and not marked_methods:
+                return Response(
+                    {"detail": "No refund is due on this order.",
+                     "code": "no_refund_due"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            marked = {}
+            for method, amount in sorted(due.items()):
+                OrderPayment.objects.get_or_create(
+                    idempotency_key=(
+                        f"refundhandedback:{_conn.schema_name}:"
+                        f"{order_id}:{method}")[:64],
+                    defaults={
+                        "order_id": order_id,
+                        "amount": Decimal("0.00"),
+                        "method": method,
+                        "recorded_by_user_id": getattr(user, "id", None),
+                        "recorded_by_name": actor_name[:80],
+                        "note": f"{method} refund handed back: {amount}"[:120],
+                    },
+                )
+                marked[method] = str(amount.quantize(Decimal("0.01")))
+            payload = _staff_order_payload(
+                locked, getattr(getattr(request, "tenant", None), "id", None))
+        return Response({
+            "ok": True,
+            "order_id": order_id,
+            "marked": marked,
+            "refund_due": payload["refund_due"],
+            "refund_due_by_method": payload["refund_due_by_method"],
         })
 
 
