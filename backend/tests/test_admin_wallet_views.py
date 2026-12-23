@@ -154,6 +154,22 @@ class AdminWalletBonusViewTests(SimpleTestCase):
         from django.core.cache import cache
         mock_cust_objs.filter.return_value.values_list.side_effect = [[1, 2], [1, 2, 3]]
         mock_tx_objs.filter.return_value.exists.side_effect = [False, True]
+        # Heavy24 B: the payload-bound prior check reads the durable
+        # rows. First post sees none; the retry sees the two original
+        # rows stamped with the all_customers intent fingerprint, so
+        # the grown set still answers duplicate.
+        from accounts.models import WalletTransaction as _WT
+        from accounts.wallet_service import payload_fingerprint as _pfp
+        _fp = _pfp("bonus", Decimal("5.00"), "all")
+        _rows = []
+        for _cid in (1, 2):
+            _r = MagicMock()
+            _r.customer_id = _cid
+            _r.amount = Decimal("5.00")
+            _r.type = _WT.Type.BONUS
+            _r.idempotency_fingerprint = _fp
+            _rows.append(_r)
+        mock_tx_objs.filter.return_value.__iter__.side_effect = [iter([]), iter(_rows)]
         mock_tx_objs.bulk_create.return_value = []
         with patch("django.db.transaction.atomic"):
             r1 = self._post({"amount": "5.00", "all_customers": True,

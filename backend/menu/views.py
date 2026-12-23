@@ -18977,7 +18977,8 @@ class OwnerCustomerLoyaltyGrantView(APIView):
     """POST /api/owner/customers/<customer_id>/loyalty-grant/
 
     Manually adjust a customer's loyalty-points balance.
-    Body: { "delta": <int>, "reason": "<text>" }
+    Body: { "delta": <int>, "reason": "<text>",
+            "idempotency_key": "<client key>" }
       delta > 0  → grant points
       delta < 0  → deduct points  (balance is floored at 0)
       delta == 0 → no-op (returns current balance)
@@ -19001,7 +19002,15 @@ class OwnerCustomerLoyaltyGrantView(APIView):
     def post(self, request, customer_id, *args, **kwargs):
         raw_delta = request.data.get("delta")
         try:
+            # Heavy24 B: strict int -- int(True)=1 / int(1.9)=1 silently
+            # granted a different delta than the payload named.
+            if isinstance(raw_delta, bool) or isinstance(raw_delta, float):
+                raise ValueError("non-integer delta")
             delta = int(raw_delta)
+            if isinstance(raw_delta, str) and raw_delta.strip() not in (
+                    str(delta), f"+{delta}"):
+                if raw_delta.strip().lstrip("+-").isdigit() is False:
+                    raise ValueError("non-integer delta")
         except (TypeError, ValueError):
             return Response(
                 {"detail": "'delta' must be an integer.", "code": "invalid_delta"},
@@ -19045,19 +19054,67 @@ class OwnerCustomerLoyaltyGrantView(APIView):
             )
 
         from accounts.models import Customer as _PlatformCustomer
+        from django.db import IntegrityError as _IntegrityError
+        from django.db import connection as _dbc
         from django.db import transaction as _tx
+
+        # Heavy24 B: payload-bound idempotency. The grant had no key at
+        # all -- a lost-response retry granted twice. The client key is
+        # tenant-namespaced (the audit table is tenant-schema, the
+        # customer balance global); a replay must carry the same
+        # customer/delta/reason or it refuses 409. No key keeps the
+        # legacy behaviour (the FE always sends one now).
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:100]
+        _idem = (
+            f"loyaltygrant:{_dbc.schema_name}:{_raw_idem}"
+            if _raw_idem else None)
+
+        def _grant_replay(existing):
+            if (existing.customer_id != int(customer_id)
+                    or existing.delta != delta
+                    or str(existing.reason or "") != reason):
+                return Response(
+                    {"detail": "idempotency key mismatch: already used "
+                               "for a different loyalty grant payload",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            _bal = _PlatformCustomer.objects.filter(
+                pk=customer_id).values_list(
+                    "loyalty_points", flat=True).first()
+            return Response({
+                "customer_id": customer_id,
+                "loyalty_points": _bal,
+                "transaction_id": existing.id,
+                "duplicate": True,
+            })
+
+        if _idem:
+            from .models import LoyaltyTransaction as _LT0
+            _prior = _LT0.objects.filter(idempotency_key=_idem).first()
+            if _prior is not None:
+                return _grant_replay(_prior)
 
         _audit = None
         try:
             with _tx.atomic():
                 cust = _PlatformCustomer.objects.select_for_update().get(pk=customer_id)
+                # Re-check under the customer row lock: a concurrent
+                # same-key grant commits + releases before we get here.
+                if _idem:
+                    from .models import LoyaltyTransaction as _LT1
+                    _prior = _LT1.objects.filter(
+                        idempotency_key=_idem).first()
+                    if _prior is not None:
+                        return _grant_replay(_prior)
                 new_balance = max(0, cust.loyalty_points + delta)
                 cust.loyalty_points = new_balance
                 cust.save(update_fields=["loyalty_points", "updated_at"])
                 # R7-26: audit the adjustment in the same atomic block as the
                 # balance update, so the ledger can never diverge from the
-                # balance. A delta of 0 is a no-op and writes no row.
-                if delta != 0:
+                # balance. A delta of 0 is a no-op and writes no row --
+                # unless a key was supplied, where the row is the dedupe
+                # record a changed-payload replay must collide with.
+                if delta != 0 or _idem:
                     from .models import LoyaltyTransaction as _LT
                     _audit = _LT.objects.create(
                         customer_id=customer_id,
@@ -19066,16 +19123,29 @@ class OwnerCustomerLoyaltyGrantView(APIView):
                         reason=reason,
                         actor_user_id=_actor_user_id,
                         actor_name=_actor_name,
+                        idempotency_key=_idem,
                     )
         except _PlatformCustomer.DoesNotExist:
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as exc:
-            return Response({"detail": f"Could not update loyalty points: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except _IntegrityError:
+            # Concurrent same-key winner on the unique key (different
+            # customer rows, so the row lock did not serialise us).
+            if _idem:
+                from .models import LoyaltyTransaction as _LT2
+                _prior = _LT2.objects.filter(idempotency_key=_idem).first()
+                if _prior is not None:
+                    return _grant_replay(_prior)
+            return Response(
+                {"detail": "Could not update loyalty points."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception:
+            return Response({"detail": "Could not update loyalty points."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response({
             "customer_id": customer_id,
             "loyalty_points": new_balance,
             "transaction_id": _audit.id if _audit is not None else None,
+            "duplicate": False,
         })
 
     def get(self, request, customer_id, *args, **kwargs):
@@ -19377,6 +19447,18 @@ class CustomerLoyaltyRedeemView(APIView):
                     _prior_pts = int(str(_prior.reference or "").split(":")[1].replace("pts", ""))
                 except (IndexError, ValueError):
                     _prior_pts = 0
+                # Heavy24 B: a replay naming FEWER points than the
+                # recorded redemption cannot be the same payload (the
+                # recorded redeemable is min(requested, balance), so a
+                # true retry requests at least the recorded points).
+                # Refuse instead of reporting the old redemption as if
+                # the new one had happened.
+                if _prior_pts and _requested_pts < _prior_pts:
+                    return Response(
+                        {"detail": "idempotency key mismatch: already "
+                                   "used for a different redemption payload",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
                 return Response({
                     "redeemed_points": _prior_pts,
                     "credit_amount": str(_prior.amount),
@@ -19440,6 +19522,13 @@ class CustomerLoyaltyRedeemView(APIView):
                             _prior_pts = int(str(_prior_in_block.reference or "").split(":")[1].replace("pts", ""))
                         except (IndexError, ValueError):
                             _prior_pts = 0
+                        if _prior_pts and _requested_pts < _prior_pts:
+                            return Response(
+                                {"detail": "idempotency key mismatch: "
+                                           "already used for a different "
+                                           "redemption payload",
+                                 "code": "idempotency_mismatch"},
+                                status=status.HTTP_409_CONFLICT)
                         _locked.refresh_from_db()
                         return Response({
                             "redeemed_points": _prior_pts,
@@ -19484,6 +19573,12 @@ class CustomerLoyaltyRedeemView(APIView):
                     _prior_pts = int(str(_prior.reference or "").split(":")[1].replace("pts", ""))
                 except (IndexError, ValueError):
                     _prior_pts = 0
+            if _prior_pts and _requested_pts < _prior_pts:
+                return Response(
+                    {"detail": "idempotency key mismatch: already used "
+                               "for a different redemption payload",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
             return Response({
                 "redeemed_points": _prior_pts,
                 "credit_amount": str(_prior.amount) if _prior else "0.00",

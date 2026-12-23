@@ -493,7 +493,14 @@ describe("DriverPage — C-23 cash-out amount validation shows a specific error"
   it("submits a valid amount and closes the modal without the error", async () => {
     await mountWithCashoutModalOpen();
     await submitAmount("10");
-    expect(api.post).toHaveBeenCalledWith("/driver/cashout/", { amount: 10 });
+    // Heavy24 B: cash-out create carries a payload-bound key.
+    expect(api.post).toHaveBeenCalledWith(
+      "/driver/cashout/",
+      expect.objectContaining({
+        amount: 10,
+        idempotency_key: expect.any(String),
+      }),
+    );
     expect(cashoutModal().props("error")).toBe("");
     expect(cashoutModal().props("open")).toBe(false);
   });

@@ -187,6 +187,76 @@ def _warn_idempotency_amount_mismatch(existing, requested_amount, what):
         )
 
 
+def payload_fingerprint(*parts) -> str:
+    """Heavy24 B: canonical hash of a money payload, stamped beside the
+    idempotency key (idempotency_fingerprint) so a replay can prove it
+    is the SAME movement. Note/actor are deliberately excluded: a retry
+    by another admin with a reworded note is still the same money."""
+    import hashlib
+    import json
+
+    src = json.dumps([str(part) for part in parts], separators=(",", ":"))
+    return hashlib.sha256(src.encode("utf-8")).hexdigest()
+
+
+def _idempotency_mismatch(what):
+    err = WalletError(
+        f"idempotency key mismatch: already used for a different {what} payload")
+    err.code = "idempotency_mismatch"
+    return err
+
+
+def _assert_replay_payload(existing, fingerprint, what, *, amount=None,
+                           currency=None, reference=None, tenant_id=None,
+                           allow_clamped=False):
+    """Heavy24 B: a replay is only a replay when the payload matches.
+
+    The stamped fingerprint is the authority when present (it binds the
+    REQUESTED amount, so partial debits / clamped settles replay exact
+    and refuse different). Legacy rows (blank fingerprint) fall back to
+    the stored fields: amount/currency/reference/tenant identity, with
+    a clamped stored amount warn-only when the request exceeds it --
+    that shape is indistinguishable from a true partial/clamp retry.
+    """
+    stored_fp = getattr(existing, "idempotency_fingerprint", "") or ""
+    if stored_fp and fingerprint:
+        if stored_fp != fingerprint:
+            payments_logger.error(
+                "idempotency replay payload mismatch %s key=%s",
+                what, getattr(existing, "idempotency_key", None))
+            raise _idempotency_mismatch(what)
+        # Fingerprint binds the requested payload; the stored amount
+        # may legitimately be clamped below it (partial/clamp).
+        return
+    if amount is not None:
+        existing_amount = _money(existing.amount)
+        requested = _money(amount)
+        if existing_amount != requested:
+            if allow_clamped and requested > existing_amount and not stored_fp:
+                _warn_idempotency_amount_mismatch(existing, amount, what)
+            else:
+                payments_logger.error(
+                    "idempotency replay amount mismatch %s "
+                    "existing_amount=%s requested_amount=%s key=%s",
+                    what, existing_amount, requested,
+                    getattr(existing, "idempotency_key", None))
+                raise _idempotency_mismatch(what)
+    if currency:
+        existing_currency = str(
+            getattr(existing, "currency", "") or "MAD").strip().upper()
+        if existing_currency != str(currency).strip().upper():
+            raise _idempotency_mismatch(what)
+    if reference:
+        existing_reference = str(
+            getattr(existing, "reference", "") or "").strip()
+        if existing_reference and existing_reference != str(reference).strip():
+            raise _idempotency_mismatch(what)
+    if tenant_id is not None:
+        existing_tenant = getattr(existing, "tenant_id", None)
+        if existing_tenant is not None and int(existing_tenant) != int(tenant_id):
+            raise _idempotency_mismatch(what)
+
+
 def _find_idempotent(idempotency_key):
     if not idempotency_key:
         return None
@@ -284,6 +354,9 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("credit amount must be positive")
+    _fp = payload_fingerprint(
+        "credit", customer_id, getattr(tx_type, "value", tx_type), amount,
+        str(currency or "MAD").upper(), tenant_id, reference or "")
 
     existing = _find_idempotent(idempotency_key)
     if existing is not None:
@@ -298,7 +371,9 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
         _assert_replay_type(existing, tx_type, "wallet credit")
-        _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
+        _assert_replay_payload(
+            existing, _fp, "wallet credit", amount=amount,
+            currency=currency, reference=reference, tenant_id=tenant_id)
         return existing
 
     # Licence gate: default-deny money-IN until licensed (21 Dec 2026).
@@ -327,7 +402,9 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
             _assert_replay_type(existing, tx_type, "wallet credit")
-            _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
+            _assert_replay_payload(
+                existing, _fp, "wallet credit", amount=amount,
+                currency=currency, reference=reference, tenant_id=tenant_id)
             return existing
     if require_verified:
         _require_verified(cust)
@@ -341,6 +418,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         amount=amount,
         balance_after=new_balance,
         idempotency_key=idempotency_key or None,
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=reference or "",
         tenant_id=tenant_id,
         note=note or "",
@@ -366,6 +444,10 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("debit amount must be positive")
+    _fp = payload_fingerprint(
+        "debit", customer_id, getattr(tx_type, "value", tx_type), amount,
+        str(currency or "MAD").upper(), tenant_id, reference or "",
+        bool(allow_partial))
 
     existing = _find_idempotent(idempotency_key)
     if existing is not None:
@@ -381,7 +463,10 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
         _assert_replay_type(existing, tx_type, "wallet debit")
-        _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
+        _assert_replay_payload(
+            existing, _fp, "wallet debit", amount=amount,
+            currency=currency, reference=reference, tenant_id=tenant_id,
+            allow_clamped=allow_partial)
         return existing
 
     # Licence gate: wallet SPEND and P2P transfer-out are off until
@@ -406,7 +491,10 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
             _assert_replay_type(existing, tx_type, "wallet debit")
-            _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
+            _assert_replay_payload(
+                existing, _fp, "wallet debit", amount=amount,
+                currency=currency, reference=reference, tenant_id=tenant_id,
+                allow_clamped=allow_partial)
             return existing
     balance = _money(cust.wallet_balance)
 
@@ -434,6 +522,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         amount=charge,
         balance_after=new_balance,
         idempotency_key=idempotency_key or None,
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=reference or "",
         tenant_id=tenant_id,
         note=note or "",
@@ -464,6 +553,9 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("funding amount must be positive")
+    _fp = payload_fingerprint(
+        "float_fund", tenant_id, amount, str(currency or "MAD").upper(),
+        reference or "")
 
     existing = _find_idempotent_float(idempotency_key)
     if existing is not None:
@@ -477,7 +569,9 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
             )
             raise WalletError("idempotency key collision: belongs to another tenant")
         _assert_replay_type(existing, TenantFloatTransaction.Type.FUND, "float funding")
-        _warn_idempotency_amount_mismatch(existing, amount, "float funding")
+        _assert_replay_payload(
+            existing, _fp, "float funding", amount=amount,
+            currency=currency, reference=reference, tenant_id=tenant_id)
         return existing
 
     # Licence gate: funding float mints distributable wallet money.
@@ -493,7 +587,9 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
             if existing.tenant_id != int(tenant_id):
                 raise WalletError("idempotency key collision: belongs to another tenant")
             _assert_replay_type(existing, TenantFloatTransaction.Type.FUND, "float funding")
-            _warn_idempotency_amount_mismatch(existing, amount, "float funding")
+            _assert_replay_payload(
+                existing, _fp, "float funding", amount=amount,
+                currency=currency, reference=reference, tenant_id=tenant_id)
             return existing
     _require_active_tenant(tenant)
     new_balance = (_money(tenant.float_balance) + amount).quantize(_CENT, rounding=ROUND_HALF_UP)
@@ -507,6 +603,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
         balance_after=new_balance,
         actor_user_id=actor_user_id,
         idempotency_key=idempotency_key or None,
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=reference or "",
         note=note or "",
         currency=currency,
@@ -530,6 +627,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
+    _fp = payload_fingerprint(
+        "float_transfer", tenant_id, customer_id, amount,
+        str(currency or "MAD").upper(), reference or "")
 
     existing = _find_idempotent_float(idempotency_key)
     if existing is not None:
@@ -557,7 +657,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
             )
             raise WalletError(
                 "idempotency key collision: belongs to another customer")
-        _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
+        _assert_replay_payload(
+            existing, _fp, "float transfer", amount=amount,
+            currency=currency, reference=reference, tenant_id=tenant_id)
         wallet_tx = None
         if idempotency_key:
             wallet_tx = WalletTransaction.objects.filter(
@@ -594,7 +696,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
                 )
                 raise WalletError(
                     "idempotency key collision: belongs to another customer")
-            _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
+            _assert_replay_payload(
+                existing, _fp, "float transfer", amount=amount,
+                currency=currency, reference=reference, tenant_id=tenant_id)
             wallet_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:w"
             ).first()
@@ -626,6 +730,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         customer=cust,
         actor_user_id=actor_user_id,
         idempotency_key=idempotency_key or None,
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=reference or "",
         note=note or "",
         currency=currency,
@@ -636,6 +741,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         amount=amount,
         balance_after=new_wallet,
         idempotency_key=(f"{idempotency_key}:w" if idempotency_key else None),
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=reference or "",
         tenant_id=tenant_id,
         note=note or "",
@@ -668,6 +774,9 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         raise WalletError("transfer amount must be positive")
     if str(sender_id) == str(recipient_id):
         raise WalletError("cannot transfer to yourself")
+    _fp = payload_fingerprint(
+        "p2p", sender_id, recipient_id, amount,
+        str(currency or "MAD").upper())
 
     existing = _find_idempotent(idempotency_key)
     if existing is not None:
@@ -686,7 +795,8 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
             raise WalletError("idempotency key collision: belongs to another customer")
         _assert_replay_type(
             existing, WalletTransaction.Type.TRANSFER_OUT, "p2p transfer")
-        _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
+        _assert_replay_payload(
+            existing, _fp, "p2p transfer", amount=amount, currency=currency)
         in_tx = None
         if idempotency_key:
             in_tx = WalletTransaction.objects.filter(
@@ -722,7 +832,8 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
                 raise WalletError("idempotency key collision: belongs to another customer")
             _assert_replay_type(
                 existing, WalletTransaction.Type.TRANSFER_OUT, "p2p transfer")
-            _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
+            _assert_replay_payload(
+                existing, _fp, "p2p transfer", amount=amount, currency=currency)
             in_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:in"
             ).first()
@@ -761,6 +872,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         amount=amount,
         balance_after=new_sender,
         idempotency_key=idempotency_key or None,
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=f"to:{recipient_id}",
         note=note or "",
         currency=currency,
@@ -772,6 +884,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         amount=amount,
         balance_after=new_recipient,
         idempotency_key=(f"{idempotency_key}:in" if idempotency_key else None),
+        idempotency_fingerprint=_fp if idempotency_key else "",
         reference=f"from:{sender_id}",
         note=note or "",
         currency=currency,
@@ -1241,9 +1354,14 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         raise WalletError("payout amount must be positive")
     if not idempotency_key:
         raise WalletError("payout requires an idempotency_key")
+    _fp = payload_fingerprint(
+        "platform_payout", customer_id, amount, reference or "")
 
-    existing = _find_idempotent_platform(idempotency_key)
-    if existing is not None:
+    def _payout_replay(existing):
+        _assert_replay_type(existing, _PBT.Type.PAYOUT, "platform payout")
+        _assert_replay_payload(
+            existing, _fp, "platform payout", amount=amount,
+            reference=reference)
         wallet_tx = WalletTransaction.objects.filter(
             idempotency_key=f"{idempotency_key}:w"
         ).first()
@@ -1255,17 +1373,16 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
             raise WalletError("idempotency key collision: belongs to another customer")
         return existing, wallet_tx
 
+    existing = _find_idempotent_platform(idempotency_key)
+    if existing is not None:
+        return _payout_replay(existing)
+
     # Lock order: platform row first, then customer row.
     bal = _platform_balance_locked()
     # Re-check idempotency under the platform lock (see credit_wallet).
     existing = _find_idempotent_platform(idempotency_key)
     if existing is not None:
-        wallet_tx = WalletTransaction.objects.filter(
-            idempotency_key=f"{idempotency_key}:w"
-        ).first()
-        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
-            raise WalletError("idempotency key collision: belongs to another customer")
-        return existing, wallet_tx
+        return _payout_replay(existing)
 
     require_wallet_real_money()
     cust = Customer.objects.select_for_update().get(pk=customer_id)
@@ -1296,6 +1413,7 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         balance_after=new_platform,
         actor_user_id=platform_actor_user_id,
         idempotency_key=idempotency_key,
+        idempotency_fingerprint=_fp,
         reference=reference or "",
         note=note or "",
         currency="MAD",
@@ -1306,6 +1424,7 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         amount=amount,
         balance_after=new_wallet,
         idempotency_key=f"{idempotency_key}:w",
+        idempotency_fingerprint=_fp,
         reference=reference or "",
         tenant_id=None,
         note=note or "",
@@ -1459,19 +1578,29 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         )
         raise RequiresSecondApproval("amount requires a second admin approval")
 
-    existing = PartnerCashReceipt.objects.filter(idempotency_key=idempotency_key).first()
-    if existing is not None:
+    _received_iso = (
+        received_at.isoformat() if hasattr(received_at, "isoformat")
+        else str(received_at or ""))
+    _settle_fp = (
+        str(_money(settle_up_to)) if settle_up_to is not None else "none")
+    _fp = payload_fingerprint(
+        "cash_topup", tenant_id, customer_id, amount, "MAD", reference,
+        _received_iso, _settle_fp)
+
+    def _cash_topup_replay(existing):
         if existing.customer_id != int(customer_id) or existing.tenant_id != int(tenant_id):
             payments_logger.error(
                 "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
                 _schema(), tenant_id, customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant/customer")
-        if _money(existing.amount) != amount:
-            payments_logger.warning(
-                "cash top-up replay with a different amount schema=%s tenant_id=%s receipt_id=%s",
-                _schema(), tenant_id, existing.id,
-            )
+        # Heavy24 B: amount/receipt/settle-leg are payload -- a changed
+        # replay refuses instead of returning the first receipt as if
+        # the new cash had been recorded (was warn-only on amount).
+        _assert_replay_payload(
+            existing, _fp, "cash top-up", amount=amount, currency="MAD")
+        if str(existing.receipt_reference or "").strip() != reference:
+            raise _idempotency_mismatch("cash top-up")
         wallet_tx = None
         if existing.wallet_transaction_id:
             wallet_tx = WalletTransaction.objects.filter(
@@ -1485,9 +1614,21 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             "duplicate": True,
         }
 
+    existing = PartnerCashReceipt.objects.filter(idempotency_key=idempotency_key).first()
+    if existing is not None:
+        return _cash_topup_replay(existing)
+
     from tenancy.models import Tenant
 
     tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
+    # Heavy24 B race guard: the pre-lock replay check can miss a
+    # concurrent same-key winner; re-check under the tenant row lock
+    # (same-tenant cash top-ups serialise here) instead of racing the
+    # unique key into a 500.
+    existing = PartnerCashReceipt.objects.filter(
+        idempotency_key=idempotency_key).first()
+    if existing is not None:
+        return _cash_topup_replay(existing)
     _require_active_tenant(tenant)
     if PartnerCashReceipt.objects.filter(
         tenant_id=tenant_id, receipt_reference=reference
@@ -1515,6 +1656,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         received_at=received_at,
         wallet_transaction_id=None,
         idempotency_key=idempotency_key,
+        idempotency_fingerprint=_fp,
         note=(note or "")[:200],
     )
     wallet_tx = credit_wallet(
@@ -1585,9 +1727,21 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
             raise WalletError("settle amount must be positive")
     platform_key = f"settle:{tenant_id}:{idempotency_key}"[:120]
     wallet_key = f"{platform_key}:w"[:120]
+    # Heavy24 B: bind the REQUESTED amount (or settle-all) + reference;
+    # the stored target may be clamped below the request, so amount
+    # identity alone cannot tell a retry from a changed payload.
+    _fp = payload_fingerprint(
+        "settle", tenant_id, customer_id,
+        str(requested) if requested is not None else "all", reference)
 
-    existing = _find_idempotent_platform(platform_key)
-    if existing is not None:
+    def _settle_replay(existing):
+        _assert_replay_type(existing, _PBT.Type.SETTLEMENT, "commission settle")
+        _assert_replay_payload(
+            existing, _fp, "commission settle",
+            amount=requested, allow_clamped=True)
+        if str(existing.reference or "").strip() not in (
+                "", f"settlement:{reference}"):
+            raise _idempotency_mismatch("commission settle")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             payments_logger.error(
@@ -1597,13 +1751,14 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
             raise WalletError("idempotency key collision: belongs to another customer")
         return existing, wallet_tx, True
 
+    existing = _find_idempotent_platform(platform_key)
+    if existing is not None:
+        return _settle_replay(existing)
+
     bal = _platform_balance_locked()
     existing = _find_idempotent_platform(platform_key)
     if existing is not None:
-        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
-        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
-            raise WalletError("idempotency key collision: belongs to another customer")
-        return existing, wallet_tx, True
+        return _settle_replay(existing)
 
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     _require_verified(cust)
@@ -1658,6 +1813,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         balance_after=new_platform,
         actor_user_id=platform_actor_user_id,
         idempotency_key=platform_key,
+        idempotency_fingerprint=_fp,
         reference=f"settlement:{reference}"[:120],
         note=(note or "")[:200],
         currency="MAD",
@@ -1692,9 +1848,18 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         raise WalletError("settle reversal requires a reference")
     rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"[:120]
     wallet_key = f"{rev_key}:w"[:120]
+    _fp = payload_fingerprint(
+        "settle_rev", tenant_id, customer_id, amount, reference)
 
-    existing = _find_idempotent_platform(rev_key)
-    if existing is not None:
+    def _reverse_replay(existing):
+        _assert_replay_type(
+            existing, _PBT.Type.REVERSAL, "commission settle reversal")
+        _assert_replay_payload(
+            existing, _fp, "commission settle reversal",
+            amount=amount, allow_clamped=True)
+        if str(existing.reference or "").strip() not in (
+                "", f"settlement-rev:{reference}"):
+            raise _idempotency_mismatch("commission settle reversal")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             payments_logger.error(
@@ -1704,13 +1869,14 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
             raise WalletError("idempotency key collision: belongs to another customer")
         return existing, wallet_tx, True
 
+    existing = _find_idempotent_platform(rev_key)
+    if existing is not None:
+        return _reverse_replay(existing)
+
     bal = _platform_balance_locked()
     existing = _find_idempotent_platform(rev_key)
     if existing is not None:
-        wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
-        if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
-            raise WalletError("idempotency key collision: belongs to another customer")
-        return existing, wallet_tx, True
+        return _reverse_replay(existing)
 
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     _require_verified(cust)
@@ -1747,6 +1913,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         balance_after=new_platform,
         actor_user_id=platform_actor_user_id,
         idempotency_key=rev_key,
+        idempotency_fingerprint=_fp,
         reference=f"settlement-rev:{reference}"[:120],
         note=(note or "")[:200],
         currency="MAD",

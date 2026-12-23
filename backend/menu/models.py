@@ -1499,6 +1499,11 @@ class LoyaltyTransaction(models.Model):
         default="",
         help_text="Display name of the user who made the adjustment.",
     )
+    # Heavy24 B: client dedupe for the grant call -- a lost-response
+    # retry replays this row instead of granting twice. The view
+    # namespaces the key with the tenant schema.
+    idempotency_key = models.CharField(
+        max_length=120, null=True, blank=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -190,7 +190,7 @@ import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
 import { usePayCodeScanner } from '../composables/usePayCodeScanner';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 
@@ -335,17 +335,23 @@ const reset = () => {
 };
 
 const charge = async () => {
+  if (charging.value) return; // double-tap guard
   error.value = '';
   const value = parseFloat(amount.value);
   if (!Number.isFinite(value) || value <= 0) { error.value = t('walletCharge.invalidAmount'); return; }
   charging.value = true;
-  if (!chargeKey) chargeKey = newIdempotencyKey();
+  // Payload-bound: editing amount/order after a failure mints a fresh
+  // key instead of replaying the old charge.
+  chargeKey = boundIdempotencyKey(chargeKey, [
+    customer.value?.customer_id || customer.value?.id || '',
+    value.toFixed(2), props.orderNumber || '',
+  ]);
   try {
     const { data } = await api.post('/owner/wallet/charge/', {
       token: customer.value.token,
       amount: value.toFixed(2),
       order_number: props.orderNumber || '',
-      idempotency_key: chargeKey,
+      idempotency_key: chargeKey.key,
     });
     if (data.status === 'pending') {
       // Above the approval threshold — wait for the customer to approve on their phone.

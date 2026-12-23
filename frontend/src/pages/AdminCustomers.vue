@@ -390,7 +390,7 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import api from '../lib/api';
 import { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 import { useToastStore } from '../stores/toast';
 
 const { t, currentLocale } = useI18n();
@@ -582,6 +582,7 @@ const syncRow = (patch) => {
 };
 
 const creditWallet = async () => {
+  if (crediting.value) return; // double-tap guard
   creditError.value = '';
   const amount = parseFloat(creditAmount.value);
   if (!amount || amount <= 0) { creditError.value = t('adminCustomers.creditFailed'); return; }
@@ -596,12 +597,14 @@ const creditWallet = async () => {
   });
   if (!okCredit) return;
   crediting.value = true;
-  if (!creditKey) creditKey = newIdempotencyKey();
+  creditKey = boundIdempotencyKey(creditKey, [
+    selected.value.id, amount.toFixed(2), creditNote.value.trim(),
+  ]);
   try {
     const res = await api.post(`/admin/customers/${selected.value.id}/credit/`, {
       amount: amount.toFixed(2),
       note: creditNote.value.trim(),
-      idempotency_key: creditKey,
+      idempotency_key: creditKey.key,
     });
     creditKey = null;
     if (detail.value) detail.value.wallet_balance = res.data.new_balance;

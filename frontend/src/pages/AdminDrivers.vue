@@ -557,7 +557,7 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { useToastStore } from '../stores/toast';
-import { newIdempotencyKey } from '../lib/idempotency';
+import { boundIdempotencyKey } from '../lib/idempotency';
 import AdminDriverCashBoard from '../components/AdminDriverCashBoard.vue';
 import AdminDriverScaleBoard from '../components/AdminDriverScaleBoard.vue';
 
@@ -686,6 +686,7 @@ const openDriver = async (d) => {
 };
 
 const submitPayout = async () => {
+  if (paying.value) return; // double-tap guard
   payError.value = '';
   const amount = parseFloat(payAmount.value);
   if (!amount || amount <= 0) { payError.value = t('adminDrivers.payoutInvalid'); return; }
@@ -698,14 +699,19 @@ const submitPayout = async () => {
   });
   if (!okPay) return;
   paying.value = true;
-  if (!payoutKey) payoutKey = newIdempotencyKey(); // stable across retries of THIS payout
+  // Payload-bound: editing amount/method/reference after a failure
+  // mints a fresh key instead of replaying the old payout.
+  payoutKey = boundIdempotencyKey(payoutKey, [
+    selected.value.id, amount.toFixed(2), payMethod.value,
+    payReference.value.trim(), payNote.value.trim(),
+  ]);
   try {
     const res = await api.post(`/admin/drivers/${selected.value.id}/payout/`, {
       amount: amount.toFixed(2),
       method: payMethod.value,
       note: payNote.value.trim(),
       reference: payReference.value.trim(),
-      idempotency_key: payoutKey,
+      idempotency_key: payoutKey.key,
     });
     payoutKey = null; // settled — the next payout gets a fresh key
     toast.show(t('adminDrivers.payoutDone'), 'success');
