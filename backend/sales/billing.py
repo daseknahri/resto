@@ -2030,6 +2030,12 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
         raise ValueError("amount must be a positive decimal.")
     if not new_amount.is_finite() or new_amount <= 0:
         raise ValueError("amount must be a positive decimal.")
+    # Next32 A fresh: quantize() on a huge amount (1e30) raised
+    # decimal.InvalidOperation, which the admin view does not
+    # catch -- a 500 instead of a clean refusal. Bound to the
+    # invoice column (max_digits=10, 2dp) before quantizing.
+    if new_amount > Decimal("99999999.99"):
+        raise ValueError("amount must be a positive decimal.")
     if new_amount != new_amount.quantize(Decimal("0.01")):
         raise ValueError("amount must have at most two decimals.")
     new_amount = new_amount.quantize(Decimal("0.01"))
@@ -2050,10 +2056,17 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
             raise ValueError("This invoice amount is already collectable.")
         # Next31 A carried: heal had no plan-price cap -- a 0.00
         # drift row could be healed to any amount and collected.
-        # Cap at the invoice plan's price when priced; a cleared
-        # plan price leaves the operator's audited amount as-is.
+        # Cap at the invoice plan's price when priced.
+        # Next32 A carried: with the plan price cleared the cap
+        # vanished entirely. Refuse until the price is restored
+        # (then the cap applies), mirroring the cleared-price
+        # catch-up block -- never collect an uncapped heal.
         _cap = plan_amount(getattr(invoice, "plan", None))
-        if _cap > 0 and new_amount > _cap:
+        if _cap <= 0:
+            raise ValueError(
+                "The invoice plan price is not configured; restore "
+                "the plan price first, then heal the amount.")
+        if new_amount > _cap:
             raise ValueError(
                 "Healed amount must not exceed the plan price "
                 f"({_cap} {invoice.currency}).")
