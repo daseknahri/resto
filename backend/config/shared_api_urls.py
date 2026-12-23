@@ -141,6 +141,7 @@ from config.api import health_view
 from sales.billing_views import (
     AdminBillingInvoicesView,
     AdminRecordCashView,
+    AdminReversePaymentView,
     AdminVoidInvoiceView,
     OwnerBillingView,
     PublicSignupView,
@@ -197,6 +198,11 @@ shared_api_urlpatterns = [
         "api/admin/billing/invoices/<int:invoice_id>/record-cash/",
         AdminRecordCashView.as_view(),
         name="admin-billing-record-cash",
+    ),
+    path(
+        "api/admin/billing/invoices/<int:invoice_id>/reverse-payment/",
+        AdminReversePaymentView.as_view(),
+        name="admin-billing-reverse-payment",
     ),
     path(
         "api/admin/billing/invoices/<int:invoice_id>/void/",
