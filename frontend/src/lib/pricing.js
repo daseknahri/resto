@@ -120,6 +120,23 @@ export function resolvePlanPricing(livePricing, code) {
   };
 }
 
+/** Trial/grace length from the public-plans payload (server truth:
+ * TRIAL_DAYS is env-configurable 1..90, so no surface may hardcode
+ * 14/7 -- signup learned this in newwork23 B, landing/blog in
+ * heavy24 D). Falls back to the seeded defaults only until the
+ * payload lands. */
+export function trialDaysFromPricing(livePricing) {
+  const row = Object.values(livePricing || {})[0];
+  return Number(row?.trial_days) > 0 ? Number(row.trial_days) : 14;
+}
+
+export function graceDaysFromPricing(livePricing) {
+  const row = Object.values(livePricing || {})[0];
+  return row?.grace_days !== undefined && Number.isFinite(Number(row.grace_days))
+    ? Number(row.grace_days)
+    : 7;
+}
+
 /** "99.00" -> "99", "99.50" -> "99.50" (seed prices read as whole MAD). */
 export function formatPlanPrice(price) {
   if (price === null || price === undefined || price === "") return null;

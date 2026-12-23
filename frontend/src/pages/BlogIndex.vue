@@ -51,9 +51,9 @@
       </div>
       <aside class="ui-command-deck space-y-3 p-5">
         <h2 class="ui-display text-lg font-semibold text-white">{{ t("blog.ctaTitle") }}</h2>
-        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody") }}</p>
+        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody", { days: trialDays }) }}</p>
         <div class="flex flex-wrap gap-2">
-          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup") }}</RouterLink>
+          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup", { days: trialDays }) }}</RouterLink>
           <RouterLink :to="{ name: 'business' }" class="ui-btn-outline ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaBusiness") }}</RouterLink>
         </div>
       </aside>
@@ -62,11 +62,16 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "../composables/useI18n";
 import { BLOG_ARTICLES, BLOG_CATEGORIES, blogCategoryLabel } from "../lib/blogContent";
+import { fetchPlanPricing, trialDaysFromPricing } from "../lib/pricing";
 
 const { t } = useI18n();
+// Heavy24 D: CTA trial length from public plans, never hardcoded 14.
+const livePricing = ref({});
+const trialDays = computed(() => trialDaysFromPricing(livePricing.value));
+onMounted(async () => { livePricing.value = await fetchPlanPricing(); });
 const categories = BLOG_CATEGORIES;
 const activeCategory = ref("");
 const visible = computed(() =>

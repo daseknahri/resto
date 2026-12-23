@@ -17,9 +17,9 @@
       </section>
       <aside class="ui-command-deck space-y-3 p-5">
         <h2 class="ui-display text-lg font-semibold text-white">{{ t("blog.ctaTitle") }}</h2>
-        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody") }}</p>
+        <p class="text-sm leading-6 text-slate-300">{{ t("blog.ctaBody", { days: trialDays }) }}</p>
         <div class="flex flex-wrap gap-2">
-          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup") }}</RouterLink>
+          <RouterLink :to="{ name: 'signup' }" class="ui-btn-primary ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaSignup", { days: trialDays }) }}</RouterLink>
           <RouterLink :to="{ name: 'business' }" class="ui-btn-outline ui-touch-target inline-flex px-4 py-2 text-sm">{{ t("blog.ctaBusiness") }}</RouterLink>
         </div>
       </aside>
@@ -44,11 +44,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import { BLOG_ARTICLES, blogArticleBySlug, blogCategoryLabel } from "../lib/blogContent";
 import { PLATFORM_NAME } from "../lib/brand";
+import { fetchPlanPricing, trialDaysFromPricing } from "../lib/pricing";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -57,6 +58,9 @@ const others = computed(() =>
   BLOG_ARTICLES.filter((a) => a.slug !== article.value?.slug).slice(0, 3),
 );
 const categoryLabel = (slug) => blogCategoryLabel(slug);
+// Heavy24 D: CTA trial length from public plans, never hardcoded 14.
+const livePricing = ref({});
+const trialDays = computed(() => trialDaysFromPricing(livePricing.value));
 
 // Article meta/OG/schema for crawlers + AdSense review. No ad code here:
 // ads only after Kepoli's own AdSense approval (see docs checklist).
@@ -97,7 +101,10 @@ const applyMeta = () => {
     inLanguage: "fr",
   });
 };
-onMounted(applyMeta);
+onMounted(async () => {
+  applyMeta();
+  livePricing.value = await fetchPlanPricing();
+});
 watch(article, applyMeta);
 onBeforeUnmount(() => {
   document.getElementById("kepoli-article-schema")?.remove();

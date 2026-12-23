@@ -1278,7 +1278,14 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         billing_url=_billing_url,
         email=email,
         tenant_name=tenant.name,
-        grace_days=arrears.get("grace_days_left") or grace_days(),
+        # Heavy24 D: grace_days_left == 0 is the LAST grace day; the
+        # old ``or`` turned it into the full window, so the final
+        # reminder claimed a week remained on suspension eve.
+        grace_days=(
+            arrears.get("grace_days_left")
+            if arrears.get("grace_days_left") is not None
+            else grace_days()
+        ),
         subscription_end_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
         stage=trial_stage or arrears.get("stage"),
         amount_due=arrears.get("arrears_total") if arrears.get("arrears_count") else arrears.get("total_unpaid"),
