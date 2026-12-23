@@ -13150,6 +13150,11 @@ class DriverJobStatusUpdateView(APIView):
                     return Response(
                         {"detail": _gps_rej_a[1], "code": _gps_rej_a[0]},
                         status=status.HTTP_409_CONFLICT)
+                if _alat is None or _alng is None:
+                    # Next20 C carried (no-fix allow+flag): arrival
+                    # with no usable fix soft-passed silently. Allow
+                    # stays (cheap phones / medina), review-flagged.
+                    _delivery_review_flags.append("arrived_no_gps_fix")
                 if _alat is not None and _alng is not None \
                         and job.delivery_lat is not None and job.delivery_lng is not None:
                     try:
@@ -13407,6 +13412,17 @@ class DriverJobStatusUpdateView(APIView):
                         # is review-flagged instead of silently trusted.
                         _delivery_review_flags.append("photo_no_dropoff_coords")
 
+                if not _photo_bypass:
+                    # Next20 C carried: code-verified completion with
+                    # no usable GPS fix was silently trusted (only
+                    # photo/override paths flagged). Allow+flag: the
+                    # code still completes, the job carries the flag.
+                    _clat, _clng, _gps_rej_c = _transition_gps_fix(
+                        customer, request.data, now)
+                    if _clat is None or _clng is None:
+                        _delivery_review_flags.append(
+                            "delivered_no_gps_fix")
+
                 # R7-15: a typo books phantom cash the driver never held — an
                 # entered amount above the outstanding (total − _order_collected_net
                 # (R9-02), the same measure _complete_delivered_order uses) 400s before
@@ -13602,8 +13618,11 @@ class DriverJobStatusUpdateView(APIView):
                     job.cash_short_reason = _cash_short_reason
                     update_fields += ["cash_short_amount", "cash_short_reason"]
                 if _delivery_review_flags:
-                    job.delivery_review_flags = sorted(
-                        set(_delivery_review_flags))
+                    # Next20 C: merge with prior flags (arrived_*)
+                    # instead of overwriting them at delivered.
+                    job.delivery_review_flags = sorted(set(
+                        list(job.delivery_review_flags or [])
+                        + _delivery_review_flags))
                     update_fields.append("delivery_review_flags")
                 if "photo_cod" in _delivery_review_flags:
                     from datetime import timedelta as _td_hold

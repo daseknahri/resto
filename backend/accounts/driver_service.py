@@ -7,10 +7,8 @@ computed from delivered jobs; this module summarises them and records settlement
 import logging
 from decimal import Decimal
 
-from django.db import connection, transaction
-from django.db.models import F, Sum, Value
-from django.db.models.functions import Greatest
-from django.db.models.functions import Coalesce
+from django.db import connection, models, transaction
+from django.db.models import Case, F, Q, Sum, Value, When
 
 from .cache_fail_closed import (
     CacheUnavailable,
@@ -30,10 +28,57 @@ payments_logger = logging.getLogger("payments")
 # aggregates summed raw stored payouts -- a negative job row reduced
 # earned/held/owed, a negative DriverPayout row inflated the owed
 # cap. Per-row money floors at 0 in every aggregate below.
-_PAYOUT_EXPR = Greatest(
-    Coalesce("driver_payout_effective", F("driver_payout")),
-    Value(Decimal("0")))
-_PAID_EXPR = Greatest(F("amount"), Value(Decimal("0")))
+# Next20 C fresh: Greatest() returns NaN for a NaN row in Postgres,
+# and the tip/return/ride/cashout WalletTransaction aggregates still
+# summed raw amounts -- a negative row reduced earned, a NaN/Infinity
+# row poisoned the Sum so _money raised and the summary 500ed. Only
+# finite positive per-row money counts now (NaN > 0 is true in
+# Postgres, NaN < Infinity is false, so both bounds are required).
+_INF = Decimal("1000000000000")  # > any ledger column; NaN < this is false in Postgres
+_OUT = models.DecimalField(max_digits=14, decimal_places=2)
+
+
+def _finite_positive_expr(field):
+    return Case(
+        When(Q(**{f"{field}__gt": 0}) & Q(**{f"{field}__lt": _INF}),
+             then=F(field)),
+        default=Value(Decimal("0")), output_field=_OUT)
+
+
+_PAYOUT_EXPR = Case(
+    When(Q(driver_payout_effective__gt=0)
+         & Q(driver_payout_effective__lt=_INF),
+         then=F("driver_payout_effective")),
+    When(Q(driver_payout_effective__isnull=True)
+         & Q(driver_payout__gt=0) & Q(driver_payout__lt=_INF),
+         then=F("driver_payout")),
+    default=Value(Decimal("0")), output_field=_OUT)
+_PAID_EXPR = _finite_positive_expr("amount")
+_TX_EXPR = _finite_positive_expr("amount")
+
+
+def _row_money(value) -> Decimal:
+    """Finite positive stored money, else 0 (today-bucket reads)."""
+    if isinstance(value, bool):
+        return Decimal("0")
+    try:
+        amount = Decimal(str(value if value is not None else "0"))
+    except Exception:
+        return Decimal("0")
+    return amount if amount.is_finite() and amount > 0 else Decimal("0")
+
+
+def _summary_money(value) -> Decimal:
+    """_money that never raises on drifted stored balances."""
+    if isinstance(value, bool):
+        return Decimal("0.00")
+    try:
+        amount = Decimal(str(value if value is not None else "0"))
+    except Exception:
+        return Decimal("0.00")
+    if not amount.is_finite():
+        return Decimal("0.00")
+    return _money(amount)
 
 
 def _schema() -> str:
@@ -145,11 +190,12 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     )
     _extra_agg = _extra_qs.aggregate(
         return_noshow=Sum(
-            "amount",
+            _TX_EXPR,
             filter=_Q(idempotency_key__startswith="return:")
             | _Q(idempotency_key__startswith="noshow:"),
         ),
-        tips=Sum("amount", filter=_Q(idempotency_key__startswith="tip:")),
+        tips=Sum(_TX_EXPR,
+                 filter=_Q(idempotency_key__startswith="tip:")),
     )
     return_noshow_earned = _extra_agg["return_noshow"] or Decimal("0")
     tips_earned = _extra_agg["tips"] or Decimal("0")
@@ -178,7 +224,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     ride_earned_raw = (
         WalletTransaction.objects
         .filter(customer_id=driver_id, type=WalletTransaction.Type.EARNING, reference__startswith="ride:")
-        .aggregate(s=Sum("amount"))["s"]
+        .aggregate(s=Sum(_TX_EXPR))["s"]
     ) or Decimal("0")
 
     rides_completed = RideRequest.objects.filter(
@@ -217,8 +263,8 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         if _job_tenant_id not in _tz_cache:
             _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
         if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
-            _row_payout = (_payout_eff if _payout_eff is not None else _payout) or Decimal("0")
-            earned_today_raw += max(Decimal("0"), _row_payout)
+            _row_payout = (_payout_eff if _payout_eff is not None else _payout)
+            earned_today_raw += _row_money(_row_payout)
             deliveries_today += 1
 
     # Return/no-show/tip credits bucketed by tenant-local day, same
@@ -237,22 +283,22 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
             )
         if _is_tenant_today(_tx_created, _tz_cache[_tx_tenant_id], now):
             if (_tx_key or "").startswith("tip:"):
-                tips_today_raw += Decimal(str(_tx_amount or 0))
+                tips_today_raw += _row_money(_tx_amount)
             else:
-                return_noshow_today_raw += Decimal(str(_tx_amount or 0))
+                return_noshow_today_raw += _row_money(_tx_amount)
     earned_today_raw = (
         earned_today_raw + return_noshow_today_raw + tips_today_raw
     )
 
-    earned = _money(earned)
-    paid = _money(paid)
+    earned = _summary_money(earned)
+    paid = _summary_money(paid)
     # Run 8 G3a A2-09: the cash-out total explains why earned − paid can exceed
     # the wallet balance — self-service cash-outs write no DriverPayout row.
     # (CASHOUT rows store the positive magnitude; the ledger renders the sign.)
     cashout_total = (
         WalletTransaction.objects
         .filter(customer_id=driver_id, type=WalletTransaction.Type.CASHOUT)
-        .aggregate(s=Sum("amount"))["s"]
+        .aggregate(s=Sum(_TX_EXPR))["s"]
     ) or Decimal("0")
     # wallet_balance is the driver's REAL extractable amount: delivery earnings are credited
     # to the wallet on DELIVERED and leave it via cash-out (or a direct settlement — see
@@ -275,26 +321,26 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         # measure adopted in #290 / Option A (driver_owed = Σ driver wallet balances). NB:
         # this is a DISPLAY figure only — record_driver_payout's own owed-cap (_owed, the
         # ledger guard) is deliberately separate and unchanged.
-        "owed": _money(wallet_balance),
-        "wallet_balance": _money(wallet_balance),
+        "owed": _summary_money(wallet_balance),
+        "wallet_balance": _summary_money(wallet_balance),
         # Run 8 G3a A2-09: ledger_owed is the delivery-ledger cap (earned − paid)
         # that record_driver_payout enforces — the figure the admin payout form
         # must prefill/cap on. cashout_total is what the driver already took out
         # via self-service cash-outs (invisible to `paid`), so the tiles reconcile:
         # earned − paid − cashout_total ≈ wallet_balance (modulo ride/tip credits).
         "ledger_owed": _owed(driver_id),
-        "held_earnings": _money(held_earnings),
-        "cashout_total": _money(cashout_total),
-        "ride_earned": _money(ride_earned_raw),
+        "held_earnings": _summary_money(held_earnings),
+        "cashout_total": _summary_money(cashout_total),
+        "ride_earned": _summary_money(ride_earned_raw),
         "rides_completed": rides_completed,
-        "earned_today": _money(earned_today_raw),
+        "earned_today": _summary_money(earned_today_raw),
         "deliveries_today": deliveries_today,
         # Daily-readiness breakdowns (earned/earned_today include these).
-        "delivered_earned": _money(delivered_earned),
-        "return_no_show_earned": _money(return_noshow_earned),
-        "tips_earned": _money(tips_earned),
-        "return_no_show_today": _money(return_noshow_today_raw),
-        "tips_today": _money(tips_today_raw),
+        "delivered_earned": _summary_money(delivered_earned),
+        "return_no_show_earned": _summary_money(return_noshow_earned),
+        "tips_earned": _summary_money(tips_earned),
+        "return_no_show_today": _summary_money(return_noshow_today_raw),
+        "tips_today": _summary_money(tips_today_raw),
     }
 
 
@@ -334,7 +380,7 @@ def _owed(driver_id) -> Decimal:
     paid = (
         DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum(_PAID_EXPR))["s"]
     ) or Decimal("0")
-    return _money(_money(earned) - _money(paid))
+    return _summary_money(_summary_money(earned) - _summary_money(paid))
 
 
 @transaction.atomic
