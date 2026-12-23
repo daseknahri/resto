@@ -19889,6 +19889,43 @@ class ApplyTemplateView(APIView):
         tenant = getattr(request, "tenant", None)
         theme = tpl["theme"]
 
+        # Template guard (other-business Phase 1): a template whose
+        # business_type differs from the tenant's chosen type flips
+        # capabilities (tables/dine-in/waiter/kitchen/reservations) and
+        # catalogue wording. That reclassification must be explicit:
+        # without confirm_business_type_change the apply is refused
+        # before anything is mutated. Same-type applies, and profiles
+        # with no valid type yet, proceed as before.
+        _confirm_type_change = request.data.get("confirm_business_type_change")
+        if isinstance(_confirm_type_change, str):
+            _confirm_type_change = _confirm_type_change.strip().lower() in (
+                "1", "true", "yes")
+        _existing_profile = (
+            Profile.objects.filter(tenant=tenant).first() if tenant else None
+        )
+        _current_type = getattr(_existing_profile, "business_type", None)
+        if (
+            _current_type in (
+                "restaurant", "cafe", "bakery", "grocery",
+                "retail", "pharmacy", "other",
+            )
+            and _current_type != tpl["business_type"]
+            and not _confirm_type_change
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "This template changes your business type from "
+                        f"{_current_type} to {tpl['business_type']}. "
+                        "Confirm the change to apply it."
+                    ),
+                    "code": "business_type_change_requires_confirm",
+                    "current_business_type": _current_type,
+                    "template_business_type": tpl["business_type"],
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
         created_categories = 0
         created_dishes = 0
         profile_updated = False

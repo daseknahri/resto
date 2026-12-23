@@ -38,17 +38,19 @@ _BUSINESS_TYPE_TO_VERTICAL = {
     "grocery": SHOPS,
     "retail": SHOPS,
     "pharmacy": PHARMACY,
+    "other": SHOPS,
 }
 
 
 def vertical_for_business_type(business_type) -> str:
     """Map a tenant ``business_type`` to its consumer vertical.
 
-    Unknown / blank → ``FOOD`` (matches the platform's restaurant-first default
-    posture, where a missing business_type is treated as a restaurant)."""
-    if not business_type:
+    Blank → ``FOOD`` (legacy rows predate business_type and are
+    restaurants). Unknown non-blank → ``SHOPS`` (fail closed, mirroring
+    Profile.capabilities: never classify an unrecognised type as food)."""
+    if not business_type or not str(business_type).strip():
         return FOOD
-    return _BUSINESS_TYPE_TO_VERTICAL.get(str(business_type).strip().lower(), FOOD)
+    return _BUSINESS_TYPE_TO_VERTICAL.get(str(business_type).strip().lower(), SHOPS)
 
 
 def vertical_for_ride_kind(kind) -> str:

@@ -22,9 +22,10 @@ describe("pickupLabelKey", () => {
     }
   });
 
-  it("falls back to restaurant wording for restaurant, cafe, unknown, and missing types", () => {
+  it("falls back to restaurant wording for restaurant, cafe, and missing types", () => {
     // 'cafe' is a kitchen-prep food business → deliberately restaurant wording.
-    for (const bt of ["restaurant", "cafe", "weird-future-type", "", null, undefined]) {
+    // Unknown non-blank types fail closed to store wording (newwork23a).
+    for (const bt of ["restaurant", "cafe", "", null, undefined]) {
       expect(pickupLabelKey(bt, "at")).toBe("deliveryVocab.atPickupRestaurant");
       expect(pickupLabelKey(bt, "preparing")).toBe("deliveryVocab.preparingRestaurant");
       expect(pickupLabelKey(bt, "collect")).toBe("deliveryVocab.collectRestaurant");

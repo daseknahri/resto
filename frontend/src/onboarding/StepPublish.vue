@@ -452,7 +452,7 @@
 
         <template v-if="form.directory_opt_in">
           <div class="grid gap-3 sm:grid-cols-2">
-            <div class="space-y-1">
+            <div v-if="showsCuisine(form.business_type)" class="space-y-1">
               <label for="sp-cuisine-type" class="text-xs font-medium text-slate-300">{{ t("stepPublish.cuisineType") }}</label>
               <input
                 id="sp-cuisine-type"
@@ -707,6 +707,7 @@ import { toWaPhone } from "../lib/phone";
 import { countCustomerVisible } from "../lib/menuVisibility";
 import { useI18n } from "../composables/useI18n";
 import { useVocabulary } from "../composables/useVocabulary";
+import { showsCuisine } from "../lib/verticals";
 import { useTenantStore } from "../stores/tenant";
 import { trackEvent } from "../lib/analytics";
 import ClosureDates from "../components/ClosureDates.vue";

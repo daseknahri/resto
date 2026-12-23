@@ -53,10 +53,11 @@ class ProfileCapabilitiesTests(SimpleTestCase):
         self.assertEqual(Profile().business_type, "restaurant")
         self.assertTrue(all(Profile().capabilities[k] for k in CAP_KEYS))
 
-    def test_unknown_business_type_falls_back_to_full_set(self):
-        # Never silently downgrade an existing tenant on an unrecognised value.
+    def test_unknown_business_type_fails_closed_to_shop_set(self):
+        # Newwork23a: an unrecognised non-blank type must never silently
+        # gain the restaurant set; blank legacy rows keep it (proof file).
         caps = Profile(business_type="something_new").capabilities
-        self.assertTrue(all(caps[k] for k in CAP_KEYS))
+        self.assertFalse(any(caps[k] for k in CAP_KEYS))
 
     def test_capabilities_returns_independent_copy(self):
         # Mutating one profile's dict must not poison the shared class map.

@@ -70,6 +70,25 @@
           </label>
         </div>
 
+        <!-- Business type first: a shop must start as a shop (catalogue
+             wording, no tables/reservations/kitchen), not as a restaurant
+             corrected later in onboarding. -->
+        <label class="block space-y-1 text-sm text-slate-200">
+          {{ t("stepPublish.businessTypeLabel") }}
+          <select id="signup-business-type" v-model="form.business_type" class="ui-input mt-1" :aria-invalid="errors.business_type ? 'true' : undefined" :aria-describedby="errors.business_type ? 'signup-business-type-error' : undefined" @change="clearError('business_type')">
+          <option value="restaurant">{{ t("stepPublish.businessTypeRestaurant") }}</option>
+          <option value="cafe">{{ t("stepPublish.businessTypeCafe") }}</option>
+          <option value="bakery">{{ t("stepPublish.businessTypeBakery") }}</option>
+          <option value="grocery">{{ t("stepPublish.businessTypeGrocery") }}</option>
+          <option value="retail">{{ t("stepPublish.businessTypeRetail") }}</option>
+          <option value="pharmacy">{{ t("stepPublish.businessTypePharmacy") }}</option>
+          <option value="other">{{ t("stepPublish.businessTypeOther") }}</option>
+          </select>
+          <span class="block text-xs text-slate-500">{{ t("stepPublish.businessTypeHint") }}</span>
+          <p v-if="form.business_type === 'pharmacy'" class="text-xs text-sky-300">{{ t("stepPublish.pharmacyParapharmacieHint") }}</p>
+          <p v-if="errors.business_type" id="signup-business-type-error" class="text-xs text-red-300" role="alert">{{ errors.business_type }}</p>
+        </label>
+
         <fieldset class="grid gap-3 sm:grid-cols-3">
           <legend class="mb-2 text-sm text-slate-200">{{ t("common.plan") }}</legend>
           <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" :disabled="!planSellable('basic')" :aria-disabled="!planSellable('basic')" @click="form.plan_code = 'basic'">
@@ -110,6 +129,7 @@ import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
 import { renderTurnstile, resetTurnstile, turnstileSiteKey } from "../lib/turnstile";
+import { BUSINESS_TYPES } from "../lib/verticals";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -121,10 +141,11 @@ const form = reactive({
   phone: "",
   password: "",
   slug: "",
+  business_type: "restaurant",
   plan_code: "basic",
   hp: "",
 });
-const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "", captcha: "" });
+const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "", business_type: "", captcha: "" });
 const captchaSiteKey = turnstileSiteKey();
 const captchaEl = ref(null);
 const captchaToken = ref("");
@@ -187,6 +208,10 @@ const applyPlanFromQuery = () => {
   if (requested === "starter" || requested === "basic") form.plan_code = "basic";
   if (requested === "growth" || requested === "online_ordering") form.plan_code = "growth";
   if (requested === "pro" || requested === "full_pos") form.plan_code = "pro";
+  // Deep link from a shop landing (?type=retail / ?business_type=other)
+  // preselects the picker; unknown values never coerce to a type.
+  const requestedType = String(route.query.business_type || route.query.type || "").toLowerCase();
+  if (BUSINESS_TYPES.includes(requestedType)) form.business_type = requestedType;
   // A deep link to a paused/unpriced tier lands on the first sellable
   // tier instead of a disabled selection (once pricing is known).
   ensureSellableSelection();
@@ -249,5 +274,5 @@ onMounted(async () => {
   pricingLoaded.value = true;
   ensureSellableSelection();
 });
-watch(() => route.query.plan, applyPlanFromQuery);
+watch(() => [route.query.plan, route.query.type, route.query.business_type], applyPlanFromQuery);
 </script>

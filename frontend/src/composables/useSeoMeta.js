@@ -5,6 +5,7 @@ import { useTenantStore } from "../stores/tenant";
 import { useMenuStore } from "../stores/menu";
 import { isPlatformAdminHost, isPlatformApiHost, isPlatformPublicHost } from "../lib/runtimeHost";
 import { PLATFORM_NAME } from "../lib/brand";
+import { showsCuisine } from "../lib/verticals";
 
 // schema.org @type per business vertical (mirrors tenant store businessType
 // values: restaurant | cafe | bakery | grocery | retail | pharmacy).
@@ -15,6 +16,7 @@ const BUSINESS_TYPE_SCHEMA_MAP = {
   grocery: "GroceryStore",
   retail: "Store",
   pharmacy: "Pharmacy",
+  other: "Store",
 };
 
 // Canonical currency for all stored prices (see stores/currency.js BASE_CODE).
@@ -392,7 +394,7 @@ export const useSeoMeta = () => {
         ...(phone ? { telephone: phone } : {}),
         ...(sameAs.length ? { sameAs } : {}),
         ...(priceRange ? { priceRange } : {}),
-        ...(cuisine ? { servesCuisine: cuisine } : {}),
+        ...(cuisine && showsCuisine(businessType) ? { servesCuisine: cuisine } : {}),
         ...(openingHours.length ? { openingHoursSpecification: openingHours } : {}),
         ...(hasGeo ? { geo: { "@type": "GeoCoordinates", latitude: lat, longitude: lng } } : {}),
         ...(hasRating
@@ -474,7 +476,7 @@ export const useSeoMeta = () => {
               ? Number(dishObj.effective_price)
               : Number(dishObj.price);
           const dishImage = normalizeUrl(dishObj.image_url);
-          const isProductVertical = ["grocery", "retail", "pharmacy"].includes(businessType);
+          const isProductVertical = ["grocery", "retail", "pharmacy", "other"].includes(businessType);
           const itemType = isProductVertical ? "Product" : "MenuItem";
           const itemLd = {
             "@context": "https://schema.org",

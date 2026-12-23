@@ -13,12 +13,16 @@
  *   - 'collect'  → "Collect at the restaurant / store / pharmacy"
  * @returns {string} Fully-qualified i18n key, e.g. "deliveryVocab.atPickupStore"
  */
+import { isShopBusinessType } from './verticals';
+
 export function pickupLabelKey(businessType, variant) {
   const bt = (businessType || '').toLowerCase();
   const isPharmacy = bt === 'pharmacy';
-  const isStore = bt === 'retail' || bt === 'grocery' || bt === 'bakery';
-  // 'cafe' (and anything unknown / missing on old payloads) deliberately falls
-  // through to the restaurant wording — cafés are kitchen-prep food businesses.
+  // Shop types, 'other', and any unknown non-blank type read "store"
+  // (fail closed — never "the kitchen is preparing" for a shop).
+  // 'cafe' and blank/missing (legacy payloads) keep restaurant wording:
+  // cafés are kitchen-prep food businesses.
+  const isStore = !isPharmacy && isShopBusinessType(bt);
 
   if (variant === 'at') {
     if (isPharmacy) return 'deliveryVocab.atPickupPharmacy';
