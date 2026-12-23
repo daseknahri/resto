@@ -269,7 +269,10 @@ class OGCacheKeyTests(SimpleTestCase):
             OGView.as_view()(req)
 
         set_key = mock_cache.set.call_args[0][0]
-        self.assertEqual(set_key, "ogpage:platform:/about")
+        import hashlib
+        digest = hashlib.sha256(b"/about").hexdigest()[:32]
+        self.assertEqual(set_key, f"ogpage:platform:{digest}")
+        self.assertNotIn("/about", set_key)
         self.assertNotIn("spoofed.attacker.test", set_key)
 
     @override_settings(BRAND_DOMAIN="app.kepoli.com", PUBLIC_MENU_BASE_URL="")

@@ -347,5 +347,8 @@ class OGCanonicalHostTests(SimpleTestCase):
             OGView.as_view()(req)
 
         set_key = mock_cache.set.call_args[0][0]
-        self.assertEqual(set_key, "ogpage:platform:/menu")
+        import hashlib
+        digest = hashlib.sha256(b"/menu").hexdigest()[:32]
+        self.assertEqual(set_key, f"ogpage:platform:{digest}")
+        self.assertNotIn("/menu", set_key)
         self.assertNotIn("kepoli.app", set_key.lower())

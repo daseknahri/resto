@@ -28,7 +28,7 @@ from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 import _dbprobe
 from accounts.authentication import CustomerSessionAuthentication
 from accounts.models import Customer, User
-from accounts.views import _otp_code_hash
+from accounts.views import _otp_code_hash, _otp_recipient_key
 from menu.views import CustomerOrderCancelView, PlaceOrderView
 
 _DB_AVAILABLE = _dbprobe.db_available()
@@ -191,7 +191,7 @@ class TestSuspendedCustomerCannotVerify(TestCase):
             phone=_uphone(), email=email, email_verified=False, is_suspended=True
         )
         cache.set(
-            f"customer_email_otp:{email}",
+            _otp_recipient_key("customer_email_otp", email),
             {"code_hash": _otp_code_hash("123456"), "expires_at": time.time() + 300},
         )
         resp = self.client.post(

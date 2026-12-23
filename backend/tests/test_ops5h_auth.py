@@ -36,6 +36,7 @@ from accounts.views import (
     CustomerPhoneVerifyView,
     _otp_code_hash,
     _otp_recipient_guard,
+    _otp_recipient_key,
     _otp_recipient_mark_sent,
     _rotate_customer_session,
     _OTP_RECIPIENT_MAX_PER_HOUR,
@@ -218,7 +219,8 @@ class OtpRecipientGuardTests(SimpleTestCase):
         _otp_recipient_mark_sent("+21261234567")
         cache_mock.set.assert_called_once()
         args, _ = cache_mock.set.call_args
-        self.assertEqual(args[0], "otp_count:+21261234567")
+        self.assertEqual(args[0], _otp_recipient_key("otp_count", "+21261234567"))
+        self.assertNotIn("+21261234567", args[0])
         self.assertEqual(args[1], 3)              # 2 + 1
 
 
@@ -270,8 +272,9 @@ class PhoneRequestTollFraudTests(SimpleTestCase):
         send_mock.assert_called_once()
         # The OTP record AND the per-recipient count were both written.
         keys_set = [c.args[0] for c in cache_mock.set.call_args_list]
-        self.assertIn("customer_otp:+21261234567", keys_set)
-        self.assertIn("otp_count:+21261234567", keys_set)
+        self.assertIn(_otp_recipient_key("customer_otp", "+21261234567"), keys_set)
+        self.assertTrue(all("+21261234567" not in k for k in keys_set))
+        self.assertIn(_otp_recipient_key("otp_count", "+21261234567"), keys_set)
 
 
 class EmailRequestTollFraudTests(SimpleTestCase):
@@ -322,8 +325,11 @@ class EmailRequestTollFraudTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         send_mock.assert_called_once()
         keys_set = [c.args[0] for c in cache_mock.set.call_args_list]
-        self.assertIn("customer_email_otp:victim@example.com", keys_set)
-        self.assertIn("otp_count:victim@example.com", keys_set)
+        self.assertIn(
+            _otp_recipient_key("customer_email_otp", "victim@example.com"), keys_set
+        )
+        self.assertTrue(all("victim@example.com" not in k for k in keys_set))
+        self.assertIn(_otp_recipient_key("otp_count", "victim@example.com"), keys_set)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
