@@ -11,7 +11,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("menu", "0098_order_idempotency_fingerprint"),
+        ("menu", "0099_shop_phase2_gallery_selling_mode_variant_stock"),
     ]
 
     operations = [
