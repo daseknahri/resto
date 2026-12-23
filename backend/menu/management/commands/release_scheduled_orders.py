@@ -312,6 +312,28 @@ class Command(BaseCommand):
                             tenant_is_p1 as _is_p1_release,
                         )
 
+                        # Next18 C carried: a job created before a
+                        # downgrade to P1 stayed SEARCHING and
+                        # dispatchable at release; stand it down.
+                        if (
+                            order.fulfillment_type == Order.FulfillmentType.DELIVERY
+                            and _is_p1_release(tenant.id)
+                        ):
+                            try:
+                                from accounts.delivery_service import (
+                                    stand_down_p1_searching_job as _stand_down,
+                                )
+
+                                if _stand_down(tenant.id, order.order_number):
+                                    logger.warning(
+                                        "release: stood down pre-pickup "
+                                        "platform job for P1 tenant %s "
+                                        "order %s",
+                                        tenant.slug, order.order_number)
+                            except Exception:
+                                logger.exception(
+                                    "release: P1 stand-down failed for %s",
+                                    order.order_number)
                         if (
                             order.fulfillment_type == Order.FulfillmentType.DELIVERY
                             and profile is not None

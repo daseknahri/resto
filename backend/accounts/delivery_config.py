@@ -32,7 +32,12 @@ def _money(value) -> Decimal:
             _CENT, rounding=ROUND_HALF_UP)
     except Exception:
         return _ZERO
-    return amount if amount.is_finite() else _ZERO
+    # Next18 C fresh: a negative stored payout passed through, so
+    # the fee_only no-show rule stamped negative pay. Payout money
+    # floors at 0.
+    if not amount.is_finite() or amount < 0:
+        return _ZERO
+    return amount
 
 
 def _cfg_money(value, default) -> Decimal:
