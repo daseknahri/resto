@@ -51,6 +51,9 @@
           style="color:var(--color-secondary); background: rgba(245,158,11,0.10)"
         >{{ formatPrice(dish.price) }}</span>
         <span v-if="dish.is_combo" class="rounded-full border border-violet-500/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">{{ t('combos.badge') }}</span>
+        <span v-if="isWeight" class="rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
+        <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.quoteRequest') }}</span>
+        <span v-if="galleryCount > 1" class="rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ galleryCount }} {{ t('menu.photos') }}</span>
         <span
           v-for="tag in (dish.tags || []).slice(0, 2)"
           :key="tag"
@@ -339,6 +342,7 @@ import { useI18n } from '../composables/useI18n'
 import { withImageFallback } from '../lib/images'
 import { useCartStore } from '../stores/cart'
 import { useToastStore } from '../stores/toast'
+import { galleryImages, isQuoteMode, isWeightMode } from '../lib/shopCatalog'
 
 const props = defineProps({
   dish:         { type: Object,  required: true },
@@ -376,9 +380,15 @@ const tagBadgeClass = (tag) =>
 const isSoldOut          = computed(() => props.dish.is_available === false || props.dish.combo_unavailable === true)
 const isScheduleUnavailable = computed(() => props.dish.is_schedule_available === false)
 
-/** True when the customer can actually add this item */
+const isQuote = computed(() => isQuoteMode(props.dish))
+const isWeight = computed(() => isWeightMode(props.dish))
+const galleryCount = computed(() => galleryImages(props.dish).length)
+
+/** True when the customer can actually add this item.
+ * Quote/service products are request-only: no add-to-cart, the detail
+ * page / WhatsApp request carries them (backend checkout refuses too). */
 const canOrder = computed(
-  () => !props.isBrowseOnly && props.isOpen && !isSoldOut.value && !isScheduleUnavailable.value
+  () => !props.isBrowseOnly && props.isOpen && !isSoldOut.value && !isScheduleUnavailable.value && !isQuote.value
 )
 
 /** True when navigating to detail page is mandatory (has required option groups/options) */

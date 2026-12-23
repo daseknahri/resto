@@ -302,10 +302,16 @@ def resolve_available_dishes(slugs, *, now_local=None):
     # predicate so the caller's existing ``slug not in dishes_map`` check rejects it as
     # ``items_unavailable`` — no view change, no drift between what the menu shows and what we accept.
     # The same reasoning applies to a time-limited dish outside its availability window (M7).
+    # Heavy24 A: quote/service products are request-only (devis / service
+    # intake via WhatsApp) -- they must never enter fixed-price checkout,
+    # where a 0/placeholder price would silently become the charged total.
+    from menu.shop_pricing import is_quote_mode
     return {
         slug: d
         for slug, d in resolved.items()
-        if not _combo_component_unavailable(d) and not _dish_schedule_closed(d, now_local)
+        if not _combo_component_unavailable(d)
+        and not _dish_schedule_closed(d, now_local)
+        and not is_quote_mode(d)
     }
 
 
@@ -431,15 +437,67 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
     if group_err:
         return None, None, group_err
 
+    # Heavy24 A variant stock/availability: a sold-out or disabled variant
+    # (size/colour) blocks the line even when the parent product has stock.
+    for opt in bound_options:
+        if getattr(opt, "is_available", True) is False or getattr(opt, "stock_qty", None) == 0:
+            return None, None, {
+                "detail": f"'{opt.name}' is sold out for '{dish.name}'.",
+                "code": "variant_unavailable",
+                "dish_slug": dish.slug,
+                "option_id": opt.id,
+            }
+
     unit_price = base_unit_price
     option_snapshots = []
     for opt in bound_options:
         unit_price += Decimal(str(opt.price_delta))
-        option_snapshots.append({"id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta)})
+        option_snapshots.append({
+            "id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta),
+            "sku": getattr(opt, "sku", "") or "",
+            "barcode": getattr(opt, "barcode", "") or "",
+        })
     return unit_price, option_snapshots, None
 
 
-def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp_pk_to_name):
+def variant_stock_updates_from_items(order_items_data):
+    """Aggregate [(variant_pk, qty)] from built order lines' option snapshots."""
+    agg = {}
+    for item in order_items_data or []:
+        qty = int(item.get("qty") or 0)
+        if qty <= 0:
+            continue
+        for snap in item.get("options") or []:
+            oid = snap.get("id") if isinstance(snap, dict) else None
+            if isinstance(oid, int) and oid > 0:
+                agg[oid] = agg.get(oid, 0) + qty
+    return sorted(agg.items())
+
+
+def restock_variant_stock(items):
+    """Return variant stock for cancelled/voided lines.
+
+    ``items``: iterable of (options_snapshot_list, qty). Only variants that
+    track stock (stock_qty not null) are credited; best-effort caller-side.
+    """
+    from django.db.models import F
+    from menu.models import DishOption
+    agg = {}
+    for options, qty in items or []:
+        qty = int(qty or 0)
+        if qty <= 0:
+            continue
+        for snap in options or []:
+            oid = snap.get("id") if isinstance(snap, dict) else None
+            if isinstance(oid, int) and oid > 0:
+                agg[oid] = agg.get(oid, 0) + qty
+    for oid, qty in agg.items():
+        DishOption.objects.filter(pk=oid, stock_qty__isnull=False).update(
+            stock_qty=F("stock_qty") + qty)
+
+
+def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp_pk_to_name,
+                  variant_stock_updates=None):
     """Validate + decrement dish and combo-component stock under the caller's row locks
     (RISK STRUCT-1, slice 3 — stock depletion).
 
@@ -507,6 +565,30 @@ def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp
     for _cpk, _cqty in comp_stock_agg.items():
         if _cpk not in _direct_agg:
             _decrement(_cpk, _cqty)
+
+    # Heavy24 A variant stock: validate ALL variants before decrementing
+    # any (same all-or-nothing discipline; caller atomic rolls back dish
+    # decrements above when a variant is short). Rows locked here, inside
+    # the caller's transaction, in pk order.
+    if variant_stock_updates:
+        from menu.models import DishOption
+        _v_agg = {}
+        for _vpk, _vqty in variant_stock_updates:
+            _v_agg[_vpk] = _v_agg.get(_vpk, 0) + int(_vqty)
+        _locked_variants = {
+            o.pk: o
+            for o in DishOption.objects.select_for_update()
+            .filter(pk__in=sorted(_v_agg)).order_by("pk")
+        }
+        for _vpk, _vqty in sorted(_v_agg.items()):
+            _vo = _locked_variants.get(_vpk)
+            if _vo is not None and _vo.stock_qty is not None and _vo.stock_qty < _vqty:
+                return _vo.name
+        for _vpk, _vqty in sorted(_v_agg.items()):
+            _vo = _locked_variants.get(_vpk)
+            if _vo is not None and _vo.stock_qty is not None:
+                DishOption.objects.filter(pk=_vpk).update(
+                    stock_qty=max(0, _vo.stock_qty - _vqty))
 
     return None
 
