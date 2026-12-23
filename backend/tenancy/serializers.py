@@ -1029,13 +1029,30 @@ class TenantMetaSerializer(serializers.Serializer):
 
             with schema_context(get_public_schema_name()):
                 state = sync_tenant_billing(tenant)
-            return {
+            out = {
                 k: state.get(k)
                 for k in (
                     "status", "is_suspended", "in_trial", "trial_ends_at",
                     "trial_days_left", "grace_ends_at", "amount_due", "currency",
                 )
             }
+            # Newwork23 B: owner help/billing support CTA. This rides
+            # the billing dict, so harden24-C redaction strips it for
+            # staff/public (billing -> status/is_suspended/in_trial).
+            try:
+                from django.conf import settings as _settings
+
+                _digits = "".join(
+                    ch for ch in (
+                        getattr(_settings, "KEPOLI_CASH_WHATSAPP", "") or ""
+                    ) if ch.isdigit()
+                )
+            except Exception:
+                _digits = ""
+            out["support_whatsapp_url"] = (
+                f"https://wa.me/{_digits}" if _digits else None
+            )
+            return out
         except Exception:
             return {}
 

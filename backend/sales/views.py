@@ -4341,6 +4341,14 @@ class PublicPlanPricingView(APIView):
     throttle_classes = []
 
     def get(self, request):
+        from sales.billing import TRIAL_DAYS, grace_days as _grace_days_fn
+
+        def _trial_days():
+            return TRIAL_DAYS
+
+        def _grace_days():
+            return _grace_days_fn()
+
         _rows = (
             Plan.objects.filter(Q(is_active=True) | Q(price_monthly__isnull=False))
             .order_by("id")
@@ -4378,6 +4386,11 @@ class PublicPlanPricingView(APIView):
                 "price_status": PRODUCTS.get(
                     product_code_for_plan(p["code"]), {}
                 ).get("price_status", "decided"),
+                # Newwork23 B: trial/grace lengths are server truth
+                # (TRIAL_DAYS env 1..90); the signup page hardcoded
+                # 14/7 and would lie the day the env changes.
+                "trial_days": _trial_days(),
+                "grace_days": _grace_days(),
             }
             for p in plans
         ])

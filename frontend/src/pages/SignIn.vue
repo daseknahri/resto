@@ -282,11 +282,9 @@
 // "/\evil.com" resolves like "//evil.com"), and no "@" (userinfo in an
 // authority). Anything else — including an empty/absent value — falls back to
 // the safe default so both call sites always emit a first-party path.
-const SAFE_NEXT = "/owner";
+import { sanitizeNext as _sanitizeNext } from "../lib/safeNext";
 export function sanitizeNext(raw) {
-  return typeof raw === "string" && /^\/(?![/\\])[^\s\\@]*$/.test(raw)
-    ? raw
-    : SAFE_NEXT;
+  return _sanitizeNext(raw, "/owner");
 }
 </script>
 

@@ -31,7 +31,27 @@
       </RouterLink>
     </section>
 
-    <p class="ui-subtle px-1 text-xs leading-relaxed">{{ t("ownerHelp.supportNote") }}</p>
+    <section class="ui-panel space-y-3 p-4" aria-labelledby="owner-help-support">
+      <h3 id="owner-help-support" class="text-sm font-semibold text-white">{{ t("ownerHelp.supportTitle") }}</h3>
+      <p class="ui-subtle text-xs leading-relaxed">{{ t("ownerHelp.supportNote") }}</p>
+      <div class="flex flex-wrap gap-2">
+        <a
+          v-if="supportWhatsappUrl"
+          :href="supportWhatsappUrl"
+          target="_blank"
+          rel="noopener"
+          class="ui-btn-primary ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs ui-touch-target"
+        >{{ t("ownerHelp.supportWhatsappCta") }}</a>
+        <RouterLink
+          :to="{ name: 'contact' }"
+          class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs ui-touch-target"
+        >{{ t("ownerHelp.supportContactCta") }}</RouterLink>
+        <RouterLink
+          :to="{ name: 'owner-profile', query: { tab: 'billing' } }"
+          class="ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs ui-touch-target"
+        >{{ t("ownerHelp.supportBillingCta") }}</RouterLink>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -44,6 +64,11 @@ import { useTenantStore } from "../stores/tenant";
 
 const { t } = useI18n();
 const tenant = useTenantStore();
+// Owner-tier meta billing carries the support WhatsApp (staff/public
+// redacted server-side); absent = contact/billing links only.
+const supportWhatsappUrl = computed(
+  () => tenant.meta?.billing?.support_whatsapp_url || "",
+);
 
 // Menu-only basics first (the 99 MAD owner's first week): edit a dish or
 // price, availability, publish, QR print, WhatsApp number, analytics.

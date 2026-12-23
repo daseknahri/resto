@@ -173,6 +173,7 @@ import { useActivationStore } from "../stores/activation";
 import { useSessionStore } from "../stores/session";
 import api from "../lib/api";
 import { stripTokenFromUrl } from "../lib/tokenRedaction";
+import { sanitizeNext } from "../lib/safeNext";
 
 const route = useRoute();
 const router = useRouter();
@@ -229,12 +230,14 @@ const submit = async () => {
     } catch {
       // Ignore and continue with navigation fallback.
     }
-    const next = typeof route.query.next === "string" ? route.query.next : null;
-    if (next) {
-      router.push(next);
-    } else {
-      router.push({ name: "onboarding" });
-    }
+    // Newwork23 B: SignIn sanitized `next`, Activate pushed it raw --
+    // a hostile //host or absolute URL stranded the just-activated
+    // owner off-journey (or worse). Same guard, onboarding default.
+    const next = sanitizeNext(
+      typeof route.query.next === "string" ? route.query.next : "",
+      "/owner/onboarding",
+    );
+    router.push(next);
   }
 };
 

@@ -43,7 +43,17 @@ def _send_renewal_reminder(tenant, grace_days: int) -> None:
             .values_list("end_date", flat=True)
             .first()
         )
+        # Best-effort deep link: a tenant stub/legacy row without a
+        # domain must still get the reminder (signin fallback in the
+        # mailer), never lose it to a URL-build error.
+        try:
+            from sales.messaging import build_billing_url
+
+            _billing_kwargs = {"billing_url": build_billing_url(tenant)}
+        except Exception:
+            _billing_kwargs = {}
         send_renewal_reminder_email(
+            **_billing_kwargs,
             email=owner.email,
             tenant_name=tenant.name,
             grace_days=grace_days,
