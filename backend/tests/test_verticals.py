@@ -18,7 +18,7 @@ class TestBusinessTypeMapping(SimpleTestCase):
         self.assertEqual(V.vertical_for_business_type("cafe"), V.FOOD)
 
     def test_shop_types(self):
-        for bt in ("bakery", "grocery", "retail"):
+        for bt in ("bakery", "grocery", "retail", "other"):
             self.assertEqual(V.vertical_for_business_type(bt), V.SHOPS, bt)
 
     def test_pharmacy_is_its_own_vertical(self):
@@ -29,10 +29,13 @@ class TestBusinessTypeMapping(SimpleTestCase):
         self.assertEqual(V.vertical_for_business_type("  Restaurant "), V.FOOD)
         self.assertEqual(V.vertical_for_business_type("PHARMACY"), V.PHARMACY)
 
-    def test_blank_and_unknown_default_to_food(self):
+    def test_blank_defaults_to_food_unknown_fails_closed_to_shops(self):
+        # Newwork23 A: blank legacy rows stay food (never silently
+        # downgrade a restaurant); unknown non-blank fails closed to
+        # shops, mirroring Profile.capabilities.
         self.assertEqual(V.vertical_for_business_type(""), V.FOOD)
         self.assertEqual(V.vertical_for_business_type(None), V.FOOD)
-        self.assertEqual(V.vertical_for_business_type("spaceport"), V.FOOD)
+        self.assertEqual(V.vertical_for_business_type("spaceport"), V.SHOPS)
 
 
 class TestRideKindMapping(SimpleTestCase):
