@@ -406,6 +406,16 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
                 _schema(), driver_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another driver")
+        # Next28 C fresh: same driver + same key but a DIFFERENT
+        # amount/currency replayed silently -- the caller was told
+        # that amount settled while no money moved for it. Hand-in
+        # idempotency refuses mismatch; payout replay does too.
+        if _money(existing.amount) != amount or (
+                str(existing.currency or "MAD").strip().upper()
+                != str(currency or "MAD").strip().upper()):
+            raise WalletError(
+                "idempotency key mismatch: already used for a "
+                "different payout amount or currency")
         return existing
 
     if idempotency_key:
