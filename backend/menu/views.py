@@ -17962,6 +17962,13 @@ class OwnerDataExportView(APIView):
     # RISK AUTHZ-1: owner-only (was inline _is_tenant_owner → 403 "Owner access required.").
     permission_classes = [IsTenantOwner]
 
+    # Harden24 C: 10k-order export is a heavy read; per-owner cap.
+    @property
+    def throttle_classes(self):
+        from accounts.throttles import OwnerDataExportThrottle
+
+        return [OwnerDataExportThrottle]
+
     def get(self, request, *args, **kwargs):
         import json
         from django.db import connection as _conn

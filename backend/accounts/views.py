@@ -53,6 +53,8 @@ from .throttles import (
     CustomerEmailOtpRequestThrottle,
     CustomerEmailOtpVerifyThrottle,
     CustomerBusinessesThrottle,
+    CustomerDataExportThrottle,
+    CustomerErasureThrottle,
     CustomerGoogleAuthThrottle,
     CustomerOrderClaimThrottle,
     CustomerOtpRequestThrottle,
@@ -18077,6 +18079,8 @@ class CustomerDataExportView(APIView):
     # IDENTITY-1 sweep: single-role customer read; no staff/owner branch.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    # Harden24 C: export had no throttle.
+    throttle_classes = [CustomerDataExportThrottle]
 
     def get(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
@@ -18152,6 +18156,8 @@ class CustomerErasureRequestView(APIView):
     # IDENTITY-1 sweep: single-role customer mutation; no staff/owner branch.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [IsCustomer]
+    # Harden24 C: irreversible erasure had no throttle.
+    throttle_classes = [CustomerErasureThrottle]
 
     def post(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
