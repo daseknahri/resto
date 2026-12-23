@@ -3054,12 +3054,98 @@ html:not([data-menu-theme="light"]):not([data-menu-theme="warm"]):not([data-owne
 /* Toasts sat at safe+1rem, covering the mobile bottom dock (64px + safe,
    md:hidden owner/customer, lg:hidden landing) and its tap targets.
    Clear the dock until lg, then return to the corner. */
+/* Heavy26-A: --ui-toast-offset-px is the measured top of the highest
+   fixed bottom stack on the page (useToastClearance) + 12px, so toasts
+   clear menu/dish/marketplace cart bars, the owner FAB, staff chat and
+   driver bars instead of covering them; dock clearance stays the floor. */
 .ui-toast-host {
-  bottom: calc(var(--safe-bottom) + 5.5rem);
+  bottom: max(calc(var(--safe-bottom) + 5.5rem), var(--ui-toast-offset-px, 0px));
 }
 @media (min-width: 1024px) {
   .ui-toast-host {
-    bottom: calc(var(--safe-bottom) + 1rem);
+    bottom: max(calc(var(--safe-bottom) + 1rem), var(--ui-toast-offset-px, 0px));
+  }
+}
+
+/* Heavy26-A marketplace stack: cart/strip/back-to-top geometry lives
+   here (was inline styles) so the lg breakpoint can drop the stack to
+   the corner — the landing dock it clears is lg:hidden, so at lg the
+   cart floated 5.15rem and the strip 8.75rem above the bottom for
+   nothing. Back-to-top was bottom 6rem end-4, squarely on the cart
+   bar covering its price; --stack lifts it above cart + strip. */
+.ui-mkt-cart {
+  margin-bottom: calc(var(--safe-bottom) + 5.15rem);
+}
+.ui-mkt-strip {
+  bottom: calc(var(--safe-bottom) + 8.75rem);
+}
+.ui-mkt-backtop {
+  bottom: calc(var(--safe-bottom) + 6rem);
+}
+.ui-mkt-backtop--stack {
+  bottom: calc(var(--safe-bottom) + 12.25rem);
+}
+@media (min-width: 1024px) {
+  .ui-mkt-cart {
+    margin-bottom: calc(var(--safe-bottom) + 1.25rem);
+  }
+  .ui-mkt-strip {
+    bottom: calc(var(--safe-bottom) + 4.85rem);
+  }
+  .ui-dock-cart-clearance {
+    padding-bottom: calc(8.5rem + var(--safe-bottom));
+  }
+  .ui-mkt-backtop--stack {
+    bottom: calc(var(--safe-bottom) + 6rem);
+  }
+}
+
+/* Heavy26-A desktop fine-pointer floor (heavy24-C residual): coarse
+   pointers got the 44px house target; fine pointers had none, leaving
+   17px checklist links and sub-24px icon buttons below WCAG 2.5.8 AA
+   (24px). Inline sentence links ignore min-height; density otherwise
+   unchanged. Compact steppers keep their ui-tap-expand hit area. */
+@media (pointer: fine) {
+  button:not(.ui-tap-expand):not(.sr-only),
+  [role="button"]:not(.ui-tap-expand),
+  a {
+    min-height: 1.5rem;
+  }
+  button:not(.ui-tap-expand):not(.sr-only) {
+    min-width: 1.5rem;
+  }
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    min-height: 1.5rem;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+  }
+}
+
+/* Heavy26-A badge microtext floor (heavy24-C residual): text-[9px]
+   (48 uses) and text-[10px] (464 uses) badges/labels floor at 11px,
+   the house microtext size already used 726 times as text-[11px].
+   Unlayered, so it beats the utilities layer without editing 94 files. */
+.text-\[9px\],
+.text-\[10px\],
+.ui-route-badge {
+  font-size: 11px;
+}
+
+/* Heavy26-A print: fixed chrome repeats on every printed page (dock,
+   toast, cart/dish bars over the content). Interactive floating
+   buttons opt out with print:hidden at their sites. */
+@media print {
+  .ui-bottom-dock,
+  .ui-toast-host,
+  .ui-cart-bar,
+  .ui-dish-bar,
+  .ui-mkt-strip {
+    display: none !important;
   }
 }
 
