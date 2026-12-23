@@ -1,5 +1,5 @@
 ﻿<template>
-  <div class="ui-safe-bottom min-h-screen bg-slate-950">
+  <div class="ui-safe-bottom min-h-dvh bg-slate-950">
 
     <!-- ══════════════════════════ LOADING ══════════════════════════ -->
     <div v-if="!customerStore.loaded" class="flex min-h-[65vh] flex-col items-center justify-center gap-5 px-4" aria-busy="true" :aria-label="t('common.loading')">

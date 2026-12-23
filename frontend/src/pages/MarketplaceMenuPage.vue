@@ -1,5 +1,5 @@
 ﻿<template>
-  <div class="min-h-screen bg-slate-950 pb-32 ui-safe-bottom">
+  <div class="min-h-dvh bg-slate-950 pb-32 ui-safe-bottom">
     <!-- Single max-width shell — all content lives inside this wrapper -->
     <div class="mx-auto max-w-3xl px-4">
 

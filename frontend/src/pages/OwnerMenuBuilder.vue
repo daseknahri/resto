@@ -144,16 +144,13 @@
 
             <!-- File picker -->
             <div v-if="!importResult" class="space-y-3">
-              <label class="block space-y-2">
+              <label class="block space-y-2 rounded-xl focus-within:ring-2 focus-within:ring-[var(--color-secondary)]/60">
                 <span class="text-xs font-medium text-slate-400">{{ t("ownerMenuBuilder.importChooseFile") }}</span>
                 <div
-                  tabindex="-1"
                   class="flex items-center justify-center rounded-xl border-2 border-dashed border-slate-700/70 bg-slate-950/40 px-4 py-8 cursor-pointer transition hover:border-[var(--color-secondary)]/50 hover:bg-slate-950/60 focus-within:border-[var(--color-secondary)]/60"
                   @dragover.prevent
                   @drop.prevent="onFileDrop"
                   @click="fileInputRef?.click()"
-                  @keydown.enter.prevent="fileInputRef?.click()"
-                  @keydown.space.prevent="fileInputRef?.click()"
                 >
                   <div class="text-center space-y-1.5">
                     <AppIcon name="upload" class="h-7 w-7 mx-auto text-slate-500" aria-hidden="true" />

@@ -45,7 +45,7 @@
       </div>
     </header>
 
-    <main id="main-content" tabindex="-1" class="min-h-screen w-full">
+    <main id="main-content" tabindex="-1" class="min-h-dvh w-full">
       <RouterView />
     </main>
   </div>

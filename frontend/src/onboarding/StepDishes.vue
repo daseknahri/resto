@@ -804,7 +804,7 @@
                       </div>
                     </div>
 
-                    <div v-if="group.options?.length" class="space-y-2 pl-1">
+                    <div v-if="group.options?.length" class="space-y-2 ps-1">
                       <div
                         v-for="(opt, optIdx) in group.options"
                         :key="opt.local_id"
@@ -1218,7 +1218,7 @@
                         {{ t("stepDishes.remove") }}
                       </button>
                     </div>
-                    <div v-if="group.options?.length" class="space-y-1.5 pl-1">
+                    <div v-if="group.options?.length" class="space-y-1.5 ps-1">
                       <div v-for="(opt, optIdx) in group.options" :key="opt.local_id" class="flex items-center gap-2">
                         <input v-model="opt.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.variantNamePlaceholder')" :placeholder="t('stepDishes.variantNamePlaceholder')" />
                         <input v-model.number="opt.price_delta" type="number" min="0" step="0.01" class="ui-input w-24 shrink-0" :aria-label="t('stepDishes.extraPricePlaceholder')" :placeholder="t('stepDishes.extraPricePlaceholder')" />
@@ -1444,7 +1444,7 @@
                 ref="csvFileInputRef"
                 type="file"
                 accept=".csv,text/csv"
-                class="block w-full text-sm text-slate-300 file:mr-3 file:rounded-xl file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-200 hover:file:bg-slate-700"
+                class="block w-full text-sm text-slate-300 file:me-3 file:rounded-xl file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-200 hover:file:bg-slate-700"
                 :disabled="csvImporting"
                 @change="onCsvFileChange"
               />

@@ -5,7 +5,7 @@
     id="main-content"
     ref="errorMain"
     tabindex="-1"
-    class="flex min-h-screen flex-col items-center justify-center px-4 py-10 focus:outline-none"
+    class="flex min-h-dvh flex-col items-center justify-center px-4 py-10 focus:outline-none"
   >
     <!-- The <main> is the landmark + skip/focus target so the error state keeps the
          same landmark contract as every routed page. focusGuard can't help here (an

@@ -295,7 +295,7 @@
       <span v-else class="text-xs font-semibold" style="color:var(--color-secondary)">{{ formatPrice(dish.price) }}</span>
       <p
         v-if="dish.allergens?.length"
-        class="truncate text-[9px] text-amber-500/55"
+        class="truncate text-[11px] font-medium text-amber-400"
         :title="dish.allergens.map(a => allergenLabel(a)).join(', ')"
       >⚠ {{ dish.allergens.slice(0, 2).map(a => allergenLabel(a)).join(' · ') }}<template v-if="dish.allergens.length > 2"> +{{ dish.allergens.length - 2 }}</template></p>
     </div>

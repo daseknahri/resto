@@ -32,7 +32,7 @@
 
           <!-- Step 1: pick a photo -->
           <div v-if="stage === 'pick'" class="space-y-3">
-            <label class="block space-y-2">
+            <label class="block space-y-2 rounded-xl focus-within:ring-2 focus-within:ring-[var(--color-secondary)]/60">
               <span class="text-xs font-medium text-slate-400">{{ t("photoImport.choosePhoto") }}</span>
               <div
                 class="flex cursor-pointer items-center justify-center rounded-xl border-2 border-dashed border-slate-700/70 bg-slate-950/40 px-4 py-8 transition hover:border-[var(--color-secondary)]/50"
