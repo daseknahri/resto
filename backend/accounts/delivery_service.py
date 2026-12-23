@@ -647,6 +647,40 @@ def tenant_is_p1(tenant_id) -> bool:
         return False
 
 
+def stand_down_p1_searching_job(tenant_id, order_number) -> bool:
+    """Cancel a pre-pickup platform job for a P1 tenant (next18 C).
+
+    Release never spawns a SEARCHING job for a menu+WhatsApp tenant
+    (next10 C), but a job created before the downgrade stayed
+    SEARCHING/ASSIGNED and dispatchable. Only pre-pickup statuses
+    stand down; picked-up/terminal jobs are untouched (food may be
+    with a driver). Returns True when a job was cancelled."""
+    from django.utils import timezone
+
+    from .models import DeliveryJob
+
+    with transaction.atomic():
+        job = (
+            DeliveryJob.objects.select_for_update()
+            .filter(tenant_id=tenant_id, order_number=order_number)
+            .first()
+        )
+        if job is None or job.status not in (
+                DeliveryJob.Status.SEARCHING,
+                DeliveryJob.Status.ASSIGNED,
+                DeliveryJob.Status.AT_RESTAURANT):
+            return False
+        job.status = DeliveryJob.Status.CANCELLED
+        job.cancelled_at = timezone.now()
+        job.offered_to = None
+        job.offer_expires_at = None
+        job.is_open_pool = False
+        job.save(update_fields=[
+            "status", "cancelled_at", "offered_to",
+            "offer_expires_at", "is_open_pool"])
+        return True
+
+
 def release_delivery_job(job_id, driver_id, *, reason=""):
     """Driver releases a pre-pickup job back to dispatch (Wave D-B).
 
