@@ -18,12 +18,20 @@ null-expiry population only shrinks.
 from __future__ import annotations
 
 
+def _paper_present(value) -> bool:
+    # Next16 C carried (KYC audit): a whitespace-only URL counted
+    # as a present document. Blank-after-strip is missing.
+    return isinstance(value, str) and bool(value.strip())
+
+
 def papers_state(customer) -> dict:
     return {
-        "id": bool(getattr(customer, "driver_id_doc_url", "")),
-        "licence": bool(getattr(customer, "driver_licence_url", "")),
-        "insurance": bool(getattr(customer, "driver_insurance_url", "")),
-        "registration": bool(getattr(customer, "driver_registration_url", "")),
+        "id": _paper_present(getattr(customer, "driver_id_doc_url", "")),
+        "licence": _paper_present(getattr(customer, "driver_licence_url", "")),
+        "insurance": _paper_present(
+            getattr(customer, "driver_insurance_url", "")),
+        "registration": _paper_present(
+            getattr(customer, "driver_registration_url", "")),
     }
 
 
@@ -82,10 +90,11 @@ def can_work_qs(qs):
         driver_verification_status__in=("approved", "none"),
     )
     if papers_required():
-        qs = (qs.exclude(driver_id_doc_url="")
-                .exclude(driver_licence_url="")
-                .exclude(driver_insurance_url="")
-                .exclude(driver_registration_url=""))
+        # Next16 C carried: whitespace-only URLs are blank papers.
+        qs = (qs.exclude(driver_id_doc_url__regex=r"^\s*$")
+                .exclude(driver_licence_url__regex=r"^\s*$")
+                .exclude(driver_insurance_url__regex=r"^\s*$")
+                .exclude(driver_registration_url__regex=r"^\s*$"))
     today = timezone.localdate()
     return (qs.exclude(driver_licence_expiry__lt=today)
               .exclude(driver_insurance_expiry__lt=today))

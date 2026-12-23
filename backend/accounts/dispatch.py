@@ -81,7 +81,9 @@ def pick_nearest_driver(job, exclude_ids):
     # Papers before rides (19 Dec 2026): no offers without all papers.
     from django.conf import settings as _cfg
     if getattr(_cfg, 'DRIVER_PAPERS_REQUIRED', True):
-        _cand_qs = _cand_qs.exclude(driver_id_doc_url='').exclude(driver_licence_url='').exclude(driver_insurance_url='').exclude(driver_registration_url='')
+        # Next16 C carried (KYC audit): whitespace-only paper URLs
+        # are blank papers, never offer-eligible.
+        _cand_qs = _cand_qs.exclude(driver_id_doc_url__regex=r'^\s*$').exclude(driver_licence_url__regex=r'^\s*$').exclude(driver_insurance_url__regex=r'^\s*$').exclude(driver_registration_url__regex=r'^\s*$')
     candidates = list(
         _cand_qs.exclude(
             # Expired licence/insurance papers never receive offers

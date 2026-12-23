@@ -49,6 +49,11 @@ def haversine_km(lat1, lng1, lat2, lng2) -> float:
         )
     except (TypeError, ValueError):
         return 0.0
+    # Next16 C fresh: NaN/Inf coords survived float() and
+    # min(1.0, NaN) kept 1.0, measuring ~half the Earth's
+    # circumference instead of "unparseable" 0.0.
+    if not all(math.isfinite(v) for v in (rlat1, rlng1, rlat2, rlng2)):
+        return 0.0
     dlat = rlat2 - rlat1
     dlng = rlng2 - rlng1
     a = (
@@ -89,13 +94,24 @@ def valid_coord(lat, lng) -> bool:
 
 
 def _dec(value) -> Decimal:
-    """Best-effort Decimal coercion; treats junk as 0."""
+    """Best-effort Decimal coercion; treats junk as 0.
+
+    Next16 C fresh: NaN/Infinity passed through and crashed the
+    callers' comparisons/quantize, and negative fee config priced
+    below the configured floor. Non-finite/bool/negative money
+    config reads as 0 (every caller is a fee/pct/subtotal >= 0).
+    """
+    if isinstance(value, bool):
+        return Decimal("0")
     try:
         if value in (None, ""):
             return Decimal("0")
-        return Decimal(str(value))
+        amount = Decimal(str(value))
     except Exception:
         return Decimal("0")
+    if not amount.is_finite() or amount < 0:
+        return Decimal("0")
+    return amount
 
 
 def delivery_pricing_configured(profile) -> bool:
@@ -143,16 +159,28 @@ def compute_delivery_fee(profile, *, distance_km=None, food_subtotal=Decimal("0"
     subtotal = _dec(food_subtotal)
 
     radius = getattr(profile, "delivery_radius_km", None)
-    try:
-        radius = float(radius) if radius not in (None, "") else None
-    except (TypeError, ValueError):
+    # Next16 C fresh: radius True read as 1 km, NaN silently
+    # disabled the radius, negative made every order out of range.
+    if isinstance(radius, bool):
         radius = None
+    else:
+        try:
+            radius = float(radius) if radius not in (None, "") else None
+        except (TypeError, ValueError):
+            radius = None
+        if radius is not None and (
+                not math.isfinite(radius) or radius < 0):
+            radius = None
 
     dist = None
-    if distance_km is not None:
+    if distance_km is not None and not isinstance(distance_km, bool):
         try:
             dist = round(float(distance_km), 1)
         except (TypeError, ValueError):
+            dist = None
+        # Next16 C fresh: NaN distance crashed the fee quantize,
+        # Inf read as out-of-range; both are "distance unknown".
+        if dist is not None and (not math.isfinite(dist) or dist < 0):
             dist = None
 
     # 1) Out-of-range guard: beyond the restaurant's radius, OR an implausibly far point
