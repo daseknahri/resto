@@ -64,6 +64,7 @@ _http_timeout = int(os.environ.get("HTTP_REQUEST_TIMEOUT", "120"))
 try:
     from channels.auth import AuthMiddlewareStack
     from channels.routing import ProtocolTypeRouter, URLRouter
+    from channels.security.websocket import AllowedHostsOriginValidator
 
     from realtime.middleware import TenantScopeMiddleware
     from realtime.routing import websocket_urlpatterns
@@ -74,8 +75,16 @@ try:
             # never passed through it — see class docstring for why this matters.
             "http": BoundedHTTPMiddleware(django_asgi_app, timeout=_http_timeout),
             # Host → tenant resolution, then session auth, then route to a consumer.
-            "websocket": TenantScopeMiddleware(
-                AuthMiddlewareStack(URLRouter(websocket_urlpatterns))
+            # Heavy24-E: origin validation (CSWSH). Consumers are
+            # session-authenticated and broadcast order PII; without an
+            # Origin check any site could open the socket in a logged-in
+            # owner's browser and read it (WS is not SOP-read-protected),
+            # relying solely on SameSite=Lax cookie withholding -- which
+            # an env override to None silently removes.
+            "websocket": AllowedHostsOriginValidator(
+                TenantScopeMiddleware(
+                    AuthMiddlewareStack(URLRouter(websocket_urlpatterns))
+                )
             ),
         }
     )

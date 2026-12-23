@@ -13,6 +13,8 @@ from django_tenants.utils import get_tenant_domain_model
 
 request_logger = logging.getLogger("app.request")
 
+from config.logging_utils import redact_path as _redact_path  # noqa: E402
+
 
 def _origin_allowed(origin: str) -> bool:
     if not origin:
@@ -195,7 +197,7 @@ class CrossTenantSessionGuardMiddleware:
                                 "user_tenant_id": user.tenant_id,
                                 "request_tenant_id": request.tenant.id,
                                 "method": request.method,
-                                "path": request.path,
+                                "path": _redact_path(request.path),
                             }
                         },
                     )
@@ -235,29 +237,17 @@ class RequestLoggingMiddleware:
 
     @classmethod
     def _safe_path(cls, request) -> str:
-        """request.path plus a query string with sensitive values redacted.
+        """Redacted path + query for logs. Heavy24-E: the path itself can
+        carry a bearer token (private-media/track/unsubscribe/...), so it
+        goes through redact_path too -- query-only redaction logged the
+        300s signed KYC/proof URL verbatim."""
+        from config.logging_utils import redact_path, redact_query_string
 
-        Replaces get_full_path() so secrets/PII in the query string (?code=, ?phone=,
-        ?token=, …) never land in logs, while keeping benign params for debuggability.
-        Preserves key order and repeated keys; redacts the VALUE only, never the key.
-        """
-        from urllib.parse import parse_qsl, urlencode
-
-        path = request.path
+        path = redact_path(request.path)
         try:
-            raw_qs = request.META.get("QUERY_STRING", "") or ""
-            if not raw_qs:
-                return path
-            pairs = parse_qsl(raw_qs, keep_blank_values=True)
-            redacted = [
-                (key, cls._REDACTED if key.lower() in cls.SENSITIVE_QUERY_PARAMS else value)
-                for key, value in pairs
-            ]
-            qs = urlencode(redacted)
+            qs = redact_query_string(request.META.get("QUERY_STRING", "") or "")
             return f"{path}?{qs}" if qs else path
         except Exception:
-            # Never let log scrubbing break the request; fall back to the bare path
-            # (which carries no query string, so it leaks nothing).
             return path
 
     @staticmethod

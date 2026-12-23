@@ -18268,7 +18268,9 @@ class EmailSuppressionWebhookView(APIView):
             defaults={"reason": reason, "raw_event": dict(body)},
         )
 
-        logger.info("email_suppression: suppressed %s (reason=%s)", email, reason)
+        # Heavy24-E: mask the address in logs (domain keeps debuggability).
+        logger.info("email_suppression: suppressed ***@%s (reason=%s)",
+                    email.rsplit("@", 1)[-1] if "@" in email else "?", reason)
         return Response({"ok": True, "email": email, "reason": reason})
 
 

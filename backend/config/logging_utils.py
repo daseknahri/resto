@@ -1,5 +1,6 @@
 import json
 import logging
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 class JsonFormatter(logging.Formatter):
@@ -27,3 +28,71 @@ class JsonFormatter(logging.Formatter):
             payload["stack_info"] = self.formatStack(record.stack_info)
 
         return json.dumps(payload, ensure_ascii=True, default=str)
+
+
+# Heavy24-E: bearer tokens also ride in the URL *path* (private-media signed
+# URL, recipient track, unsubscribe, reservation-manage, referral, SPA
+# /track/<token> and /r/<token>). Query redaction alone logged them verbatim
+# in the structured http_request line -- a 300s KYC/proof credential anyone
+# with log access could replay. Redact the segment after these prefixes.
+SENSITIVE_QUERY_PARAMS = frozenset({
+    "code", "phone", "token", "credential", "delivery_code",
+    "password", "secret", "otp",
+    "t", "session_id", "refresh_token", "access_token", "api_key",
+    "pin", "signature", "sig", "email", "lat", "lng",
+})
+_TOKEN_PATH_PREFIXES = (
+    "/api/private-media/",
+    "/api/unsubscribe/",
+    "/api/track/",
+    "/api/reservations/manage/",
+    "/api/referral/",
+    "/track/",
+    "/r/",
+)
+REDACTED = "***"
+
+
+def redact_path(path: str) -> str:
+    """Replace the token segment after a known bearer-token prefix."""
+    if not path:
+        return path or ""
+    for prefix in _TOKEN_PATH_PREFIXES:
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if not rest:
+                return path
+            seg, sep, tail = rest.partition("/")
+            if not seg:
+                return path
+            return prefix + REDACTED + (sep + tail if sep else "")
+    return path
+
+
+def redact_query_string(raw_qs: str) -> str:
+    if not raw_qs:
+        return ""
+    try:
+        pairs = parse_qsl(raw_qs, keep_blank_values=True)
+    except Exception:
+        return ""
+    return urlencode([
+        (k, REDACTED if k.lower() in SENSITIVE_QUERY_PARAMS else v)
+        for k, v in pairs
+    ])
+
+
+def redact_url(url: str) -> str:
+    """Redact token path segment + sensitive query values in a full URL
+    or bare path (Sentry request/breadcrumb URLs)."""
+    if not url:
+        return url or ""
+    try:
+        parts = urlsplit(str(url))
+    except Exception:
+        return redact_path(str(url))
+    return urlunsplit(parts._replace(
+        path=redact_path(parts.path),
+        query=redact_query_string(parts.query),
+        fragment="",
+    ))

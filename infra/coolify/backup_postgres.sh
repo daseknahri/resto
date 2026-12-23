@@ -77,6 +77,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Heavy24-E: DB_NAME/DB_USER are interpolated into a container sh -lc and
+# into the backup filename -- identifier-validate like restore does.
+if [[ ! "$DB_NAME" =~ ^[A-Za-z0-9_]+$ ]]; then
+  echo "Unsafe --db-name. Use letters/numbers/underscore only." >&2; exit 2
+fi
+if [[ ! "$DB_USER" =~ ^[A-Za-z0-9_]+$ ]]; then
+  echo "Unsafe --db-user. Use letters/numbers/underscore only." >&2; exit 2
+fi
+if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "Unsafe --retention-days. Use a non-negative integer." >&2; exit 2
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker command not found." >&2
   exit 1
@@ -112,9 +124,18 @@ detect_container() {
 POSTGRES_CONTAINER="$(detect_container)"
 
 mkdir -p "$OUTPUT_DIR"
+# Heavy24-E: the dump holds every tenant's PII + password hashes; keep the
+# directory and files owner-only (default umask made them world-readable).
+chmod 700 "$OUTPUT_DIR" 2>/dev/null || true
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_FILE="${OUTPUT_DIR}/${DB_NAME}_${TIMESTAMP}.dump"
 CHECKSUM_FILE="${BACKUP_FILE}.sha256"
+# Write to .partial first: a failed/truncated dump (disk full, container
+# killed) previously left a fresh-mtime .dump that the freshness probe
+# counted as a good backup for 26h, and retention could then prune the
+# last verified copy. Only a verified dump is published under .dump.
+PARTIAL_FILE="${BACKUP_FILE}.partial"
+trap 'rm -f "$PARTIAL_FILE"' EXIT
 
 echo "Postgres container: $POSTGRES_CONTAINER"
 echo "Database: $DB_NAME"
@@ -125,15 +146,29 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-docker exec "$POSTGRES_CONTAINER" sh -lc "pg_dump -U \"$DB_USER\" -d \"$DB_NAME\" --format=custom --no-owner --no-privileges" > "$BACKUP_FILE"
+umask 077
+docker exec "$POSTGRES_CONTAINER" sh -lc "pg_dump -U \"$DB_USER\" -d \"$DB_NAME\" --format=custom --no-owner --no-privileges" > "$PARTIAL_FILE"
+
+if [[ ! -s "$PARTIAL_FILE" ]]; then
+  echo "Backup failed: dump is empty." >&2; exit 1
+fi
+# Verify the archive is readable before publishing (parity with the local
+# dev backup script, which already did this; prod did not).
+docker exec -i "$POSTGRES_CONTAINER" sh -lc "pg_restore --list" < "$PARTIAL_FILE" > /dev/null
+chmod 600 "$PARTIAL_FILE"
+mv "$PARTIAL_FILE" "$BACKUP_FILE"
+trap - EXIT
 
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum "$BACKUP_FILE" > "$CHECKSUM_FILE"
+  # Basename only, so the checksum still verifies after the pair is moved
+  # offsite (the stored absolute path broke sha256sum -c elsewhere).
+  (cd "$OUTPUT_DIR" && sha256sum "$(basename "$BACKUP_FILE")") > "$CHECKSUM_FILE"
 elif command -v shasum >/dev/null 2>&1; then
-  shasum -a 256 "$BACKUP_FILE" > "$CHECKSUM_FILE"
+  (cd "$OUTPUT_DIR" && shasum -a 256 "$(basename "$BACKUP_FILE")") > "$CHECKSUM_FILE"
 else
   echo "No sha256 tool found; checksum skipped."
 fi
+chmod 600 "$CHECKSUM_FILE" 2>/dev/null || true
 
 if [[ "$PRUNE" -eq 1 ]]; then
   find "$OUTPUT_DIR" -type f -name "${DB_NAME}_*.dump" -mtime +"$RETENTION_DAYS" -delete || true
