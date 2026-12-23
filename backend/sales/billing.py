@@ -133,6 +133,25 @@ def plan_amount(plan) -> Decimal:
     return amount if amount > 0 else Decimal("0.00")
 
 
+def invoice_amount_value(amount) -> Decimal:
+    """Collectable value of a stored invoice amount (next18 A fresh).
+
+    Arrears/quote totals summed the raw amount: NaN poisoned the
+    total, Infinity presented as collectable, a negative row reduced
+    arrears and True counted as 1 MAD. Only a finite positive amount
+    is collectable; anything else contributes 0 (the row itself
+    stays on the ledger for the operator to heal/void)."""
+    if amount is None or isinstance(amount, bool):
+        return Decimal("0.00")
+    try:
+        value = Decimal(str(amount))
+    except Exception:
+        return Decimal("0.00")
+    if not value.is_finite() or value <= 0:
+        return Decimal("0.00")
+    return value
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -296,7 +315,9 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
             "Unpaid subscription invoices in another currency must be "
             "settled or voided before an upgrade can be quoted."
         )
-    base_amount_due = sum((i.amount for i in base_invoices), Decimal("0.00"))
+    base_amount_due = sum(
+        (invoice_amount_value(i.amount) for i in base_invoices),
+        Decimal("0.00"))
     quote = {
         "amount": base_amount_due, "currency": currency,
         "current_amount": current_amount, "target_amount": target_amount,
@@ -335,7 +356,7 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
         period_start, period_end = invoice.period_start, invoice.period_end
         # Basis = amount actually paid/collected for this period (the
         # invoice amount), never today's edited plan price.
-        paid_amount = Decimal(str(invoice.amount))
+        paid_amount = invoice_amount_value(invoice.amount)
         quote.update(
             basis="invoice_period", period_start=period_start, period_end=period_end,
             remaining_days=(period_end - today).days,
@@ -1044,8 +1065,10 @@ def arrears_state(invoices, today: date | None = None) -> dict:
         key=lambda i: (i.due_date, i.id),
     )
     arrears = [i for i in unpaid if i.due_date <= today]
-    total_unpaid = sum((i.amount for i in unpaid), Decimal("0.00"))
-    arrears_total = sum((i.amount for i in arrears), Decimal("0.00"))
+    total_unpaid = sum(
+        (invoice_amount_value(i.amount) for i in unpaid), Decimal("0.00"))
+    arrears_total = sum(
+        (invoice_amount_value(i.amount) for i in arrears), Decimal("0.00"))
     oldest = arrears[0] if arrears else None
     next_unpaid = unpaid[0] if unpaid else None
     suspended = any(
@@ -1272,7 +1295,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         "current_invoice": current_payload,
         "invoices": invoice_payloads,
         "amount_due": (
-            str(current.amount)
+            str(invoice_amount_value(current.amount))
             if current is not None
             and current.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
             else None
@@ -1305,7 +1328,7 @@ def serialize_invoice(invoice) -> dict:
         "tenant_slug": getattr(invoice.tenant, "slug", None),
         "tenant_name": getattr(invoice.tenant, "name", None),
         "plan_code": external_plan_code(getattr(invoice.plan, "code", "")),
-        "amount": str(invoice.amount),
+        "amount": str(invoice_amount_value(invoice.amount)),
         "currency": invoice.currency,
         "period_start": invoice.period_start.isoformat(),
         "period_end": invoice.period_end.isoformat(),
@@ -1418,7 +1441,7 @@ def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | No
     message = (
         f"Bonjour, je suis {getattr(tenant, 'name', '')} ({getattr(tenant, 'slug', '')}). "
         f"Je veux payer mon abonnement Kepoli en especes ou par virement: "
-        f"{invoice.amount} {invoice.currency}{arrears_note} "
+        f"{invoice_amount_value(invoice.amount)} {invoice.currency}{arrears_note} "
         f"pour la periode {invoice.period_start.isoformat()} au {invoice.period_end.isoformat()} "
         f"(reference {info['reference']}). Merci de me confirmer comment payer "
         f"et de valider mon paiement."
@@ -1642,6 +1665,92 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
         )
         # Voiding the blocking invoice lifts a billing suspension now,
         # not at the next cron (sync skips canceled tenants itself).
+        sync_tenant_billing(invoice.tenant)
+        invoice.refresh_from_db()
+        return invoice
+
+
+def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
+    """Admin reverses a recorded payment (next18 A carried).
+
+    A payment recorded on the wrong invoice could never be undone:
+    void refuses paid rows, so the ledger kept money that never
+    arrived and the tenant stayed active on it. Reversal requires a
+    reason, returns the invoice to its effective unpaid status,
+    clears the paid stamps, rolls the subscription end back to the
+    remaining paid cover (or this period's start), audits, and sync
+    re-judges grace/suspension immediately. The original payment
+    audit row stays; this adds its reversal counterpart."""
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to reverse a payment.")
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        invoice = (
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
+            .filter(pk=invoice_id)
+            .first()
+        )
+        if invoice is None:
+            raise ValueError("Invoice not found.")
+        if invoice.status != SubscriptionInvoice.Status.PAID:
+            raise ValueError(
+                "Only a paid invoice can have its payment reversed."
+            )
+        previous_method = invoice.payment_method
+        invoice.status = SubscriptionInvoice.Status.DUE
+        invoice.status = invoice_effective_status(invoice)
+        invoice.paid_at = None
+        invoice.recorded_by = None
+        invoice.payment_method = "cash"
+        note = f"Reversed: {reason}"
+        invoice.payment_note = (
+            f"{invoice.payment_note} | {note}" if invoice.payment_note else note
+        )[:500]
+        invoice.save(update_fields=[
+            "status", "paid_at", "recorded_by", "payment_method",
+            "payment_note", "updated_at"])
+        sub = latest_subscription(invoice.tenant)
+        if sub is not None:
+            sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+            remaining = (
+                SubscriptionInvoice.objects.filter(
+                    tenant_id=invoice.tenant_id,
+                    status=SubscriptionInvoice.Status.PAID)
+                .order_by("-period_end")
+                .values_list("period_end", flat=True)
+                .first()
+            )
+            if sub.end_date is not None:
+                if remaining is not None and remaining < sub.end_date:
+                    sub.end_date = remaining
+                elif remaining is None and sub.end_date >= invoice.period_end:
+                    sub.end_date = invoice.period_start
+            _trial_end = (
+                timezone.localtime(sub.trial_ends_at).date()
+                if sub.trial_ends_at is not None else None
+            )
+            sub.status = (
+                "trialing"
+                if _trial_end is not None
+                and _trial_end > timezone.localdate()
+                else "active"
+            )
+            sub.save(update_fields=["status", "end_date"])
+        AdminAuditLog.objects.create(
+            action="subscription_payment_reversed",
+            actor=actor if getattr(actor, "pk", None) else None,
+            tenant_id=invoice.tenant_id,
+            target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
+            metadata={
+                "amount": str(invoice_amount_value(invoice.amount)),
+                "currency": invoice.currency,
+                "period_start": invoice.period_start.isoformat(),
+                "period_end": invoice.period_end.isoformat(),
+                "method": previous_method,
+                "reason": reason[:500],
+            },
+        )
         sync_tenant_billing(invoice.tenant)
         invoice.refresh_from_db()
         return invoice
