@@ -769,6 +769,17 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         raise SessionError("bad_split_mode", "Unknown split mode.", 400)
     if amount is not None and _finite_money(amount) is None:
         raise SessionError("bad_amount", "amount must be a finite decimal.", 400)
+    # Next32 B fresh: _money() HALF_UP-rounded a sub-cent tender
+    # (10.015 recorded 10.02). Staff-pay refuses sub-cent since
+    # next31 and cash/card since next8; session pay must too.
+    # Only a client-supplied amount is judged -- split shares are
+    # server-computed cent-exact below.
+    if amount is not None and split_mode == "full":
+        _amt = _finite_money(amount)
+        if _amt != _amt.quantize(CENT):
+            raise SessionError(
+                "bad_amount", "amount must have at most two decimals.",
+                400)
     if customer_id is not None:
         customer_id = _valid_int(customer_id, 1, 2**31 - 1)
         if customer_id is None:

@@ -20810,7 +20810,17 @@ class OwnerWalletChargeView(APIView):
             )
 
         try:
-            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
+            # Next32 B carried: quantizing first silently rounded
+            # a sub-cent charge (10.015 debited 10.02); staff-pay
+            # refuses sub-cent since next31. Refuse here too.
+            _raw_amt = request.data.get("amount")
+            if isinstance(_raw_amt, bool):
+                raise InvalidOperation("bool amount")
+            _parsed_amt = _Dec(str(_raw_amt))
+            if not _parsed_amt.is_finite() or \
+                    _parsed_amt != _parsed_amt.quantize(_Dec("0.01")):
+                raise InvalidOperation("sub-cent amount")
+            amount = _parsed_amt.quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
@@ -21507,7 +21517,15 @@ class OwnerWalletTopupView(APIView):
 
         raw_amount = request.data.get("amount")
         try:
-            amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
+            # Next32 B carried: same sub-cent rounding trap as the
+            # charge lane above (10.015 credited 10.02).
+            if isinstance(raw_amount, bool):
+                raise InvalidOperation("bool amount")
+            _parsed_topup = _Dec(str(raw_amount))
+            if not _parsed_topup.is_finite() or \
+                    _parsed_topup != _parsed_topup.quantize(_Dec("0.01")):
+                raise InvalidOperation("sub-cent amount")
+            amount = _parsed_topup.quantize(_Dec("0.01"))
         except (InvalidOperation, TypeError, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
