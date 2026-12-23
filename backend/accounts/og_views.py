@@ -28,6 +28,7 @@ unbounded cache entries for one real page. The cache key is derived from the
 authoritatively-resolved tenant id and a length-bounded, sanitised path.
 """
 
+import hashlib
 import re
 
 from django.core.cache import cache
@@ -57,8 +58,13 @@ def _og_cache_key(tenant, path: str) -> str:
     # Sanitise + bound the path so it can't smuggle weird bytes or balloon the
     # key space. The authoritative content is keyed by tenant id; the path only
     # disambiguates same-tenant variants.
-    safe_path = _OG_CACHE_PATH_UNSAFE_RE.sub("_", path)[:_OG_CACHE_PATH_MAX]
-    return f"ogpage:{scope}:{safe_path}"
+    # Heavy24-D: truncating at 128 chars made distinct long paths
+    # collide on one cache row (first writer's redirect/body served
+    # for the other). Hash the full sanitised path instead: bounded
+    # key, no collision short of sha256.
+    safe_path = _OG_CACHE_PATH_UNSAFE_RE.sub("_", path)
+    digest = hashlib.sha256(safe_path.encode()).hexdigest()[:32]
+    return f"ogpage:{scope}:{digest}"
 
 
 def _safe_url(url: str, fallback: str) -> str:
@@ -125,7 +131,10 @@ class OGView(View):
             raw_path = "/"
         if raw_path.startswith("//"):
             raw_path = "/" + raw_path.lstrip("/")
-        path = raw_path  # validated
+        # Heavy24-D: bound the path -- it is reflected (escaped) into
+        # the body and stored as the cache value, so an unbounded
+        # ?path was an unbounded cache-value / response amplifier.
+        path = raw_path[:1024]  # validated + bounded
 
         # ── 2. Determine host ─────────────────────────────────────────────────
         # request.get_host() honours X-Forwarded-Host (spoofable upstream), so this

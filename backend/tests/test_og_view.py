@@ -359,7 +359,11 @@ class ResponseHeaderTests(SimpleTestCase):
             OGView.as_view()(req)
 
         # No tenant resolved → "platform" namespace; the inbound Host is absent.
-        expected_key = "ogpage:platform:/menu"
+        # Heavy24-D: key is a hash of the full path (no 128-char truncation
+        # collision), so pin via the helper, not the raw path.
+        from accounts.og_views import _og_cache_key
+        expected_key = _og_cache_key(None, "/menu")
+        self.assertTrue(expected_key.startswith("ogpage:platform:"))
         call_args = mock_cache.set.call_args
         self.assertEqual(call_args[0][0], expected_key)
         self.assertNotIn("kepoli.app", call_args[0][0])

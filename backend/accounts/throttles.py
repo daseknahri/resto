@@ -143,6 +143,14 @@ class DeliveryTrackingThrottle(_CustomerThrottle):
     scope = "delivery_tracking"
 
 
+class CustomerOrdersThrottle(_CustomerThrottle):
+    """Heavy24-D: customer order lists (tenant + marketplace) were the
+    unthrottled siblings of CustomerReservationsThrottle -- AllowAny,
+    session-keyed, paginated PII history a session holder could
+    bulk-poll / page-scrape. Per-customer, IP fallback."""
+    scope = "customer_orders"
+
+
 class CustomerReservationsThrottle(_CustomerThrottle):
     """OPS-5d: cap the customer reservations-list endpoint (AllowAny, session-keyed).
 

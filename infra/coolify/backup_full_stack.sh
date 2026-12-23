@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Heavy24-D: the backup dir holds api.env (secrets), media (private
+# uploads) and TLS private keys -- never world-readable/traversable.
+umask 077
 
 usage() {
   cat <<'EOF'
@@ -146,6 +149,8 @@ if [[ "$SKIP_MEDIA" -eq 0 ]]; then
 fi
 
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$OUTPUT_ROOT" 2>/dev/null || true
+chmod 700 "$BACKUP_DIR"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "repo_dir=$REPO_DIR"
@@ -188,7 +193,8 @@ fi
 
 if [[ "$SKIP_MEDIA" -eq 0 ]]; then
   docker run --rm -v "${MEDIA_VOLUME}:/source:ro" -v "${BACKUP_DIR}:/backup" alpine \
-    sh -lc "cd /source && tar -czf /backup/media_${TIMESTAMP}.tar.gz ."
+    sh -lc "umask 077 && cd /source && tar -czf /backup/media_${TIMESTAMP}.tar.gz ."
+  chmod 600 "$BACKUP_DIR/media_${TIMESTAMP}.tar.gz"
 fi
 
 if [[ "$SKIP_WILDCARD" -eq 0 ]]; then
@@ -197,6 +203,7 @@ if [[ "$SKIP_WILDCARD" -eq 0 ]]; then
   fi
   if [[ -d "/data/coolify/proxy/certs/${BASE_DOMAIN}" ]]; then
     tar -czf "$BACKUP_DIR/${BASE_DOMAIN//./-}-certs_${TIMESTAMP}.tar.gz" -C /data/coolify/proxy/certs "$BASE_DOMAIN"
+    chmod 600 "$BACKUP_DIR/${BASE_DOMAIN//./-}-certs_${TIMESTAMP}.tar.gz"
   fi
 fi
 

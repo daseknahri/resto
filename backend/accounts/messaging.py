@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 from django.core.mail import EmailMessage, send_mail
+from config.logging_utils import mask_email
 
 logger = logging.getLogger("app.email")
 
@@ -85,7 +86,7 @@ def send_password_reset_email(email: str, reset_url: str, token: str, locale: st
         fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
     )
     if sent < 1:
-        logger.warning("Password reset email not sent", extra={"target_email": email})
+        logger.warning("Password reset email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
@@ -123,7 +124,7 @@ def send_otp_email(email: str, code: str, locale: str | None = None):
         fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
     )
     if sent < 1:
-        logger.warning("OTP email not sent", extra={"target_email": email})
+        logger.warning("OTP email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
@@ -198,7 +199,7 @@ def send_marketing_email(
     )
     sent = msg.send(fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True))
     if sent < 1:
-        logger.warning("Marketing email not sent", extra={"target_email": email})
+        logger.warning("Marketing email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
@@ -469,6 +470,6 @@ def send_renewal_reminder_email(
     if sent < 1:
         logger.warning(
             "Renewal reminder email not sent",
-            extra={"target_email": email, "tenant_name": tenant_name},
+            extra={"target_email": mask_email(email), "tenant_name": tenant_name},
         )
     return sent

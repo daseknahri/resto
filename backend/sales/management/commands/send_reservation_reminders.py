@@ -27,6 +27,7 @@ from django_tenants.utils import schema_context
 from sales.models import Lead
 from sales.sla import RESERVATION_SOURCES
 from tenancy.models import Profile, Tenant
+from config.logging_utils import mask_email
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def _send_reminder_email(lead: Lead, tenant_name: str) -> bool:
             fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
         )
         if sent >= 1:
-            logger.info("Reminder email sent to %s (lead %s)", lead.email, lead.pk)
+            logger.info("Reminder email sent to %s (lead %s)", mask_email(lead.email), lead.pk)
             return True
         logger.warning("Reminder email not sent for lead %s (send_mail returned 0)", lead.pk)
         return False

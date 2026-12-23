@@ -93,7 +93,7 @@ from .serializers import (
     SuperCategorySerializer,
     TableLinkSerializer,
 )
-from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, OwnerPushSubscribeThrottle, PlaceOrderThrottle, StaffOrderListThrottle
+from .throttles import AnalyticsEventThrottle, CheckoutIntentThrottle, OrderHandoffThrottle, OwnerPushSubscribeThrottle, PlaceOrderThrottle, StaffOrderListThrottle, OrderStatusThrottle, OwnerExportThrottle
 from accounts.throttles import (
     AdminPIIThrottle,
     DeliveryTrackingThrottle,
@@ -1770,6 +1770,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
     session_id = serializers.CharField(max_length=64, required=False, allow_blank=True)
     metadata = serializers.DictField(required=False)
 
+    def validate_path(self, value):
+        # Heavy24-D privacy: store the pathname only -- a query string
+        # can carry phone/token/email (order-status ?t=, find-my-order
+        # ?phone=) and analytics rows are owner-visible + retained.
+        raw = str(value or "")
+        return raw.split("?", 1)[0].split("#", 1)[0][:320]
+
     def validate_metadata(self, value):
         if not isinstance(value, dict):
             return {}
@@ -1777,9 +1784,15 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         # floats — a public ingest previously stored unbounded metadata
         # and NaN/Infinity made the Postgres jsonb insert 500.
         import math as _math
+        # Heavy24-D privacy: drop PII/secret-shaped keys (incl. nested)
+        # -- public ingest must not become a phone/email/token store.
+        _sensitive = ("phone", "email", "token", "password", "secret",
+                      "otp", "address", "latitude", "longitude")
         safe = {}
         for key, raw in list(value.items())[:20]:
             safe_key = str(key)[:48]
+            if any(s in safe_key.lower() for s in _sensitive):
+                continue
             if isinstance(raw, bool) or raw is None:
                 safe[safe_key] = raw
             elif isinstance(raw, float):
@@ -1792,7 +1805,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             elif isinstance(raw, (list, tuple)):
                 safe[safe_key] = [str(x)[:80] for x in list(raw)[:10]]
             elif isinstance(raw, dict):
-                safe[safe_key] = {str(k)[:32]: str(v)[:80] for k, v in list(raw.items())[:10]}
+                safe[safe_key] = {
+                    str(k)[:32]: str(v)[:80]
+                    for k, v in list(raw.items())[:10]
+                    if not any(s in str(k).lower() for s in _sensitive)
+                }
             else:
                 safe[safe_key] = str(raw)[:120]
         return safe
@@ -2092,6 +2109,8 @@ class AnalyticsSummaryView(APIView):
 
 class OwnerAnalyticsExportView(APIView):
     """CSV export of analytics events grouped by date and event type."""
+
+    throttle_classes = [OwnerExportThrottle]
 
     def get_permissions(self):
         # RISK AUTHZ-1: owner-only, BUT the public-schema/no-tenant 400 must answer BEFORE
@@ -5444,6 +5463,7 @@ class CustomerOrderStatusView(APIView):
     # order with no linked customer is readable by the table-QR viewer.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [OrderStatusThrottle]
 
     def get(self, request, order_number, *args, **kwargs):
         order_number = (order_number or "").strip().upper()
@@ -15489,6 +15509,7 @@ class OwnerOrderExportView(APIView):
       - to: ISO date (YYYY-MM-DD) — include orders created on or before this date
     """
     permission_classes = [IsAuthenticated]
+    throttle_classes = [OwnerExportThrottle]
 
     def get(self, request, *args, **kwargs):
         if not _can_edit_tenant_order(request):

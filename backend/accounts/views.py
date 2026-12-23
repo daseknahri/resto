@@ -60,6 +60,7 @@ from .throttles import (
     CustomerOtpRequestThrottle,
     CustomerOtpVerifyThrottle,
     CustomerProfileUpdateThrottle,
+    CustomerOrdersThrottle,
     CustomerReservationsThrottle,
     CustomerTopUpIntentThrottle,
     CustomerTopUpStatusThrottle,
@@ -408,6 +409,13 @@ class LoginView(APIView):
             # Do NOT call login() — the session must not be authenticated yet.
             # Store only the pending user id + timestamp (not a real authenticated session).
             from django.utils.timezone import now as _tz_now
+            # Heavy24-D session fixation: the pending-MFA state is a
+            # privilege jump (setup/confirm can enrol a TOTP device and
+            # complete login), so rotate the session key first -- a
+            # planted/pre-auth session id (shared cookie domain across
+            # tenant subdomains) must not survive into the challenge,
+            # mirroring _rotate_customer_session / login().
+            request.session.cycle_key()
             request.session["_mfa_pending_user_id"] = user.pk
             request.session["_mfa_pending_ts"] = _tz_now().timestamp()
             # M-10: mark this pending challenge as enrollment-required so the
@@ -537,9 +545,11 @@ class RepairTenantLinkView(APIView):
             target_repr=f"user:{target.id}/tenant:{tenant.id}",
             metadata={"user_id": target.id, "tenant_id": tenant.id},
         )
+        from config.logging_utils import mask_email as _mask_email
         logger.info(
             "repair_tenant_link: admin %s linked user %s (id=%s) to tenant %s (id=%s)",
-            getattr(request.user, "email", None), getattr(target, "email", None),
+            _mask_email(getattr(request.user, "email", None)),
+            _mask_email(getattr(target, "email", None)),
             target.id, tenant.schema_name, tenant.id,
         )
         return Response(
@@ -773,7 +783,19 @@ def _send_otp(phone: str, code: str) -> None:
     enqueue(customer_otp_sms, phone, code)
 
 
-_OTP_CACHE_KEY = "customer_otp:{phone}"
+def _otp_recipient_key(prefix: str, recipient: str) -> str:
+    """Cache key for an OTP recipient without plaintext PII (heavy24-D).
+
+    Phone/email rode verbatim in Redis keys (otp store/cooldown/count),
+    visible to anyone with KEYS/MONITOR/RDB access. HMAC with SECRET_KEY,
+    domain-separated per prefix, like _otp_code_hash. In-flight codes
+    (5-min TTL) issued before deploy simply expire."""
+    digest = hmac.new(
+        settings.SECRET_KEY.encode(),
+        f"otp-recipient:{prefix}:{(recipient or '').strip().lower()}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{prefix}:{digest}"
 _OTP_TTL = 300  # 5 minutes
 _OTP_MAX_ATTEMPTS = 5
 
@@ -882,8 +904,8 @@ def _otp_recipient_guard(recipient: str):
     one *target*. ``cache.add`` is atomic set-if-absent — it both tests the cooldown and
     arms it in one hop, so two concurrent requests can't both pass.
     """
-    cooldown_key = f"otp_cooldown:{recipient}"
-    count_key = f"otp_count:{recipient}"
+    cooldown_key = _otp_recipient_key("otp_cooldown", recipient)
+    count_key = _otp_recipient_key("otp_count", recipient)
     # M-13: the per-recipient cap FAILS CLOSED. cache.get cannot tell "no
     # sends yet" from "Redis is down" (both yield the default), so the count
     # is read through cache_counter, which raises CacheUnavailable on outage.
@@ -929,7 +951,7 @@ def _otp_recipient_guard(recipient: str):
 
 def _otp_recipient_mark_sent(recipient: str) -> None:
     """Record a successful send for the per-recipient hourly cap. Best-effort."""
-    count_key = f"otp_count:{recipient}"
+    count_key = _otp_recipient_key("otp_count", recipient)
     try:
         cache.set(count_key, (cache.get(count_key) or 0) + 1, _OTP_RECIPIENT_WINDOW)
     except Exception:  # noqa: BLE001 - cap accounting must never break a legit send
@@ -1371,7 +1393,7 @@ class CustomerPhoneRequestView(APIView):
             return guard
 
         code = f"{secrets.randbelow(900000) + 100000}"
-        cache_key = _OTP_CACHE_KEY.format(phone=phone)
+        cache_key = _otp_recipient_key("customer_otp", phone)
         try:
             _store_customer_otp(cache_key, code)
         except CacheUnavailable:
@@ -1408,7 +1430,7 @@ class CustomerPhoneVerifyView(APIView):
         if conflict is not None:
             return conflict
 
-        cache_key = _OTP_CACHE_KEY.format(phone=phone)
+        cache_key = _otp_recipient_key("customer_otp", phone)
         ok, err = _verify_customer_otp(
             cache_key, code,
             expired_detail="OTP expired or not requested. Please request a new code.",
@@ -1585,6 +1607,7 @@ class CustomerOrdersView(APIView):
     # 401 for anonymous — is a separate product change that would need a frontend check.)
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [CustomerOrdersThrottle]
 
     def get(self, request):
         # Guard: Order only exists in tenant schemas.
@@ -1602,7 +1625,7 @@ class CustomerOrdersView(APIView):
 
         PAGE_SIZE = 20
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (ValueError, TypeError):
             page = 1
         offset = (page - 1) * PAGE_SIZE
@@ -1703,6 +1726,7 @@ class CustomerMarketplaceOrdersView(APIView):
     # IDENTITY-1 sweep: optional-auth. Stays AllowAny — anonymous → empty list, not 401.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [CustomerOrdersThrottle]
 
     def get(self, request):
         _customer = customer_or_none(request)
@@ -1714,7 +1738,7 @@ class CustomerMarketplaceOrdersView(APIView):
         from .verticals import ALL_VERTICALS
         PAGE_SIZE = 20
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (ValueError, TypeError):
             page = 1
         offset = (page - 1) * PAGE_SIZE
@@ -2081,7 +2105,7 @@ class CustomerEmailRequestView(APIView):
             return guard
 
         code = f"{secrets.randbelow(900000) + 100000}"
-        cache_key = f"customer_email_otp:{email}"
+        cache_key = _otp_recipient_key("customer_email_otp", email)
         try:
             _store_customer_otp(cache_key, code)
         except CacheUnavailable:
@@ -2114,7 +2138,7 @@ class CustomerEmailVerifyView(APIView):
         if conflict is not None:
             return conflict
 
-        cache_key = f"customer_email_otp:{email}"
+        cache_key = _otp_recipient_key("customer_email_otp", email)
         ok, err = _verify_customer_otp(
             cache_key, code,
             expired_detail="OTP expired or not requested.",
@@ -3442,7 +3466,7 @@ class CustomerWalletView(APIView):
         # CustomerOrdersView) — fetch one extra row to detect a further page.
         PAGE_SIZE = 20
         try:
-            page = max(1, int(request.query_params.get("page", 1)))
+            page = min(1000, max(1, int(request.query_params.get("page", 1))))
         except (ValueError, TypeError):
             page = 1
         offset = (page - 1) * PAGE_SIZE

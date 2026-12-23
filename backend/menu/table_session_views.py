@@ -23,7 +23,7 @@ from .views import (
     _staff_branch_ids,
     _staff_clocked_in,
 )
-from .throttles import GuestTableSessionActionThrottle
+from .throttles import GuestTableSessionActionThrottle, GuestTableSessionReadThrottle
 
 
 def _err(exc: svc.SessionError):
@@ -514,6 +514,7 @@ class GuestTableSessionView(APIView):
 
     authentication_classes = [SessionAuthentication, CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [GuestTableSessionReadThrottle]
 
     def get(self, request, table_slug):
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
