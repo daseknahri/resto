@@ -83,12 +83,7 @@ export function firstAvailableOption(options) {
 
 /** Append gallery URLs deduped, capped at max (backend holds max 8). */
 export function appendGalleryUrls(existing, urls, max = 8) {
-  const out = [];
-  for (const raw of [...(existing || []), ...(urls || [])]) {
-    const url = String(raw || "").trim();
-    if (url && !out.includes(url)) out.push(url);
-  }
-  return out.slice(0, max);
+  return normalizeGalleryUrls([...(existing || []), ...(urls || [])], max);
 }
 
 /** Snap a kg qty to the dish step, respecting the minimum. */
@@ -162,4 +157,74 @@ export function dishMatchesSearch(dish, query) {
     for (const opt of grp?.options || []) values.push(opt?.sku, opt?.barcode, opt?.name);
   }
   return values.filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
+}
+
+/** Heavy28 C: merge a picked kg amount into an existing kg line. */
+export function mergeWeightQty(dish, existingKg, addKg) {
+  const base = Number(existingKg) > 0 ? snapWeightQty(dish, Number(existingKg)) : 0;
+  const add = Number(addKg) > 0 ? snapWeightQty(dish, Number(addKg)) : weightMinOf(dish);
+  if (!base) return add;
+  return Math.round(Math.min(base + add, 999) * 1000) / 1000;
+}
+
+/**
+ * Duplicate SKU/barcode report over loaded dishes (mirrors backend
+ * menu.shop_codes.find_duplicate_codes). Report only — whether
+ * duplicates are refused is an owner decision, nothing blocks here.
+ */
+export function findDuplicateCodes(dishes) {
+  const seen = new Map();
+  const add = (source, sku, barcode) => {
+    for (const [field, raw] of [["sku", sku], ["barcode", barcode]]) {
+      const code = String(raw ?? "").trim().toLowerCase();
+      if (!code) continue;
+      const key = `${field}:${code}`;
+      if (!seen.has(key)) seen.set(key, { field, code, sources: [] });
+      const entry = seen.get(key);
+      if (!entry.sources.includes(source)) entry.sources.push(source);
+    }
+  };
+  for (const dish of dishes || []) {
+    const name = String(dish?.name || "").trim() || "?";
+    add(name, dish?.attributes?.sku, dish?.attributes?.barcode);
+    for (const opt of dish?.options || []) {
+      add(`${name} / ${String(opt?.name || "").trim() || "?"}`, opt?.sku, opt?.barcode);
+    }
+    for (const grp of dish?.option_groups || []) {
+      for (const opt of grp?.options || []) {
+        add(`${name} / ${String(opt?.name || "").trim() || "?"}`, opt?.sku, opt?.barcode);
+      }
+    }
+  }
+  return [...seen.values()]
+    .filter((e) => e.sources.length > 1)
+    .sort((a, b) => a.field.localeCompare(b.field) || a.code.localeCompare(b.code));
+}
+
+/** Gallery URLs: trim, drop unsafe/whitespace, dedupe, cap (backend max 8). */
+export function normalizeGalleryUrls(urls, max = 8) {
+  const out = [];
+  for (const raw of urls || []) {
+    const url = String(raw || "").trim();
+    if (!url || /\s/.test(url)) continue;
+    if (/^(javascript|data|vbscript):/i.test(url)) continue;
+    if (!out.includes(url)) out.push(url);
+  }
+  return out.slice(0, max);
+}
+
+/** A variant row carries data worth saving (sku-only rows included). */
+export function variantHasData(option) {
+  if (!option) return false;
+  return Boolean(
+    String(option.name || "").trim()
+    || Number(option.price_delta || 0) !== 0
+    || option.is_required === true
+    || Number(option.max_select || 1) !== 1
+    || String(option.sku || "").trim()
+    || String(option.barcode || "").trim()
+    || String(option.image_url || "").trim()
+    || (option.stock_qty != null && option.stock_qty !== "")
+    || option.is_available === false,
+  );
 }

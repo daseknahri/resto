@@ -822,12 +822,14 @@
         :show-errors="panelShowErrors"
         :valid="optionPanelValid"
         :unit-price="optionPanelUnitPrice"
+        :weight-qty="panelWeightKg"
         :fmt-price="fmtPrice"
         :dish-sale-price="dishSalePrice"
         :tag-badge-class="tagBadgeClass"
         :is-option-selected="isOptionSelected"
         :is-group-at-max="isGroupAtMax"
         @toggle="toggleOption"
+        @weight-step="stepPanelWeight"
         @confirm="confirmOptionSelection"
         @close="closeOptionPanel"
       />
@@ -886,7 +888,7 @@ import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
 import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { resolveMarketplaceReorderItems } from '../lib/reorder';
-import { formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, stepLineQty, weightLineFields } from '../lib/shopCatalog';
+import { formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, stepLineQty, variantAvailable, weightLineFields, weightMinOf } from '../lib/shopCatalog';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
@@ -1504,6 +1506,7 @@ const allergenHiddenCount = computed(() => {
 
 // ── Option group selection panel ─────────────────────────────────────────────
 const activeOptionDish = ref(null);   // dish object when panel is open, null = closed
+const panelWeightKg = ref(0);         // Heavy28 C: picked kg in the option panel
 const panelSelections = ref({});      // groupId → [selectedOptionId, ...]
 const panelShowErrors = ref(false);
 
@@ -1532,6 +1535,7 @@ const openOptionPanel = (dish) => {
   for (const grp of dish.option_groups || []) sel[grp.id] = [];
   panelSelections.value = sel;
   panelShowErrors.value = false;
+  panelWeightKg.value = isWeightMode(dish) ? weightMinOf(dish) : 0;
   activeOptionDish.value = dish;
   // (MarketplaceOptionGroupSheet moves initial focus into the sheet on open.)
 };
@@ -1544,7 +1548,16 @@ const isOptionSelected = (groupId, optionId) =>
 const isGroupAtMax = (grp) =>
   (panelSelections.value[grp.id] || []).length >= grp.max_select;
 
+const stepPanelWeight = (direction) => {
+  if (activeOptionDish.value && isWeightMode(activeOptionDish.value)) {
+    panelWeightKg.value = nextWeightQty(activeOptionDish.value, panelWeightKg.value, direction);
+  }
+};
+
 const toggleOption = (grp, optionId) => {
+  // Heavy28 C: dead variants (unavailable / stock 0) are never selectable.
+  const opt = (grp.options || []).find((o) => o.id === optionId);
+  if (opt && !variantAvailable(opt)) return;
   const sel = panelSelections.value[grp.id] || [];
   const idx = sel.indexOf(optionId);
   if (grp.max_select === 1) {
@@ -1562,9 +1575,14 @@ const toggleOption = (grp, optionId) => {
 
 const optionPanelValid = computed(() => {
   if (!activeOptionDish.value) return false;
-  return (activeOptionDish.value.option_groups || []).every(
-    grp => (panelSelections.value[grp.id] || []).length >= grp.min_select
-  );
+  // Only live selections count toward a group's minimum.
+  return (activeOptionDish.value.option_groups || []).every((grp) => {
+    const live = (panelSelections.value[grp.id] || []).filter((id) => {
+      const opt = (grp.options || []).find((o) => o.id === id);
+      return opt && variantAvailable(opt);
+    });
+    return live.length >= grp.min_select;
+  });
 });
 
 const optionPanelUnitPrice = computed(() => {
@@ -1614,8 +1632,14 @@ const confirmOptionSelection = () => {
   const lineKey = mktLineKey(dish.slug, selectedOptions);
   const existing = cart.value.find((i) => cartLineKey(i) === lineKey);
   if (existing) {
-    const stepped = stepLineQty(existing, 1);
-    if (stepped) { existing.qty = stepped.qty; existing.qty_decimal = stepped.qty_decimal; }
+    if (isWeightMode(dish)) {
+      // Heavy28 C: confirming adds the PICKED kg, not one step.
+      existing.qty = 1;
+      existing.qty_decimal = mergeWeightQty(dish, existing.qty_decimal, panelWeightKg.value);
+    } else {
+      const stepped = stepLineQty(existing, 1);
+      if (stepped) { existing.qty = stepped.qty; existing.qty_decimal = stepped.qty_decimal; }
+    }
     existing.unitPrice = unitPrice;
     existing.options = selectedOptions;
     existing.happy_hour_ends_at = dish.happy_hour?.ends_at ?? null;
@@ -1628,7 +1652,9 @@ const confirmOptionSelection = () => {
       price: dish.price,
       unitPrice,
       qty: 1,
-      ...(weightLineFields(dish) || {}),
+      ...(weightLineFields(dish)
+        ? { ...weightLineFields(dish), qty_decimal: mergeWeightQty(dish, null, panelWeightKg.value) }
+        : {}),
       options: selectedOptions,
       happy_hour_ends_at: dish.happy_hour?.ends_at ?? null,
       happy_hour_starts_at: dish.happy_hour?.starts_at ?? null,

@@ -2342,7 +2342,7 @@ const arabicMessages = {
     "translatedDescriptionPlaceholder": "الوصف ({locale})",
     "variantsTitle": "الخيارات والإضافات",
     "addVariant": "+ إضافة خيار",
-    "variantsHint": "أمثلة: جبن إضافي، لحم مضاعف، بدون بصل.",
+    "variantsHint": "أمثلة: كبير، 500 مل، عبوة 6، جبن إضافي.",
     "variantNamePlaceholder": "اسم الخيار (مثال: جبن إضافي)",
     "translatedVariantPlaceholder": "الخيار ({locale})",
     "extraPricePlaceholder": "السعر الإضافي",
@@ -2509,6 +2509,10 @@ const arabicMessages = {
     "weightTolerance": "هامش الوزن (+/- %)",
     "galleryUrls": "صور إضافية (رابط في كل سطر، 8 كحد أقصى)",
     "movePhotoEarlier": "تقديم الصورة",
+    "duplicateCodesTitle": "رموز SKU / باركود مكررة",
+    "duplicateCodesHint": "هذه الرموز مشتركة بين أكثر من منتج أو صنف. لا شيء محظور — صححها إذا كان يجب أن تكون فريدة.",
+    "variantStockInvalid": "يجب أن يكون مخزون الصنف عددا صحيحا، صفرا أو أكثر.",
+    "sellingModeQuoteHint": "عند الطلب فقط: يطلب العملاء عرض سعر، ولا يضاف أبدا إلى السلة ولا يسعر عند الدفع.",
     "movePhotoLater": "تأخير الصورة",
     "variantImageUrl": "رابط صورة الخيار",
     "galleryUrlsPlaceholder": "https://.../photo-2.jpg",
@@ -2584,11 +2588,11 @@ const arabicMessages = {
       },
       "categories": {
         "title": "{group}",
-        "description": "إنشاء التصنيفات وترتيبها"
+        "description": "إنشاء {group} وترتيبها"
       },
       "dishes": {
         "title": "{item}",
-        "description": "إضافة الأطباق والخيارات"
+        "description": "إضافة {item} والخيارات"
       },
       "theme": {
         "title": "النمط",
@@ -2602,7 +2606,7 @@ const arabicMessages = {
   },
   "cartPage": {
     "menuOnlyTitle": "اطلب عبر واتساب",
-    "menuOnlyBody": "لا حاجة لحساب. يفتح طلبك في واتساب - يؤكد المطعم هناك التوفر والتوصيل والدفع.",
+    "menuOnlyBody": "لا حاجة لحساب. يفتح طلبك في واتساب - يؤكد المحل هناك التوفر والتوصيل والدفع.",
     "menuOnlyNote": "يؤكد المطعم الطلبات عبر واتساب. يتم ترتيب الدفع مع المطعم.",
     "menuOnlyContactRequired": "أضف اسمك (وهاتفك للتوصيل) حتى يؤكد المطعم عبر واتساب.",
     "menuOnlyAddressRequired": "أضف عنوان التوصيل.",
@@ -3294,6 +3298,13 @@ const arabicMessages = {
     "djRefundCancelBody": "سيُسترد {amount} إلى محفظة العميل. لا يمكن التراجع عن هذا الإجراء.",
     "djRefundCancelYes": "نعم، استرداد وإلغاء",
     "voidedBadge": "ملغي",
+    "weightReprice": "الوزن النهائي",
+    "weightActualKg": "الوزن الفعلي (كغ)",
+    "weightBand": "التقدير المتفق عليه: {low} – {high}",
+    "weightOutsideBand": "المجموع الموزون خارج التقدير المتفق عليه.",
+    "weightConfirmCustomer": "أكد العميل المجموع الجديد",
+    "weightRepriceSuccess": "تم تحديث المجموع الموزون.",
+    "weightRepriceFailed": "تعذر تحديث المجموع الموزون.",
     "voidReason": "سبب الإلغاء",
     "paymentsLedger": "المدفوعات",
     "loadPayments": "عرض تفاصيل الدفع",

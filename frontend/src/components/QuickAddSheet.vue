@@ -118,7 +118,15 @@
           </ul>
         </div>
 
-        <div v-if="hasRequiredMissing" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2" role="alert">
+        <div v-if="isQuoteDish" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2" role="alert">
+          <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+          <p class="flex-1 text-xs text-amber-300">{{ t('menu.quoteRequest') }}</p>
+        </div>
+        <div v-else-if="hasDeadRequiredGroup" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2" role="alert">
+          <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+          <p class="flex-1 text-xs text-red-300">{{ t('menu.soldOut') }}</p>
+        </div>
+        <div v-else-if="hasRequiredMissing" class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2" role="alert">
           <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
           <p class="flex-1 text-xs text-amber-300">{{ t('dishPage.selectRequiredOptions') }}</p>
         </div>
@@ -152,10 +160,10 @@
         </div>
         <button
           class="ui-btn-primary flex-1 justify-center py-2.5 text-sm font-semibold disabled:opacity-50"
-          :disabled="hasRequiredMissing"
+          :disabled="hasRequiredMissing || hasDeadRequiredGroup || isQuoteDish"
           @click="add"
         >
-          {{ isEditMode ? t('dishPage.saveChanges') : t('dishPage.addToCart') }} · {{ formatPrice(totalWithOptions) }}
+          {{ isQuoteDish ? t('menu.quoteRequest') : isEditMode ? t('dishPage.saveChanges') : t('dishPage.addToCart') }} · {{ formatPrice(totalWithOptions) }}
         </button>
       </div>
     </div>
@@ -171,7 +179,7 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import { useCartStore } from '../stores/cart';
 import { useToastStore } from '../stores/toast';
 import {
-  firstAvailableOption, formatWeightQty, isWeightMode, nextWeightQty,
+  firstAvailableOption, formatWeightQty, isQuoteMode, isWeightMode, nextWeightQty,
   snapWeightQty, variantAvailable, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 
@@ -217,6 +225,10 @@ const groupIsSelected = (groupId, optionId) => {
 };
 
 const toggleInGroup = (groupId, optionId, maxSelect, minSelect = 0) => {
+  // Heavy28 C: dead variants are never selectable, even programmatically.
+  const group = (props.dish.option_groups || []).find((g) => g.id === groupId);
+  const opt = (group?.options || []).find((o) => o.id === optionId);
+  if (opt && !variantAvailable(opt) && !groupIsSelected(groupId, optionId)) return;
   const current = Array.isArray(groupSelections.value[groupId])
     ? [...groupSelections.value[groupId]]
     : groupSelections.value[groupId] != null ? [groupSelections.value[groupId]] : [];
@@ -343,8 +355,17 @@ const hasUngroupedRequiredMissing = computed(() =>
 const hasGroupMissing = computed(() =>
   (props.dish.option_groups || []).some((g) => g.min_select > 0 && groupSelectedCount(g.id) < g.min_select));
 const hasRequiredMissing = computed(() => hasUngroupedRequiredMissing.value || hasGroupMissing.value);
+// Heavy28 C: a required group whose variants are ALL dead can never be
+// satisfied — say sold out, not "select required options".
+const hasDeadRequiredGroup = computed(() =>
+  (props.dish.option_groups || []).some((g) =>
+    g.min_select > 0 && !(g.options || []).some((o) => variantAvailable(o))));
+const isQuoteDish = computed(() => isQuoteMode(props.dish));
 
 const add = () => {
+  // Heavy28 C: quote/service is request-only — never cart-priced here.
+  if (isQuoteDish.value) { toast.show(t('menu.quoteRequest'), 'info'); return; }
+  if (hasDeadRequiredGroup.value) { toast.show(t('menu.soldOut'), 'error'); return; }
   if (hasRequiredMissing.value) { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
   const optionSig = allSelectedOptionIdsSorted.value.join(',');
   // The line note is the user's free-text special instructions (carried to the

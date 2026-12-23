@@ -105,7 +105,7 @@
                       {{ t("common.saved") }}
                     </span>
                   </div>
-                  <p class="truncate text-xs text-slate-500">{{ t(step.descriptionKey) }}</p>
+                  <p class="truncate text-xs text-slate-500">{{ stepDescription(step) }}</p>
                 </div>
               </button>
             </div>
@@ -171,7 +171,7 @@ const tenant = useTenantStore();
 const router = useRouter();
 const { t } = useI18n();
 const { confirm } = useConfirmModal();
-const { catalog, groupSingular, itemSingular } = useVocabulary();
+const { catalog, groupSingular, groupPlural, itemSingular, itemPlural } = useVocabulary();
 // Set while intentionally leaving via "Save & exit"; lets the route guard skip
 // the confirm since the step is already persisted.
 const exitingToDashboard = ref(false);
@@ -205,6 +205,11 @@ const stepTitle = (step) => {
   }
   return t(step.titleKey);
 };
+
+// Heavy28 C: descriptions carry the same vocabulary (shop sees
+// Products/Sections, not dishes/categories).
+const stepDescription = (step) =>
+  t(step.descriptionKey, { group: groupPlural.value, item: itemPlural.value });
 
 // ── Step-change a11y: terse SR announcement + move focus to the new step ──────
 // Replaces the old broad aria-live on the step <main>, which re-read the entire

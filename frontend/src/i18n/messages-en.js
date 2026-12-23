@@ -3240,7 +3240,7 @@ stepPublish: {
   availabilityControls: "Availability controls",
   availabilitySectionTitle: "Availability & visibility",
   restaurantOpen: "Open for business",
-  restaurantOpenHint: "Show guests whether you are currently open for service.",
+  restaurantOpenHint: "Show customers whether you are currently open for service.",
   disablePublicMenu: "Temporarily disable public menu",
   disablePublicMenuHint: "Hide the public menu for maintenance or temporary closures.",
   disableMessage: "Disable message",
@@ -3590,7 +3590,7 @@ stepDishes: {
   translatedDescriptionPlaceholder: "Description ({locale})",
   variantsTitle: "Variants / Extras",
   addVariant: "+ Add variant",
-  variantsHint: "Examples: Extra cheese, Double meat, No onions.",
+  variantsHint: "Examples: Large, 500 ml, Pack of 6, Extra cheese.",
   variantNamePlaceholder: "Variant name (example: Extra cheese)",
   translatedVariantPlaceholder: "Variant ({locale})",
   extraPricePlaceholder: "Extra price",
@@ -3736,6 +3736,10 @@ stepDishes: {
   weightTolerance: "Weight tolerance (+/- %)",
   galleryUrls: "Gallery photos (one URL per line, max 8)",
   movePhotoEarlier: "Move photo earlier",
+  duplicateCodesTitle: "Duplicate SKU / barcode codes",
+  duplicateCodesHint: "These codes are shared by more than one product or variant. Nothing is blocked — fix them if they should be unique.",
+  variantStockInvalid: "Variant stock must be a whole number, zero or more.",
+  sellingModeQuoteHint: "Request only: customers ask for a quote, this is never added to a cart or priced at checkout.",
   movePhotoLater: "Move photo later",
   variantImageUrl: "Variant image URL",
   galleryUrlsPlaceholder: "https://.../photo-2.jpg",
@@ -3884,11 +3888,11 @@ onboardingWizard: {
     },
     categories: {
       title: "{group}",
-      description: "Create and order categories"
+      description: "Create and order {group}"
     },
     dishes: {
       title: "{item}",
-      description: "Add items and options"
+      description: "Add {item} and options"
     },
     theme: {
       title: "Theme",
@@ -3902,7 +3906,7 @@ onboardingWizard: {
 },
 cartPage: {
   menuOnlyTitle: "Order on WhatsApp",
-  menuOnlyBody: "No account needed. Your order opens in WhatsApp - the restaurant confirms availability, delivery and payment there.",
+  menuOnlyBody: "No account needed. Your order opens in WhatsApp - the business confirms availability, delivery and payment there.",
   menuOnlyNote: "Orders are confirmed by the restaurant on WhatsApp. Payment is arranged with the restaurant.",
   menuOnlyContactRequired: "Add your name (and phone for delivery) so the restaurant can confirm on WhatsApp.",
   menuOnlyAddressRequired: "Add your delivery address.",
@@ -5821,6 +5825,13 @@ ownerOrders: {
   cancelReason_no_response: "Not confirmed in time (auto-cancelled)",
   cancelReason_other: "Other",
   voidedBadge: "Voided",
+  weightReprice: "Final weighing",
+  weightActualKg: "Actual weight (kg)",
+  weightBand: "Agreed estimate: {low} – {high}",
+  weightOutsideBand: "Weighed total is outside the agreed estimate.",
+  weightConfirmCustomer: "Customer confirmed the new total",
+  weightRepriceSuccess: "Weighed total updated.",
+  weightRepriceFailed: "Could not update the weighed total.",
   voidReason: "Void reason",
   paymentsLedger: "Payments",
   loadPayments: "Load payment details",

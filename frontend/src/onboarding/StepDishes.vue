@@ -30,6 +30,18 @@
       </div>
     </div>
 
+    <div v-if="duplicateCodes.length" class="rounded-2xl border border-amber-500/30 bg-amber-500/8 p-4" role="status">
+      <p class="text-sm font-semibold text-amber-200">{{ t("stepDishes.duplicateCodesTitle") }}</p>
+      <p class="mt-0.5 text-xs text-amber-100/80">{{ t("stepDishes.duplicateCodesHint") }}</p>
+      <ul class="mt-2 space-y-1 text-xs text-amber-100">
+        <li v-for="dup in duplicateCodes" :key="`${dup.field}:${dup.code}`">
+          <span class="font-mono font-semibold">{{ dup.code }}</span>
+          <span class="text-amber-200/70"> ({{ dup.field === "sku" ? t("stepDishes.attrSku") : t("stepDishes.attrBarcode") }})</span>
+          — {{ dup.sources.join(", ") }}
+        </li>
+      </ul>
+    </div>
+
     <div v-if="!sortedCategoryOptions.length" class="ui-empty-state flex items-start gap-3 p-5">
       <span class="relative z-10 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-amber-400/30 bg-amber-500/10 text-amber-300 shadow-lg shadow-black/20">
         <AppIcon name="info" class="h-5 w-5" aria-hidden="true" />
@@ -544,6 +556,7 @@
                       <option value="quote">{{ t("stepDishes.sellingModeQuote") }}</option>
                       <option value="service">{{ t("stepDishes.sellingModeService") }}</option>
                     </select>
+                    <p v-if="editingDish.selling_mode === 'quote' || editingDish.selling_mode === 'service'" class="text-[11px] text-amber-300">{{ t("stepDishes.sellingModeQuoteHint") }}</p>
                   </div>
                   <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.unitStep") }}</p>
@@ -565,7 +578,7 @@
                       class="ui-input border-slate-700"
                       :aria-label="t('stepDishes.galleryUrls')"
                       :placeholder="t('stepDishes.galleryUrlsPlaceholder')"
-                      @input="editingDish.gallery_urls = $event.target.value.split('\n').map((u) => u.trim()).filter(Boolean)"
+                      @input="editingDish.gallery_urls = normalizeGalleryUrls($event.target.value.split('\n'))"
                     ></textarea>
                     <!-- Heavy26 C: upload gallery photos instead of pasting URLs -->
                     <div v-if="(editingDish.gallery_urls || []).length" class="flex flex-wrap gap-2 pt-1">
@@ -1107,6 +1120,21 @@
                   <p v-if="quickDishErrors.name" id="step-dishes-quick-name-error" class="text-xs text-red-300 mt-1">{{ quickDishErrors.name }}</p>
                 </div>
                 <input v-model.number="quickDish.price" type="number" min="0" step="0.01" class="ui-input" :aria-label="t('stepDishes.pricePlaceholder')" :placeholder="t('stepDishes.pricePlaceholder')" />
+                <div class="space-y-1">
+                  <p class="text-[11px] text-slate-400">{{ t("stepDishes.sellingMode") }}</p>
+                  <select v-model="quickDish.selling_mode" class="ui-input" :aria-label="t('stepDishes.sellingMode')">
+                    <option value="piece">{{ t("stepDishes.sellingModePiece") }}</option>
+                    <option value="weight">{{ t("stepDishes.sellingModeWeight") }}</option>
+                    <option value="quote">{{ t("stepDishes.sellingModeQuote") }}</option>
+                    <option value="service">{{ t("stepDishes.sellingModeService") }}</option>
+                  </select>
+                  <p v-if="quickDish.selling_mode === 'quote' || quickDish.selling_mode === 'service'" class="text-[11px] text-amber-300">{{ t("stepDishes.sellingModeQuoteHint") }}</p>
+                </div>
+                <div v-if="quickDish.selling_mode === 'weight'" class="grid grid-cols-3 gap-2">
+                  <input v-model.number="quickDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input" :aria-label="t('stepDishes.unitStep')" :placeholder="t('stepDishes.unitStep')" />
+                  <input v-model.number="quickDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input" :aria-label="t('stepDishes.minQty')" :placeholder="t('stepDishes.minQty')" />
+                  <input v-model.number="quickDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input" :aria-label="t('stepDishes.weightTolerance')" :placeholder="t('stepDishes.weightTolerance')" />
+                </div>
                 <div
                   class="rounded-xl border border-dashed p-3 transition-colors"
                   :class="draggingRows[quickDish.local_id] ? 'border-brand-secondary bg-brand-secondary/10' : 'border-slate-700 bg-slate-900/40'"
@@ -1260,6 +1288,11 @@
                       />
                       {{ t("stepDishes.requiredBeforeAddToCart") }}
                     </label>
+                    <div class="mt-2 flex flex-wrap gap-2">
+                      <input v-model.trim="option.sku" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
+                      <input v-model.trim="option.barcode" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
+                      <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
+                    </div>
                   </div>
                 </div>
                 <p v-else class="text-xs text-slate-500">{{ t("stepDishes.noVariants") }}</p>
@@ -1569,7 +1602,7 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
-import { appendGalleryUrls, dishMatchesSearch, moveGalleryUrl } from "../lib/shopCatalog";
+import { appendGalleryUrls, dishMatchesSearch, findDuplicateCodes, moveGalleryUrl, normalizeGalleryUrls, variantHasData } from "../lib/shopCatalog";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
@@ -1588,6 +1621,8 @@ const saving = ref(false);
 const status = ref("");
 const loadFailed = ref(false); // A3-38: load failed — local list kept, retry offered
 const dishSearch = ref("");
+// Heavy28 C: duplicate SKU/barcode report (non-blocking owner surface).
+const duplicateCodes = computed(() => findDuplicateCodes(dishes));
 const unassignedOnly = ref(false); // A3-39: show orphan dishes with no category
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
@@ -1714,6 +1749,10 @@ const quickDish = reactive({
   description_i18n: {},
   price: 0,
   image_url: "",
+  selling_mode: "piece",
+  unit_step: 0.25,
+  min_qty: 0.25,
+  weight_tolerance_pct: 10,
   options: [],
   option_groups: [],
 });
@@ -2543,11 +2582,7 @@ const validateDishClient = (dish) => {
   const optionRows = Array.isArray(dish.options) ? dish.options : [];
   for (const option of optionRows) {
     const optionName = String(option?.name || "").trim();
-    const hasAnyData =
-      optionName.length > 0 ||
-      Number(option?.price_delta || 0) !== 0 ||
-      option?.is_required === true ||
-      Number(option?.max_select || 1) !== 1;
+    const hasAnyData = variantHasData(option);
 
     if (!hasAnyData) continue;
 
@@ -2572,6 +2607,12 @@ const validateDishClient = (dish) => {
 
     if (Number(option.max_select || 0) < 1) {
       setRowError(dish.local_id, optionFieldKey(option, "max_select"), t("stepDishes.maxSelectMin"));
+      valid = false;
+    }
+
+    if (option.stock_qty != null && option.stock_qty !== ""
+        && (!Number.isInteger(Number(option.stock_qty)) || Number(option.stock_qty) < 0)) {
+      setRowError(dish.local_id, optionFieldKey(option, "stock_qty"), t("stepDishes.variantStockInvalid"));
       valid = false;
     }
   }
@@ -2904,6 +2945,10 @@ const resetQuickDish = (categoryId = activeCategoryId.value) => {
   quickDish.description_i18n = {};
   quickDish.price = 0;
   quickDish.image_url = "";
+  quickDish.selling_mode = "piece";
+  quickDish.unit_step = 0.25;
+  quickDish.min_qty = 0.25;
+  quickDish.weight_tolerance_pct = 10;
   quickDish.options = [];
   quickDish.option_groups = [];
   uploadingRows[quickDish.local_id] = false;
@@ -2972,6 +3017,10 @@ const quickAddDish = async () => {
     description_i18n: pickI18nMap(quickDish.description_i18n, allowedTranslationLocales),
     price: Number(quickDish.price) || 0,
     image_url: String(quickDish.image_url || "").trim(),
+    selling_mode: quickDish.selling_mode || "piece",
+    unit_step: quickDish.selling_mode === "weight" ? Number(quickDish.unit_step) || 0.25 : null,
+    min_qty: quickDish.selling_mode === "weight" ? Number(quickDish.min_qty) || 0.25 : null,
+    weight_tolerance_pct: quickDish.selling_mode === "weight" ? Number(quickDish.weight_tolerance_pct ?? 10) : null,
     position: activeCategoryDishes.value.length,
     options: (Array.isArray(quickDish.options) ? quickDish.options : [])
       .map((option) =>
@@ -2980,13 +3029,7 @@ const quickAddDish = async () => {
           name_i18n: pickI18nMap(option?.name_i18n, allowedTranslationLocales),
         })
       )
-      .filter(
-        (option) =>
-          String(option.name || "").trim() ||
-          Number(option.price_delta || 0) !== 0 ||
-          option.is_required === true ||
-          Number(option.max_select || 1) !== 1
-      ),
+      .filter((option) => variantHasData(option)),
     option_groups: (Array.isArray(quickDish.option_groups) ? quickDish.option_groups : [])
       .map(normalizeOptionGroup)
       .filter((g) => String(g.name || "").trim()),

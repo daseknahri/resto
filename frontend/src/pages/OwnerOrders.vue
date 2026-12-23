@@ -493,7 +493,7 @@
               :key="item.dish_slug + item.note"
               class="flex items-center justify-between gap-2 rounded-xl border border-slate-800/70 bg-slate-950/30 py-1.5 pe-3 ps-3 text-xs"
             >
-              <span class="font-semibold text-slate-100">{{ item.qty }}× {{ item.dish_name }}</span>
+              <span class="font-semibold text-slate-100">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : `${item.qty}×` }} {{ item.dish_name }}</span>
               <span class="tabular-nums text-slate-200">{{ formatCurrency(item.subtotal, o.currency) }}</span>
             </div>
           </div>
@@ -1015,7 +1015,7 @@
           >
             <div class="min-w-0 space-y-0.5">
               <p class="flex items-start gap-2 font-semibold leading-snug" :class="item.is_voided ? 'line-through text-slate-500' : 'text-slate-100'">
-                <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-slate-700/80 bg-slate-800/70 text-[10px] font-bold tabular-nums" :class="item.is_voided ? 'text-slate-500' : 'text-slate-100'">{{ item.qty }}</span>
+                <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-slate-700/80 bg-slate-800/70 text-[10px] font-bold tabular-nums" :class="item.is_voided ? 'text-slate-500' : 'text-slate-100'">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : item.qty }}</span>
                 <span class="min-w-0 flex-1">{{ item.dish_name }}</span>
                 <span
                   v-if="item.is_voided"
@@ -1048,6 +1048,47 @@
                   <span>{{ comp.name }} ×{{ comp.qty * item.qty }}</span>
                 </li>
               </ul>
+              <!-- Heavy28 C: final weighing re-price for by-weight lines -->
+              <div v-if="canReprice(o, item)" class="pt-1">
+                <button
+                  type="button"
+                  class="rounded-full border border-teal-500/40 bg-teal-500/10 px-2.5 py-1 text-[11px] font-semibold text-teal-200"
+                  @click="openReprice(o, item)"
+                >{{ t("ownerOrders.weightReprice") }}</button>
+                <div
+                  v-if="repricePanel && repricePanel.orderId === o.id && repricePanel.itemId === item.id"
+                  class="mt-2 space-y-2 rounded-xl border border-teal-500/30 bg-teal-500/5 p-2.5"
+                >
+                  <p v-if="item.estimated_low != null" class="text-[11px] text-slate-400">
+                    {{ t("ownerOrders.weightBand", { low: formatCurrency(item.estimated_low, o.currency), high: formatCurrency(item.estimated_high, o.currency) }) }}
+                  </p>
+                  <label class="flex items-center gap-2 text-[11px] text-slate-300">
+                    {{ t("ownerOrders.weightActualKg") }}
+                    <input
+                      v-model="repricePanel.actualKg"
+                      type="number" min="0.001" max="999" step="0.001" inputmode="decimal"
+                      class="ui-input w-28 border-slate-700 px-2 py-1 text-xs"
+                      :aria-label="t('ownerOrders.weightActualKg')"
+                    />
+                  </label>
+                  <p v-if="repricePanel.needsConfirm" class="text-[11px] font-medium text-amber-300" role="alert">
+                    {{ t("ownerOrders.weightOutsideBand") }}
+                  </p>
+                  <label v-if="repricePanel.needsConfirm" class="flex items-center gap-2 text-[11px] text-slate-200">
+                    <input v-model="repricePanel.confirmed" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900" />
+                    {{ t("ownerOrders.weightConfirmCustomer") }}
+                  </label>
+                  <div class="flex gap-2">
+                    <button
+                      type="button"
+                      class="rounded-full bg-teal-500/80 px-3 py-1 text-[11px] font-bold text-slate-950 disabled:opacity-50"
+                      :disabled="repricePanel.busy || (repricePanel.needsConfirm && !repricePanel.confirmed)"
+                      @click="submitReprice(o, item)"
+                    >{{ t("ownerOrders.weightReprice") }}</button>
+                    <button type="button" class="rounded-full border border-slate-700 px-3 py-1 text-[11px] text-slate-300" @click="repricePanel = null">{{ t("common.close") }}</button>
+                  </div>
+                </div>
+              </div>
             </div>
             <p class="shrink-0 font-semibold tabular-nums" :class="item.is_voided ? 'line-through text-slate-500' : 'text-slate-200'">{{ formatCurrency(item.subtotal, o.currency) }}</p>
           </div>
@@ -1462,6 +1503,7 @@ import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled, isDueSoon } from "../lib/ownerLiveFocus";
 import api from "../lib/api";
 import { boundIdempotencyKey } from "../lib/idempotency";
+import { formatWeightQty } from "../lib/shopCatalog";
 import { useOrderStore } from "../stores/order";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
@@ -2552,6 +2594,52 @@ const deliveryAction = async (o, action, extra = {}) => {
 // The list endpoint returns totals + a payment-method summary (POS-UX-20);
 // the full payment rows are still fetched on demand from detail.
 const paymentsMap = ref({}); // orderId → OrderPayment[]
+
+// ── Heavy28 C: by-weight final weighing (endpoint existed, no FE) ──
+const repricePanel = ref(null);
+const canReprice = (o, item) =>
+  item?.qty_decimal != null && item.id && !item.is_voided && !item.is_comped
+  && o.payment_status !== "paid"
+  && !["completed", "cancelled"].includes(o.status);
+const openReprice = (o, item) => {
+  repricePanel.value = (repricePanel.value?.itemId === item.id && repricePanel.value?.orderId === o.id)
+    ? null
+    : { orderId: o.id, itemId: item.id, actualKg: String(item.qty_decimal),
+        confirmed: false, needsConfirm: false, busy: false };
+};
+const submitReprice = async (o, item) => {
+  const panel = repricePanel.value;
+  if (!panel || panel.busy) return;
+  const actual = Number(panel.actualKg);
+  if (!Number.isFinite(actual) || actual <= 0 || actual > 999) {
+    toast.show(t("ownerOrders.weightRepriceFailed"), "error");
+    return;
+  }
+  panel.busy = true;
+  try {
+    const { data } = await api.post(
+      `/owner/orders/${o.id}/items/${item.id}/weight-reprice/`,
+      { actual_kg: String(panel.actualKg), customer_confirmed: panel.confirmed },
+    );
+    item.qty_decimal = data.actual_kg;
+    item.subtotal = data.subtotal;
+    o.total = data.total;
+    repricePanel.value = null;
+    toast.show(t("ownerOrders.weightRepriceSuccess"), "success");
+  } catch (err) {
+    if (err?.response?.data?.code === "weight_outside_tolerance") {
+      panel.needsConfirm = true;
+      if (err.response.data.estimated_low != null) {
+        item.estimated_low = err.response.data.estimated_low;
+        item.estimated_high = err.response.data.estimated_high;
+      }
+    } else {
+      toast.show(err?.response?.data?.detail || t("ownerOrders.weightRepriceFailed"), "error");
+    }
+  } finally {
+    if (repricePanel.value) repricePanel.value.busy = false;
+  }
+};
 
 const loadPayments = async (orderId) => {
   if (paymentsMap.value[orderId]) return; // already loaded

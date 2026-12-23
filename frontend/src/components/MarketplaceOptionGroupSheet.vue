@@ -41,6 +41,7 @@
               class="text-sm font-bold tabular-nums"
               :class="flashSalePct ? 'text-amber-400' : 'text-[var(--color-secondary)]'"
             >{{ fmtPrice(flashSalePct ? dishSalePrice(dish.price) : dish.price) }}</span>
+            <span v-if="isWeightMode(dish)" class="text-[11px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
           </div>
           <!-- Dietary tags -->
           <div v-if="dish.tags?.length" class="mt-1.5 flex flex-wrap gap-1">
@@ -103,7 +104,7 @@
               v-for="opt in grp.options"
               :key="opt.id"
               type="button"
-              :disabled="!opt.is_available || (!isOptionSelected(grp.id, opt.id) && isGroupAtMax(grp))"
+              :disabled="!variantAvailable(opt) || (!isOptionSelected(grp.id, opt.id) && isGroupAtMax(grp))"
               class="w-full flex items-center gap-3 rounded-xl border px-3.5 py-3 text-start transition-colors ui-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 disabled:pointer-events-none disabled:opacity-40"
               :class="isOptionSelected(grp.id, opt.id)
                 ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/10 text-white'
@@ -122,7 +123,8 @@
                 <svg v-if="isOptionSelected(grp.id, opt.id) && grp.max_select > 1" viewBox="0 0 10 10" class="h-2.5 w-2.5 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5l2.5 2.5 3.5-4"/></svg>
                 <span v-else-if="isOptionSelected(grp.id, opt.id)" class="h-2 w-2 rounded-full bg-slate-950" aria-hidden="true" />
               </span>
-              <span class="flex-1 text-sm font-medium">{{ opt.name }}</span>
+              <span class="flex-1 text-sm font-medium" :class="variantAvailable(opt) ? '' : 'line-through opacity-60'">{{ opt.name }}</span>
+              <span v-if="!variantAvailable(opt)" class="shrink-0 text-[11px] font-semibold text-red-300">{{ t('menu.soldOut') }}</span>
               <span
                 v-if="Number(opt.price_delta)"
                 class="shrink-0 text-xs tabular-nums"
@@ -145,14 +147,22 @@
         <p class="text-xs text-rose-300">{{ t('mktMenu.optionInvalid') }}</p>
       </div>
 
-      <!-- Footer: running unit price + Add CTA -->
+      <!-- Footer: kg picker (weight dishes) + running price + Add CTA -->
       <div class="px-5 pt-3 pb-6 shrink-0 border-t border-slate-800/50">
+        <div v-if="isWeightMode(dish)" class="mb-3 flex items-center justify-between gap-3">
+          <span class="text-sm font-semibold text-slate-200">{{ t('dishPage.qty') }}</span>
+          <div class="inline-flex items-center gap-2">
+            <button type="button" class="ui-press flex h-9 w-9 items-center justify-center rounded-full border border-slate-700 text-slate-200" :aria-label="t('dishPage.decreaseQuantity')" @click="emit('weight-step', -1)">-</button>
+            <span class="min-w-16 text-center text-sm font-bold tabular-nums text-white" aria-live="polite">{{ formatWeightQty(weightQty) }} kg</span>
+            <button type="button" class="ui-press flex h-9 w-9 items-center justify-center rounded-full border border-slate-700 text-slate-200" :aria-label="t('dishPage.increaseQuantity')" @click="emit('weight-step', 1)">+</button>
+          </div>
+        </div>
         <button
           type="button"
           class="ui-press w-full rounded-2xl bg-[var(--color-secondary)] py-3.5 text-sm font-bold text-slate-950 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50"
           @click="emit('confirm')"
         >
-          {{ t('mktMenu.optionConfirm', { price: fmtPrice(unitPrice) }) }}
+          {{ t('mktMenu.optionConfirm', { price: fmtPrice(isWeightMode(dish) ? unitPrice * weightQty : unitPrice) }) }}
         </button>
       </div>
     </div>
@@ -175,6 +185,7 @@
 // old optionPanelRef) moved in self-contained.
 import { onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { formatWeightQty, isWeightMode, variantAvailable } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 // Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
@@ -191,6 +202,8 @@ defineProps({
   valid: { type: Boolean, default: false },
   /** Running unit price incl. selected option deltas (optionPanelUnitPrice). */
   unitPrice: { type: Number, default: 0 },
+  /** Picked kg for weight dishes (parent-owned panelWeightKg). */
+  weightQty: { type: Number, default: 0 },
   // ── helpers (parent-owned, passed as function props) ──
   fmtPrice: { type: Function, required: true },
   dishSalePrice: { type: Function, required: true },
@@ -201,7 +214,7 @@ defineProps({
   isGroupAtMax: { type: Function, required: true },
 });
 
-const emit = defineEmits(['toggle', 'confirm', 'close']);
+const emit = defineEmits(['toggle', 'confirm', 'close', 'weight-step']);
 
 // Focus management: move initial focus into the sheet on open (first enabled
 // button), keep Tab within the sheet while it's open, and restore focus to the

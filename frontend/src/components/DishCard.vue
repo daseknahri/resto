@@ -125,7 +125,7 @@
             :aria-label="t('common.decreaseQty')"
             @click.stop="handleDecrement"
           ><AppIcon name="minus" class="h-3 w-3" /></button>
-          <span class="min-w-[1.1rem] text-center text-xs font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
+          <span class="min-w-[1.1rem] text-center text-xs font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCartLabel }}</span>
           <button
             class="ui-press ui-touch-target flex h-11 w-11 items-center justify-center rounded-full transition hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
             style="color:var(--color-secondary)"
@@ -248,7 +248,7 @@
           <button class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 rounded-full" style="color:var(--color-secondary)" :aria-label="t('common.decreaseQty')" @click.stop="handleDecrement">
             <AppIcon name="minus" class="h-3.5 w-3.5" />
           </button>
-          <span class="text-sm font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
+          <span class="text-sm font-bold tabular-nums" style="color:var(--color-secondary)" aria-live="polite" aria-atomic="true">{{ qtyInCartLabel }}</span>
           <button class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 rounded-full" style="color:var(--color-secondary)" :aria-label="`${t('common.increaseQty')} — ${dish.name}`" @click.stop="handleAdd">
             <AppIcon name="plus" class="h-3.5 w-3.5" />
           </button>
@@ -318,7 +318,7 @@
           :aria-label="t('common.decreaseQty')"
           @click.stop="handleDecrement"
         ><AppIcon name="minus" class="h-3 w-3" /></button>
-        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ qtyInCart }}</span>
+        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ qtyInCartLabel }}</span>
         <button
           class="ui-press ui-touch-target ui-tap-expand flex h-8 w-8 items-center justify-center rounded-full border border-amber-500/50 text-amber-400 transition hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
           :aria-label="`${t('common.increaseQty')} — ${dish.name}`"
@@ -350,7 +350,7 @@ import { useI18n } from '../composables/useI18n'
 import { withImageFallback } from '../lib/images'
 import { useCartStore } from '../stores/cart'
 import { useToastStore } from '../stores/toast'
-import { galleryImages, isQuoteMode, isWeightMode } from '../lib/shopCatalog'
+import { formatWeightQty, galleryImages, isQuoteMode, isWeightMode, weightLineFields } from '../lib/shopCatalog'
 
 const props = defineProps({
   dish:         { type: Object,  required: true },
@@ -416,8 +416,12 @@ const lineKey = computed(() => `${props.dish.slug}::`)
 
 const qtyInCart = computed(() => {
   const item = cart.items.find(i => i.key === lineKey.value)
-  return item ? item.qty : 0
+  if (!item) return 0
+  // Heavy28 C: weight lines show kg, not the legacy piece count of 1.
+  return item.qty_decimal != null ? item.qty_decimal : item.qty
 })
+const qtyInCartLabel = computed(() =>
+  isWeight.value && qtyInCart.value ? `${formatWeightQty(qtyInCart.value)} kg` : qtyInCart.value)
 
 // ── Handlers ────────────────────────────────────────────────────────────────
 const handleOpen = () => {
@@ -439,6 +443,8 @@ const handleAdd = () => {
     price:            effectivePrice,
     currency:         props.dish.currency || props.currency,
     qty:              1,
+    // Heavy28 C: weight dishes seed/merge as kg, never 1 piece at per-kg price.
+    ...(weightLineFields(props.dish) || {}),
     note:             '',
     option_ids:       [],
     option_labels:    [],
