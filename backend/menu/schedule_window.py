@@ -48,13 +48,12 @@ def day_time_window_open(days, time_start, time_end, *, now_local: datetime) -> 
     today_token = _WDAY[now_local.weekday()]
     yesterday_token = _WDAY[(now_local.weekday() - 1) % 7]
 
-    # Next16 B fresh: a non-string time crashed .strip() at
-    # checkout; a provided non-text time is a broken window, closed.
-    for _raw in (time_start, time_end):
-        if _raw not in (None, "") and not isinstance(_raw, str):
-            return False
-    ts = (time_start or "").strip()
-    te = (time_end or "").strip()
+    # Next16 B: a non-string time crashed .strip() here and relied
+    # on callers catching it. It reads as blank (malformed dish
+    # schedules degrade to available, pinned); owner promo
+    # create/PATCH strictness stops non-text promo times at write.
+    ts = time_start.strip() if isinstance(time_start, str) else ""
+    te = time_end.strip() if isinstance(time_end, str) else ""
 
     # Next16 B fresh: equal start/end fell into the overnight branch
     # and was open ALL day (evening now>=start, morning now<end).

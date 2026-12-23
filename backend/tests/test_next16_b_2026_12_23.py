@@ -59,6 +59,9 @@ class EqualTimeWindowTests(SimpleTestCase):
                                              now_local=datetime(2026, 1, 5, 23, 0)))
         # Pinned legacy: half-set window = all-day.
         self.assertTrue(day_time_window_open([], "09:00", "", now_local=mon8))
+        # Pinned degrade: malformed (non-text) dish schedule times
+        # read as blank, never hide the dish / crash.
+        self.assertTrue(day_time_window_open("mon", 9, 11, now_local=mon14))
         self.assertTrue(day_time_window_open(["mon"], "", "", now_local=mon14))
 
 
