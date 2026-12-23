@@ -441,7 +441,11 @@ class StaffTableSessionZSummaryView(APIView):
             "live_now": live_qs.count(),
             "payments_by_method": by_method,
             "split_payments": payments.exclude(split_mode="full").count(),
-            "covers": sessions.aggregate(n=Sum("covers"))["n"] or 0,
+            # Merged source rows keep their covers for history, but
+            # the destination already absorbed them: summing both
+            # double-counted every merged sitting (harden24-B).
+            "covers": sessions.exclude(status="merged").aggregate(
+                n=Sum("covers"))["n"] or 0,
         })
 
 
