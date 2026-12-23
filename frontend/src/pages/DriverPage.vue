@@ -1165,7 +1165,7 @@
     <Transition name="ui-fade">
       <div
         v-if="lastCollectedCash"
-        class="fixed bottom-[4.5rem] inset-x-0 z-[1499] mx-4 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 backdrop-blur-sm"
+        class="fixed bottom-[calc(4.5rem+var(--safe-bottom))] inset-x-0 z-[1499] mx-4 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 backdrop-blur-sm"
         role="status"
         aria-live="polite"
       >

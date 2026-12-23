@@ -2,7 +2,7 @@
   <div class="fixed inset-0 z-[3000] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center" @click.self="$emit('close')">
     <div
       ref="sheetRef"
-      class="ui-panel ui-reveal flex max-h-[85vh] w-full max-w-md flex-col rounded-t-3xl sm:rounded-2xl"
+      class="ui-panel ui-reveal flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl sm:rounded-2xl"
       role="dialog"
       aria-modal="true"
       aria-labelledby="qa-sheet-title"

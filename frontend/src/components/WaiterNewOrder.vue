@@ -214,7 +214,7 @@
         </div>
 
         <!-- ── Right panel: cart + submit ────────────────────────────── -->
-        <div class="flex w-full flex-col md:w-72 shrink-0 max-h-[46vh] md:max-h-none min-h-0">
+        <div class="flex w-full flex-col md:w-72 shrink-0 max-h-[46dvh] md:max-h-none min-h-0">
           <p class="border-b border-slate-800 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             {{ t('waiterPage.newOrderCart') }}
             <span v-if="cartItems.length" class="ms-1 tabular-nums font-bold text-slate-200">({{ cartItems.length }})</span>

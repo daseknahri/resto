@@ -198,7 +198,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <label class="flex min-w-0 flex-1 items-center gap-2">
           <span class="sr-only">{{ t("adminConsole.leadSearchPlaceholder") }}</span>
-          <input v-model="leadSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.leadSearchPlaceholder')" />
+          <input v-model="leadSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.leadSearchPlaceholder')" :aria-label="t('adminConsole.leadSearchPlaceholder')" />
         </label>
         <label class="text-xs text-slate-400">
           {{ t("adminConsole.leadStatusFilterLabel") }}
@@ -345,7 +345,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <label class="flex min-w-0 flex-1 items-center gap-2">
           <span class="sr-only">{{ t("adminConsole.tenantSearchPlaceholder") }}</span>
-          <input v-model="tenantSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.tenantSearchPlaceholder')" @keyup.enter="applyTenantFilters" />
+          <input v-model="tenantSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.tenantSearchPlaceholder')" :aria-label="t('adminConsole.tenantSearchPlaceholder')" @keyup.enter="applyTenantFilters" />
         </label>
         <label class="text-xs text-slate-400">
           {{ t("adminConsole.tenantStatusFilterLabel") }}
@@ -987,7 +987,7 @@
       <div v-if="adminPanels.audit" class="flex flex-wrap items-center gap-2">
         <label class="flex min-w-0 flex-1 items-center gap-2">
           <span class="sr-only">{{ t("adminConsole.auditSearchPlaceholder") }}</span>
-          <input v-model="auditSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.auditSearchPlaceholder')" @keyup.enter="applyAuditFilters" />
+          <input v-model="auditSearch" type="search" class="ui-input min-w-0 flex-1 px-3 py-1.5 text-xs" :placeholder="t('adminConsole.auditSearchPlaceholder')" :aria-label="t('adminConsole.auditSearchPlaceholder')" @keyup.enter="applyAuditFilters" />
         </label>
         <input v-model="auditActionFilter" type="text" class="ui-input px-3 py-1.5 text-xs" :placeholder="t('adminConsole.auditActionPlaceholder')" :aria-label="t('adminConsole.auditActionFilter')" @keyup.enter="applyAuditFilters" />
         <input v-model="auditTenantFilter" type="text" class="ui-input px-3 py-1.5 text-xs" :placeholder="t('adminConsole.auditTenantPlaceholder')" :aria-label="t('adminConsole.auditTenantFilter')" @keyup.enter="applyAuditFilters" />

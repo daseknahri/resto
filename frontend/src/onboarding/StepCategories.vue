@@ -53,7 +53,7 @@
           </label>
           <label class="text-sm text-slate-300">
             <span class="sr-only">{{ t("common.search") }}</span>
-            <input v-model.trim="search" type="search" class="ui-input border-slate-700 bg-slate-950/70" enterkeyhint="search" :placeholder="t('common.search')" />
+            <input v-model.trim="search" type="search" class="ui-input border-slate-700 bg-slate-950/70" enterkeyhint="search" :placeholder="t('common.search')" :aria-label="t('common.search')" />
           </label>
           <div class="min-w-0">
             <div class="ui-scroll-row">
@@ -238,7 +238,7 @@
         @click.self="closeEditor"
         @keydown.esc="closeEditor"
       >
-        <div ref="editorDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-categories-editor-dialog-title" class="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
+        <div ref="editorDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-categories-editor-dialog-title" class="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
             <div class="space-y-1">
               <p class="ui-kicker">{{ groupPlural }}</p>

@@ -2,7 +2,7 @@
   <div class="ui-safe-bottom min-h-dvh bg-slate-950">
 
     <!-- ══════════════════════════ LOADING ══════════════════════════ -->
-    <div v-if="!customerStore.loaded" class="flex min-h-[65vh] flex-col items-center justify-center gap-5 px-4" aria-busy="true" :aria-label="t('common.loading')">
+    <div v-if="!customerStore.loaded" class="flex min-h-[65dvh] flex-col items-center justify-center gap-5 px-4" aria-busy="true" :aria-label="t('common.loading')">
       <div class="h-16 w-16 animate-pulse rounded-3xl border border-slate-700/60 bg-slate-900/60" />
       <div class="space-y-2 text-center">
         <div class="mx-auto h-4 w-32 animate-pulse rounded-lg bg-slate-800" />

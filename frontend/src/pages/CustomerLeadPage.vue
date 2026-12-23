@@ -297,7 +297,7 @@
         class="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/85 sm:items-center sm:p-5"
         @click.self="closeLeadModal"
       >
-        <div ref="leadDialogRef" role="dialog" aria-modal="true" aria-labelledby="customer-lead-contact-dialog-title" class="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl shadow-black/50 sm:rounded-2xl sm:p-5">
+        <div ref="leadDialogRef" role="dialog" aria-modal="true" aria-labelledby="customer-lead-contact-dialog-title" class="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-700/80 bg-slate-950 p-4 pb-[calc(1rem+var(--safe-bottom))] shadow-2xl shadow-black/50 sm:rounded-2xl sm:p-5">
           <div class="mb-4 flex items-start justify-between gap-3">
             <div>
               <p class="ui-kicker">{{ t("customerLeadPage.message") }}</p>

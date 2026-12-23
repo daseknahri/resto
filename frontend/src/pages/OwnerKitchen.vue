@@ -1181,7 +1181,7 @@ const djChipLabel = (dj) => {
 /* Kitchen shell — overrides the owner layout's max-width container */
 .kitchen-shell {
   position: relative;
-  min-height: calc(100vh - 8rem);
+  min-height: calc(100dvh - 8rem);
   display: flex;
   flex-direction: column;
   gap: 1rem;

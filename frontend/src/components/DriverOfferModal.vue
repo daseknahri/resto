@@ -14,7 +14,7 @@
     <div
       v-if="offer"
       ref="dialogRef"
-      class="fixed inset-0 z-[3000] flex flex-col items-center gap-6 overflow-y-auto bg-slate-950/97 px-5 py-8 backdrop-blur-md safe-b"
+      class="fixed inset-0 z-[3000] flex flex-col items-center gap-6 overflow-y-auto bg-slate-950/97 px-5 py-8 backdrop-blur-md safe-b" style="--safe-b-pad: 2rem"
       role="dialog"
       aria-modal="true"
       :aria-label="t('driverOffer.title')"

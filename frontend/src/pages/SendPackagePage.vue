@@ -4,7 +4,7 @@
     <!-- ══════════════════════════ LOADING ══════════════════════════ -->
     <div
       v-if="!customerStore.loaded"
-      class="flex min-h-[65vh] flex-col items-center justify-center gap-5 px-4"
+      class="flex min-h-[65dvh] flex-col items-center justify-center gap-5 px-4"
       aria-busy="true"
       :aria-label="t('common.loading')"
     >

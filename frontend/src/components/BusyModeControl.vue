@@ -102,7 +102,7 @@
         @click.self="sheetOpen = false"
         @keydown.esc="sheetOpen = false"
       >
-        <div class="w-full max-w-md space-y-4 rounded-t-3xl border border-slate-800 bg-slate-950 p-5 shadow-2xl sm:rounded-3xl">
+        <div class="w-full max-w-md space-y-4 rounded-t-3xl border border-slate-800 bg-slate-950 p-5 pb-[calc(1.25rem+var(--safe-bottom))] shadow-2xl sm:rounded-3xl sm:pb-5">
           <div class="flex items-center justify-between gap-2">
             <h2 class="text-base font-semibold text-slate-100">{{ t('busyMode.title') }}</h2>
             <button

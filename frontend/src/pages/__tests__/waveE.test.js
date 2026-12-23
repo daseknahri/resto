@@ -345,7 +345,7 @@ describe("Wave E — WaiterNewOrder sticky cart (POS-UX-4)", () => {
     // (a) the right panel carries the mobile height cap.
     const capped = wrapper
       .findAll("div")
-      .find((d) => d.classes().includes("max-h-[46vh]"));
+      .find((d) => d.classes().includes("max-h-[46dvh]"));
     expect(capped.exists()).toBe(true);
     // (b) no mini-bar before anything is added.
     expect(wrapper.text()).not.toContain("waiterPage.newOrderReviewCart");

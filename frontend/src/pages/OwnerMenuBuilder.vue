@@ -94,7 +94,7 @@
             role="dialog"
             aria-modal="true"
             aria-labelledby="owner-menu-builder-import-dialog-title"
-            class="ui-panel w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 p-5 sm:p-6"
+            class="ui-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto space-y-4 p-5 sm:p-6"
           >
             <!-- Header -->
             <div class="flex items-start justify-between gap-3">
