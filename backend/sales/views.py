@@ -913,9 +913,7 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
             # Issue an unguessable cancel token + email the customer a self-service
             # manage/cancel link (bookings are anonymous, so the token IS their key).
             try:
-                import uuid as _uuid
-                lead.cancel_token = _uuid.uuid4()
-                lead.save(update_fields=["cancel_token", "updated_at"])
+                lead.issue_cancel_token(save=True)
             except Exception:  # noqa: BLE001
                 pass
             if lead.email and lead.cancel_token:
@@ -2344,9 +2342,13 @@ class OwnerReservationDetailView(APIView):
             payload = OwnerReservationSerializer(lead).data
 
         # Send confirmation email when owner marks a reservation as "won" (confirmed).
-        if lead.status == Lead.Status.WON and previous_status != Lead.Status.WON and lead.email and lead.cancel_token:
+        if lead.status == Lead.Status.WON and previous_status != Lead.Status.WON and lead.email and lead.cancel_token_hash:
             try:
                 from sales.messaging import build_reservation_manage_url, send_reservation_confirmed_email
+                # Heavy27-D rotation-on-resend: the confirmed email carries a
+                # FRESH manage link; the booking-time link is revoked.
+                with schema_context(get_public_schema_name()):
+                    lead.issue_cancel_token(save=True)
                 send_reservation_confirmed_email(
                     tenant, lead,
                     build_reservation_manage_url(tenant, lead.cancel_token),
@@ -2460,7 +2462,7 @@ class OwnerReservationBulkStatusView(APIView):
                 source__in=RESERVATION_SOURCES,
                 archived_at__isnull=True,
             )
-            leads = list(queryset.only("id", "status", "email", "cancel_token"))
+            leads = list(queryset.only("id", "status", "email", "cancel_token_hash"))
             invalid_ids = sorted(
                 lead.id
                 for lead in leads
@@ -2509,7 +2511,7 @@ class OwnerReservationBulkStatusView(APIView):
             from accounts.tasks import enqueue, reservation_confirmed_email
             changed_set = set(changed_ids)
             for lead in leads:
-                if lead.id in changed_set and (getattr(lead, "email", "") or "").strip() and lead.cancel_token:
+                if lead.id in changed_set and (getattr(lead, "email", "") or "").strip() and lead.cancel_token_hash:
                     enqueue(reservation_confirmed_email, lead.id, tenant.id)
 
         return Response(
@@ -4242,7 +4244,7 @@ class PublicReservationManageView(APIView):
     def _lead(self, token):
         return (
             Lead.objects.select_related("tenant")
-            .filter(cancel_token=token, source__in=RESERVATION_SOURCES, archived_at__isnull=True)
+            .filter(cancel_token_hash=Lead.hash_cancel_token(token), source__in=RESERVATION_SOURCES, archived_at__isnull=True)
             .first()
         )
 
@@ -4272,7 +4274,7 @@ class PublicReservationManageView(APIView):
         with _txn.atomic():
             lead = (
                 Lead.objects.select_for_update().select_related("tenant")
-                .filter(cancel_token=token, source__in=RESERVATION_SOURCES, archived_at__isnull=True)
+                .filter(cancel_token_hash=Lead.hash_cancel_token(token), source__in=RESERVATION_SOURCES, archived_at__isnull=True)
                 .first()
             )
             if lead is None:

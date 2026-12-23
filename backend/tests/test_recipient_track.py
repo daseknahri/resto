@@ -261,9 +261,9 @@ class PackageCreateTokenSmsTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         create_kwargs = mock_ride_objs.create.call_args[1]
-        # token generated for the package (non-empty, URL-safe length)
-        self.assertTrue(create_kwargs.get("recipient_track_token"))
-        self.assertGreaterEqual(len(create_kwargs["recipient_track_token"]), 40)
+        # Heavy27-D: only the SHA-256 hash is stored at create.
+        self.assertNotIn("recipient_track_token", create_kwargs)
+        self.assertEqual(len(create_kwargs["recipient_track_token_hash"]), 64)
         # dispatched SMS enqueued with the new ride id
         mock_sms.assert_called_once_with(ride.id, "dispatched")
 
@@ -296,7 +296,7 @@ class PackageCreateTokenSmsTests(SimpleTestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         create_kwargs = mock_ride_objs.create.call_args[1]
-        self.assertEqual(create_kwargs.get("recipient_track_token"), "")
+        self.assertEqual(create_kwargs.get("recipient_track_token_hash"), "")
         mock_sms.assert_not_called()
 
 
@@ -353,6 +353,8 @@ class RecipientTrackSmsSyncTests(SimpleTestCase):
             _sc.return_value.__enter__ = MagicMock(return_value=None)
             _sc.return_value.__exit__ = MagicMock(return_value=False)
             mock_ride_objs.filter.return_value.first.return_value = ride
+            # Heavy27-D: SMS send rotates the token; stub the rotation seam.
+            ride.rotate_recipient_track_token = lambda: "t" * 43
             mock_cust_objs.filter.return_value.values_list.return_value.first.return_value = "fr"
             from accounts.push import send_recipient_track_sms_sync
             ok = send_recipient_track_sms_sync(90, "dispatched")

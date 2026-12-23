@@ -172,7 +172,7 @@
 
         <!-- Share tracking link — shown once a courier is assigned (accepted / arrived / in_progress) -->
         <button
-          v-if="activePackage.recipient_track_token && ['accepted', 'arrived', 'in_progress'].includes(activePackage.status)"
+          v-if="['accepted', 'arrived', 'in_progress'].includes(activePackage.status)"
           type="button"
           class="w-full rounded-2xl border border-sky-500/30 bg-sky-500/8 py-3 text-sm font-semibold text-sky-300 transition hover:bg-sky-500/15 ui-press"
           @click="shareTrackingLink"
@@ -856,7 +856,17 @@ const _showShareToast = (msg) => {
 };
 
 const shareTrackingLink = async () => {
-  const token = activePackage.value?.recipient_track_token;
+  // Heavy27-D: only the token hash is stored server-side, so sharing
+  // rotates the token and returns the fresh link once (the previously
+  // SMS'd/shared link is revoked).
+  let token;
+  try {
+    const res = await api.post(`/rides/${activePackage.value.id}/track-link/`);
+    token = res.data?.recipient_track_token || '';
+  } catch {
+    _showShareToast(t('sendPackage.shareTrackingLinkFailed'));
+    return;
+  }
   if (!token) return;
   const url = `${window.location.origin}/track/${token}`;
   if (navigator.share) {

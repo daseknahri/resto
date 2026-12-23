@@ -13310,7 +13310,7 @@ class DriverJobStatusUpdateView(APIView):
                             _pf.append("pickup_code_locked_until")
                         job.save(update_fields=_pf)
                         return Response(
-                            {"detail": "Incorrect pickup code. Ask staff for the 4-digit handover code.",
+                            {"detail": "Incorrect pickup code. Ask staff for the handover code.",
                              "code": "bad_pickup_code"},
                             status=status.HTTP_400_BAD_REQUEST,
                         )

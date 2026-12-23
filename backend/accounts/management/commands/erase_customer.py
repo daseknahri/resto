@@ -413,7 +413,7 @@ class Command(BaseCommand):
                     phone="",
                     email="",
                     notes="",
-                    cancel_token=None,
+                    cancel_token_hash=None,
                 )
                 if matched_lead_ids:
                     # Staff free-text timeline notes may name/contact the customer.

@@ -25,6 +25,7 @@ from accounts.ride_views import (
     AdminRideListView,
     AdminCarApprovalView,
     RecipientTrackView,
+    RideTrackLinkView,
 )
 from accounts.mfa_views import (
     MFASetupView,
@@ -348,6 +349,7 @@ shared_api_urlpatterns = [
     path("api/rides/history/", RideHistoryView.as_view(), name="ride-history"),
     path("api/track/<str:token>/", RecipientTrackView.as_view(), name="recipient-track"),
     path("api/rides/<int:ride_id>/cancel/", RideCancelView.as_view(), name="ride-cancel"),
+    path("api/rides/<int:ride_id>/track-link/", RideTrackLinkView.as_view(), name="ride-track-link"),
     path("api/rides/<int:ride_id>/rate/", RideRateView.as_view(), name="ride-rate"),
     path("api/rides/<int:ride_id>/tip/", RideTipView.as_view(), name="ride-tip"),
     path("api/admin/rides/", AdminRideListView.as_view(), name="admin-ride-list"),

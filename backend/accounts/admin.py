@@ -286,7 +286,7 @@ class RideRequestAdmin(admin.ModelAdmin):
     ordering = ("-created_at",)
     # The handover code and recipient tracking token are secrets (see the
     # model comments) — never rendered in the panel, even read-only.
-    exclude = ("delivery_code", "recipient_track_token")
+    exclude = ("delivery_code", "recipient_track_token_hash")
 
     def get_readonly_fields(self, request, obj=None):
         return [field.name for field in self.model._meta.fields]

@@ -174,7 +174,7 @@ class AnalyticsSanitiseTests(SimpleTestCase):
     def test_legit_source_and_session_kept(self):
         v = self._valid(source="customer_menu_browse", session_id="m3abc123-x9y8z7w6")
         self.assertEqual(v["source"], "customer_menu_browse")
-        self.assertEqual(v["session_id"], "m3abc123-x9y8z7w6")
+        self.assertEqual(v["session_id"], _sha("m3abc123-x9y8z7w6"))  # heavy27-D hashed
 
     def test_email_source_and_session_dropped(self):
         v = self._valid(source="owner@example.com", session_id="owner@example.com")

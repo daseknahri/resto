@@ -1743,7 +1743,7 @@ class DeliveryJob(models.Model):
     release_exclusion_until = models.DateTimeField(null=True, blank=True)
     # Staff handover code (4 digits, shown to staff only, driver enters
     # it at pickup). Blank on legacy jobs = grandfathered, no check.
-    pickup_handover_code = models.CharField(max_length=4, blank=True, default="")
+    pickup_handover_code = models.CharField(max_length=6, blank=True, default="")
     pickup_code_attempts = models.PositiveSmallIntegerField(default=0)
     pickup_code_locked_until = models.DateTimeField(null=True, blank=True)
     pickup_gps_distance_km = models.FloatField(null=True, blank=True)
@@ -2223,9 +2223,37 @@ class RideRequest(models.Model):
     abandoned_by_driver_id = models.IntegerField(null=True, blank=True)
     abandon_exclusion_until = models.DateTimeField(null=True, blank=True)
 
-    recipient_track_token = models.CharField(
-        max_length=43, blank=True, default="", db_index=True
+    # Heavy27-D: only the SHA-256 hash is stored; the raw bearer exists
+    # transiently on the issuing instance (``.recipient_track_token``)
+    # and in the SMS/shared link. Every SMS send and every rider
+    # share-link tap ROTATES the token, revoking the previous link.
+    recipient_track_token_hash = models.CharField(
+        max_length=64, blank=True, default="", db_index=True
     )
+
+    @staticmethod
+    def hash_recipient_track_token(raw) -> str:
+        return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()
+
+    @property
+    def recipient_track_token(self) -> str:
+        return getattr(self, "_raw_recipient_track_token", "")
+
+    @recipient_track_token.setter
+    def recipient_track_token(self, raw) -> None:
+        self._raw_recipient_track_token = str(raw) if raw else ""
+        self.recipient_track_token_hash = (
+            self.hash_recipient_track_token(raw) if raw else ""
+        )
+
+    def rotate_recipient_track_token(self, *, save: bool = True) -> str:
+        """Mint a fresh recipient track token, revoking the previous link.
+        Returns the raw token once (for the SMS/share link being sent)."""
+        raw = secrets.token_urlsafe(32)
+        self.recipient_track_token = raw
+        if save:
+            self.save(update_fields=["recipient_track_token_hash"])
+        return raw
 
     class Meta:
         ordering = ("-created_at",)

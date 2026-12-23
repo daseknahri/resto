@@ -1802,7 +1802,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
 
     def validate_session_id(self, value):
         # FE ids are base36-base36; reject PII-shaped / free-text ids.
-        return _analytics_slug(value, 64)
+        # Heavy27-D: store only the SHA-256 hash — distinct-session counts
+        # are preserved (deterministic), but the raw browser session id
+        # (a cross-visit correlator) is no longer owner-visible at rest.
+        slug = _analytics_slug(value, 64)
+        return hashlib.sha256(slug.encode("utf-8")).hexdigest() if slug else ""
 
     def validate_path(self, value):
         # Heavy24-D privacy: store the pathname only -- a query string
@@ -3488,10 +3492,12 @@ def _generate_order_number() -> str:
 
 
 def _generate_delivery_code() -> str:
-    """Short 4-digit proof-of-delivery code (e.g. '4821'). The customer reads it to the
-    driver, who enters it to confirm hand-off. Not globally unique — it's only checked
-    against its own order, so a 4-digit PIN is enough and easy to read aloud."""
-    return f"{_secrets.randbelow(10000):04d}"
+    """6-digit proof-of-delivery code (e.g. '482137'). The customer reads it to the
+    driver, who enters it to confirm hand-off. Heavy27-D: 4 digits (10k) with
+    5 guesses / 5-min lockout was ~1.4k guesses/day against an assigned-driver
+    insider; 6 digits (1M, package-code parity) makes that negligible.
+    In-flight 4-digit codes still verify (comparison is length-agnostic)."""
+    return f"{_secrets.randbelow(1000000):06d}"
 
 
 def _notify_restaurant_new_order(order, tenant_name: str, whatsapp_phone: str, tenant_id=None) -> None:

@@ -62,7 +62,7 @@ class PlatformModelRegistrationTests(SimpleTestCase):
         self.assertNotIn("delivery_code", admin.list_display)
         self.assertNotIn("recipient_track_token", admin.list_display)
         self.assertIn("delivery_code", admin.exclude)
-        self.assertIn("recipient_track_token", admin.exclude)
+        self.assertIn("recipient_track_token_hash", admin.exclude)  # heavy27-D
         self.assertFalse(admin.has_add_permission(_request()))
         self.assertFalse(admin.has_delete_permission(_request(), None))
 

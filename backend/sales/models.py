@@ -93,7 +93,38 @@ class Lead(models.Model):
     )
     # Unguessable token emailed to the customer so they can view/cancel their own
     # reservation without an account (bookings are anonymous). Set only for reservations.
-    cancel_token = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
+    # Heavy27-D: only the SHA-256 hash is stored; the raw bearer exists
+    # transiently on the issuing instance (``.cancel_token``) and in the
+    # emailed manage link. A DB/backup leak no longer yields live
+    # view/cancel links. Re-sending the confirmation ROTATES the token
+    # (issue_cancel_token), revoking the previously emailed link.
+    cancel_token_hash = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, db_index=True
+    )
+
+    @staticmethod
+    def hash_cancel_token(raw) -> str:
+        return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()
+
+    @property
+    def cancel_token(self) -> str:
+        return getattr(self, "_raw_cancel_token", "")
+
+    @cancel_token.setter
+    def cancel_token(self, raw) -> None:
+        self._raw_cancel_token = str(raw) if raw else ""
+        self.cancel_token_hash = self.hash_cancel_token(raw) if raw else None
+
+    def issue_cancel_token(self, *, save: bool = False) -> str:
+        """Mint a fresh cancel token (uuid shape kept for the URL converter),
+        revoking any previously issued link. Returns the raw token once."""
+        import uuid as _uuid
+
+        raw = str(_uuid.uuid4())
+        self.cancel_token = raw
+        if save:
+            self.save(update_fields=["cancel_token_hash", "updated_at"])
+        return raw
     archived_at = models.DateTimeField(null=True, blank=True)
     onboarded_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

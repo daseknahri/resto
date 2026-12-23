@@ -616,6 +616,7 @@ class RideCreateView(APIView):
                 initial_status = RideRequest.Status.SEARCHING
                 dispatched_at = now
 
+            _track_raw = _generate_track_token() if kind == "package" else ""
             ride = RideRequest.objects.create(
                 rider=rider,
                 kind=kind,
@@ -637,8 +638,12 @@ class RideCreateView(APIView):
                 # Generate handover code for packages; rides get an empty string.
                 delivery_code=_generate_package_code() if kind == "package" else "",
                 # Opaque public-tracking token (recipient SMS link); rides get "".
-                recipient_track_token=_generate_track_token() if kind == "package" else "",
+                recipient_track_token_hash=(
+                    RideRequest.hash_recipient_track_token(_track_raw)
+                    if _track_raw else ""
+                ),
             )
+            ride.recipient_track_token = _track_raw  # transient, hash already stored
 
         # Dispatch: only for immediate trips (scheduled trips wait for sweep rule d).
         # package → all approved drivers; ride → car drivers only (existing helper).
@@ -1503,6 +1508,37 @@ class DriverRideStatusView(APIView):
         return Response(_serialize_ride(ride, include_driver_pii=True, viewer="driver"))
 
 
+class RideTrackLinkView(APIView):
+    """POST /api/rides/<id>/track-link/ — rider re-share of the recipient
+    tracking link. Heavy27-D: only the token hash is stored, so a re-share
+    ROTATES the token and returns the fresh raw link once; the previously
+    SMS'd/shared link is revoked. Rider's own package trip only."""
+
+    authentication_classes = [CustomerSessionAuthentication]
+    permission_classes = [IsCustomer]
+    throttle_classes = [RideRequestThrottle]
+
+    def post(self, request, ride_id, *args, **kwargs):
+        if (gate := _vertical_gate(RideRequest.Kind.PACKAGE)) is not None:
+            return gate
+        rider = request.user
+        with _tx.atomic():
+            ride = (
+                RideRequest.objects.select_for_update()
+                .filter(pk=ride_id, rider=rider, kind=RideRequest.Kind.PACKAGE)
+                .first()
+            )
+            if ride is None:
+                return Response({"detail": "Ride not found."}, status=status.HTTP_404_NOT_FOUND)
+            if ride.status in RideRequest.TERMINAL_STATUSES:
+                return Response(
+                    {"detail": "This trip has ended.", "code": "trip_ended"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            raw = ride.rotate_recipient_track_token()
+        return Response({"recipient_track_token": raw})
+
+
 # ── Public recipient package tracking ─────────────────────────────────────────────
 
 # Coarse city speed (km/h) for the client-free ETA estimate on the recipient page.
@@ -1604,7 +1640,7 @@ class RecipientTrackView(APIView):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         ride = (
             RideRequest.objects.filter(
-                recipient_track_token=token, kind=RideRequest.Kind.PACKAGE
+                recipient_track_token_hash=RideRequest.hash_recipient_track_token(token), kind=RideRequest.Kind.PACKAGE
             )
             .select_related("driver")
             .first()
