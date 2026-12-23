@@ -104,6 +104,12 @@ if [[ ! "$DB_USER" =~ ^[A-Za-z0-9_]+$ ]]; then
   echo "Unsafe --db-user. Use letters/numbers/underscore only." >&2
   exit 2
 fi
+# Heavy24-E: ADMIN_USER is interpolated into the container sh -lc psql line
+# exactly like DB_USER -- it was the one unvalidated identifier.
+if [[ ! "$ADMIN_USER" =~ ^[A-Za-z0-9_]+$ ]]; then
+  echo "Unsafe --admin-user. Use letters/numbers/underscore only." >&2
+  exit 2
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker command not found." >&2
@@ -141,7 +147,16 @@ POSTGRES_CONTAINER="$(detect_container)"
 CHECKSUM_FILE="${BACKUP_FILE}.sha256"
 if [[ -f "$CHECKSUM_FILE" ]] && command -v sha256sum >/dev/null 2>&1; then
   echo "Verifying checksum..."
-  sha256sum -c "$CHECKSUM_FILE"
+  # Heavy24-E: verify against the basename in the backup's own directory,
+  # so a pair moved offsite (or an old checksum storing an absolute path
+  # from the backup host) still verifies the file actually being restored.
+  EXPECTED_HASH="$(awk '{print $1}' "$CHECKSUM_FILE")"
+  ACTUAL_HASH="$(sha256sum "$BACKUP_FILE" | awk '{print $1}')"
+  if [[ -z "$EXPECTED_HASH" || "$EXPECTED_HASH" != "$ACTUAL_HASH" ]]; then
+    echo "Checksum mismatch for $(basename "$BACKUP_FILE"). Refusing to restore." >&2
+    exit 1
+  fi
+  echo "Checksum OK ($(basename "$BACKUP_FILE"))."
 fi
 
 echo "Postgres container: $POSTGRES_CONTAINER"
