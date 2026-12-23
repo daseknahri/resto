@@ -40,7 +40,8 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db import models as _models
+from django.db.models import Case, F, Q, Sum, Value, When
 from django.utils import timezone
 
 from .wallet_service import WalletError, _money
@@ -49,6 +50,30 @@ payments_logger = logging.getLogger("payments")
 
 _CENT = Decimal("0.01")
 _ZERO = Decimal("0.00")
+# Next21 C fresh: cash-held aggregates summed raw rows -- in Postgres
+# NaN > 0 is true, so a NaN cash_collected job poisoned the Sum and
+# _money raised (summary/board/cash-out/dispatch 500), and a negative
+# or NaN hand-in inflated/poisoned held cash. Only finite positive
+# per-row money counts (both bounds: NaN < bound is false).
+_CASH_INF = Decimal("1000000000000")
+_CASH_OUT = _models.DecimalField(max_digits=14, decimal_places=2)
+
+
+def _finite_positive_expr(field):
+    return Case(
+        When(Q(**{f"{field}__gt": 0}) & Q(**{f"{field}__lt": _CASH_INF}),
+             then=F(field)),
+        default=Value(Decimal("0")), output_field=_CASH_OUT)
+
+
+def _row_money(value) -> Decimal:
+    if isinstance(value, bool):
+        return _ZERO
+    try:
+        amount = Decimal(str(value if value is not None else "0"))
+    except Exception:
+        return _ZERO
+    return amount if amount.is_finite() and amount > 0 else _ZERO
 # Daily-readiness: a pending hand-in reservation expires after 2h
 # (sweep_delivery_jobs) — long enough to reach the counter, short
 # enough that a forgotten code never reserves cash indefinitely.
@@ -188,7 +213,7 @@ def _collected_by_tenant(driver_id):
             cash_collected__gt=0,
         )
         .values("tenant_id")
-        .annotate(total=Sum("cash_collected"))
+        .annotate(total=Sum(_finite_positive_expr("cash_collected")))
     )
     return {r["tenant_id"]: _money(r["total"]) for r in rows}
 
@@ -202,7 +227,8 @@ def _handed_in_by_tenant(driver_id, status):
         # longer reserves cash, even before the sweep expires the row
         # (sweep down must not reserve a driver's cash forever).
         qs = qs.filter(created_at__gt=timezone.now() - HANDIN_TTL)
-    rows = qs.values("tenant_id").annotate(total=Sum("amount"))
+    rows = qs.values("tenant_id").annotate(
+        total=Sum(_finite_positive_expr("amount")))
     return {r["tenant_id"]: _money(r["total"]) for r in rows}
 
 
@@ -224,7 +250,9 @@ def _oldest_outstanding(driver_id, confirmed_by_tenant):
     )
     for tenant_id, amount, delivered_at in jobs:
         cleared = remaining.get(tenant_id, _ZERO)
-        amt = _money(amount)
+        amt = _row_money(amount)
+        if amt <= 0:
+            continue
         if cleared >= amt:
             remaining[tenant_id] = (cleared - amt).quantize(_CENT)
             continue
@@ -376,13 +404,15 @@ def cash_held_map(driver_ids):
             driver_id__in=ids,
             status=DeliveryJob.Status.DELIVERED,
             cash_collected__gt=0,
-        ).values("driver_id", "tenant_id").annotate(total=Sum("cash_collected"))
+        ).values("driver_id", "tenant_id").annotate(
+            total=Sum(_finite_positive_expr("cash_collected")))
     }
     handed = {
         (r["driver_id"], r["tenant_id"]): _money(r["total"])
         for r in DriverCashHandIn.objects.filter(
             driver_id__in=ids, status=DriverCashHandIn.Status.CONFIRMED
-        ).values("driver_id", "tenant_id").annotate(total=Sum("amount"))
+        ).values("driver_id", "tenant_id").annotate(
+            total=Sum(_finite_positive_expr("amount")))
     }
     out = {i: _ZERO for i in ids}
     for driver_id, tenant_id in set(collected) | set(handed):

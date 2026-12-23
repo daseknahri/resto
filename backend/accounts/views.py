@@ -10444,15 +10444,27 @@ def _transition_gps_fix(customer, data, now):
     # proximity bound cannot prove a transition either (legacy rows
     # written before the accuracy gate, or a hand-edited row).
     _stored_acc = getattr(customer, "driver_position_accuracy_m", None)
-    if (isinstance(_stored_acc, (int, float))
-            and not isinstance(_stored_acc, bool)
-            and _stored_acc > GPS_MAX_ACCURACY_M):
+    # Next21 C carried: drifted stored accuracy (NaN/negative) read
+    # as usable -- NaN comparisons are false, so the > bound check
+    # passed it. Present-but-invalid accuracy is no fix.
+    if _stored_acc is not None and (
+            isinstance(_stored_acc, bool)
+            or not isinstance(_stored_acc, (int, float))
+            or not _stored_acc == _stored_acc  # NaN
+            or _stored_acc < 0
+            or _stored_acc > GPS_MAX_ACCURACY_M):
         return None, None, None
+    # Next21 C carried: drifted stored coords (NaN/Infinity/out of
+    # range) likewise proved proximity from nowhere.
+    _slat = getattr(customer, "driver_lat", None)
+    _slng = getattr(customer, "driver_lng", None)
     if (
-        isinstance(getattr(customer, "driver_lat", None), (int, float))
-        and not isinstance(customer.driver_lat, bool)
-        and isinstance(getattr(customer, "driver_lng", None), (int, float))
-        and not isinstance(customer.driver_lng, bool)
+        isinstance(_slat, (int, float))
+        and not isinstance(_slat, bool)
+        and -90 <= _slat <= 90
+        and isinstance(_slng, (int, float))
+        and not isinstance(_slng, bool)
+        and -180 <= _slng <= 180
         and isinstance(_pos_at, _dt_fix)
         and isinstance(now, _dt_fix)
         and now - _td_fix(seconds=300) <= _pos_at <= now
