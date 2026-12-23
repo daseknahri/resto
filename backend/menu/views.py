@@ -10072,7 +10072,24 @@ class StaffOrderPaymentView(APIView):
         # committed, the retry is short-circuited here and the current order
         # payload is returned without creating a duplicate row.  The cache TTL
         # is 5 minutes — long enough to cover any realistic network-retry window.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        _raw_idem_key = str(
+            request.data.get("idempotency_key") or "").strip() or None
+        # Heavy26 B: the column holds 64 chars -- a longer client key
+        # used to overflow the insert (500) and keys differing only
+        # past the old 128-char truncation aliased. Hash long keys
+        # into the column; short keys stay verbatim (legacy rows).
+        idempotency_key = (
+            _raw_idem_key if _raw_idem_key is None
+            or len(_raw_idem_key) <= 64
+            else "staffpay:" + hashlib.sha256(
+                _raw_idem_key.encode()).hexdigest()[:48]
+        )
+        # Heavy26 B: bind the tender intent, incl. omitted amount
+        # (full outstanding) vs an explicit partial -- see model.
+        _idem_fingerprint = hashlib.sha256(
+            f"{method}|"
+            f"{'full' if requested_amount is None else requested_amount}"
+            .encode()).hexdigest()
         # Next26 B carried: reserved ledger prefixes are server-minted
         # only (cancel refunds, handed-back markers, void/comp wallet
         # refunds). A client key carrying one pre-plants a row the
@@ -10131,6 +10148,12 @@ class StaffOrderPaymentView(APIView):
                                 status=status.HTTP_409_CONFLICT,
                             )
                         if (_existing_pay.method != method
+                                or (isinstance(getattr(
+                                        _existing_pay,
+                                        "idempotency_fingerprint", ""), str)
+                                    and _existing_pay.idempotency_fingerprint
+                                    and _existing_pay.idempotency_fingerprint
+                                    != _idem_fingerprint)
                                 or (requested_amount is not None
                                     and Decimal(str(_existing_pay.amount))
                                     != requested_amount)):
@@ -10289,6 +10312,8 @@ class StaffOrderPaymentView(APIView):
                     recorded_by_name=recorder_name,
                     note=note,
                     idempotency_key=idempotency_key,
+                    idempotency_fingerprint=(
+                        _idem_fingerprint if idempotency_key else ""),
                 )
 
                 # ── Wallet debit (raises InsufficientFunds → rolls back row) ─
@@ -10363,6 +10388,12 @@ class StaffOrderPaymentView(APIView):
                     ).first()
                     if _existing_pay is not None and (
                             _existing_pay.method != method
+                            or (isinstance(getattr(
+                                    _existing_pay,
+                                    "idempotency_fingerprint", ""), str)
+                                and _existing_pay.idempotency_fingerprint
+                                and _existing_pay.idempotency_fingerprint
+                                != _idem_fingerprint)
                             or (requested_amount is not None
                                 and Decimal(str(_existing_pay.amount))
                                 != requested_amount)):
@@ -15119,6 +15150,19 @@ class OwnerOrderMarkPaidView(APIView):
                 )
             if _card_amount == 0:
                 _card_amount = None
+        # Heavy26 B: a cash/card leg without a client key cannot be
+        # deduped -- a short leg is recorded, the guard 400s, and an
+        # exact retry recorded the same money again (heavy25
+        # residual). The FE always sends a bound key; a bare settle
+        # (no leg) stays key-optional (already-paid guard covers it).
+        if (_cash_amount is not None or _card_amount is not None) \
+                and not idempotency_key:
+            return Response(
+                {"detail": "An idempotency key is required when "
+                           "recording a cash/card amount.",
+                 "code": "idempotency_key_required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         _attest_method = str(request.data.get("payment_method") or "").strip().lower()
         if _attest_method not in ("", "cash", "card"):
             return Response(
@@ -21294,7 +21338,15 @@ class OwnerWalletChargeView(APIView):
             )
             if _charge_order_err is not None:
                 return _charge_order_err
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
+        # Heavy26 B: hash long keys instead of truncating at 120 --
+        # truncation aliased distinct keys and the namespaced result
+        # overflowed the 120-char ledger/request columns (and cut
+        # the derived re-issue suffix off entirely, wedging the
+        # charge-request chain on the declined row forever).
+        if _raw_idem and len(_raw_idem) > 64:
+            _raw_idem = "h:" + hashlib.sha256(
+                _raw_idem.encode()).hexdigest()[:48]
         # Server-namespace the externally-supplied key with the TENANT schema so one
         # tenant's body-supplied key can never collide with another tenant's (or with
         # server-generated keys like cashout:/orderpay:). Without this, a caller could
@@ -21356,7 +21408,12 @@ class OwnerWalletChargeView(APIView):
             _cr_key = idem
             cr = None
             _created = False
-            for _cr_attempt in range(4):
+            # Heavy26 B: walk the whole derived chain (each step
+            # moves to a strictly newer request id, so it always
+            # terminates); the old 4-attempt cap wedged a key after
+            # four declines/expiries into a permanent 503. The bound
+            # is a runaway backstop only.
+            for _cr_attempt in range(64):
                 cr, _created = WalletChargeRequest.objects.get_or_create(
                     idempotency_key=_cr_key, defaults=_cr_defaults,
                 )
@@ -23295,7 +23352,7 @@ class DrawerTransactionView(APIView):
 
     def post(self, request, *args, **kwargs):
         # Next29 B carried: reserved-prefix block (see append lane).
-        _raw_idem = str(request.data.get("idempotency_key") or "")[:128]
+        _raw_idem = str(request.data.get("idempotency_key") or "")
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
                 "refundhandedback:", "voiditem:", "compitem:")):
@@ -23322,6 +23379,26 @@ class DrawerTransactionView(APIView):
         # oversized-amount DB-overflow 500 into a clean 400 while preserving every input the
         # legacy Decimal(str(x)).quantize + `<= 0` guard accepted. (kind stays inline above;
         # SER-1 targets the money field only.)
+        # Heavy26 B: refuse sub-cent amounts instead of silently
+        # rounding them (the serializer quantizes) -- every other
+        # tender lane (staff/session/mark-paid/charge, drawer
+        # open/close) refuses; a rounded pay-out skews the close
+        # expected total against the cash that actually moved.
+        _raw_amt = request.data.get("amount")
+        try:
+            if isinstance(_raw_amt, bool) or not isinstance(
+                    _raw_amt, (int, float, str)):
+                raise ValueError("bad type")
+            _parsed_amt = Decimal(str(_raw_amt).strip())
+            if (not _parsed_amt.is_finite()
+                    or _parsed_amt != _parsed_amt.quantize(
+                        Decimal("0.01"))):
+                raise ValueError("sub-cent amount")
+        except Exception:
+            return Response(
+                {"detail": "amount must be a positive number."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from .serializers import DrawerAmountSerializer
         _amt = DrawerAmountSerializer(data=request.data)
         if not _amt.is_valid():
@@ -23343,8 +23420,16 @@ class DrawerTransactionView(APIView):
         # (unique per tenant schema); replay is checked pre-lock and
         # again under the session lock, and a changed
         # session/kind/amount/reason refuses idempotency_mismatch.
-        idempotency_key = str(
-            request.data.get("idempotency_key") or "").strip()[:128] or None
+        _drawer_raw_key = str(
+            request.data.get("idempotency_key") or "").strip() or None
+        # Heavy26 B: hash long keys (128-char column) instead of
+        # truncating -- truncation aliased distinct movements.
+        idempotency_key = (
+            _drawer_raw_key if _drawer_raw_key is None
+            or len(_drawer_raw_key) <= 128
+            else "drawer:" + hashlib.sha256(
+                _drawer_raw_key.encode()).hexdigest()[:48]
+        )
 
         def _drawer_replay():
             if not idempotency_key:

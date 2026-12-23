@@ -809,6 +809,25 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         raise SessionError(
             "reserved_idempotency_key",
             "This idempotency key prefix is reserved.", 400)
+    # Heavy26 B: hash long keys into the 96-char column instead of
+    # the views truncating at 96 (distinct keys aliased); bind the
+    # tender intent incl. omitted amount (full balance) vs an
+    # explicit partial, which used to replay silently.
+    if idempotency_key:
+        _raw_key = str(idempotency_key).strip()
+        idempotency_key = (
+            _raw_key if len(_raw_key) <= 96
+            else "sesspay:" + hashlib.sha256(
+                _raw_key.encode()).hexdigest()[:48]
+        ) or None
+    _idem_fingerprint = hashlib.sha256("|".join([
+        str(method), str(split_mode),
+        "full" if amount is None else str(_money(amount))
+        if split_mode == "full" else "derived",
+        str(split_key or ""),
+        ",".join(str(i) for i in (item_ids or [])),
+        str(shares or ""), str(customer_id or ""),
+    ]).encode()).hexdigest()
     if split_mode not in ("full", "seat", "item", "equal"):
         raise SessionError("bad_split_mode", "Unknown split mode.", 400)
     if amount is not None and _finite_money(amount) is None:
@@ -845,7 +864,11 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         # queue dropped a real tender, and a second guest's wallet pay
         # reported success with no debit.
         mismatch = (
-            existing.method != method
+            (isinstance(getattr(
+                existing, "idempotency_fingerprint", ""), str)
+             and existing.idempotency_fingerprint
+             and existing.idempotency_fingerprint != _idem_fingerprint)
+            or existing.method != method
             or existing.split_mode != split_mode
             or (existing.customer_id or None) != (customer_id or None)
             or (split_mode == "full" and amount is not None
@@ -965,6 +988,8 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
                 recorded_by_name=recorded_by_name or "",
                 note=(note or "")[:120],
                 idempotency_key=idempotency_key or None,
+                idempotency_fingerprint=(
+                    _idem_fingerprint if idempotency_key else ""),
             )
     except Exception:
         # Cross-session same-key race: the unique constraint fired.

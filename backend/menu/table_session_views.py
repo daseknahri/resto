@@ -372,7 +372,7 @@ class StaffTableSessionPayView(APIView):
                 customer_id=None,
                 recorded_by_user_id=request.user.id,
                 recorded_by_name=getattr(request.user, "name", "") or "",
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                idempotency_key=str(request.data.get("idempotency_key") or "") or None,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
                 note=str(request.data.get("note") or ""),
             )
@@ -588,7 +588,7 @@ class GuestTableSessionActionView(APIView):
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=customer.pk,
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                idempotency_key=str(request.data.get("idempotency_key") or "") or None,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
             )
             session.refresh_from_db()

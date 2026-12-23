@@ -282,7 +282,7 @@ class MarkPaidCashAmountTests(SimpleTestCase):
         order = _order(total=D("100.00"), wallet_amount_paid=D("40.00"))
         resp, mock_op = self._run(
             order, [_wallet_payment("40.00")], "0",
-            body={"cash_amount": "60.00"})
+            body={"cash_amount": "60.00", "idempotency_key": "r11-mp-60"})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["cash_recorded"], "60.00")
         order.mark_paid.assert_called_once()
@@ -298,7 +298,7 @@ class MarkPaidCashAmountTests(SimpleTestCase):
         order = _order(total=D("100.00"), wallet_amount_paid=D("40.00"))
         resp, mock_op = self._run(
             order, [_wallet_payment("40.00")], "0",
-            body={"cash_amount": "100.00"})
+            body={"cash_amount": "100.00", "idempotency_key": "r11-mp-100"})
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(resp.data["code"], "overpay_cash")
         self.assertEqual(resp.data["overpay_cash"], "40.00")
@@ -311,7 +311,7 @@ class MarkPaidCashAmountTests(SimpleTestCase):
         order = _order(total=D("100.00"), wallet_amount_paid=D("40.00"))
         resp, mock_op = self._run(
             order, [_wallet_payment("40.00")], "0",
-            body={"cash_amount": "30.00"})
+            body={"cash_amount": "30.00", "idempotency_key": "r11-mp-30"})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(resp.data["code"], "payment_short")
         mock_op.objects.create.assert_called_once()

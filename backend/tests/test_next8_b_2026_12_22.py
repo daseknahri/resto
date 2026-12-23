@@ -187,7 +187,7 @@ class Next8BPgTests(TransactionTestCase):
         order = self._order(total="80.00", customer=self.customer)
         req = self._staff_req(
             f"/api/owner/orders/{order.id}/mark-paid/",
-            {"cash_amount": "80.00"})
+            {"cash_amount": "80.00", "idempotency_key": "next8-mp-80"})
         with schema_context(SCHEMA):
             resp = OwnerOrderMarkPaidView.as_view()(req, order_id=order.id)
             order.refresh_from_db()

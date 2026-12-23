@@ -576,3 +576,93 @@ describe("OwnerHome — G4b-E (B-31 tenant-tz today, B-35 translated time-ago)",
     expect(text).not.toContain("11111"); // yesterday's (device-date) figures
   });
 });
+
+// Heavy26 B: drawer pay-in/out UI (was API-only) with a bound
+// idempotency key -- a failed attempt retried unchanged reuses the
+// key (server replays), success clears the form.
+describe("OwnerHome - heavy26 drawer movement", () => {
+  let wrapper;
+  const openRoutes = () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/drawer/current/": {
+        data: {
+          open: true,
+          session: { id: 9, status: "open", opening_float: "100.00" },
+          transactions: [
+            { id: 1, kind: "pay_in", amount: "20.00", reason: "Petty cash" },
+          ],
+        },
+      },
+      "/owner/drawer/history/": { data: { sessions: [] } },
+    };
+  };
+  const recordButton = () =>
+    wrapper.findAll("button").find(
+      (b) => b.text().includes("cashDrawer.recordMovement"));
+  const movementCalls = () =>
+    api.post.mock.calls.filter(([url]) => url.includes("/owner/drawer/transaction/"));
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+    api.post.mockImplementation(() => Promise.resolve({ data: {} }));
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("records a pay-out with a bound key and lists movements", async () => {
+    openRoutes();
+    api.post.mockImplementation(() => Promise.resolve({
+      data: { id: 2, kind: "pay_out", amount: "25.00", reason: "Milk supplier" },
+    }));
+    wrapper = mountHome();
+    await flushPromises(); await flushPromises(); await flushPromises();
+    expect(wrapper.text()).toContain("Petty cash");
+    await wrapper.find("#drawer-movement-amount").setValue("25");
+    await wrapper.find("#drawer-movement-reason").setValue("Milk supplier");
+    await recordButton().trigger("click");
+    await flushPromises();
+    expect(movementCalls()).toHaveLength(1);
+    const body = movementCalls()[0][1];
+    expect(body.kind).toBe("pay_out");
+    expect(body.amount).toBe("25.00");
+    expect(body.reason).toBe("Milk supplier");
+    expect(body.idempotency_key).toBeTruthy();
+    expect(wrapper.text()).toContain("Milk supplier");
+    // Form cleared: a second tap posts nothing.
+    await recordButton().trigger("click");
+    await flushPromises();
+    expect(movementCalls()).toHaveLength(1);
+  });
+
+  it("reuses the same key on an unchanged retry after failure", async () => {
+    openRoutes();
+    let attempts = 0;
+    api.post.mockImplementation(() => {
+      attempts += 1;
+      return attempts === 1
+        ? Promise.reject(new Error("network"))
+        : Promise.resolve({
+            data: { id: 3, kind: "pay_out", amount: "10.00", reason: "" },
+          });
+    });
+    wrapper = mountHome();
+    await flushPromises(); await flushPromises(); await flushPromises();
+    await wrapper.find("#drawer-movement-amount").setValue("10");
+    await recordButton().trigger("click");
+    await flushPromises();
+    await recordButton().trigger("click");
+    await flushPromises();
+    expect(movementCalls()).toHaveLength(2);
+    expect(movementCalls()[1][1].idempotency_key)
+      .toBe(movementCalls()[0][1].idempotency_key);
+  });
+});
