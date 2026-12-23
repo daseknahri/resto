@@ -222,6 +222,16 @@ def _strict_invoice_id(invoice_id):
     raise ValueError("Invoice not found.")
 
 
+def _strict_reason(reason, message) -> str:
+    """Next34 A fresh: billing doors str()-coerced a list/dict/int
+    reason into the ledger + audit ("['x']" passed the required-
+    reason gate). The view layer refuses most of these; the service
+    boundary refuses too (next33 B wallet precedent)."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError(message)
+    return reason.strip()
+
+
 def _collectable_cover_exists(tenant_id, period_start) -> bool:
     """Next33 A carried: cover for catch-up minting. An amount-invalid
     row covering the period is unpayable drift, not cover (next31
@@ -293,6 +303,55 @@ def _get_or_create_invoice_for_period(
             "payment_method": "cash",
         },
     )
+    if not _created and invoice.status not in (
+            SubscriptionInvoice.Status.PAID,
+            SubscriptionInvoice.Status.VOID) \
+            and _invoice_amount_invalid(invoice) \
+            and _invoice_period_valid(invoice):
+        # Next34 A carried: an amount-invalid row at the EXACT
+        # anchored period_start blocked its own period forever --
+        # get_or_create returns the drift row (unique tenant+
+        # period_start), so catch-up never billed the period and
+        # only the manual heal door could unblock it. Next33 mints
+        # past an overlapping drift row; the exact-start row heals
+        # in place to the current plan price (the heal cap), with a
+        # conditional update so concurrent syncs audit once. A VOID
+        # write-off and PAID history are never rewritten.
+        _currency = getattr(plan, "currency", "") or "MAD"
+        _note = "Amount healed by catch-up: exact-start drift"
+        _payment_note = (
+            f"{invoice.payment_note} | {_note}"
+            if invoice.payment_note else _note)[:500]
+        _flipped = SubscriptionInvoice.objects.filter(
+            pk=invoice.pk, status=invoice.status,
+            amount=invoice.amount,
+        ).update(
+            amount=amount, currency=_currency, plan=plan,
+            payment_note=_payment_note)
+        if _flipped:
+            AdminAuditLog.objects.create(
+                action="subscription_invoice_amount_healed",
+                actor=None,
+                tenant_id=tenant.id,
+                target_repr=(
+                    f"invoice:{invoice.id} "
+                    f"{getattr(tenant, 'slug', '')}"),
+                metadata={
+                    "old_amount": str(invoice.amount),
+                    "amount": str(amount),
+                    "currency": _currency,
+                    "period_start": period_start.isoformat(),
+                    "period_end": invoice.period_end.isoformat(),
+                    "status": invoice.status,
+                    "reason": "catch-up exact-start drift heal",
+                },
+            )
+            invoice.amount = amount
+            invoice.currency = _currency
+            invoice.plan = plan
+            invoice.payment_note = _payment_note
+        else:
+            invoice.refresh_from_db()
     return invoice, _created
 
 
@@ -1643,6 +1702,13 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         )
         if invoice is None:
             raise ValueError("Invoice not found.")
+        # Next34 A fresh: a non-string note crashed on note[:500]
+        # and a list method stringified into the refusal; text
+        # fields must be text at the service boundary too.
+        if note is not None and not isinstance(note, str):
+            raise ValueError("note must be text.")
+        if method is not None and not isinstance(method, str):
+            raise ValueError("Payment method must be cash or bank_transfer.")
         method = str(method or "cash").strip().lower()
         if method not in PAYMENT_METHODS:
             raise ValueError("Payment method must be cash or bank_transfer.")
@@ -1825,9 +1891,7 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
     money); an already-void invoice returns as-is (idempotent, no
     second audit row).
     """
-    reason = str(reason or "").strip()
-    if not reason:
-        raise ValueError("A reason is required to void an invoice.")
+    reason = _strict_reason(reason, "A reason is required to void an invoice.")
     with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
@@ -1881,9 +1945,7 @@ def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
     reason, returns the invoice to its effective unpaid status,
     audits, and sync re-judges grace/suspension immediately. A
     paid or still-live invoice can never be reissued here."""
-    reason = str(reason or "").strip()
-    if not reason:
-        raise ValueError("A reason is required to reissue an invoice.")
+    reason = _strict_reason(reason, "A reason is required to reissue an invoice.")
     with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
@@ -1948,9 +2010,7 @@ def heal_invoice_period(invoice_id: int, actor, period_end,
     refuses (nothing to heal), and the new span is bounded to a
     monthly period (1-62 days) so a typo cannot mint a free year.
     """
-    reason = str(reason or "").strip()
-    if not reason:
-        raise ValueError("A reason is required to heal an invoice period.")
+    reason = _strict_reason(reason, "A reason is required to heal an invoice period.")
     if isinstance(period_end, str):
         try:
             period_end = date.fromisoformat(period_end.strip())
@@ -2039,9 +2099,7 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
     refuses (reverse first -- collected history is never rewritten)
     and a collectable amount refuses (nothing to heal; repricing a
     live invoice is not this door)."""
-    reason = str(reason or "").strip()
-    if not reason:
-        raise ValueError("A reason is required to heal an invoice amount.")
+    reason = _strict_reason(reason, "A reason is required to heal an invoice amount.")
     if amount is None or isinstance(amount, bool) or isinstance(
             amount, (list, tuple, dict)):
         raise ValueError("amount must be a positive decimal.")
@@ -2147,9 +2205,7 @@ def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
     remaining paid cover (or this period's start), audits, and sync
     re-judges grace/suspension immediately. The original payment
     audit row stays; this adds its reversal counterpart."""
-    reason = str(reason or "").strip()
-    if not reason:
-        raise ValueError("A reason is required to reverse a payment.")
+    reason = _strict_reason(reason, "A reason is required to reverse a payment.")
     with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
