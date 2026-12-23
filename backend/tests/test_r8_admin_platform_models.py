@@ -72,6 +72,7 @@ class PlatformModelRegistrationTests(SimpleTestCase):
         self.assertTrue(_editable_fields(WalletVoucher) <= readonly)
         self.assertNotIn("code", admin.list_display)
         self.assertNotIn("code", admin.search_fields)
-        self.assertIn("code", admin.exclude)
+        # Heavy28-D: only the HMAC hash is stored; it stays excluded.
+        self.assertIn("code_hash", admin.exclude)
         self.assertFalse(admin.has_add_permission(_request()))
         self.assertFalse(admin.has_delete_permission(_request(), None))

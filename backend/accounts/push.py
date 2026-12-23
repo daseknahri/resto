@@ -1060,12 +1060,16 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
     # the dedupe claim so a duplicate enqueue cannot revoke a delivered
     # link; the rider can always re-share (track-link endpoint) if this
     # send then fails.
+    _prev_hash = ""
+    _rotated_hash = ""
     try:
         with schema_context("public"):
             fresh = RideRequest.objects.filter(pk=ride_id).first()
             if fresh is None:
                 return False
+            _prev_hash = fresh.recipient_track_token_hash
             token = fresh.rotate_recipient_track_token()
+            _rotated_hash = fresh.recipient_track_token_hash
     except Exception:
         return False
     body = pool[loc].format(link=_recipient_track_link(token))
@@ -1078,13 +1082,26 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
         )
     except Exception:
         sent = False
-    if not sent and _claimed:
-        try:
-            from django.core.cache import cache
+    if not sent:
+        # Heavy28-D: failed SMS must not kill the previously delivered
+        # track link -- CAS-restore the old hash (never clobber a
+        # newer rider-share rotation).
+        if _prev_hash and _rotated_hash:
+            try:
+                with schema_context("public"):
+                    RideRequest.objects.filter(
+                        pk=ride_id,
+                        recipient_track_token_hash=_rotated_hash,
+                    ).update(recipient_track_token_hash=_prev_hash)
+            except Exception:
+                pass
+        if _claimed:
+            try:
+                from django.core.cache import cache
 
-            cache.delete(_dedupe_key)
-        except Exception:
-            pass
+                cache.delete(_dedupe_key)
+            except Exception:
+                pass
     return bool(sent)
 
 

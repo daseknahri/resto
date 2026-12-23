@@ -42,6 +42,16 @@ def _normalize_phone(phone: str) -> str:
     return digits if len(digits) >= 8 else ""
 
 
+def _scrub_phone(text, phone) -> str:
+    """Heavy28-D: provider error text echoes the recipient number."""
+    out = str(text or "")
+    for variant in {str(phone or ""), "".join(
+            c for c in str(phone or "") if c.isdigit())}:
+        if variant:
+            out = out.replace(variant, _mask_phone(phone))
+    return out
+
+
 def _mask_phone(phone) -> str:
     """R13-G4 (L-18): mask a phone number for logs — last 4 digits only."""
     digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
@@ -98,7 +108,7 @@ def send_order_ready_sms(
             logger.info(
                 "SMS sent: order #%s to %s via Twilio (status %s).",
                 order_number,
-                to_phone,
+                _mask_phone(to_phone),
                 resp.status_code,
             )
             record_notification(channel="sms", event="order.ready", status="sent",
@@ -108,7 +118,7 @@ def send_order_ready_sms(
             logger.warning(
                 "SMS failed: Twilio returned %s — %s",
                 resp.status_code,
-                resp.text[:200],
+                _scrub_phone(resp.text[:200], to_phone),
             )
             record_notification(channel="sms", event="order.ready", status="failed",
                                 recipient=to_phone, detail=tenant_name, reference=str(order_number),
@@ -117,9 +127,9 @@ def send_order_ready_sms(
     except SmsProviderError:
         raise  # propagate so the Celery task retries
     except Exception as exc:  # noqa: BLE001
-        logger.warning("SMS failed: %s", exc)
+        logger.warning("SMS failed: %s", _scrub_phone(exc, to_phone))
         record_notification(channel="sms", event="order.ready", status="failed",
-                            recipient=to_phone, detail=tenant_name, reference=str(order_number), error=str(exc), tenant_id=tenant_id)
+                            recipient=to_phone, detail=tenant_name, reference=str(order_number), error=_scrub_phone(exc, to_phone), tenant_id=tenant_id)
         raise SmsProviderError(f"SMS network/provider error for order #{order_number}") from exc
 
 
@@ -171,14 +181,14 @@ def send_sms(
             record_notification(channel="sms", event=event, status="sent",
                                 recipient=to_phone, reference=str(reference), detail=detail, tenant_id=tenant_id)
             return True
-        logger.warning("SMS failed: Twilio returned %s — %s", resp.status_code, resp.text[:200])
+        logger.warning("SMS failed: Twilio returned %s — %s", resp.status_code, _scrub_phone(resp.text[:200], to_phone))
         record_notification(channel="sms", event=event, status="failed",
                             recipient=to_phone, reference=str(reference), detail=detail,
                             error=f"twilio {resp.status_code}", tenant_id=tenant_id)
         return False
     except Exception as exc:  # noqa: BLE001 — best-effort, never raise
-        logger.warning("SMS failed: %s", exc)
+        logger.warning("SMS failed: %s", _scrub_phone(exc, to_phone))
         record_notification(channel="sms", event=event, status="failed",
                             recipient=to_phone, reference=str(reference), detail=detail,
-                            error=str(exc), tenant_id=tenant_id)
+                            error=_scrub_phone(exc, to_phone), tenant_id=tenant_id)
         return False

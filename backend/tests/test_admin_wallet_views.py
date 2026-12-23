@@ -344,7 +344,9 @@ class AdminWalletVoucherViewTests(SimpleTestCase):
             second = self._post(body)
             self.assertEqual(second.status_code, status.HTTP_200_OK)
             self.assertTrue(second.data.get("idempotent_replay"))
-            self.assertEqual(second.data["codes"], first.data["codes"])
+            # Heavy28-D: codes shown once at mint; replay carries none.
+            self.assertEqual(second.data["codes"], [])
+            self.assertTrue(second.data.get("codes_shown_once"))
             self.assertEqual(mock_voucher_objs.bulk_create.call_count, 1)  # still 1
             self.assertEqual(mock_batch_objs.create.call_count, 1)  # still 1
         finally:
@@ -396,7 +398,9 @@ class AdminWalletVoucherViewTests(SimpleTestCase):
             second = self._post(body)
             self.assertEqual(second.status_code, status.HTTP_200_OK)
             self.assertTrue(second.data.get("idempotent_replay"))
-            self.assertEqual(second.data["codes"], first.data["codes"])
+            # Heavy28-D: codes shown once at mint; replay carries none.
+            self.assertEqual(second.data["codes"], [])
+            self.assertTrue(second.data.get("codes_shown_once"))
             # No second mint despite the cold cache — the durable check stopped it.
             self.assertEqual(mock_voucher_objs.bulk_create.call_count, 1)
             self.assertEqual(mock_batch_objs.create.call_count, 1)

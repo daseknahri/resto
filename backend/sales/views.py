@@ -2347,12 +2347,21 @@ class OwnerReservationDetailView(APIView):
                 from sales.messaging import build_reservation_manage_url, send_reservation_confirmed_email
                 # Heavy27-D rotation-on-resend: the confirmed email carries a
                 # FRESH manage link; the booking-time link is revoked.
+                # Heavy28-D: a failed send CAS-restores the previous
+                # hash so the booking-time link is not killed for nothing.
+                _prev_hash = lead.cancel_token_hash
                 with schema_context(get_public_schema_name()):
                     lead.issue_cancel_token(save=True)
-                send_reservation_confirmed_email(
+                _sent = send_reservation_confirmed_email(
                     tenant, lead,
                     build_reservation_manage_url(tenant, lead.cancel_token),
                 )
+                if not _sent and _prev_hash:
+                    with schema_context(get_public_schema_name()):
+                        Lead.objects.filter(
+                            pk=lead.pk,
+                            cancel_token_hash=lead.cancel_token_hash,
+                        ).update(cancel_token_hash=_prev_hash)
             except Exception:
                 pass
 

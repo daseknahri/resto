@@ -30,6 +30,7 @@ authoritatively-resolved tenant id and a length-bounded, sanitised path.
 
 import hashlib
 import re
+from urllib.parse import parse_qsl, urlencode
 
 from django.core.cache import cache
 from django.http import HttpResponse
@@ -135,6 +136,19 @@ class OGView(View):
         # the body and stored as the cache value, so an unbounded
         # ?path was an unbounded cache-value / response amplifier.
         path = raw_path[:1024]  # validated + bounded
+        # Heavy28-D: the path is reflected into the body and publicly
+        # cached (max-age=600) -- strip credential/PII query params a
+        # shared tracking link may carry (token/phone/code/...), keep
+        # benign params (lang, utm_*) for the canonical/redirect.
+        if "?" in path:
+            _base, _qs = path.split("?", 1)
+            _drop = {"token", "t", "phone", "code", "otp", "secret",
+                     "password", "email", "auth", "signature", "sig",
+                     "key", "session"}
+            _kept = [(k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
+                     if k.lower() not in _drop]
+            path = _base + (f"?{urlencode(_kept)}" if _kept else "")
+        path = path.split("#", 1)[0]
 
         # ── 2. Determine host ─────────────────────────────────────────────────
         # request.get_host() honours X-Forwarded-Host (spoofable upstream), so this
