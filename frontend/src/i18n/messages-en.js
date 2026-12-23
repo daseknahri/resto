@@ -2847,6 +2847,7 @@ waiterPage: {
   shiftAvgPrep: "Avg prep",
   shiftPeriod: "Last {hours} hours",
   shiftHint: "Choose a shift start time and tap Load.",
+  shiftSummaryFailed: "Failed to load shift summary. Check the connection and retry.",
   mustClockInFirst: "Please clock in first — the Clock in button is at the top of this page.",
   orderSentToKitchen: "Order sent to the kitchen.",
   newOrderBtn: "New order",

@@ -384,6 +384,27 @@ class StaffTableSessionPayView(APIView):
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
+def _closed_on_q(today, reason):
+    """Z-report dating (harden24-D): a walkout/void belongs to the
+    day it was force-closed (dirty_at), not the day the sitting
+    opened -- a session opened yesterday and walked out today is
+    today's shrinkage, and one opened today but walked out tomorrow
+    is not. Legacy rows without dirty_at fall back to creation date.
+    """
+    from django.db.models import Q
+    return Q(close_reason=reason) & (
+        Q(dirty_at__date=today)
+        | Q(dirty_at__isnull=True, created_at__date=today))
+
+
+def _paid_on_q(today):
+    """Sessions paid today by paid_at (legacy fallback: creation)."""
+    from django.db.models import Q
+    return Q(close_reason="paid") & (
+        Q(paid_at__date=today)
+        | Q(paid_at__isnull=True, created_at__date=today))
+
+
 class StaffTableSessionZSummaryView(APIView):
     """GET /api/staff/table-sessions/z-summary/ -- session layer of the
     Z-report. Money itself is already in OwnerZReport via round ledgers;
@@ -400,6 +421,11 @@ class StaffTableSessionZSummaryView(APIView):
                             status=status.HTTP_403_FORBIDDEN)
         today = timezone.localdate()
         sessions = TableSession.objects.filter(created_at__date=today)
+        # Walkouts/voids/paid date by when they closed (harden24-D),
+        # which may be a different day than the sitting opened.
+        closed_today = TableSession.objects.filter(
+            _closed_on_q(today, "walkout") | _closed_on_q(today, "void")
+            | _paid_on_q(today))
         from .models import SessionPayment
         payments = SessionPayment.objects.filter(created_at__date=today)
         # P0-5: branch-scoped staff see only their branch's aggregates.
@@ -411,6 +437,7 @@ class StaffTableSessionZSummaryView(APIView):
                              | _Q(table__section__branch_id__isnull=True)
                              | _Q(table__section__isnull=True))
                 sessions = sessions.filter(_branch_q)
+                closed_today = closed_today.filter(_branch_q)
                 payments = payments.filter(
                     _Q(session__table__section__branch_id__in=_bids)
                     | _Q(session__table__section__branch_id__isnull=True)
@@ -430,14 +457,15 @@ class StaffTableSessionZSummaryView(APIView):
         return Response({
             "date": today.isoformat(),
             "sessions_opened": sessions.count(),
-            "sessions_paid": sessions.filter(status__in=["paid", "dirty", "closed"],
-                                             close_reason="paid").count(),
-            "walkouts": sessions.filter(close_reason="walkout").count(),
+            "sessions_paid": closed_today.filter(
+                status__in=["paid", "dirty", "closed"],
+                close_reason="paid").count(),
+            "walkouts": closed_today.filter(close_reason="walkout").count(),
             "walkout_amount": str(sum(
                 (svc.bill(s_)["balance"] for s_ in
-                 sessions.filter(close_reason="walkout")),
+                 closed_today.filter(close_reason="walkout")),
                 Decimal("0"))),
-            "voids": sessions.filter(close_reason="void").count(),
+            "voids": closed_today.filter(close_reason="void").count(),
             "live_now": live_qs.count(),
             "payments_by_method": by_method,
             "split_payments": payments.exclude(split_mode="full").count(),

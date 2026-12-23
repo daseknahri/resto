@@ -43,7 +43,13 @@
     <!-- Error -->
     <div v-if="waiter.shiftSummaryError" class="flex items-start gap-2 rounded-2xl border border-red-500/30 bg-red-500/8 px-4 py-3" role="alert">
       <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
-      <p class="flex-1 text-sm text-red-300">{{ waiter.shiftSummaryError }}</p>
+      <p class="flex-1 text-sm text-red-300">{{ waiter.shiftSummaryError === 'shift_summary_failed' ? t('waiterPage.shiftSummaryFailed') : waiter.shiftSummaryError }}</p>
+      <button
+        type="button"
+        class="ui-press shrink-0 rounded-lg px-2 py-0.5 text-xs font-medium text-slate-300 underline hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-500/60 disabled:opacity-50"
+        :disabled="waiter.shiftSummaryLoading"
+        @click="emit('refresh')"
+      >{{ waiter.shiftSummaryLoading ? t('waiterPage.shiftLoading') : t('waiterPage.retry') }}</button>
     </div>
 
     <!-- Stats grid -->
@@ -65,7 +71,7 @@
     </div>
 
     <!-- Period caption -->
-    <p v-if="waiter.shiftSummary" class="text-center text-xs text-slate-500 tabular-nums">
+    <p v-if="waiter.shiftSummary && !waiter.shiftSummaryError" class="text-center text-xs text-slate-500 tabular-nums">
       {{ t('waiterPage.shiftPeriod', { hours: waiter.shiftSummary.period_hours }) }}
     </p>
 

@@ -101,6 +101,15 @@ def build_snapshot(order, profile, tenant_name=""):
     total_ht = sum((_dec(b["net_ht"]) for b in breakdown), Decimal(0))
     total_tva = sum((_dec(b["tva_amount"]) for b in breakdown), Decimal(0))
 
+    # Harden24-D: explicit residual so printed rows reconcile exactly:
+    # gross lines - discount + delivery + tip + other_adjustment
+    # == total_ttc. Non-zero when totals were recomputed elsewhere
+    # (void/comp) or carry a charge outside lines/discount/fees.
+    other_adjustment = (
+        _dec(order.total) - (gross_total - discount
+                             + _dec(order.delivery_fee)
+                             + _dec(order.tip_amount))
+    ).quantize(_CENT, ROUND_HALF_UP)
     payments = [
         {"method": p.method, "amount": _money(p.amount)}
         for p in order.payments.all()
@@ -123,6 +132,7 @@ def build_snapshot(order, profile, tenant_name=""):
         "currency": order.currency or "MAD",
         "lines": lines,
         "discount": _money(discount),
+        "other_adjustment": _money(other_adjustment),
         "delivery_fee": _money(order.delivery_fee),
         "tip_amount": _money(order.tip_amount),
         "total_ttc": _money(order.total),
@@ -139,7 +149,6 @@ def issue_receipt(order, profile, tenant_name="", user_id=None):
     existing = FiscalReceipt.objects.filter(order=order).first()
     if existing is not None:
         return existing, False
-    snapshot = build_snapshot(order, profile, tenant_name=tenant_name)
     year = timezone.localtime().year
     with transaction.atomic():
         # Re-check under lock: two concurrent issues for the same order must
@@ -154,6 +163,10 @@ def issue_receipt(order, profile, tenant_name="", user_id=None):
         )
         counter.last_number += 1
         counter.save(update_fields=["last_number", "updated_at"])
+        # Snapshot AFTER the counter lock (harden24-D): issuers are
+        # serialized, so a concurrent issue cannot freeze a snapshot
+        # taken before the winning issue committed.
+        snapshot = build_snapshot(order, profile, tenant_name=tenant_name)
         receipt = FiscalReceipt.objects.create(
             order=order,
             year=year,
@@ -234,17 +247,34 @@ def render_receipt_pdf(receipt) -> bytes:
         line(str(item.get("name", ""))[:48], dy=0)
         line(str(item.get("qty", "")), dy=0, align_x=120 * mm)
         line(f"{_dec(item.get('unit_price')):.2f}", dy=0, align_x=140 * mm)
-        line(f"{_dec(item.get('paid_ttc')):.2f}", dy=6 * mm, align_x=165 * mm)
+        gross = item.get('gross_ttc')
+        line(f"{_dec(gross if gross is not None else item.get('paid_ttc')):.2f}",
+             dy=6 * mm, align_x=165 * mm)
         if y < 45 * mm:
             c.showPage()
             y = height - 20 * mm
     y -= 2 * mm
-    if _dec(s.get("discount")) > 0:
+    _gross_mode = any(i.get("gross_ttc") is not None
+                      for i in s.get("lines", []))
+    if _gross_mode and _dec(s.get("discount")) > 0:
         line(f"Remise: -{money(s['discount'])}")
     if _dec(s.get("delivery_fee")) > 0:
         line(f"Frais de livraison: {money(s['delivery_fee'])}")
     if _dec(s.get("tip_amount")) > 0:
         line(f"Pourboire: {money(s['tip_amount'])}")
+    # Legacy snapshots have no other_adjustment: derive the residual
+    # (gross lines when present, else paid lines which already net
+    # the discount -- then the Remise row above would double-count,
+    # so only derive when gross lines exist).
+    _adj = s.get("other_adjustment")
+    if _adj is None and _gross_mode:
+        _adj = _dec(s.get("total_ttc")) - (
+            sum((_dec(i.get("gross_ttc")) for i in s.get("lines", [])),
+                Decimal(0))
+            - _dec(s.get("discount")) + _dec(s.get("delivery_fee"))
+            + _dec(s.get("tip_amount")))
+    if _adj is not None and _dec(_adj) != 0:
+        line(f"Ajustement: {money(_adj)}")
     label = s.get("vat_label") or "TVA"
     for b in s.get("tva_breakdown", []):
         if _dec(b.get("rate")) > 0:

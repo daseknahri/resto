@@ -41,6 +41,29 @@ export function setPaperWidth(value) {
 
 const money = (v) => `${(Number(v) || 0).toFixed(2)}`;
 
+// Harden24-D facture reconciliation: snapshot paid_ttc lines already
+// net the discount, so printing them AND a Remise row subtracted the
+// discount twice (rows summed below TOTAL TTC). Print gross_ttc
+// lines + Remise + delivery + tip + adjustment == TOTAL TTC.
+// Legacy snapshots without gross_ttc keep paid lines and suppress
+// the Remise row; the adjustment is then the residual to total.
+export function receiptRowMath(receipt) {
+  const lines = receipt.lines || [];
+  const grossMode = lines.some((l) => l.gross_ttc != null);
+  const lineAmount = (l) => (grossMode ? l.gross_ttc ?? l.paid_ttc : l.paid_ttc);
+  const linesSum = lines.reduce((a, l) => a + (Number(lineAmount(l)) || 0), 0);
+  const discount = Number(receipt.discount) || 0;
+  const delivery = Number(receipt.delivery_fee) || 0;
+  const tip = Number(receipt.tip_amount) || 0;
+  const total = Number(receipt.total_ttc) || 0;
+  const adjustment = receipt.other_adjustment != null
+    ? Number(receipt.other_adjustment) || 0
+    : Math.round((total - (linesSum - (grossMode ? discount : 0)
+        + delivery + tip)) * 100) / 100;
+  return { grossMode, lineAmount, showDiscount: grossMode && discount > 0,
+           adjustment };
+}
+
 function ticketShell({ title, widthMm, locale = "fr", body }) {
   const paper = PAPER_WIDTHS[normalizePaperWidth(widthMm)];
   const rtl = locale === "ar" || locale === "ary";
@@ -139,10 +162,11 @@ export function buildFiscalReceiptHtml(receipt, { widthMm = 80, locale = "fr", l
       : "",
   ].join("");
 
+  const rowMath = receiptRowMath(receipt);
   const rows = (receipt.lines || []).map((line) => `
     <tr>
       <td>${line.qty}x ${escapeHtml(line.name)}${line.comped ? ` (${escapeHtml(labels.comped || "offert")})` : ""}</td>
-      <td class="r">${money(line.paid_ttc)}</td>
+      <td class="r">${money(rowMath.lineAmount(line))}</td>
     </tr>`).join("");
 
   const label = receipt.vat_label || "TVA";
@@ -154,8 +178,10 @@ export function buildFiscalReceiptHtml(receipt, { widthMm = 80, locale = "fr", l
     .join("");
 
   const extra = [
-    Number(receipt.discount) > 0
+    rowMath.showDiscount
       ? `<tr><td>${escapeHtml(labels.discount || "Remise")}</td><td class="r">-${money(receipt.discount)}</td></tr>` : "",
+    rowMath.adjustment !== 0
+      ? `<tr><td>${escapeHtml(labels.adjustment || "Ajustement")}</td><td class="r">${money(rowMath.adjustment)}</td></tr>` : "",
     Number(receipt.delivery_fee) > 0
       ? `<tr><td>${escapeHtml(labels.delivery || "Livraison")}</td><td class="r">${money(receipt.delivery_fee)}</td></tr>` : "",
     Number(receipt.tip_amount) > 0
@@ -245,13 +271,15 @@ export function buildEscPosReceipt(receipt, { widthMm = 80, drawerKick = false }
   if (issued) line(issued);
   if (receipt.customer_name) line(`Client: ${receipt.customer_name}`);
   line("-".repeat(chars));
+  const rowMath = receiptRowMath(receipt);
   for (const item of receipt.lines || []) {
-    row(`${item.qty}x ${item.name}`, money(item.paid_ttc));
+    row(`${item.qty}x ${item.name}`, money(rowMath.lineAmount(item)));
   }
   // Reconciling rows (harden23-B): without these the ESC/POS lines
   // do not add up to TOTAL TTC whenever a discount, delivery fee or
   // tip is present -- the HTML facture already prints them.
-  if (Number(receipt.discount) > 0) row("Remise", `-${money(receipt.discount)}`);
+  if (rowMath.showDiscount) row("Remise", `-${money(receipt.discount)}`);
+  if (rowMath.adjustment !== 0) row("Ajustement", money(rowMath.adjustment));
   if (Number(receipt.delivery_fee) > 0) row("Livraison", money(receipt.delivery_fee));
   if (Number(receipt.tip_amount) > 0) row("Pourboire", money(receipt.tip_amount));
   line("-".repeat(chars));
