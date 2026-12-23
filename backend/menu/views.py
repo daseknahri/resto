@@ -6929,8 +6929,15 @@ def _refund_due_map(rows):
     cancel-refund row for the same tender recorded after the
     hand-back (late reversal/correction) stayed invisible. The
     marker note attests the handed amount, so due = refund rows
-    minus handed amounts per tender. A legacy marker without a
-    parseable amount still blanket-nets its tender.
+    minus handed amounts per tender.
+    Next25 B carried: a legacy marker without a parseable amount
+    still blanket-netted its tender forever. It now covers only
+    the refund rows that existed before it (by row id), so a later
+    refund row surfaces as a remainder. A legacy marker with no
+    row id (unsaved row) keeps the old blanket behaviour.
+    Next25 B fresh: only zero-amount rows are markers -- a positive
+    payment row carrying a client-supplied refundhandedback: key
+    and an attesting note hid the refund due.
     Returns (due, marked_methods, handed_by_method).
     """
     import re as _re
@@ -6939,9 +6946,13 @@ def _refund_due_map(rows):
     handed = {}
     blanket = set()
     marked_methods = set()
+    _refunds = []  # (method, amount due, row id)
+    _legacy = []  # (method, marker row id)
     for _p in rows:
         _key = str(getattr(_p, "idempotency_key", "") or "")
         if _key.startswith("refundhandedback:"):
+            if _finite_money(_p.amount) != 0:
+                continue  # forged marker on a real payment row
             marked_methods.add(_p.method)
             _m = _re.search(
                 r"refund handed back: ([0-9]+(?:\.[0-9]+)?)\s*$",
@@ -6950,12 +6961,30 @@ def _refund_due_map(rows):
                 handed[_p.method] = (
                     handed.get(_p.method, Decimal("0"))
                     + _finite_money(_m.group(1)))
-            else:
+            elif getattr(_p, "id", None) is None:
                 blanket.add(_p.method)
+            else:
+                _legacy.append((_p.method, _p.id))
         elif _key.startswith("cancelcashrefund:"):
             _amt = _finite_money(_p.amount)
             if _amt < 0:
                 due[_p.method] = due.get(_p.method, Decimal("0")) - _amt
+                _refunds.append((_p.method, -_amt, getattr(_p, "id", None)))
+    _legacy_covered = {}
+    for _method, _marker_id in _legacy:
+        # Coverage = refund rows for this tender recorded before the
+        # legacy hand-back; max over markers, never summed (a second
+        # legacy marker re-covers the same rows).
+        _covered = sum(
+            (_amt for _m2, _amt, _rid in _refunds
+             if _m2 == _method and _rid is not None and _rid < _marker_id),
+            Decimal("0"))
+        if _covered > _legacy_covered.get(_method, Decimal("0")):
+            _legacy_covered[_method] = _covered
+    for _method, _covered in _legacy_covered.items():
+        # Attested remainder markers written after the legacy one
+        # add on top of its coverage (endpoint cumulative key).
+        handed[_method] = handed.get(_method, Decimal("0")) + _covered
     for _method in list(due):
         if _method in blanket:
             due.pop(_method)

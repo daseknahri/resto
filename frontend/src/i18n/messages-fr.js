@@ -7424,6 +7424,16 @@ adminBilling: {
   voiding: "Annulation...",
   voided: "Facture annulee.",
   voidPrompt: "Motif d'annulation de cette facture (abandon, audite) :",
+  periodInvalid: "Periode invalide",
+  healPeriod: "Corriger la periode",
+  healing: "Correction...",
+  healPromptEnd: "Date de fin de periode correcte (AAAA-MM-JJ) pour",
+  healPromptReason: "Motif de correction de la periode de cette facture (audite) :",
+  healed: "Periode corrigee.",
+  reissueInvoice: "Reemettre la facture",
+  reissuing: "Reemission...",
+  reissuePrompt: "Motif de reemission de cette facture (audite) :",
+  reissued: "Facture reemise.",
 },
 
 thermal: {

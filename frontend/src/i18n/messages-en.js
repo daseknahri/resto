@@ -7436,6 +7436,16 @@ adminBilling: {
   voiding: "Voiding...",
   voided: "Invoice voided.",
   voidPrompt: "Reason for voiding this invoice (write-off, audited):",
+  periodInvalid: "Invalid period",
+  healPeriod: "Heal period",
+  healing: "Healing...",
+  healPromptEnd: "Correct period end date (YYYY-MM-DD) for",
+  healPromptReason: "Reason for healing this invoice period (audited):",
+  healed: "Period healed.",
+  reissueInvoice: "Reissue invoice",
+  reissuing: "Reissuing...",
+  reissuePrompt: "Reason for reissuing this invoice (audited):",
+  reissued: "Invoice reissued.",
 },
 
 thermal: {

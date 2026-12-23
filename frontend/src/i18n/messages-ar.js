@@ -7487,7 +7487,17 @@ Object.assign(arabicMessages, {
   "voidInvoice": "إلغاء الفاتورة",
   "voiding": "جار الإلغاء...",
   "voided": "تم إلغاء الفاتورة.",
-  "voidPrompt": "سبب إلغاء هذه الفاتورة (شطب، مدقق):"
+  "voidPrompt": "سبب إلغاء هذه الفاتورة (شطب، مدقق):",
+  "periodInvalid": "فترة غير صالحة",
+  "healPeriod": "إصلاح الفترة",
+  "healing": "جارٍ الإصلاح...",
+  "healPromptEnd": "تاريخ نهاية الفترة الصحيح (YYYY-MM-DD) لـ",
+  "healPromptReason": "سبب إصلاح فترة هذه الفاتورة (مدقق):",
+  "healed": "تم إصلاح الفترة.",
+  "reissueInvoice": "إعادة إصدار الفاتورة",
+  "reissuing": "جارٍ إعادة الإصدار...",
+  "reissuePrompt": "سبب إعادة إصدار هذه الفاتورة (مدقق):",
+  "reissued": "تمت إعادة إصدار الفاتورة.",
 },
 
 thermal: {
