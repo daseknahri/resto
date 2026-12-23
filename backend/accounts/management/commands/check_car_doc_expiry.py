@@ -7,9 +7,9 @@ Expire sweep:  driver_car_approved=True + (licence_expiry < today OR
                insurance_expiry < today) → set car_approved=False + push.
                Natural idempotency: de-approved drivers leave the filter set.
 
-Warning sweep: driver_car_approved=True + expiry in [today+12, today+14] →
-               push warning (no DB state change; 3-day window absorbs a missed
-               daily run). Next14 C carried (doc-notify rate): one warning
+Warning sweep: driver_car_approved=True + expiry in [today, today+14] →
+               push warning (no DB state change). Next14 C carried
+               (doc-notify rate): one warning
                per (driver, doc, expiry date) via a cache claim, so the
                window no longer re-pushes on up to 3 consecutive days; a
                failed/undelivered push releases the claim for a retry.
@@ -23,7 +23,11 @@ from django.core.management.base import BaseCommand
 from django.db.models import Q
 from django.utils.timezone import now as _now
 
-WARN_WINDOW_MIN = 12  # days before expiry: start of warning window
+# Next22 C carried: the window used to start at 12 days out, so a doc
+# approved inside it (or a cron down across it) got no warning at all
+# before de-approval. Any future expiry within the max warns, once
+# per expiry date (claim below).
+WARN_WINDOW_MIN = 0  # days before expiry: start of warning window
 WARN_WINDOW_MAX = 14  # days before expiry: end of warning window
 
 
