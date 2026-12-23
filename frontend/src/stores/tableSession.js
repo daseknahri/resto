@@ -102,6 +102,7 @@ export const useTableSessionStore = defineStore("tableSession", {
     async pay(sessionId, { method, amount = null, splitMode = "full",
       splitKey = "", itemIds = null, shares = null, customerId = null,
       intentKey = null } = {}) {
+      method = String(method || "").toLowerCase();
       const body = {
         method,
         split_mode: splitMode,
@@ -125,7 +126,12 @@ export const useTableSessionStore = defineStore("tableSession", {
       };
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         const queued = await queueOffline();
-        this.lastErrorCode = queued ? "queued_offline" : "queue_full";
+        // Wallet offline is a refusal, not a full queue (harden23-B):
+        // naming it queue_full sends the waiter chasing the queue
+        // instead of taking cash/card or the guest's phone payment.
+        this.lastErrorCode = queued
+          ? "queued_offline"
+          : method === "wallet" ? "wallet_offline_refused" : "queue_full";
         return { data: null, errorCode: this.lastErrorCode, queued };
       }
       try {
@@ -139,7 +145,9 @@ export const useTableSessionStore = defineStore("tableSession", {
       } catch (err) {
         if (!err?.response) {
           const queued = await queueOffline();
-          this.lastErrorCode = queued ? "queued_offline" : "queue_full";
+          this.lastErrorCode = queued
+            ? "queued_offline"
+            : method === "wallet" ? "wallet_offline_refused" : "queue_full";
           return { data: null, errorCode: this.lastErrorCode, queued };
         }
         this.lastErrorCode = err?.response?.data?.code ?? null;

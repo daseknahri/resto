@@ -387,7 +387,11 @@ export const useWaiterStore = defineStore("waiter", {
     // the same staff-identity binding. Wallet is NEVER queued (server
     // ledger; double-spend risk) -- caller must refuse it offline.
     enqueueSessionOp(op) {
-      if (!op || op.method === "wallet" || op.body?.method === "wallet") return false;
+      // Case-insensitive (harden23-B): the BE lowercases method, so a
+      // "Wallet"/"WALLET" tender queued here would replay into a 403
+      // and drop -- wallet must be refused offline in any case.
+      const _method = String(op?.method ?? op?.body?.method ?? "").toLowerCase();
+      if (!op || _method === "wallet") return false;
       // Dedup: same intent key, or same non-pay action on same target
       // (double-tap confirm/clean must not queue a second 409).
       const dup = this.offlineQueue.some((e) =>

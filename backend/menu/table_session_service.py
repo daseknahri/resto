@@ -631,6 +631,38 @@ def _split_remaining(session, mode, shares):
         out[key] = (_money(allocated[key]), _money(amount - allocated[key]))
     return out
 
+def _allocate_cents(basis, weights):
+    """Split ``basis`` across ``weights`` in whole centimes.
+
+    Largest-remainder allocation: every share is >= 0 and the shares
+    sum to the basis exactly, even when the basis is a few centimes
+    across many shares. The old ROUND_HALF_UP-per-share plus
+    first/last-absorbs-drift math minted negative shares there
+    (0.25 split 50 ways gave share 1 = -0.24 and the rest summed
+    above the bill -- harden23-B). Zero/negative weights fall back
+    to equal weights so a tip-only basis still sums to the basis.
+    """
+    weights = [max(Decimal("0"), _money(w)) for w in weights]
+    if not weights:
+        return []
+    total_cents = int((_money(basis) * 100).to_integral_value(
+        rounding=ROUND_HALF_UP))
+    if total_cents <= 0:
+        return [Decimal("0.00")] * len(weights)
+    weight_sum = sum(weights, Decimal("0"))
+    if weight_sum <= 0:
+        weights = [Decimal("1")] * len(weights)
+        weight_sum = Decimal(len(weights))
+    raw = [Decimal(total_cents) * w / weight_sum for w in weights]
+    cents = [int(r) for r in raw]  # floor; raw is never negative
+    leftover = total_cents - sum(cents)
+    order = sorted(range(len(weights)),
+                   key=lambda i: (-(raw[i] - cents[i]), i))
+    for i in order[:leftover]:
+        cents[i] += 1
+    return [(Decimal(c) / 100).quantize(CENT) for c in cents]
+
+
 def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     """Server-computed split shares. Amounts are never trusted from client."""
     b = bill(session)
@@ -643,9 +675,7 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         if n is None:
             raise SessionError("bad_shares", "shares must be 1..50.", 400)
         basis = _split_basis(session, "equal", balance)
-        base = (basis / n).quantize(CENT, rounding=ROUND_HALF_UP)
-        amounts = [base] * n
-        amounts[0] = _money(basis - base * (n - 1))
+        amounts = _allocate_cents(basis, [Decimal("1")] * n)
         remaining = _split_remaining(
             session, "equal",
             [(f"equal:{i + 1}/{n}", a) for i, a in enumerate(amounts)])
@@ -668,28 +698,24 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         numbered = sorted(s for s in seat_totals if s > 0)
         shared = seat_totals.pop(0, Decimal("0"))
         if numbered and shared:
-            each = (shared / len(numbered)).quantize(CENT, rounding=ROUND_HALF_UP)
-            for s_ in numbered:
-                seat_totals[s_] += each
-            seat_totals[numbered[0]] += shared - each * len(numbered)
+            # Cent-exact shared spread (harden23-B): per-seat HALF_UP
+            # plus first-seat drift pushed the first seat negative
+            # when the shared amount was a few centimes.
+            for s_, part in zip(
+                    numbered,
+                    _allocate_cents(shared, [Decimal("1")] * len(numbered))):
+                seat_totals[s_] += part
         elif shared:
             seat_totals[0] = shared
         # Scale food subtotals to the split basis (promo/tip), stable as
-        # seats pay. Rounding drift lands on the last seat deterministically
-        # so the seats always sum to the basis (no stranded cent).
-        food_total = sum(seat_totals.values(), Decimal("0"))
+        # seats pay. Cent-exact allocation: seats are never negative
+        # and always sum to the basis (no stranded cent, harden23-B).
         basis = _split_basis(session, "seat", balance)
-        amounts = {}
-        for seat in sorted(seat_totals):
-            amount = seat_totals[seat]
-            if food_total > 0:
-                amount = (amount * basis / food_total).quantize(
-                    CENT, rounding=ROUND_HALF_UP)
-            amounts[seat] = _money(amount)
-        if amounts and food_total > 0:
-            drift = _money(basis - sum(amounts.values(), Decimal("0")))
-            last = sorted(amounts)[-1]
-            amounts[last] = _money(amounts[last] + drift)
+        ordered_seats = sorted(seat_totals)
+        amounts = dict(zip(
+            ordered_seats,
+            _allocate_cents(basis, [seat_totals[s] for s in ordered_seats]),
+        ))
         remaining = _split_remaining(
             session, "seat",
             [(f"seat:{seat}", amounts[seat]) for seat in sorted(amounts)])
@@ -737,6 +763,13 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         if food_total > 0 and b["total"] != food_total:
             amount = (raw_total * b["total"] / food_total).quantize(
                 CENT, rounding=ROUND_HALF_UP)
+        # Picking every still-unpaid item settles the exact remaining
+        # balance (harden23-B): per-pick rounding otherwise strands a
+        # centime (3.33 x 3 on a 10.00 bill) behind the paid-item
+        # lock, and the session can never reach PAID by item split.
+        unpaid_ids = {it.id for it in items} - paid_items
+        if unpaid_ids and set(wanted) >= unpaid_ids:
+            amount = balance
         return {"mode": mode, "balance": str(balance),
                 "items": rows, "amount": str(_money(min(amount, balance)))}
 
