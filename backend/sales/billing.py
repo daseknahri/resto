@@ -605,11 +605,21 @@ def catchup_blocked_by_cleared_price(tenant, today: date | None = None) -> bool:
     period_start = anchor
     walked = 0
     while period_start <= today and walked < 600:
-        covered = SubscriptionInvoice.objects.filter(
-            tenant_id=tenant.id,
-            period_start__lte=period_start,
-            period_end__gt=period_start,
-        ).exists()
+        # Next31 A fresh: an amount-invalid row covering the
+        # elapsed period counted as cover, so a downgrade was not
+        # blocked while the current price was cleared -- the
+        # elapsed higher-tier period was lost (drift is unpayable
+        # and reprice skips it). Only collectable cover (or a VOID
+        # write-off) unblocks.
+        covered = any(
+            i.status == SubscriptionInvoice.Status.VOID
+            or not _invoice_amount_invalid(i)
+            for i in SubscriptionInvoice.objects.filter(
+                tenant_id=tenant.id,
+                period_start__lte=period_start,
+                period_end__gt=period_start,
+            )
+        )
         if not covered:
             return True
         period_start = add_one_month(period_start, anchor_day)
@@ -2038,6 +2048,15 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
                 "before healing its amount.")
         if invoice_amount_value(invoice.amount) > 0:
             raise ValueError("This invoice amount is already collectable.")
+        # Next31 A carried: heal had no plan-price cap -- a 0.00
+        # drift row could be healed to any amount and collected.
+        # Cap at the invoice plan's price when priced; a cleared
+        # plan price leaves the operator's audited amount as-is.
+        _cap = plan_amount(getattr(invoice, "plan", None))
+        if _cap > 0 and new_amount > _cap:
+            raise ValueError(
+                "Healed amount must not exceed the plan price "
+                f"({_cap} {invoice.currency}).")
         old_amount = invoice.amount
         invoice.amount = new_amount
         note = f"Amount healed: {reason}"
