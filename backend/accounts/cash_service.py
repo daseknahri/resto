@@ -519,6 +519,26 @@ def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
         if existing.status in _TERMINAL_HANDIN_STATUSES:
             candidate = f"{key}:retry:{existing.id}"[:120]
             continue
+        if existing.status == DriverCashHandIn.Status.PENDING:
+            # Next26 C fresh: a stale/future pending hand-in reserves
+            # nothing, is hidden from the board (next25) and its
+            # confirm expires+refuses (next24/25) -- replaying it
+            # handed the driver a dead code forever. Expire it (the
+            # sweep rule) and mint fresh under a derived key, exactly
+            # like a terminal row.
+            _now = timezone.now()
+            _created = getattr(existing, "created_at", None)
+            if _created is not None and (
+                    _created <= _now - HANDIN_TTL
+                    or _created > _now + HANDIN_FUTURE_SKEW):
+                DriverCashHandIn.objects.filter(
+                    pk=existing.pk,
+                    status=DriverCashHandIn.Status.PENDING,
+                ).update(
+                    status=DriverCashHandIn.Status.EXPIRED,
+                    resolved_at=_now)
+                candidate = f"{key}:retry:{existing.id}"[:120]
+                continue
         return existing, candidate
     raise CashHandInError("Could not allocate a hand-in, try again.", code="retry")
 
