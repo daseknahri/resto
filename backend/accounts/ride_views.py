@@ -837,7 +837,7 @@ class RideRateView(APIView):
 
 # Tip guardrails: a tip is optional, positive, and bounded so a fat-fingered or
 # malicious amount can't drain a wallet. Mirrors the courier-fare decimal scale.
-from decimal import Decimal as _Decimal, ROUND_HALF_UP as _ROUND_HALF_UP
+from decimal import Decimal as _Decimal
 
 _TIP_MAX = _Decimal("1000.00")
 _TIP_CENT = _Decimal("0.01")
@@ -872,11 +872,17 @@ class RideTipView(APIView):
             # which previously escaped as a 500 on a money endpoint.
             if isinstance(request.data.get("amount"), bool):
                 raise ValueError("bool amount")
-            amount = _Decimal(str(request.data.get("amount", "")).strip()).quantize(
-                _TIP_CENT, rounding=_ROUND_HALF_UP
-            )
+            # Next34 B carried: HALF_UP quantize rounded a sub-cent
+            # tip (10.015 -> 10.02 wallet debit/credit, 0.005 ->
+            # 0.01) at the view before the wallet boundary refused
+            # it (next33). Refuse sub-cent like every money lane;
+            # bound before quantize so huge values refuse cleanly.
+            amount = _Decimal(str(request.data.get("amount", "")).strip())
             if not amount.is_finite():
                 raise ValueError("non-finite amount")
+            if amount <= _TIP_MAX and amount != amount.quantize(_TIP_CENT):
+                raise ValueError("sub-cent amount")
+            amount = amount.quantize(_TIP_CENT)
         except Exception:
             return Response(
                 {"detail": "Tip amount must be a number.", "code": "bad_amount"},
