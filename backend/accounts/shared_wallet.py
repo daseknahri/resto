@@ -84,13 +84,41 @@ def _require_p2_tenant(tenant_id):
         raise WalletError("wallet is not available on the menu+WhatsApp product")
 
 
+def _existing_group(group_key, kind, legs, *, customer_id=None,
+                    tenant_id=None):
+    """Existing legs under ``group_key`` if they are THIS post replayed.
+
+    Harden23 C fresh: ``_post`` returned whatever legs already existed
+    under a group key -- a counter top-up whose key collided with an
+    owner-payout group credited the client wallet and posted no owner
+    leg (unbacked money; the group still summed to zero). A replay is
+    only a replay when kind, legs, customer and tenant all match;
+    anything else is a key collision and refuses.
+    """
+    existing = list(SharedWalletEntry.objects.filter(group_key=group_key))
+    if not existing:
+        return None
+    expected = sorted(
+        (account, amount) for account, amount in legs if amount != 0)
+    actual = sorted((e.account, e.signed_amount) for e in existing)
+    if (
+        actual != expected
+        or any(e.kind != kind for e in existing)
+        or any(e.customer_id != customer_id for e in existing)
+        or any(e.tenant_id != tenant_id for e in existing)
+    ):
+        raise WalletError("idempotency key collision: different journal group")
+    return existing
+
+
 def _post(group_key, kind, legs, *, customer_id=None, tenant_id=None,
           actor_user_id=None, reference="", note=""):
     """Idempotent double-entry post. legs: [(account, signed Decimal)]."""
     if sum((a for _, a in legs), Decimal("0")) != Decimal("0.00"):
         raise WalletError("ledger group does not balance")
-    existing = list(SharedWalletEntry.objects.filter(group_key=group_key))
-    if existing:
+    existing = _existing_group(
+        group_key, kind, legs, customer_id=customer_id, tenant_id=tenant_id)
+    if existing is not None:
         return existing
     return [SharedWalletEntry.objects.create(
         group_key=group_key, kind=kind, account=account,
@@ -142,6 +170,14 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     partner = resolve_partner_customer(tenant_id)
     if partner is not None and partner.id == int(customer_id):
         raise WalletError("owner cannot top up their own linked wallet at the counter")
+    # Harden23 C: a group key already used by a different journal
+    # group (e.g. an owner payout) must refuse BEFORE the wallet
+    # credit below, never credit against foreign legs.
+    _existing_group(
+        idempotency_key, SharedWalletEntry.Kind.COUNTER_TOPUP,
+        [(SharedWalletEntry.Account.CUSTOMER, amount),
+         (SharedWalletEntry.Account.OWNER, -amount)],
+        customer_id=int(customer_id), tenant_id=int(tenant_id))
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     if cust.is_suspended:
         raise WalletError("account suspended")
@@ -202,12 +238,16 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
-    if SharedWalletEntry.objects.filter(group_key=idempotency_key).exists():
-        tx = None
+    _replay = _existing_group(
+        idempotency_key, SharedWalletEntry.Kind.REVERSAL,
+        [(SharedWalletEntry.Account.CUSTOMER, -amount),
+         (SharedWalletEntry.Account.OWNER, amount)],
+        customer_id=int(customer_id), tenant_id=int(tenant_id))
+    if _replay is not None:
         from .models import WalletTransaction
         tx = WalletTransaction.objects.filter(
             idempotency_key=f"{idempotency_key}:w").first()
-        return tx, list(SharedWalletEntry.objects.filter(group_key=idempotency_key))
+        return tx, _replay
     _orig_qs = SharedWalletEntry.objects.filter(
         kind=SharedWalletEntry.Kind.COUNTER_TOPUP,
         account=SharedWalletEntry.Account.CUSTOMER,

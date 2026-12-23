@@ -779,11 +779,9 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
     who assigned, their role, the previous driver and any override.
     Returns (job, previous_driver_id). Raises DeliveryActionError.
     """
-    from datetime import timedelta
-
     from django.utils import timezone
 
-    from .dispatch import POSITION_FRESH_SECONDS, _order_collects_cash
+    from .dispatch import _order_collects_cash
     from .models import Customer, DeliveryJob, RideRequest
 
     try:
@@ -874,11 +872,10 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
                 "That driver is not an approved driver with complete papers.",
                 code=_mw_code or "driver_not_approved")
         now = timezone.now()
-        fresh_since = now - timedelta(seconds=POSITION_FRESH_SECONDS)
+        from .dispatch import position_is_fresh as _pos_fresh_manual
         gps_fresh = (
             driver.driver_lat is not None and driver.driver_lng is not None
-            and driver.driver_position_updated_at is not None
-            and driver.driver_position_updated_at >= fresh_since
+            and _pos_fresh_manual(driver.driver_position_updated_at, now)
         )
         if (not driver.is_driver_online or not gps_fresh) and not override_reason:
             raise DeliveryActionError(
