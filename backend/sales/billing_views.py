@@ -50,6 +50,7 @@ from tenancy.tiering import (
 from .billing import (
     TRIAL_DAYS,
     record_payment,
+    reissue_invoice,
     reverse_payment,
     serialize_invoice,
     sync_tenant_billing,
@@ -1170,6 +1171,34 @@ class AdminReversePaymentView(APIView):
             )
         try:
             invoice = reverse_payment(
+                invoice_id,
+                actor=request.user,
+                reason=_reason or "",
+                request=request,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            invoice = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by").get(pk=invoice.pk)
+            return Response({"invoice": serialize_invoice(invoice)})
+
+
+class AdminReissueInvoiceView(APIView):
+    """POST /api/admin/billing/invoices/<id>/reissue/ -- reissue a
+    void invoice with a required reason (next19 A carried; a paid
+    or live invoice can never be reissued)."""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, invoice_id):
+        _reason = (request.data or {}).get("reason")
+        if _reason is not None and not isinstance(_reason, str):
+            return Response(
+                {"detail": "reason must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            invoice = reissue_invoice(
                 invoice_id,
                 actor=request.user,
                 reason=_reason or "",

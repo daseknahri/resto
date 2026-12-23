@@ -1470,18 +1470,30 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         method = str(method or "cash").strip().lower()
         if method not in PAYMENT_METHODS:
             raise ValueError("Payment method must be cash or bank_transfer.")
-        if amount is None or str(amount).strip() == "":
+        # Next19 A fresh: the tender was compared raw against the
+        # stored amount, so a drifted invoice could be "paid" with
+        # money that never arrived (Infinity == Infinity, -50 paid
+        # a negative row, 0 paid a zero row) and the subscription
+        # extended. Only a finite positive collectable amount can
+        # be recorded paid; heal/void the drifted row instead.
+        collectable = invoice_amount_value(invoice.amount)
+        if collectable <= 0:
+            raise ValueError(
+                "This invoice amount is not collectable; heal or "
+                "void the invoice before recording a payment.")
+        if amount is None or isinstance(amount, bool) \
+                or str(amount).strip() == "":
             raise ValueError(
                 f"Payment amount is required and must equal the invoice amount "
-                f"({invoice.amount} {invoice.currency})."
+                f"({collectable} {invoice.currency})."
             )
         try:
             amount_dec = Decimal(str(amount))
         except Exception:
             raise ValueError("Payment amount must be a number.") from None
-        if amount_dec != invoice.amount:
+        if not amount_dec.is_finite() or amount_dec != collectable:
             raise ValueError(
-                f"Payment amount must equal the invoice amount ({invoice.amount} {invoice.currency})."
+                f"Payment amount must equal the invoice amount ({collectable} {invoice.currency})."
             )
         if invoice.status == SubscriptionInvoice.Status.PAID:
             if invoice.payment_method != method:
@@ -1544,7 +1556,7 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
             tenant_id=invoice.tenant_id,
             target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
             metadata={
-                "amount": str(invoice.amount),
+                "amount": str(invoice_amount_value(invoice.amount)),
                 "currency": invoice.currency,
                 "period_start": invoice.period_start.isoformat(),
                 "period_end": invoice.period_end.isoformat(),
@@ -1655,7 +1667,7 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
             tenant_id=invoice.tenant_id,
             target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
             metadata={
-                "amount": str(invoice.amount),
+                "amount": str(invoice_amount_value(invoice.amount)),
                 "currency": invoice.currency,
                 "period_start": invoice.period_start.isoformat(),
                 "period_end": invoice.period_end.isoformat(),
@@ -1665,6 +1677,56 @@ def void_invoice(invoice_id: int, actor, reason: str = "", request=None):
         )
         # Voiding the blocking invoice lifts a billing suspension now,
         # not at the next cron (sync skips canceled tenants itself).
+        sync_tenant_billing(invoice.tenant)
+        invoice.refresh_from_db()
+        return invoice
+
+
+def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
+    """Admin reissues a VOID invoice (next19 A carried).
+
+    Void was one-way: a period voided by operator error stayed
+    written off forever (sync never regenerates the unique
+    (tenant, period_start) row), so the tenant ran that period
+    free and there was no ledger path back. Reissue requires a
+    reason, returns the invoice to its effective unpaid status,
+    audits, and sync re-judges grace/suspension immediately. A
+    paid or still-live invoice can never be reissued here."""
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to reissue an invoice.")
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        invoice = (
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
+            .filter(pk=invoice_id)
+            .first()
+        )
+        if invoice is None:
+            raise ValueError("Invoice not found.")
+        if invoice.status != SubscriptionInvoice.Status.VOID:
+            raise ValueError(
+                "Only a void invoice can be reissued.")
+        invoice.status = SubscriptionInvoice.Status.DUE
+        invoice.status = invoice_effective_status(invoice)
+        note = f"Reissued: {reason}"
+        invoice.payment_note = (
+            f"{invoice.payment_note} | {note}" if invoice.payment_note else note
+        )[:500]
+        invoice.save(update_fields=["status", "payment_note", "updated_at"])
+        AdminAuditLog.objects.create(
+            action="subscription_invoice_reissued",
+            actor=actor if getattr(actor, "pk", None) else None,
+            tenant_id=invoice.tenant_id,
+            target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
+            metadata={
+                "amount": str(invoice_amount_value(invoice.amount)),
+                "currency": invoice.currency,
+                "period_start": invoice.period_start.isoformat(),
+                "period_end": invoice.period_end.isoformat(),
+                "reason": reason[:500],
+            },
+        )
         sync_tenant_billing(invoice.tenant)
         invoice.refresh_from_db()
         return invoice
