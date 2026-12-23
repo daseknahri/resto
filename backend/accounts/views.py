@@ -3835,9 +3835,20 @@ class AdminWalletBonusView(APIView):
                     else ",".join(str(i) for i in ids))
 
                 def _bonus_prior_response():
-                    _prior_rows = list(WalletTransaction.objects.filter(
-                        idempotency_key__startswith=f"{bonus_idem}:"
-                    ))
+                    # Heavy29 B: rows of THIS batch are
+                    # "{bonus_idem}:{cid}" -- a digit suffix only.
+                    # The bare prefix scan also saw a colon-suffixed
+                    # sibling batch ("k:<cid>" rows under key "k"),
+                    # whose fingerprint could match and report this
+                    # distinct bonus as a duplicate, minting nothing.
+                    _prior_rows = [
+                        r for r in WalletTransaction.objects.filter(
+                            idempotency_key__startswith=f"{bonus_idem}:")
+                        if str(r.idempotency_key)[len(bonus_idem) + 1:]
+                        .isascii()
+                        and str(r.idempotency_key)[len(bonus_idem) + 1:]
+                        .isdigit()
+                    ]
                     if not _prior_rows:
                         return None
                     _prior_fp = next(
@@ -5208,7 +5219,8 @@ class AdminWalletVoucherView(APIView):
                 or not (isinstance(_raw_count, int)
                         or (isinstance(_raw_count, str)
                             and _raw_count.strip().isascii()
-                            and _raw_count.strip().isdigit())):
+                            and _raw_count.strip().isdigit()
+                            and len(_raw_count.strip()) <= 10)):
             return Response(
                 {"detail": "count must be a whole number."},
                 status=status.HTTP_400_BAD_REQUEST)
@@ -5248,15 +5260,18 @@ class AdminWalletVoucherView(APIView):
                     isinstance(expires_days, int)
                     or (isinstance(expires_days, str)
                         and expires_days.strip().isascii()
-                        and expires_days.strip().lstrip("-").isdigit())):
+                        and expires_days.strip().lstrip("-").isdigit()
+                        and len(expires_days.strip()) <= 10)):
                 return Response(
                     {"detail": "expires_days must be a whole number of days."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             days = int(expires_days)
-            if days <= 0:
+            # Heavy29 B: an unbounded day count overflowed
+            # timedelta/datetime as a 500. Cap at ten years.
+            if days <= 0 or days > 3650:
                 return Response(
-                    {"detail": "expires_days must be at least 1."}, status=status.HTTP_400_BAD_REQUEST
+                    {"detail": "expires_days must be between 1 and 3650."}, status=status.HTTP_400_BAD_REQUEST
                 )
             expires_at = _tz.now() + datetime.timedelta(days=days)
 
@@ -5282,9 +5297,12 @@ class AdminWalletVoucherView(APIView):
         # spec). A replay with a changed payload refuses 409 instead of
         # handing back the first batch's codes as if it were the new one.
         from accounts.wallet_service import payload_fingerprint as _pfp
+        # Heavy29 B: canonical expiry spec -- "30" vs 30 and
+        # equivalent ISO spellings of one instant are the same
+        # payload, not a fingerprint mismatch on a true retry.
         _expiry_spec = (
-            str(expires_at_raw) if expires_at_raw
-            else f"days:{expires_days}" if expires_days is not None
+            f"at:{expires_at.isoformat()}" if expires_at_raw
+            else f"days:{int(expires_days)}" if expires_days is not None
             and str(expires_days) != "" else "none")
         _voucher_fp = _pfp("voucher_batch", amount, count, note, _expiry_spec)
 
@@ -5451,8 +5469,24 @@ class AdminWalletVoucherRevokeView(APIView):
                 {"detail": "Voucher has already been revoked.", "code": "already_revoked"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # Heavy29 B: guarded CAS, not read-then-save -- a redeem
+        # landing between the read and the save was overwritten
+        # revoked-after-used (200) instead of refused already_used.
+        _revoked = WalletVoucher.objects.filter(
+            pk=voucher_id, is_used=False, is_revoked=False,
+        ).update(is_revoked=True)
+        if not _revoked:
+            voucher.refresh_from_db()
+            if voucher.is_used:
+                return Response(
+                    {"detail": "Voucher has already been used and cannot be revoked.", "code": "already_used"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(
+                {"detail": "Voucher has already been revoked.", "code": "already_revoked"},
+                status=status.HTTP_409_CONFLICT,
+            )
         voucher.is_revoked = True
-        voucher.save(update_fields=["is_revoked"])
         log_admin_action(
             action=AdminAuditLog.Actions.VOUCHER_REVOKED,
             request=request,
