@@ -48,8 +48,18 @@ def day_time_window_open(days, time_start, time_end, *, now_local: datetime) -> 
     today_token = _WDAY[now_local.weekday()]
     yesterday_token = _WDAY[(now_local.weekday() - 1) % 7]
 
-    ts = (time_start or "").strip()
-    te = (time_end or "").strip()
+    # Next16 B: a non-string time crashed .strip() here and relied
+    # on callers catching it. It reads as blank (malformed dish
+    # schedules degrade to available, pinned); owner promo
+    # create/PATCH strictness stops non-text promo times at write.
+    ts = time_start.strip() if isinstance(time_start, str) else ""
+    te = time_end.strip() if isinstance(time_end, str) else ""
+
+    # Next16 B fresh: equal start/end fell into the overnight branch
+    # and was open ALL day (evening now>=start, morning now<end).
+    # Zero-length is closed, matching HappyHour's skip rule.
+    if ts and ts == te:
+        return False
 
     # No (or partial) time window → all-day: only the day allow-list applies.
     if not ts or not te:

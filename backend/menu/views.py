@@ -12109,6 +12109,78 @@ def _strict_promo_max_uses(raw):
     return None, False
 
 
+def _validate_promo_window(data, existing=None):
+    """(cleaned, error_detail): strict promo days/times/dates.
+
+    Next16 B carried (promo strict): create/PATCH silently widened
+    the window -- days="mon"/["monday"] became [] (every day), an
+    invalid or half time became "" (all day), equal times stored
+    (open all day), an invalid date became unbounded/ignored.
+    Only fields present in ``data`` are cleaned; cross-field rules
+    (both-or-neither, start != end, from <= until) check the
+    effective pair against ``existing`` when one side is patched.
+    """
+    from datetime import date as _date
+
+    valid_days = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+    cleaned = {}
+    if "days" in data:
+        raw_days = data.get("days")
+        if raw_days is None:
+            cleaned["days"] = []
+        elif not isinstance(raw_days, list) or any(
+                not isinstance(d, str) or d.strip().lower() not in valid_days
+                for d in raw_days):
+            return None, "days must be a list of mon..sun."
+        else:
+            cleaned["days"] = list(dict.fromkeys(
+                d.strip().lower() for d in raw_days))
+    for key in ("time_start", "time_end"):
+        if key in data:
+            raw = data.get(key)
+            if raw is None or raw == "":
+                cleaned[key] = ""
+            elif not isinstance(raw, str):
+                return None, f"{key} must be HH:MM text."
+            else:
+                text = raw.strip()
+                if not (len(text) == 5 and text[2] == ":"
+                        and text[:2].isascii() and text[:2].isdigit()
+                        and text[3:].isascii() and text[3:].isdigit()
+                        and int(text[:2]) <= 23 and int(text[3:]) <= 59):
+                    return None, "Promo time must be a valid HH:MM time."
+                cleaned[key] = text
+    if "time_start" in cleaned or "time_end" in cleaned:
+        start = cleaned.get(
+            "time_start", getattr(existing, "time_start", "") or "")
+        end = cleaned.get(
+            "time_end", getattr(existing, "time_end", "") or "")
+        if bool(start) != bool(end):
+            return None, "Set both promo start and end times, or neither."
+        if start and start == end:
+            return None, "Promo start and end times must differ."
+    for key in ("active_from", "active_until"):
+        if key in data:
+            raw = data.get(key)
+            if raw is None or raw == "":
+                cleaned[key] = None
+            elif not isinstance(raw, str):
+                return None, f"{key} must be an ISO date."
+            else:
+                try:
+                    cleaned[key] = _date.fromisoformat(raw.strip())
+                except ValueError:
+                    return None, f"{key} must be an ISO date."
+    if "active_from" in cleaned or "active_until" in cleaned:
+        start = cleaned.get(
+            "active_from", getattr(existing, "active_from", None))
+        end = cleaned.get(
+            "active_until", getattr(existing, "active_until", None))
+        if start is not None and end is not None and start > end:
+            return None, "active_from must not be after active_until."
+    return cleaned, None
+
+
 class OwnerPromotionListCreateView(APIView):
     """GET /api/owner/promotions/ — list promotions.
        POST /api/owner/promotions/ — create a promotion."""
@@ -12122,7 +12194,6 @@ class OwnerPromotionListCreateView(APIView):
 
     def post(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec
-        from datetime import date as _date
 
         # Next13 B fresh: strict types -- bool("false") put a promo
         # the owner meant to keep off LIVE, list name/code stored as
@@ -12151,27 +12222,17 @@ class OwnerPromotionListCreateView(APIView):
         if min_order_amount is None:
             return Response({"detail": "min_order_amount must be a number.", "code": "invalid_discount"}, status=status.HTTP_400_BAD_REQUEST)
 
-        _VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
-        raw_days = request.data.get("days") or []
-        days = [d for d in (raw_days if isinstance(raw_days, list) else []) if d in _VALID_DAYS]
-
-        def _parse_hhmm(val):
-            v = str(val or "").strip()
-            if len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit():
-                return v
-            return ""
-
-        time_start = _parse_hhmm(request.data.get("time_start"))
-        time_end = _parse_hhmm(request.data.get("time_end"))
-
-        def _parse_date(val):
-            try:
-                return _date.fromisoformat(str(val))
-            except (ValueError, TypeError):
-                return None
-
-        active_from = _parse_date(request.data.get("active_from"))
-        active_until = _parse_date(request.data.get("active_until"))
+        # Next16 B carried: strict window (see _validate_promo_window).
+        _window, _window_error = _validate_promo_window(request.data)
+        if _window_error:
+            return Response(
+                {"detail": _window_error, "code": "invalid_window"},
+                status=status.HTTP_400_BAD_REQUEST)
+        days = _window.get("days", [])
+        time_start = _window.get("time_start", "")
+        time_end = _window.get("time_end", "")
+        active_from = _window.get("active_from")
+        active_until = _window.get("active_until")
 
         max_uses, _max_ok = _strict_promo_max_uses(
             request.data.get("max_uses"))
@@ -12253,7 +12314,6 @@ class OwnerPromotionDetailView(APIView):
         return Response(_serialize_promotion(p))
 
     def patch(self, request, promo_id, *args, **kwargs):
-        from datetime import date as _date
 
         p, err = self._get_promo(promo_id)
         if err:
@@ -12276,6 +12336,17 @@ class OwnerPromotionDetailView(APIView):
             _mu, _mu_ok = _strict_promo_max_uses(data["max_uses"])
             if not _mu_ok:
                 return Response({"detail": "max_uses must be a positive integer.", "code": "invalid_max_uses"}, status=status.HTTP_400_BAD_REQUEST)
+        # Next16 B carried: strict window + promo_type, checked
+        # against the stored pair before any field is applied.
+        if ("promo_type" in data and data["promo_type"] is not None
+                and (data["promo_type"] or "").strip()
+                not in ("percentage", "fixed", "free_delivery")):
+            return Response({"detail": "Invalid promo_type.", "code": "invalid_type"}, status=status.HTTP_400_BAD_REQUEST)
+        _window, _window_error = _validate_promo_window(data, existing=p)
+        if _window_error:
+            return Response(
+                {"detail": _window_error, "code": "invalid_window"},
+                status=status.HTTP_400_BAD_REQUEST)
         if "name" in data:
             p.name = (data["name"] or "").strip()[:100]
         if "description" in data:
@@ -12288,30 +12359,17 @@ class OwnerPromotionDetailView(APIView):
             p.discount_value = _strict_promo_decimal(data["discount_value"])
         if "min_order_amount" in data:
             p.min_order_amount = _strict_promo_decimal(data["min_order_amount"])
-        _VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
-        if "days" in data:
-            raw = data["days"] or []
-            p.days = [d for d in (raw if isinstance(raw, list) else []) if d in _VALID_DAYS]
-        # Validate HH:MM digits (parity with the create path's _parse_hhmm) — a bare
-        # len/colon check accepted "ab:cd".
-        def _valid_hhmm(v):
-            return len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit()
-        if "time_start" in data:
-            v = str(data["time_start"] or "").strip()
-            p.time_start = v if _valid_hhmm(v) else ""
-        if "time_end" in data:
-            v = str(data["time_end"] or "").strip()
-            p.time_end = v if _valid_hhmm(v) else ""
-        if "active_from" in data:
-            try:
-                p.active_from = _date.fromisoformat(str(data["active_from"])) if data["active_from"] else None
-            except (ValueError, TypeError):
-                pass
-        if "active_until" in data:
-            try:
-                p.active_until = _date.fromisoformat(str(data["active_until"])) if data["active_until"] else None
-            except (ValueError, TypeError):
-                pass
+        # Next16 B carried: apply the strict-cleaned window only.
+        if "days" in _window:
+            p.days = _window["days"]
+        if "time_start" in _window:
+            p.time_start = _window["time_start"]
+        if "time_end" in _window:
+            p.time_end = _window["time_end"]
+        if "active_from" in _window:
+            p.active_from = _window["active_from"]
+        if "active_until" in _window:
+            p.active_until = _window["active_until"]
         if "is_active" in data:
             p.is_active = data["is_active"]
         if "max_uses" in data:

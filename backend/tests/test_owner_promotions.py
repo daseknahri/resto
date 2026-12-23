@@ -306,16 +306,18 @@ class OwnerPromotionDetailViewTests(SimpleTestCase):
         promo.save.assert_called_once()
 
     @patch("menu.views.Promotion.objects")
-    def test_patch_invalid_promo_type_ignored(self, mock_promo_objs):
+    def test_patch_invalid_promo_type_rejected(self, mock_promo_objs):
         promo = _make_promo(promo_type="percentage")
         mock_promo_objs.filter.return_value.first.return_value = promo
         # No other active promo shares this code (B3 duplicate-code guard).
         mock_promo_objs.filter.return_value.exclude.return_value.exists.return_value = False
 
         resp = self._patch(1, {"promo_type": "bogus"})
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        # Original type unchanged
+        # Next16 B: strict promo config -- hard 400, nothing saved
+        # (was silently ignored with a 200).
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(promo.promo_type, "percentage")
+        promo.save.assert_not_called()
 
     # ── B3: duplicate active code guard (PATCH) ──────────────────────────────
 
