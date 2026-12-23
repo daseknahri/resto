@@ -158,6 +158,7 @@ def send_renewal_reminder_email(
     currency: str = "MAD",
     due_date: str | None = None,
     grace_ends_at: str | None = None,
+    billing_url: str | None = None,
 ) -> int:
     """Billing reminder to the restaurant owner (21 Dec cadence).
 
@@ -219,11 +220,30 @@ def send_renewal_reminder_email(
             f"Your Kepoli subscription for {tenant_name} has lapsed.{end_note}\n"
             f"You have {grace_days} day(s) remaining before your account is suspended.\n\n"
         )
+    # Newwork23 B: the old body sent owners to {brand}/admin -- the
+    # Django admin, where an owner cannot pay -- exactly when the
+    # trial/grace/suspension pay journey bites. Link the tenant's own
+    # billing tab (caller builds it from the tenant domain) and the
+    # support/cash WhatsApp when configured; the fallback is sign-in
+    # with a billing next, never /admin.
+    pay_url = (billing_url or "").strip() or (
+        f"{brand_base}/signin?next=/owner/profile?tab=billing"
+    )
+    _wa_digits = "".join(
+        ch for ch in (getattr(settings, "KEPOLI_CASH_WHATSAPP", "") or "")
+        if ch.isdigit()
+    )
+    support_note = (
+        f"Questions, or paying in cash? Message Kepoli support on "
+        f"WhatsApp: https://wa.me/{_wa_digits}\n\n"
+        if _wa_digits else ""
+    )
     body = (
         f"Hello,\n\n"
         f"{lead}"
-        f"To renew your subscription, please contact support or log in to your dashboard:\n"
-        f"{brand_base}/admin\n\n"
+        f"Open your billing page to pay in cash or by bank transfer:\n"
+        f"{pay_url}\n\n"
+        f"{support_note}"
         "If you have already renewed, please disregard this message.\n"
     )
     sent = send_mail(

@@ -29,6 +29,13 @@ def build_onboarding_url(tenant) -> str:
     return f"{build_tenant_frontend_url(tenant)}/owner/onboarding"
 
 
+def build_billing_url(tenant) -> str:
+    # Owner billing lives as a tab on the owner profile page
+    # (OwnerLayout settings menu); reminder mail must land there,
+    # not on /admin (newwork23 B).
+    return f"{build_tenant_frontend_url(tenant)}/owner/profile?tab=billing"
+
+
 def build_signin_url(tenant) -> str:
     return f"{build_tenant_frontend_url(tenant)}/signin"
 

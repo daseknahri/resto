@@ -9,7 +9,7 @@
               <h1 class="ui-display max-w-3xl text-3xl font-semibold text-white md:text-4xl">{{ t("signup.title") }}</h1>
               <p class="ui-subtle max-w-2xl leading-7 md:text-base">{{ t("signup.description") }}</p>
             </div>
-            <p class="text-sm text-emerald-300">{{ t("signup.trialNote") }}</p>
+            <p class="text-sm text-emerald-300">{{ t("signup.trialNote", { days: trialDays, grace: graceDays }) }}</p>
           </div>
           <div class="grid gap-3 sm:grid-cols-3 md:grid-cols-1">
             <article class="ui-stat-tile">
@@ -31,7 +31,8 @@
           <li>{{ t("signup.successStep3") }}</li>
           <li>{{ t("signup.successStep4") }}</li>
         </ol>
-        <p class="text-xs text-slate-400">{{ t("signup.successKeep") }}</p>
+        <p v-if="successTrialEnd" class="text-sm text-emerald-300">{{ t("signup.successTrial", { date: successTrialEnd, amount: successAmount, currency: successCurrency }) }}</p>
+        <p class="text-xs text-slate-400">{{ t("signup.successKeep", { days: trialDays }) }}</p>
         <a :href="signinUrl" class="ui-btn-primary ui-touch-target inline-flex px-5 py-2 text-sm">{{ t("signup.goSignin") }}</a>
       </div>
 
@@ -94,6 +95,10 @@
           <div ref="captchaEl"></div>
           <p v-if="errors.captcha" class="text-xs text-red-300" role="alert">{{ errors.captcha }}</p>
         </div>
+        <div v-if="pricingLoaded && !anySellable" role="alert" class="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2.5">
+          <p class="flex-1 text-sm text-amber-200">{{ t("signup.pricingUnavailable") }}</p>
+          <button type="button" data-testid="pricing-retry" class="ui-btn-outline px-3 py-1.5 text-xs" @click="loadPricing">{{ t("common.retry") }}</button>
+        </div>
         <p v-if="submitError" role="alert" class="text-sm text-red-300">{{ submitError }}</p>
         <button type="submit" :disabled="submitting || !planSellable(form.plan_code)" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
           {{ submitting ? t("signup.creating") : t("signup.submit") }}
@@ -146,6 +151,32 @@ const planBadge = (code) => {
   return resolved.notSellableReason === "plan_unpriced"
     ? t("pricing.priceTodo")
     : t("common.soon");
+};
+// Newwork23 B: trial/grace are server truth (public plans payload),
+// never hardcoded copy -- TRIAL_DAYS is env-configurable.
+const trialDays = computed(() => {
+  const row = Object.values(livePricing.value || {})[0];
+  return Number(row?.trial_days) > 0 ? Number(row.trial_days) : 14;
+});
+const graceDays = computed(() => {
+  const row = Object.values(livePricing.value || {})[0];
+  return Number.isFinite(Number(row?.grace_days)) && row?.grace_days !== undefined
+    ? Number(row.grace_days) : 7;
+});
+const anySellable = computed(() =>
+  ["basic", "growth", "pro"].some((code) => planSellable(code)));
+const successTrialEnd = computed(() =>
+  created.value?.billing?.trial_ends_at?.slice(0, 10) || "");
+const successAmount = computed(() =>
+  created.value?.billing?.current_invoice?.amount
+  || created.value?.billing?.amount_due || "");
+const successCurrency = computed(() =>
+  created.value?.billing?.current_invoice?.currency
+  || created.value?.billing?.currency || "MAD");
+const loadPricing = async () => {
+  livePricing.value = await fetchPlanPricing();
+  pricingLoaded.value = true;
+  ensureSellableSelection();
 };
 const ensureSellableSelection = () => {
   if (!pricingLoaded.value || planSellable(form.plan_code)) return;
@@ -245,9 +276,7 @@ onMounted(async () => {
       errors.captcha = t("signup.captchaRequired");
     }
   }
-  livePricing.value = await fetchPlanPricing();
-  pricingLoaded.value = true;
-  ensureSellableSelection();
+  await loadPricing();
 });
 watch(() => route.query.plan, applyPlanFromQuery);
 </script>

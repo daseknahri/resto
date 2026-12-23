@@ -1207,7 +1207,14 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         return False
     from accounts.messaging import send_renewal_reminder_email
 
+    from sales.messaging import build_billing_url
+
+    try:
+        _billing_url = build_billing_url(tenant)
+    except Exception:
+        _billing_url = None
     sent = send_renewal_reminder_email(
+        billing_url=_billing_url,
         email=email,
         tenant_name=tenant.name,
         grace_days=arrears.get("grace_days_left") or grace_days(),

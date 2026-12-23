@@ -100,6 +100,17 @@
 
     <!-- Cash subscription (16 Dec 2026): trial countdown, amount due,
          cash instructions + WhatsApp. No online payment rail. -->
+    <section v-if="cashError && !cashBilling" class="ui-panel ui-reveal p-4">
+      <div role="alert" class="flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/8 px-4 py-3">
+        <p id="billing-cash-error" class="flex-1 text-sm text-red-300">{{ t('cashBilling.loadFailed') }}</p>
+        <button
+          type="button"
+          class="ui-press ui-touch-target shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          aria-describedby="billing-cash-error"
+          @click="fetchAll(true)"
+        >{{ t('common.retry') }}</button>
+      </div>
+    </section>
     <section v-if="cashBilling" class="ui-panel ui-reveal space-y-4 p-4">
       <div class="space-y-0.5">
         <p class="ui-section-kicker">{{ t('cashBilling.title') }}</p>
@@ -909,6 +920,10 @@ const planActionError = ref('')
 // when the fetch failed AND there is no cached data to fall back on.
 const targetsError = ref(false)
 const requestsError = ref(false)
+// Newwork23 B: the cash pay section had no failure state -- a failed
+// /owner/billing/ silently removed amount due + WhatsApp pay CTA,
+// exactly for the grace/suspended owner who came to pay.
+const cashError = ref(false)
 const requests = ref([])
 const upgradeMeta = ref({ current_tier_code: '', current_tier_name: '', has_pending_request: false, current_price_monthly: null, current_currency: 'MAD', current_billing_period: 'monthly' })
 const selectedCode = ref('')
@@ -1133,7 +1148,12 @@ const fetchAll = async (force = false) => {
           requests: Array.isArray(requestsRes.value.data) ? requestsRes.value.data : [],
         })
       }
-      if (cashRes.status === 'fulfilled') cashBilling.value = cashRes.value.data
+      if (cashRes.status === 'fulfilled') {
+        cashBilling.value = cashRes.value.data
+        cashError.value = false
+      } else if (!cashBilling.value) {
+        cashError.value = true
+      }
       return
     }
     updating.value = true
@@ -1178,6 +1198,9 @@ const fetchAll = async (force = false) => {
     }
     if (cashRes.status === 'fulfilled') {
       cashBilling.value = cashRes.value.data
+      cashError.value = false
+    } else if (!cashBilling.value) {
+      cashError.value = true
     }
     // A failed revalidate keeps the in-memory cash state (never a
     // persisted one) and must not resurrect a previous owner's.
