@@ -62,7 +62,7 @@ class PasswordResetTokenAdminTests(SimpleTestCase):
         admin = _admin(PasswordResetTokenAdmin, PasswordResetToken)
         self.assertNotIn("token", admin.list_display)
         self.assertNotIn("token", admin.search_fields)
-        self.assertIn("token", admin.get_readonly_fields(_request()))
+        self.assertIn("token_hash", admin.get_readonly_fields(_request()))
 
 
 class UserAdminTests(SimpleTestCase):

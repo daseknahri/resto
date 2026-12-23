@@ -915,26 +915,16 @@ def _get_tenant_owner_user(tenant) -> object:
     return user
 
 
-def _get_reusable_activation_token(user, tenant):
-    return (
-        ActivationToken.objects.filter(
-            user=user,
-            tenant=tenant,
-            used_at__isnull=True,
-            expires_at__gt=timezone.now(),
-        )
-        .order_by("-created_at")
-        .first()
-    )
-
-
 def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> OnboardingPackageResult:
     """Re-show the owner's onboarding package.
 
-    The still-unused link is rebuilt from the ``ActivationToken`` row (never from the
-    job log, which only ever holds the masked token); a new token is issued when
-    there is none or ``refresh_token`` is set. Raises ``OwnerAlreadyActivatedError``
-    when the owner has already activated (any activation link would be rejected).
+    Heavy26-D: activation tokens are hashed at rest, so a previously
+    issued raw link can never be rebuilt from the row. Re-showing the
+    package therefore always issues a FRESH token (which revokes the
+    previous link) -- ``refresh_token`` is kept for API compatibility
+    and is now effectively always on. Raises
+    ``OwnerAlreadyActivatedError`` when the owner has already activated
+    (any activation link would be rejected).
     """
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
@@ -943,46 +933,17 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
             user = _get_tenant_owner_user(tenant)
             _refuse_if_owner_activated(user, tenant)
 
-            token_obj = None if refresh_token else _get_reusable_activation_token(user, tenant)
-            if token_obj is None:
-                (
-                    token_obj,
-                    admin_url,
-                    workspace_url,
-                    signin_url,
-                    tenant_url,
-                    activation_url,
-                    whatsapp_link,
-                    whatsapp_message_template,
-                ) = issue_activation(tenant, user, phone=lead.phone)
-                latest_job.append_log("Onboarding package token issued")
-            else:
-                admin_url = build_admin_url(tenant)
-                workspace_url = build_workspace_url(tenant)
-                onboarding_url = build_onboarding_url(tenant)
-                signin_url = build_signin_url(tenant)
-                tenant_url = build_tenant_frontend_url(tenant)
-                public_menu_url = build_public_menu_url(tenant)
-                activation_url = build_activation_url(tenant, token_obj.token)
-                whatsapp_message_template = build_activation_message(
-                    workspace_url,
-                    signin_url,
-                    activation_url,
-                    onboarding_url,
-                    public_menu_url,
-                    token_obj.token,
-                    locale=tenant_mail_locale(tenant),
-                )
-                whatsapp_link = send_activation_whatsapp(
-                    lead.phone,
-                    workspace_url,
-                    signin_url,
-                    activation_url,
-                    onboarding_url,
-                    public_menu_url,
-                    token_obj.token,
-                    locale=tenant_mail_locale(tenant),
-                )
+            (
+                token_obj,
+                admin_url,
+                workspace_url,
+                signin_url,
+                tenant_url,
+                activation_url,
+                whatsapp_link,
+                whatsapp_message_template,
+            ) = issue_activation(tenant, user, phone=lead.phone)
+            latest_job.append_log("Onboarding package token issued")
 
             latest_job.append_log("Onboarding package prepared")
             _log_owner_links(
@@ -999,7 +960,9 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
                 lead_id=lead.id,
                 tenant_id=getattr(tenant, "id", None),
                 tenant_slug=getattr(tenant, "slug", ""),
-                refreshed_token=bool(refresh_token),
+                schema_name=getattr(tenant, "schema_name", ""),
+                owner_user_id=getattr(user, "id", None),
+                refreshed_token=True,
                 provisioning_job_id=getattr(latest_job, "id", None),
             )
 
@@ -1015,7 +978,6 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
         whatsapp_link=whatsapp_link,
         whatsapp_message_template=whatsapp_message_template,
     )
-
 
 def create_tier_upgrade_request(
     *,
