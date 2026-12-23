@@ -36,6 +36,23 @@ MAX_OFFER_ROUNDS = 6
 # A driver's GPS must be at least this fresh to be ranked for an exclusive offer.
 # Staler than this → they can't be ranked, but they can still grab from the pool.
 POSITION_FRESH_SECONDS = 300
+# Harden23 C fresh: a position timestamped in the future (clock
+# drift/legacy row) satisfied every ``>= fresh_since`` check forever.
+# Freshness has an upper bound too, with a small clock skew.
+POSITION_FUTURE_SKEW_SECONDS = 60
+
+
+def position_is_fresh(pos_at, now=None) -> bool:
+    """True when a GPS fix timestamp is inside the freshness window
+    [now - POSITION_FRESH_SECONDS, now + skew]."""
+    if pos_at is None:
+        return False
+    now = now or timezone.now()
+    return (
+        now - timedelta(seconds=POSITION_FRESH_SECONDS)
+        <= pos_at
+        <= now + timedelta(seconds=POSITION_FUTURE_SKEW_SECONDS)
+    )
 
 
 def _tenant_name(tenant_id) -> str:
@@ -67,7 +84,8 @@ def pick_nearest_driver(job, exclude_ids):
     if not valid_coord(getattr(job, "pickup_lat", None), getattr(job, "pickup_lng", None)):
         return None
 
-    fresh_since = timezone.now() - timedelta(seconds=POSITION_FRESH_SECONDS)
+    _now_pick = timezone.now()
+    fresh_since = _now_pick - timedelta(seconds=POSITION_FRESH_SECONDS)
     _cand_qs = Customer.objects.filter(
         is_driver=True,
         driver_approved=True,
@@ -75,6 +93,8 @@ def pick_nearest_driver(job, exclude_ids):
         driver_verification_status__in=("approved", "none"),
         is_driver_online=True,
         driver_position_updated_at__gte=fresh_since,
+        driver_position_updated_at__lte=_now_pick + timedelta(
+            seconds=POSITION_FUTURE_SKEW_SECONDS),
         driver_lat__isnull=False,
         driver_lng__isnull=False,
     )

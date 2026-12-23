@@ -10976,7 +10976,6 @@ class DriverJobAcceptView(APIView):
     throttle_classes = [DriverJobAcceptThrottle]
 
     def post(self, request, job_id, *args, **kwargs):
-        from datetime import timedelta as _td
         from django.utils import timezone as _tz
         from django.db import transaction as _tx
         from .models import DeliveryJob
@@ -11316,8 +11315,9 @@ class DriverJobAcceptView(APIView):
                 and job.offer_expires_at > _now
             )
             if not _live_offeree:
-                from accounts.dispatch import POSITION_FRESH_SECONDS as _FRESH_SECONDS
-                _fresh_since = _now - _td(seconds=_FRESH_SECONDS)
+                # Harden23 C: freshness is a window, not a floor -- a
+                # future-dated fix is drift, not fresh forever.
+                from accounts.dispatch import position_is_fresh as _pos_fresh
                 # P1-next C: position read from the locked row.
                 _pos_driver = (
                     _locked_driver
@@ -11325,8 +11325,7 @@ class DriverJobAcceptView(APIView):
                     else customer)
                 _pos_at = getattr(_pos_driver, "driver_position_updated_at", None)
                 if (
-                    _pos_at is None
-                    or _pos_at < _fresh_since
+                    not _pos_fresh(_pos_at, _now)
                     or getattr(_pos_driver, "driver_lat", None) is None
                     or getattr(_pos_driver, "driver_lng", None) is None
                 ):
