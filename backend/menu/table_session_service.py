@@ -805,7 +805,7 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
     # still stored the client key raw on SessionPayment.
     if idempotency_key and str(idempotency_key).strip().lower().startswith((
             "cancelcashrefund:", "cancelwalletrefund:",
-            "refundhandedback:", "voiditem:", "compitem:")):
+            "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
         raise SessionError(
             "reserved_idempotency_key",
             "This idempotency key prefix is reserved.", 400)

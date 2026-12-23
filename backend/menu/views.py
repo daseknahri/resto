@@ -7639,7 +7639,7 @@ class StaffAppendOrderItemsView(APIView):
         # (append/mark-paid/drawer) refuse them at write too.
         if idempotency_key and idempotency_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -10165,9 +10165,9 @@ class StaffOrderPaymentView(APIView):
         # only (cancel refunds, handed-back markers, void/comp wallet
         # refunds). A client key carrying one pre-plants a row the
         # money reads treat as a server record -- refuse at write.
-        if idempotency_key and idempotency_key.strip().lower().startswith((
+        if _raw_idem_key and _raw_idem_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -15266,7 +15266,7 @@ class OwnerOrderMarkPaidView(APIView):
         # Next29 B carried: reserved-prefix block (see append lane).
         if idempotency_key and idempotency_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -15364,10 +15364,17 @@ class OwnerOrderMarkPaidView(APIView):
                  "code": "bad_method"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Heavy28 B: the cache marker was payload-blind -- the same
+        # key with a different cash/card leg replayed success and
+        # dropped the tender. Bind the marker to the leg payload;
+        # a changed payload falls through to the DB leg checks.
+        _mp_fp = hashlib.sha256(
+            f"{_cash_amount}|{_card_amount}|{_attest_method}|"
+            f"{_want_complete}".encode()).hexdigest()
         if idempotency_key:
             from django.db import connection as _mark_paid_conn
             _idem_cache_key = f"mark_paid_idem:{_mark_paid_conn.schema_name}:{order_id}:{idempotency_key}"
-            if cache.get(_idem_cache_key):
+            if cache.get(_idem_cache_key) == _mp_fp:
                 # Fast-path cache hit: return current state without touching the DB.
                 _cached_order = Order.objects.filter(id=order_id).first()
                 if _cached_order is not None:
@@ -15424,10 +15431,45 @@ class OwnerOrderMarkPaidView(APIView):
 
             was_paid = order.is_paid
 
+            # Heavy28 B: a changed leg under the same key must
+            # mismatch even on the already-paid path (the cache
+            # marker is fingerprint-bound, but after its TTL this
+            # path returned success and dropped the tender).
+            if was_paid and idempotency_key:
+                from django.db import connection as _mp_leg_conn
+
+                def _mp_leg_key(leg):
+                    _d = hashlib.sha256(
+                        f"{_mp_leg_conn.schema_name}:{order.id}:"
+                        f"{idempotency_key}:{leg}".encode()).hexdigest()
+                    return f"markpaid:{_d[:48]}"
+
+                _mp_rows = {
+                    r.idempotency_key: r
+                    for r in OrderPayment.objects.filter(order_id=order.id)
+                    if r.idempotency_key}
+                _mp_mismatch = False
+                for _leg, _amt, _method in (
+                        ("cash", _cash_amount, OrderPayment.Method.CASH),
+                        ("card", _card_amount, OrderPayment.Method.CARD)):
+                    _row = _mp_rows.get(_mp_leg_key(_leg))
+                    if _amt is not None:
+                        if _row is None or _row.method != _method or \
+                                Decimal(str(_row.amount)) != _amt:
+                            _mp_mismatch = True
+                    elif _row is not None:
+                        _mp_mismatch = True
+                if _mp_mismatch:
+                    return Response(
+                        {"detail": "Idempotency key was used for a "
+                                   "different payment.",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
+
             # Idempotent: already PAID → return success without any side-effects.
             if was_paid:
                 if idempotency_key:
-                    cache.set(_idem_cache_key, True, timeout=300)
+                    cache.set(_idem_cache_key, _mp_fp, timeout=300)
                 # R8-12: honour `complete` on the already-paid fast path the
                 # same way the slow path does — a settle sent with a stale
                 # client status (PREPARING) that later retries with
@@ -15541,6 +15583,23 @@ class OwnerOrderMarkPaidView(APIView):
                                 status=status.HTTP_409_CONFLICT)
                         return key, row
                 return key, None
+            # Heavy28 B: cross-leg key reuse on the slow path too --
+            # a short cash leg recorded, then the same key retrying
+            # as card (or bare) is a changed payload, not a second
+            # tender under one key.
+            if idempotency_key:
+                _mp_keys = {
+                    getattr(r, "idempotency_key", None)
+                    for r in _payment_rows}
+                if (_cash_amount is None
+                        and _leg_key("cash") in _mp_keys) or (
+                        _card_amount is None
+                        and _leg_key("card") in _mp_keys):
+                    return Response(
+                        {"detail": "Idempotency key was used for a "
+                                   "different payment.",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
             _ledger_paid = sum(
                 (Decimal(str(p.amount)) for p in _payment_rows), Decimal("0")
             ).quantize(_CENT)
@@ -15790,7 +15849,7 @@ class OwnerOrderMarkPaidView(APIView):
             # A crash after commit but before cache.set is safe — the next
             # retry sees order.is_paid==True (DB backstop) and returns early.
             if idempotency_key:
-                cache.set(_idem_cache_key, True, timeout=300)  # 5 min
+                cache.set(_idem_cache_key, _mp_fp, timeout=300)  # 5 min
 
         # Live-update the customer's tracking page (and other staff screens) so the
         # "Paid" state appears on their phone immediately.
@@ -17349,10 +17408,22 @@ class DishBulkPriceUpdateView(APIView):
             return None
 
         _raw_value = request.data.get("value", "0")
-        if isinstance(_raw_value, bool):
+        if isinstance(_raw_value, bool) or isinstance(
+                _raw_value, (list, tuple, dict)):
             return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            value = Decimal(str(_raw_value)).quantize(Decimal("0.0001"))
+            _parsed_value = Decimal(str(_raw_value).strip())
+            # Heavy28 B: NaN quantizes to NaN and the <= 0 comparison
+            # then raised InvalidOperation (500); a flat sub-cent
+            # value silently rounded into dish prices. Refuse both.
+            if not _parsed_value.is_finite():
+                raise ValueError("non-finite value")
+            if "flat" in action and _parsed_value != _parsed_value.quantize(
+                    Decimal("0.01")):
+                raise ValueError("sub-cent flat value")
+            if _parsed_value != _parsed_value.quantize(Decimal("0.0001")):
+                raise ValueError("over-precision value")
+            value = _parsed_value.quantize(Decimal("0.0001"))
         except Exception:
             return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -19560,9 +19631,13 @@ class OwnerCustomerLoyaltyGrantView(APIView):
         # customer balance global); a replay must carry the same
         # customer/delta/reason or it refuses 409. No key keeps the
         # legacy behaviour (the FE always sends one now).
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:100]
+        # Heavy28 B: truncating at 100 aliased distinct long keys
+        # and the schema prefix then overflowed the 120-char column.
+        # Hash the whole namespaced key into the column instead.
+        from accounts.wallet_service import bounded_idempotency_key as _bik
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()
         _idem = (
-            f"loyaltygrant:{_dbc.schema_name}:{_raw_idem}"
+            _bik(f"loyaltygrant:{_dbc.schema_name}:{_raw_idem}", 120)
             if _raw_idem else None)
 
         def _grant_replay(existing):
@@ -19881,7 +19956,7 @@ class CustomerLoyaltyRedeemView(APIView):
             request.data.get("idempotency_key") or "")
         if _reserved_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -19902,7 +19977,11 @@ class CustomerLoyaltyRedeemView(APIView):
         try:
             if isinstance(_raw_pts, bool) or isinstance(_raw_pts, float):
                 raise ValueError("non-integer points")
-            _requested_pts = max(1, int(_raw_pts or 0))
+            # Heavy28 B: max(1, ...) clamped negative/zero points
+            # to a real 1-point redemption. Refuse instead.
+            _requested_pts = int(_raw_pts or 0)
+            if _requested_pts <= 0:
+                raise ValueError("non-positive points")
             if isinstance(_raw_pts, str) and _raw_pts.strip() not in (
                     str(_requested_pts), f"+{_requested_pts}"):
                 # int() accepts "1_0"/whitespace spellings; points are
@@ -21467,7 +21546,7 @@ class OwnerWalletChargeView(APIView):
             request.data.get("idempotency_key") or "")
         if _reserved_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -21519,6 +21598,11 @@ class OwnerWalletChargeView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy28 B: no cap -- a huge above-threshold amount
+        # overflowed WalletChargeRequest.amount (max_digits=10)
+        # as a 500. Mirror the sibling money-view cap.
+        if amount > _Dec("100000"):
+            return Response({"detail": "Amount exceeds the maximum allowed per charge (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
         order_number = str(request.data.get("order_number") or "").strip()[:100]
         note = str(request.data.get("note") or "").strip()[:200]
@@ -22233,7 +22317,7 @@ class OwnerWalletTopupView(APIView):
             request.data.get("idempotency_key") or "")
         if _reserved_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
@@ -22247,6 +22331,11 @@ class OwnerWalletTopupView(APIView):
         # used. The partner need not have ordered at the restaurant.
         supplied_id = request.data.get("customer_id")
         if supplied_id:
+            # Heavy28 B: int(True)=1 / int(1.9)=1 silently named a
+            # different customer.
+            if isinstance(supplied_id, bool) or isinstance(
+                    supplied_id, float):
+                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 supplied_id = int(supplied_id)
             except (TypeError, ValueError):
@@ -23555,19 +23644,21 @@ class DrawerTransactionView(APIView):
         _raw_idem = str(request.data.get("idempotency_key") or "")
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
-                "refundhandedback:", "voiditem:", "compitem:")):
+                "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
                 {"detail": "This idempotency key prefix is reserved.",
                  "code": "reserved_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        session = DrawerSession.objects.filter(status=DrawerSession.Status.OPEN).order_by("-opened_at").first()
-        if session is None:
-            return Response(
-                {"detail": "No drawer session is currently open.", "code": "no_open_session"},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
+        if not str(request.data.get("idempotency_key") or "").strip():
+            _any_session = DrawerSession.objects.filter(
+                status=DrawerSession.Status.OPEN).order_by(
+                    "-opened_at").first()
+            if _any_session is None:
+                return Response(
+                    {"detail": "No drawer session is currently open.", "code": "no_open_session"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
         kind = str(request.data.get("kind") or "").strip()
         if kind not in (DrawerTransaction.Kind.PAY_IN, DrawerTransaction.Kind.PAY_OUT):
             return Response(
@@ -23647,8 +23738,10 @@ class DrawerTransactionView(APIView):
                 idempotency_key=idempotency_key).first()
             if existing is None:
                 return None
-            if (existing.session_id != session.id
-                    or existing.kind != kind
+            # Heavy28 B: session is NOT part of the payload -- an
+            # exact retry after close (or into a new session) must
+            # replay the recorded movement, not mismatch/404.
+            if (existing.kind != kind
                     or Decimal(str(existing.amount)) != amount
                     or (existing.reason or "") != reason):
                 return Response(
@@ -23663,6 +23756,13 @@ class DrawerTransactionView(APIView):
         _replay = _drawer_replay()
         if _replay is not None:
             return _replay
+
+        session = DrawerSession.objects.filter(status=DrawerSession.Status.OPEN).order_by("-opened_at").first()
+        if session is None:
+            return Response(
+                {"detail": "No drawer session is currently open.", "code": "no_open_session"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         # Lock the session row and re-assert OPEN before inserting: DrawerCloseView locks the same
         # row to finalize, so this serializes pay-in/out against close — a transaction can't land in a
@@ -24365,11 +24465,15 @@ class OwnerSharedWalletView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
+        # Heavy28 B: int(True)=1 / int(1.9)=1 credited customer 1.
+        _raw_cid = request.data.get("customer_id")
+        if isinstance(_raw_cid, bool) or isinstance(_raw_cid, float):
+            return Response({"detail": "customer_id must be an integer."}, status=400)
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
         try:
-            customer_id = int(request.data.get("customer_id"))
+            customer_id = int(_raw_cid)
             amount = request.data.get("amount")
         except (TypeError, ValueError):
             return Response({"detail": "customer_id and amount are required."}, status=400)
@@ -24418,11 +24522,14 @@ class OwnerSharedWalletReverseView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
+        _raw_cid = request.data.get("customer_id")
+        if isinstance(_raw_cid, bool) or isinstance(_raw_cid, float):
+            return Response({"detail": "customer_id must be an integer."}, status=400)
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
         try:
-            customer_id = int(request.data.get("customer_id"))
+            customer_id = int(_raw_cid)
         except (TypeError, ValueError):
             return Response({"detail": "customer_id is required."}, status=400)
         original = str(request.data.get("topup_group_key") or "").strip()
