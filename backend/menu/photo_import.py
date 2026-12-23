@@ -59,13 +59,21 @@ def _clean_price(value):
         cleaned = re.sub(r"(?i)\b(dh|mad|dirhams?)\b", "", value).strip()
         cleaned = cleaned.replace(",", ".").replace(" ", "")
         value = cleaned
+    if isinstance(value, bool):
+        return None
     try:
-        price = Decimal(str(value)).quantize(Decimal("0.01"))
+        price = Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):
         return None
-    if price <= 0 or price > MAX_PRICE:
+    # Next34 B fresh: quantize invented a price from a sub-cent
+    # model read (45.005 -> 45.01). The module rule is never invent
+    # a price: a sub-cent read is price_missing, owner fills it.
+    # Bound before quantize so huge/non-finite reads refuse cleanly.
+    if not price.is_finite() or price <= 0 or price > MAX_PRICE:
         return None
-    return str(price)
+    if price != price.quantize(Decimal("0.01")):
+        return None
+    return str(price.quantize(Decimal("0.01")))
 
 
 def parse_extraction(raw_text):
