@@ -8,7 +8,7 @@
 
     <header class="ui-header ui-fade-up relative z-[2000] overflow-visible">
       <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-4">
-        <RouterLink to="/" class="flex min-w-0 items-center gap-3" :aria-label="t('landingLayout.title')">
+        <RouterLink to="/" class="ui-touch-target flex min-w-0 items-center gap-3" :aria-label="t('landingLayout.title')">
           <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-base font-bold text-slate-950 shadow-lg shadow-black/30" :style="logoStyle" aria-hidden="true">
             {{ brandMonogram }}
           </div>

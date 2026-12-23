@@ -876,8 +876,8 @@ const billingBanner = computed(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.1rem;
-  min-width: 2.1rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   border-radius: 9999px;
   border: 1px solid rgba(51, 65, 85, 0.85);
   background: rgba(15, 23, 42, 0.6);
@@ -970,7 +970,7 @@ const billingBanner = computed(() => {
 }
 
 .owner-main-nav-item {
-  min-height: 2.6rem;
+  min-height: 2.75rem;
   border-radius: 0.75rem;
   border: 1px solid rgba(51, 65, 85, 0.35);
   display: inline-flex;
@@ -1063,7 +1063,7 @@ const billingBanner = computed(() => {
   }
 
   .owner-dock-link {
-    min-height: 2.12rem;
+    min-height: 2.75rem;
     padding-inline: 0.45rem;
     gap: 0.12rem;
     font-size: 0.62rem;
@@ -1075,8 +1075,8 @@ const billingBanner = computed(() => {
   }
 
   .owner-settings-trigger {
-    min-height: 1.95rem;
-    min-width: 1.95rem;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     padding: 0.28rem;
   }
 

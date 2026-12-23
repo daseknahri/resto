@@ -128,7 +128,7 @@
         <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 rtl:rotate-180"><path d="M6 12l4-4-4-4"/></svg>
         <button
           type="button"
-          class="ms-2 shrink-0 rounded-full p-1 text-slate-500 transition hover:text-slate-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500"
+          class="ui-touch-target ms-2 grid shrink-0 place-items-center rounded-full p-1 text-slate-500 transition hover:text-slate-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500"
           :aria-label="t('common.dismiss')"
           @click.prevent="activeOrderDismissed = true"
         >
@@ -218,7 +218,7 @@
         </p>
         <button
           type="button"
-          class="ui-press shrink-0 rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition hover:bg-[var(--color-secondary)]/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/40"
+          class="ui-press ui-touch-target shrink-0 rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition hover:bg-[var(--color-secondary)]/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/40"
           @click="reorderItems(quickReorderOrder)"
         >{{ t('menu.reorder') }}</button>
       </div>
@@ -526,7 +526,7 @@
                 <button
                   v-if="!isBrowseOnly && order.items?.length"
                   type="button"
-                  class="ui-press rounded-full border border-[var(--color-secondary)]/30 bg-[var(--color-secondary)]/8 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition hover:bg-[var(--color-secondary)]/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/40"
+                  class="ui-press ui-touch-target rounded-full border border-[var(--color-secondary)]/30 bg-[var(--color-secondary)]/8 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition hover:bg-[var(--color-secondary)]/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/40"
                   :aria-label="`${t('menu.reorder')} — ${order.order_number}`"
                   @click="reorderItems(order)"
                 >

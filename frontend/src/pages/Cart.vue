@@ -56,7 +56,7 @@
           class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100"
         >
           <p class="min-w-0 flex-1">{{ t('cartPage.unavailableItemsDetected', { items: unavailableNames.join(', ') }) }}</p>
-          <button class="shrink-0 ui-btn-outline px-2.5 py-1 text-xs" @click="removeUnavailable">
+          <button class="ui-touch-target shrink-0 ui-btn-outline px-2.5 py-1 text-xs" @click="removeUnavailable">
             <AppIcon name="close" class="h-3 w-3" aria-hidden="true" />
             {{ t('cartPage.removeUnavailableItems') }}
           </button>

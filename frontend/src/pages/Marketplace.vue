@@ -73,7 +73,7 @@
               : (HUB_ACCENT_CLASSES[svc.accent]?.idle ?? 'border-slate-700/70 bg-slate-950/60 text-slate-300')"
             @click="svc.status === 'live' && onServiceClick(svc)"
           >
-            <span aria-hidden="true" class="text-base leading-none">{{ svc.icon }}</span>
+            <AppIcon :name="svc.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{{ t('services.' + svc.id + 'Title') }}</span>
             <span
               v-if="svc.status === 'coming_soon'"
@@ -651,6 +651,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import AppIcon from "../components/AppIcon.vue";
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useCustomerStore } from '../stores/customer';

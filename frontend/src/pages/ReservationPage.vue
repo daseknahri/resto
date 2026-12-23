@@ -154,7 +154,7 @@
                 <button
                   v-for="slot in quickTimes"
                   :key="slot"
-                  class="ui-press relative flex flex-col items-center rounded-xl border px-2.5 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60 disabled:cursor-not-allowed"
+                  class="ui-press relative flex min-h-[2.75rem] min-w-[2.75rem] flex-col items-center justify-center rounded-xl border px-2.5 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60 disabled:cursor-not-allowed"
                   :class="slotButtonClass(slot)"
                   :aria-pressed="form.time === slot"
                   :disabled="isSlotFull(slot)"

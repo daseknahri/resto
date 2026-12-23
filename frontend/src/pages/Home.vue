@@ -172,7 +172,7 @@
               class="flex h-10 w-10 items-center justify-center rounded-2xl text-xl"
               :class="ACCENT_CLASSES[svc.accent]?.tile ?? 'border border-slate-600/40 bg-slate-700/20'"
               aria-hidden="true"
-            >{{ svc.icon }}</div>
+            ><AppIcon :name="svc.icon" class="h-5 w-5" aria-hidden="true" /></div>
 
             <!-- Text -->
             <div class="flex-1 space-y-1.5">
@@ -301,14 +301,14 @@
           :aria-label="plan.name + ' — ' + (plan.available ? t('home.plans.planAvailable') : t('common.soon'))"
         >
           <div class="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" aria-hidden="true"></div>
-          <div v-if="plan.recommended && plan.available" class="pointer-events-none absolute end-5 top-5 rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--color-secondary)]" aria-hidden="true">
+          <div v-if="plan.recommended && plan.available" class="pointer-events-none mb-3 inline-flex w-fit rounded-full border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--color-secondary)]" aria-hidden="true">
             {{ t("home.plans.planRecommended") }}
           </div>
           <span v-if="plan.recommended && plan.available" class="sr-only">{{ t("home.recommended") }}</span>
           <div class="flex items-center justify-between gap-3">
             <div class="min-w-0">
               <p class="ui-kicker">{{ t("common.plan") }}</p>
-              <p class="mt-2 truncate text-xl font-bold tracking-tight text-white">{{ plan.name }}</p>
+              <p class="mt-2 break-words text-xl font-bold tracking-tight text-white">{{ plan.name }}</p>
             </div>
             <span
               class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold"
