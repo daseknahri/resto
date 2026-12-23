@@ -807,11 +807,30 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
     from .dispatch import POSITION_FRESH_SECONDS, _order_collects_cash
     from .models import Customer, DeliveryJob, RideRequest
 
+    # Next34 C fresh: int() coerced True/1.9 to driver 1 (the
+    # frozen-reassign trap next33 fixed) -- food could be manually
+    # assigned to the wrong driver. Only int / digit-string ids
+    # are judged; a non-string override reason refuses instead of
+    # crashing .strip() (500).
+    if isinstance(driver_id, bool) or isinstance(driver_id, float):
+        raise DeliveryActionError(
+            "A driver_id is required.", code="driver_required", http_status=400)
     try:
-        driver_id = int(driver_id)
+        if isinstance(driver_id, str):
+            _text = driver_id.strip()
+            if not (_text and _text.isascii() and _text.isdigit()):
+                raise ValueError("bad driver id")
+            driver_id = int(_text)
+        elif not isinstance(driver_id, int):
+            raise ValueError("bad driver id")
     except (TypeError, ValueError):
         raise DeliveryActionError(
             "A driver_id is required.", code="driver_required", http_status=400)
+    if override_reason is not None and not isinstance(
+            override_reason, str):
+        raise DeliveryActionError(
+            "override_reason must be text.",
+            code="bad_override_reason", http_status=400)
     override_reason = (override_reason or "").strip()[:300]
     with transaction.atomic():
         job = (
