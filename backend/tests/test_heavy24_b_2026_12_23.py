@@ -501,7 +501,10 @@ class BonusVoucherPayloadBoundTests(TransactionTestCase):
         replay = post({"amount": "20.00", "count": 2, "note": "welcome",
                        "idempotency_key": "h24b-voucher-1"})
         self.assertEqual(replay.status_code, 200, replay.data)
-        self.assertEqual(replay.data["codes"], resp.data["codes"])
+        # Heavy28-D: codes are shown once at mint; replay is scrubbed.
+        self.assertEqual(replay.data["codes"], [])
+        self.assertTrue(replay.data["codes_shown_once"])
+        self.assertEqual(len(replay.data["voucher_ids"]), 2)
         for payload in (
                 {"amount": "21.00", "count": 2, "note": "welcome",
                  "idempotency_key": "h24b-voucher-1"},

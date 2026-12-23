@@ -27,7 +27,7 @@ from django.test import RequestFactory, SimpleTestCase, TransactionTestCase
 from django_tenants.utils import schema_context
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-_phone_seq = itertools.count(600028010)
+_phone_seq = itertools.count(600028110)
 _suffix_seq = itertools.count(1)
 
 

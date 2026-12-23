@@ -222,6 +222,8 @@ class VoucherStrictTests(Heavy28BBase):
         from accounts.views import AdminWalletVoucherView
 
         admin = self._admin()
+        _before = WalletVoucher.objects.filter(
+            amount=Decimal("20.00")).count()
         for payload in (
                 {"amount": "20.00", "count": "abc"},
                 {"amount": "20.00", "count": 2.9},
@@ -235,7 +237,8 @@ class VoucherStrictTests(Heavy28BBase):
                               tenant_schema=False)
             self.assertEqual(resp.status_code, 400, (payload, resp.data))
         self.assertEqual(
-            WalletVoucher.objects.filter(amount=Decimal("20.00")).count(), 0)
+            WalletVoucher.objects.filter(amount=Decimal("20.00")).count(),
+            _before)
 
 
 class BulkPriceValueTests(Heavy28BBase):

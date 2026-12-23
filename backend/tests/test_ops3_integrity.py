@@ -688,10 +688,12 @@ class MarkPaidIdempotencyTests(SimpleTestCase):
 
     # ── Already PAID → success, no second debit ───────────────────────────────
 
+    @patch("menu.views.OrderPayment.objects")
     @patch("menu.views.cache")
     @patch("menu.views._broadcast_order_change", return_value=None)
     @patch("menu.views.Order.objects")
-    def test_already_paid_returns_success_no_debit(self, mock_order_qs, mock_broadcast, mock_cache):
+    def test_already_paid_returns_success_no_debit(self, mock_order_qs, mock_broadcast, mock_cache, mock_op_qs):
+        mock_op_qs.filter.return_value = []
         """An already-PAID order returns 200 success without calling mark_paid again."""
         paid_order = _make_order(
             payment_status=Order.PaymentStatus.PAID,
@@ -727,7 +729,8 @@ class MarkPaidIdempotencyTests(SimpleTestCase):
             is_paid=True,
         )
         mock_order_qs.filter.return_value.first.return_value = order
-        mock_cache.get.return_value = True  # cache hit
+        # Heavy28-B: marker is the leg-payload fingerprint.
+        mock_cache.get.return_value = "ba508d05dd3e32aa510f19f4e34fa7d12dbfb7530fc5039d2f7e20cbafe95734"
 
         req = self._post(body={"idempotency_key": "cached-key"})
         resp = self.view(req, order_id=10)

@@ -135,9 +135,10 @@ class ValidateMetadataTests(SimpleTestCase):
 
     # ── list values ───────────────────────────────────────────────────────────
     def test_list_value_stringified(self):
+        # Heavy28-D shape: slug/number scalars preserved as-is.
         result = self._s().validate_metadata({"items": [1, 2, 3]})
         self.assertIsInstance(result["items"], list)
-        self.assertEqual(result["items"], ["1", "2", "3"])
+        self.assertEqual(result["items"], [1, 2, 3])
 
     def test_list_value_capped_at_10_items(self):
         result = self._s().validate_metadata({"items": list(range(20))})
@@ -151,15 +152,17 @@ class ValidateMetadataTests(SimpleTestCase):
     def test_nested_dict_stringified(self):
         result = self._s().validate_metadata({"nested": {"a": 1}})
         self.assertIsInstance(result["nested"], dict)
-        self.assertEqual(result["nested"]["a"], "1")
+        self.assertEqual(result["nested"]["a"], 1)
 
     # ── unknown type ──────────────────────────────────────────────────────────
     def test_object_value_converted_to_str(self):
+        # Heavy28-D shape: unknown objects dropped, never stringified
+        # into owner-visible analytics (free-text/PII channel).
         class Obj:
             def __str__(self):
                 return "obj-value"
         result = self._s().validate_metadata({"obj": Obj()})
-        self.assertEqual(result["obj"], "obj-value")
+        self.assertNotIn("obj", result)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

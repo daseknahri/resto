@@ -524,7 +524,7 @@ class MarkPaidFastPathCompletedTests(_MarkPaidR7Harness):
         """A settle-&-close retried with the same idempotency key must replay
         completed == true (the old fast path hardcoded False)."""
         order = self._order(status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID)
-        cache_mock.get.return_value = True
+        cache_mock.get.return_value = "ba508d05dd3e32aa510f19f4e34fa7d12dbfb7530fc5039d2f7e20cbafe95734"
         objects_mock.filter.return_value.first.return_value = order
         req = self.factory.post(
             "/api/owner/orders/5/mark-paid/", {"idempotency_key": "k1"}, format="json"
@@ -551,7 +551,7 @@ class MarkPaidFastPathCompletedTests(_MarkPaidR7Harness):
             status=Order.Status.COMPLETED, payment_status=Order.PaymentStatus.PAID,
             table_slug="t1-a",
         )
-        cache_mock.get.return_value = True
+        cache_mock.get.return_value = "ba508d05dd3e32aa510f19f4e34fa7d12dbfb7530fc5039d2f7e20cbafe95734"
         objects_mock.filter.return_value.first.return_value = order
         with patch("menu.views.TableLink.objects") as tl_mock:
             tl_mock.filter.return_value.values_list.return_value.first.return_value = "dirty"
@@ -712,7 +712,7 @@ class MarkPaidAlreadyPaidCompleteTests(_MarkPaidR7Harness):
             status=Order.Status.READY, payment_status=Order.PaymentStatus.PAID,
             table_slug="t1-a",
         )
-        cache_mock.get.return_value = True
+        cache_mock.get.return_value = "b3c20f64d69a47dddc26d9afcaa95ad58b829913b47fd141c66b79b07e841ab6"
         objects_mock.filter.return_value.first.return_value = order
         self._locked(objects_mock, order)
         objects_mock.filter.return_value.exclude.return_value.exists.return_value = False

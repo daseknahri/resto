@@ -451,6 +451,7 @@ class PushSendGateTests(SimpleTestCase):
         ride = SimpleNamespace(
             kind="package", status=ride_status, rider_id=None,
             recipient_track_token="tok", recipient_phone="+212600000000",
+            recipient_track_token_hash='prevhash',
             rotate_recipient_track_token=lambda: "tok-fresh")
         with patch("django_tenants.utils.schema_context",
                    return_value=nullcontext()), \
