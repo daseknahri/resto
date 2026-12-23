@@ -11,7 +11,7 @@
         >
           <button
             type="button"
-            class="min-w-0 flex-1 text-start text-xs focus-visible:outline-none"
+            class="ui-touch-target min-h-[44px] min-w-0 flex-1 text-start text-xs focus-visible:outline-none"
             @click="emit('applyAddress', addr)"
           >
             <span v-if="addr.label" class="font-medium text-slate-200 me-0.5">{{ addr.label }} —</span>
@@ -19,7 +19,7 @@
           </button>
           <button
             type="button"
-            class="shrink-0 text-slate-600 transition-colors hover:text-red-400 focus-visible:outline-none"
+            class="ui-tap-expand shrink-0 text-slate-600 transition-colors hover:text-red-400 focus-visible:outline-none"
             :aria-label="t('mktMenu.deleteSavedAddress')"
             @click="emit('deleteAddress', addr.id)"
           >

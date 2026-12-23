@@ -131,13 +131,13 @@
               <p class="text-[13px] leading-relaxed text-slate-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t('cartPage.guestCodBody') }}</p>
               <label class="block space-y-1">
                 <span class="text-xs font-medium text-slate-300">{{ t('cartPage.guestCodName') }}</span>
-                <input v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" @input="clearFieldError('customer_name')" />
-                <p v-if="fieldErrors.customer_name" class="text-xs text-red-300">{{ fieldErrors.customer_name }}</p>
+                <input id="cart-guest-name" v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" :aria-describedby="fieldErrors.customer_name ? 'cart-guest-name-error' : undefined" @input="clearFieldError('customer_name')" />
+                <p v-if="fieldErrors.customer_name" id="cart-guest-name-error" role="alert" class="text-xs text-red-300">{{ fieldErrors.customer_name }}</p>
               </label>
               <label class="block space-y-1">
                 <span class="text-xs font-medium text-slate-300">{{ t('cartPage.guestCodPhone') }}</span>
-                <input v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" @input="clearFieldError('customer_phone')" />
-                <p v-if="fieldErrors.customer_phone" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
+                <input id="cart-guest-phone" v-model.trim="customerPhoneModel" type="tel" maxlength="30" class="ui-input" autocomplete="tel" inputmode="tel" placeholder="+212 6XX XXX XXX" :aria-invalid="fieldErrors.customer_phone ? 'true' : undefined" :aria-describedby="fieldErrors.customer_phone ? 'cart-guest-phone-error' : undefined" @input="clearFieldError('customer_phone')" />
+                <p v-if="fieldErrors.customer_phone" id="cart-guest-phone-error" role="alert" class="text-xs text-red-300">{{ fieldErrors.customer_phone }}</p>
               </label>
               <button type="button" class="ui-touch-target inline-flex items-center text-[13px] font-semibold text-slate-200 underline underline-offset-2 hover:text-white" @click="showAuthModal = true">{{ isMenuOnlyMode ? t('cartPage.joinSignInInstead') : t('cartPage.guestCodSignInInstead') }}</button>
             </div>
@@ -229,6 +229,7 @@
               </div>
               <div v-if="scheduleEnabled" class="space-y-1">
                 <input
+                  id="cart-scheduled-for"
                   v-model="scheduledFor"
                   type="datetime-local"
                   :min="minScheduleDatetime"
@@ -252,11 +253,11 @@
                     :key="addr.id"
                     class="flex items-center gap-2 rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-xs"
                   >
-                    <button class="min-w-0 flex-1 text-start hover:text-indigo-300 transition-colors focus-visible:underline focus:outline-none" @click="applySavedAddress(addr)">
+                    <button class="ui-touch-target min-h-[44px] min-w-0 flex-1 text-start hover:text-indigo-300 transition-colors focus-visible:underline focus:outline-none" @click="applySavedAddress(addr)">
                       <span v-if="addr.label" class="font-medium text-slate-200 me-1.5">{{ addr.label }}</span>
                       <span class="text-slate-400 truncate" :title="addr.address">{{ addr.address }}</span>
                     </button>
-                    <button class="shrink-0 text-slate-600 hover:text-red-400 transition-colors" :aria-label="t('common.remove')" @click="deleteSavedAddress(addr.id)">
+                    <button class="ui-tap-expand shrink-0 text-slate-600 hover:text-red-400 transition-colors" :aria-label="t('common.remove')" @click="deleteSavedAddress(addr.id)">
                       <AppIcon name="close" class="h-3 w-3" />
                     </button>
                   </div>
@@ -376,6 +377,7 @@
                   <span class="block text-[11px] text-slate-400">{{ t('cartPage.pinRequired') }}</span>
                   <div class="flex gap-1.5">
                     <input
+                      id="cart-map-url"
                       ref="deliveryUrlInputRef"
                       v-model.trim="deliveryLocationUrl"
                       type="text"
@@ -408,6 +410,7 @@
                   {{ deliveryLocationUrl ? t('cartPage.deliveryAddressOptionalWhenPin') : t('cartPage.deliveryAddressRequired') }}
                 </span>
                 <textarea
+                  id="cart-address"
                   v-model.trim="deliveryAddress"
                   rows="2"
                   maxlength="180"
@@ -807,7 +810,7 @@
               v-if="!isBrowseOnlyPlan && !isMenuOnlyMode"
               :busy="placingOrder"
               :disabled="placingOrder || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
-              :label="placingOrder ? t('cartPage_order.placing') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder'))))))"
+              :label="placingOrder ? t('cartPage_order.placing') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder')))))))"
               @place="placeInAppOrder"
             />
             <!-- WhatsApp handoff CTA (RISK FE-2) — dumb button; openWhatsApp + state stay here. -->
@@ -816,7 +819,7 @@
               variant="primary"
               :busy="sendingWhatsapp"
               :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp'))"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
             <CartWhatsAppButton
@@ -824,7 +827,7 @@
               variant="link"
               :busy="sendingWhatsapp"
               :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp'))"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
             <!-- Proceed-to-checkout (PSP) CTA (RISK FE-2) — dumb button; startCheckout + state stay here. -->
@@ -2253,6 +2256,26 @@ const validateForm = () => {
   fieldErrors.value = errors;
   if (Object.keys(errors).length) {
     toast.show(t('cartPage.completeRequiredOrderDetails'), 'error');
+    // Scroll + focus the first invalid field (uiux23-b, marketplace
+    // checkout parity): on a phone the CTA sits far below the guest
+    // name/phone/address fields, so a toast alone leaves the customer
+    // hunting for what to fix.
+    const FIELD_IDS = {
+      customer_name: 'cart-guest-name',
+      customer_phone: 'cart-guest-phone',
+      delivery_address: 'cart-address',
+      delivery_location_url: 'cart-map-url',
+      scheduled_for: 'cart-scheduled-for',
+    };
+    const firstField = Object.keys(errors).find((f) => FIELD_IDS[f]);
+    if (firstField) {
+      nextTick(() => {
+        const el = document.getElementById(FIELD_IDS[firstField]);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus({ preventScroll: true });
+      });
+    }
     return false;
   }
   return true;

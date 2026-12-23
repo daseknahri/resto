@@ -243,6 +243,7 @@
       <DriverPapersChecklist
         :papers="driverPapers"
         :uploading="uploadingDoc"
+        :uploading-kind="uploadingDocKind"
         @upload="uploadDoc"
       />
       <button
@@ -402,7 +403,7 @@
             <p class="text-xs text-amber-300" role="status">{{ geoError }}</p>
             <p class="text-[11px] text-slate-500">{{ t('driver.geoRetryHint') }}</p>
             <button
-              class="ui-press rounded-lg border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:border-amber-400/70 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+              class="ui-press ui-touch-target min-h-[44px] rounded-lg border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:border-amber-400/70 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
               @click="startGeo"
             >{{ t('driver.geoRetry') }}</button>
           </div>
@@ -432,7 +433,7 @@
         <div class="flex items-center justify-between gap-2">
           <p class="text-sm font-semibold text-slate-200">{{ t('driver.pendingTitle') }}</p>
           <button
-            class="ui-press text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
+            class="ui-press ui-touch-target min-h-[44px] px-2 text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
             :disabled="loadingJobs"
             @click="fetchJobs"
           >
@@ -583,7 +584,7 @@
             <AppIcon name="wallet" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
             <span class="flex-1 text-xs font-medium text-slate-300">
               {{ t('driver.walletSection') }}
-              <span v-if="earnings.deliveries_today > 0 || earnings.earned_today" class="ml-2 text-slate-500">
+              <span v-if="earnings.deliveries_today > 0 || earnings.earned_today" class="ms-2 text-slate-500">
                 · {{ t('driver.todayStrip', { deliveries_today: earnings.deliveries_today, earned_today: fmtMoney(earnings.earned_today) }) }}
               </span>
             </span>
@@ -790,6 +791,7 @@
                 <DriverPapersChecklist
                   :papers="driverPapers"
                   :uploading="uploadingDoc"
+                  :uploading-kind="uploadingDocKind"
                   @upload="uploadDoc"
                 />
               </div>
@@ -1027,7 +1029,7 @@
           <div class="flex items-center justify-between gap-2">
             <p class="text-sm font-semibold text-slate-200">{{ t('driverRides.offersTitle') }}</p>
             <button
-              class="ui-press text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
+              class="ui-press ui-touch-target min-h-[44px] px-2 text-xs text-slate-400 hover:text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
               :disabled="loadingRides"
               @click="fetchRides"
             >
@@ -1302,6 +1304,7 @@ import { useDriverQueueStore } from '../stores/driverQueue';
 import { useDriverCashStore } from '../stores/driverCash';
 import { useFocusTrap } from '../composables/useFocusTrap';
 import { usePromptModal } from '../composables/usePromptModal';
+import { useConfirmModal } from '../composables/useConfirmModal';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { pickupLabelKey } from '../lib/deliveryVocab';
@@ -1532,6 +1535,8 @@ const driverCarApproved = ref(false);
 const driverLicenceUrl = ref('');
 const driverInsuranceUrl = ref('');
 const uploadingDoc = ref(false);
+const uploadingDocKind = ref('');
+const { confirm } = useConfirmModal();
 // Papers checklist state (21 Dec 2026): all four docs, every vehicle type.
 const driverPapers = ref({ id: false, licence: false, insurance: false, registration: false });
 const driverStatus = ref('none');
@@ -2564,7 +2569,20 @@ const releaseRide = async () => {
 const uploadDoc = async (kind, event) => {
   const file = event.target.files?.[0];
   if (!file) return;
+  // Replacing a submitted document sends it back for review -- an
+  // approved driver goes back to pending (and cannot go online) until
+  // re-approved. Confirm first (uiux23-b); the hint text already
+  // carries the consequence in every locale, no new copy invented.
+  if (driverPapers.value?.[kind]) {
+    const ok = await confirm({
+      title: t('driverDocs.replace'),
+      body: t('driverDocs.papersHint'),
+      danger: true,
+    });
+    if (!ok) { event.target.value = ''; return; }
+  }
   uploadingDoc.value = true;
+  uploadingDocKind.value = kind;
   try {
     const fd = new FormData();
     fd.append('kind', kind);
@@ -2585,6 +2603,7 @@ const uploadDoc = async (kind, event) => {
     toast.show(t('driverDocs.uploadFailed'), 'error');
   } finally {
     uploadingDoc.value = false;
+    uploadingDocKind.value = '';
     // Reset the file input so the same file can be re-selected after Replace
     event.target.value = '';
   }
