@@ -6,7 +6,7 @@
     @click.self="emit('close')"
     @keydown.esc="emit('close')"
   >
-    <div class="ui-panel w-full max-w-lg overflow-hidden rounded-t-2xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="track-modal-heading">
+    <div ref="dialogRef" class="ui-panel w-full max-w-lg overflow-hidden rounded-t-2xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="track-modal-heading">
       <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
         <h3 id="track-modal-heading" class="text-sm font-semibold text-slate-100">
           {{ t("ownerOrders.trackTitle") }} <span class="text-slate-500">#{{ orderNumber }}</span>
@@ -37,11 +37,13 @@
 // ref, the parent binding `:delivery="trackModal.delivery"` stays reactive as the
 // poll mutates it, so DeliveryTracker re-renders on each tick exactly as before.
 import DeliveryTracker from './DeliveryTracker.vue';
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** Whether the modal is open (parent-owned trackModal.open). */
   open: { type: Boolean, default: false },
   /** The tracked order's number, for the heading. */
@@ -51,6 +53,9 @@ defineProps({
   /** A load/track error message, or empty. */
   error: { type: String, default: '' },
 });
+
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open);
 
 const emit = defineEmits(['close']);
 </script>

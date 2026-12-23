@@ -7,9 +7,7 @@
     Careem/Grab pattern: push is just the delivery channel, this is the source of truth).
   -->
   <div
-    class="ui-panel flex max-h-[70dvh] w-[20rem] flex-col overflow-hidden rounded-2xl border border-slate-700/70 bg-slate-900/95 shadow-2xl shadow-black/40 backdrop-blur sm:w-[22rem]"
-    role="dialog"
-    :aria-label="t('notifications.title')"
+    class="ui-panel flex max-h-[70dvh] w-[min(20rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-2xl border border-slate-700/70 bg-slate-900/95 shadow-2xl shadow-black/40 backdrop-blur sm:w-[22rem]"
   >
     <header class="flex items-center justify-between gap-2 border-b border-slate-700/60 px-4 py-3">
       <h2 class="text-sm font-semibold text-slate-100">{{ t('notifications.title') }}</h2>

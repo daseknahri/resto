@@ -8,6 +8,7 @@
         @keydown.esc="close"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="fiscal-receipt-title"
@@ -122,6 +123,7 @@ import AppIcon from "./AppIcon.vue";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { usePrintTicket } from "../composables/usePrintTicket";
+import { useFocusTrap } from "../composables/useFocusTrap";
 import { buildEscPosReceipt, getPaperWidth, setPaperWidth } from "../lib/thermal";
 
 const props = defineProps({
@@ -130,6 +132,8 @@ const props = defineProps({
 const emit = defineEmits(["close"]);
 
 const { t } = useI18n();
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.order);
 const { printFiscalReceipt } = usePrintTicket();
 
 const receipt = ref(null);

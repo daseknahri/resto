@@ -141,8 +141,8 @@
             @click="form.enabled = !form.enabled"
           >
             <span
-              class="absolute top-0.5 h-5 w-5 rounded-full transition-transform"
-              :class="form.enabled ? 'translate-x-5 bg-emerald-400' : 'translate-x-0.5 bg-slate-500'"
+              class="absolute start-0.5 top-0.5 h-5 w-5 rounded-full transition-transform"
+              :class="form.enabled ? 'translate-x-5 rtl:-translate-x-5 bg-emerald-400' : 'translate-x-0 bg-slate-500'"
             />
           </button>
         </div>
@@ -232,8 +232,8 @@
               @click="form.tier_enabled = !form.tier_enabled"
             >
               <span
-                class="absolute top-0.5 h-5 w-5 rounded-full transition-transform"
-                :class="form.tier_enabled ? 'translate-x-5 bg-emerald-400' : 'translate-x-0.5 bg-slate-500'"
+                class="absolute start-0.5 top-0.5 h-5 w-5 rounded-full transition-transform"
+                :class="form.tier_enabled ? 'translate-x-5 rtl:-translate-x-5 bg-emerald-400' : 'translate-x-0 bg-slate-500'"
               />
             </button>
           </div>

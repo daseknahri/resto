@@ -4,6 +4,7 @@
     <Transition name="ui-fade">
       <div
         v-if="open"
+        ref="dialogRef"
         class="fixed inset-0 z-[2200] flex items-end justify-center sm:items-center"
         role="dialog"
         aria-modal="true"
@@ -118,13 +119,15 @@
 // shell: it takes the filtered dishes + flags as props, round-trips the search via
 // `v-model:search` (defineModel) so the parent's filter computed stays reactive, and
 // forwards intent via `close` / `toggle(dish)` / `markAllUnavailable` / `resetAll`.
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
 const search = defineModel('search', { type: String, default: '' });
 
-defineProps({
+const props = defineProps({
   /** Whether the board is open (parent-owned orders86BoardOpen). */
   open: { type: Boolean, default: false },
   /** The already filtered + stably-sorted dishes (parent's orders86Filtered). */
@@ -142,6 +145,9 @@ defineProps({
   /** True while the bulk reset-all-available request is in flight. */
   resetting: { type: Boolean, default: false },
 });
+
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open);
 
 const emit = defineEmits(['close', 'toggle', 'markAllUnavailable', 'resetAll']);
 </script>

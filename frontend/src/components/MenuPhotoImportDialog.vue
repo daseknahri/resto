@@ -8,6 +8,7 @@
         @keydown.esc="close"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="menu-photo-import-title"
@@ -180,6 +181,7 @@ import { computed, ref, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -187,6 +189,8 @@ const props = defineProps({
 const emit = defineEmits(["close", "imported"]);
 
 const { t } = useI18n();
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open);
 
 const stage = ref("pick");
 const selectedFile = ref(null);

@@ -21,7 +21,7 @@
             class="sr-only peer"
             @change="emit('save')"
           />
-          <div class="h-5 w-9 rounded-full border border-slate-600 bg-slate-700 transition peer-checked:border-[var(--color-secondary)] peer-checked:bg-[var(--color-secondary)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--color-secondary)]/60 after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-4" />
+          <div class="h-5 w-9 rounded-full border border-slate-600 bg-slate-700 transition peer-checked:border-[var(--color-secondary)] peer-checked:bg-[var(--color-secondary)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--color-secondary)]/60 after:absolute after:start-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
         </label>
       </div>
 

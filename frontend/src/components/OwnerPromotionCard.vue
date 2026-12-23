@@ -60,7 +60,7 @@
       >
         <span
           class="pointer-events-none mx-0.5 h-3.5 w-3.5 rounded-full shadow transition-transform"
-          :class="promo.is_active ? 'translate-x-4 bg-white' : 'translate-x-0 bg-slate-400'"
+          :class="promo.is_active ? 'translate-x-4 rtl:-translate-x-4 bg-white' : 'translate-x-0 bg-slate-400'"
         />
       </button>
       <!-- Duplicate -->

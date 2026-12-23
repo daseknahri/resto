@@ -4,6 +4,7 @@
     <Transition name="ui-fade">
       <div
         v-if="open"
+        ref="dialogRef"
         class="fixed inset-0 z-[9998] flex items-end justify-center sm:items-center"
         role="dialog"
         aria-modal="true"
@@ -104,13 +105,15 @@
 // untouched here. The parent passes the computed result in as `dishes`, and the
 // search string round-trips via `v-model:search` (defineModel) so the parent's
 // filter computed stays reactive.
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
 const search = defineModel('search', { type: String, default: '' });
 
-defineProps({
+const props = defineProps({
   /** Whether the board is open (parent-owned eightySixOpen). */
   open: { type: Boolean, default: false },
   /** The already filtered + stably-sorted dishes (parent's eightySixFiltered). */
@@ -120,6 +123,9 @@ defineProps({
   /** Id of the dish whose availability toggle is in flight, or null. */
   togglingId: { type: [Number, String], default: null },
 });
+
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open);
 
 const emit = defineEmits(['close', 'toggle']);
 </script>

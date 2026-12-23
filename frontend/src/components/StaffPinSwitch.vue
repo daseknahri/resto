@@ -14,11 +14,13 @@
   <Teleport to="body">
     <div
       v-if="visible"
+      ref="dialogRef"
       class="fixed inset-0 z-[3000] flex items-end justify-center bg-slate-950/70 p-3 sm:items-center"
       role="dialog"
       aria-modal="true"
       :aria-label="t('pinSwitch.title')"
       @click.self="close"
+      @keydown.esc="close"
     >
       <div class="max-h-[calc(100dvh-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700/60 bg-slate-900 p-4 shadow-xl">
         <div class="flex items-start justify-between gap-3">
@@ -114,6 +116,7 @@ import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -121,6 +124,8 @@ const session = useSessionStore();
 const toast = useToastStore();
 
 const visible = ref(false);
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, visible);
 const loading = ref(false);
 const loadError = ref(false);
 const candidates = ref([]);

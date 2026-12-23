@@ -24,8 +24,9 @@
         v-if="isOpen"
         class="fixed bottom-[calc(5rem+var(--safe-bottom))] end-3 z-[2100] flex h-[28rem] max-h-[70dvh] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-slate-700/60 bg-slate-900/95 shadow-2xl backdrop-blur md:bottom-6 print:hidden"
         role="dialog"
-        aria-modal="true"
+        aria-modal="false"
         aria-labelledby="staff-chat-title"
+        @keydown.esc="close"
       >
         <!-- Panel header -->
         <div class="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">

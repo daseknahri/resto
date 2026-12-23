@@ -11,6 +11,7 @@
         @keydown.esc="$emit('close')"
       >
           <div
+            ref="dialogRef"
             role="dialog"
             aria-modal="true"
             :aria-labelledby="titleId"
@@ -54,11 +55,16 @@ let instanceCounter = 0;
  */
 import AppIcon from "./AppIcon.vue";
 import TemplateGallery from "./TemplateGallery.vue";
+import { ref } from "vue";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
-defineProps({
+const props = defineProps({
   open: { type: Boolean, required: true },
 });
+
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open);
 
 defineEmits(["close", "applied"]);
 
