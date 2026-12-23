@@ -157,7 +157,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
         past = today - datetime.timedelta(days=1)
         driver = MagicMock(id=7, driver_car_approved=True,
                            driver_licence_expiry=past, driver_insurance_expiry=None)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], []]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], [], []]
         out = self._run(dry_run=True)
         driver.save.assert_not_called()
         mock_push.assert_not_called()
@@ -174,7 +174,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
         past = today - datetime.timedelta(days=2)
         driver = MagicMock(id=5, driver_car_approved=True,
                            driver_licence_expiry=past, driver_insurance_expiry=None)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], []]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], [], []]
         self._run()
         driver.save.assert_called_once_with(update_fields=["driver_car_approved", "updated_at"])
         self.assertFalse(driver.driver_car_approved)
@@ -190,7 +190,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
         expiry = today + datetime.timedelta(days=13)
         driver = MagicMock(id=9, driver_car_approved=True,
                            driver_licence_expiry=expiry, driver_insurance_expiry=None)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[], [driver]]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[], [], [driver]]
         self._run()
         driver.save.assert_not_called()
         # The push fires once for the licence; the exact day-count can land on 12/13/14
@@ -214,7 +214,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
         past = today - datetime.timedelta(days=1)
         driver = MagicMock(id=3, driver_car_approved=True,
                            driver_licence_expiry=past, driver_insurance_expiry=None)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], []]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], [], []]
         self._run()  # must not raise
 
     @patch("accounts.push.send_driver_doc_expiry_push_sync")
@@ -227,7 +227,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
         past = today - datetime.timedelta(days=3)
         driver = MagicMock(id=42, driver_car_approved=True,
                            driver_licence_expiry=past, driver_insurance_expiry=None)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], []]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[driver], [], []]
         out = self._run()
         self.assertIn("42", out)
 
@@ -237,7 +237,7 @@ class TestCheckCarDocExpiryCommand(SimpleTestCase):
     def test_no_expired_drivers_runs_cleanly(self, mock_cust, mock_ctx, mock_push):
         mock_ctx.return_value.__enter__ = lambda s: s
         mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        mock_cust.objects.filter.return_value.filter.side_effect = [[], []]
+        mock_cust.objects.filter.return_value.filter.side_effect = [[], [], []]
         out = self._run()
         self.assertIn("de_approved=0", out)
         self.assertIn("warned=0", out)
