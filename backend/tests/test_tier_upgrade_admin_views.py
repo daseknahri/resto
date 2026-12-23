@@ -319,11 +319,11 @@ class TierUpgradeDecisionSerializerInvoiceAmountTests(SimpleTestCase):
         data.update(overrides)
         return TierUpgradeDecisionSerializer(data=data)
 
-    def test_over_precision_amount_is_rounded(self):
-        from decimal import Decimal
+    def test_over_precision_amount_is_refused(self):
+        # next33-b: QuantizedMoneyField refuses sub-cent, no rounding.
         s = self._serializer(invoice_amount="99.005")
-        self.assertTrue(s.is_valid(), s.errors)
-        self.assertEqual(s.validated_data["invoice_amount"], Decimal("99.00"))
+        self.assertFalse(s.is_valid())
+        self.assertIn("invoice_amount", s.errors)
 
     def test_out_of_range_magnitude_rejected_cleanly(self):
         s = self._serializer(invoice_amount="99999999999.99")

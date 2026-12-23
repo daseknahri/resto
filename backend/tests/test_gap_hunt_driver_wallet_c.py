@@ -23,7 +23,10 @@ class MoneyPoisonTests(SimpleTestCase):
                 _money(bad)
 
     def test_money_accepts_normal(self):
-        self.assertEqual(_money("10.005"), Decimal("10.01"))
+        # next33-b: sub-cent refused at the wallet boundary, not rounded.
+        self.assertEqual(_money("10.01"), Decimal("10.01"))
+        with self.assertRaises(WalletError):
+            _money("10.005")
         self.assertEqual(_money(None), Decimal("0.00"))
         self.assertEqual(_money(0), Decimal("0.00"))
 

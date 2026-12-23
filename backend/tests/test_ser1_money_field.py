@@ -2,7 +2,8 @@
 
 The field exists to migrate hand-rolled `Decimal(str(x)).quantize(Decimal("0.01"))` money reads
 onto serializers WITHOUT changing which inputs are accepted. These tests pin that contract:
-over-precision is ROUNDED (not rejected) exactly like the legacy quantize, while non-numeric,
+over-precision was ROUNDED like the legacy quantize until next33-b made sub-cent a
+rejection (deliberate exception), while non-numeric,
 non-finite, below-minimum, and beyond-column-width values are rejected — the last of which is the
 only genuinely new rejection (it used to be an uncaught DB-overflow 500).
 """
@@ -35,11 +36,11 @@ class QuantizedMoneyFieldTests(SimpleTestCase):
         self._valid(25.5, Decimal("25.50"))
         self._valid(Decimal("7.30"), Decimal("7.30"))
 
-    def test_over_precision_is_rounded_not_rejected(self):
-        # Matches legacy Decimal(str(x)).quantize(Decimal("0.01")) — ambient ROUND_HALF_EVEN.
-        self._valid("25.017", Decimal("25.02"))   # 3rd dp = 7 → up
-        self._valid("25.005", Decimal("25.00"))   # half-even → down (preceding digit even)
-        self._valid("0.009", Decimal("0.01"))     # rounds up, over the min_value floor
+    def test_over_precision_is_refused(self):
+        # next33-b: sub-cent refused, not rounded (deliberate exception
+        # to the legacy-parity contract above).
+        for bad in ("25.017", "25.005", "0.009"):
+            self._invalid(bad)
 
     def test_non_numeric_rejected(self):
         for bad in ("abc", "5,00", [1, 2], {"x": 1}):
