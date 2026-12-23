@@ -4,8 +4,10 @@ Next13 C carried: the 30-day driver-history expiry only blanked
 ``delivery_address`` at read time -- the exact address, GPS pin and
 structured dropoff detail (quarter/landmark/floor/instructions)
 stayed in the DB forever, readable by any later export, breach or
-admin surface. This command blanks them for DELIVERED/FAILED jobs
-ended more than --days ago (delivered_at/failed_at, falling back to
+admin surface. This command blanks them for terminal jobs (DELIVERED/FAILED and,
+next17 C carried, CANCELLED/RETURNED -- which kept the exact
+dropoff in the DB forever) ended more than --days ago
+(delivered_at/failed_at/cancelled_at/returned_at, falling back to
 created_at for legacy rows, parity with _driver_history_address).
 Pickup (the restaurant's public address) is kept. In-flight and
 recent jobs are untouched. Bounded batches; --dry-run reports only.
@@ -31,8 +33,9 @@ _BLANK = {
 
 class Command(BaseCommand):
     help = (
-        "Blank exact dropoff address/pin/detail on delivered/failed "
-        "jobs ended more than --days ago (default 30).")
+        "Blank exact dropoff address/pin/detail on terminal "
+        "(delivered/failed/cancelled/returned) jobs ended more "
+        "than --days ago (default 30).")
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -56,12 +59,19 @@ class Command(BaseCommand):
         dry_run = bool(options.get("dry_run"))
         cutoff = timezone.now() - timedelta(days=days)
         # Terminal stamp parity with _driver_history_address:
-        # delivered_at, else failed_at, else created_at (legacy).
+        # the status's own stamp, else created_at (legacy rows).
+        # Next17 C carried: CANCELLED/RETURNED are terminal too.
         ended_old = (
-            Q(delivered_at__isnull=False, delivered_at__lt=cutoff)
-            | Q(delivered_at__isnull=True, failed_at__isnull=False,
-                failed_at__lt=cutoff)
+            Q(status=DeliveryJob.Status.DELIVERED,
+              delivered_at__isnull=False, delivered_at__lt=cutoff)
+            | Q(status=DeliveryJob.Status.FAILED,
+                failed_at__isnull=False, failed_at__lt=cutoff)
+            | Q(status=DeliveryJob.Status.CANCELLED,
+                cancelled_at__isnull=False, cancelled_at__lt=cutoff)
+            | Q(status=DeliveryJob.Status.RETURNED,
+                returned_at__isnull=False, returned_at__lt=cutoff)
             | Q(delivered_at__isnull=True, failed_at__isnull=True,
+                cancelled_at__isnull=True, returned_at__isnull=True,
                 created_at__lt=cutoff)
         )
         has_detail = (
@@ -72,7 +82,9 @@ class Command(BaseCommand):
         )
         qs = DeliveryJob.objects.filter(
             status__in=[DeliveryJob.Status.DELIVERED,
-                        DeliveryJob.Status.FAILED],
+                        DeliveryJob.Status.FAILED,
+                        DeliveryJob.Status.CANCELLED,
+                        DeliveryJob.Status.RETURNED],
         ).filter(ended_old).filter(has_detail).order_by("id")
         total = qs.count()
         mode = "DRY-RUN" if dry_run else "BLANK"
