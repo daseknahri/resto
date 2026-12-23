@@ -80,11 +80,29 @@ export function resolvePlanPricing(livePricing, code) {
       : Number(rawPrice);
   const hasPrice = Number.isFinite(numericPrice) && numericPrice > 0;
   const isActive = live.is_active !== false;
-  const notSellableReason = !isActive
+  // Harden23 A: mirror the backend sellability rule in full
+  // (tenancy.tiering.plan_not_sellable_reason): EUR / non-monthly
+  // tiers are not sellable either, and /api/public/plans/ already
+  // sends is_sellable + not_sellable_reason -- trust that verdict
+  // when present so no surface invents its own. Legacy payloads
+  // without it recompute the same rule from currency/period.
+  const currency = String(live.currency || "MAD").trim().toUpperCase();
+  const period = String(live.billing_period || "monthly").trim().toLowerCase();
+  const recomputedReason = !isActive
     ? "plan_inactive"
-    : !hasPrice
-      ? "plan_unpriced"
-      : null;
+    : currency !== "MAD"
+      ? "plan_currency_unsupported"
+      : period !== "monthly"
+        ? "plan_period_unsupported"
+        : !hasPrice
+          ? "plan_unpriced"
+          : null;
+  const notSellableReason =
+    typeof live.is_sellable === "boolean"
+      ? live.is_sellable
+        ? null
+        : live.not_sellable_reason || recomputedReason || "plan_unavailable"
+      : recomputedReason;
   return {
     // A priced-but-inactive tier still shows its price (badged Soon);
     // an unpriced tier shows no price at all — never a fallback.

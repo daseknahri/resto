@@ -2571,7 +2571,7 @@ class OrderHandoffView(APIView):
         qs = (
             Dish.objects.filter(slug__in=slugs)
             .select_related("category")
-            .prefetch_related("option_groups__options")
+            .prefetch_related("option_groups__options", "combo_components__component")
         )
         if not can_preview:
             # What the public menu shows (menu.visibility — incl. the parent section's
@@ -2771,6 +2771,55 @@ class OrderHandoffView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        if not can_preview:
+            # Harden23 A: checkout refuses schedule-closed dishes,
+            # unmakeable combos and qty beyond finite stock
+            # (order_service.resolve_available_dishes + deplete_stock);
+            # the WhatsApp handoff quoted them with a total, so a stale
+            # QR menu promised what the menu display hides and the P1
+            # owner had to refuse after a priced promise. Same
+            # predicates here; schedule judged at the scheduled slot
+            # when order-ahead, else tenant-local now. Owner preview
+            # exempt, mirroring unpublished preview.
+            from menu.order_service import (
+                _combo_component_unavailable,
+                _dish_schedule_closed,
+            )
+            _when = payload.get("scheduled_for")
+            if _when is not None:
+                try:
+                    from zoneinfo import ZoneInfo
+                    _when = _when.astimezone(
+                        ZoneInfo(str(getattr(profile, "timezone", "") or "UTC")))
+                except Exception:
+                    _when = _profile_now(profile)
+            else:
+                _when = _profile_now(profile)
+            _qty_by_slug = {}
+            for _item in requested_items:
+                _qty_by_slug[_item["slug"]] = (
+                    _qty_by_slug.get(_item["slug"], 0) + int(_item["qty"]))
+            _blocked = []
+            for _slug, _qty in _qty_by_slug.items():
+                _dish = dishes_by_slug[_slug]
+                _stock = getattr(_dish, "stock_qty", None)
+                if (
+                    (_stock is not None and not isinstance(_stock, bool)
+                     and _qty > _stock)
+                    or _combo_component_unavailable(_dish)
+                    or _dish_schedule_closed(_dish, _when)
+                ):
+                    _blocked.append(_slug)
+            if _blocked:
+                return Response(
+                    {
+                        "detail": "Some cart items are unavailable.",
+                        "code": "items_unavailable",
+                        "unavailable_slugs": _blocked,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         _locale = (payload.get("locale") or "").strip().lower()
         if _locale == "ary":
