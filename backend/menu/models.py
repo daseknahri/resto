@@ -1887,6 +1887,13 @@ class DrawerTransaction(models.Model):
     recorded_by_name = models.CharField(max_length=150, blank=True)
     at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Heavy25 B: durable idempotency (was a 5-minute cache marker --
+    # a retry after TTL/flush, or a concurrent double-tap, recorded
+    # the cash movement twice and skewed the close expected total).
+    # Unique per tenant schema; replay compares session/kind/amount/
+    # reason and refuses a changed payload.
+    idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True, unique=True)
 
     class Meta:
         ordering = ("at", "id")

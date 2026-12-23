@@ -64,7 +64,7 @@ class _OrderPayWalletHelpers:
 
 
 class CustomerOrderPayWalletKeyTests(SimpleTestCase, _OrderPayWalletHelpers):
-    """(1) CustomerOrderPayWalletView debit key = f"order-pay-{schema}-{order_number}-{amount}" (W P2-8)."""
+    """(1) CustomerOrderPayWalletView debit key = f"order-pay-{schema}-{order_number}-{amount}-{nonce}" (W P2-8 + heavy25 B cycle nonce)."""
 
     def setUp(self):
         from menu.views import CustomerOrderPayWalletView
@@ -116,8 +116,10 @@ class CustomerOrderPayWalletKeyTests(SimpleTestCase, _OrderPayWalletHelpers):
         self.assertEqual(resp.status_code, 200)
         debit.assert_called_once()
         key = debit.call_args.kwargs.get("idempotency_key")
-        # W P2-8: the key binds the outstanding amount (45.00) as well as the schema.
-        self.assertEqual(key, f"order-pay-{connection.schema_name}-ORD-1-45.00")
+        # W P2-8 + heavy25 B: schema + amount prefix, fresh cycle nonce.
+        self.assertTrue(
+            key.startswith(
+                f"order-pay-{connection.schema_name}-ORD-1-45.00-"))
         # The schema name must actually appear in the key (the whole point of the fix).
         self.assertIn(connection.schema_name, key)
 
@@ -136,7 +138,8 @@ class CustomerOrderPayWalletKeyTests(SimpleTestCase, _OrderPayWalletHelpers):
         resp1 = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
         self.assertEqual(resp1.status_code, 200)
         key1 = debit.call_args.kwargs.get("idempotency_key")
-        self.assertEqual(key1, f"order-pay-{connection.schema_name}-ORD-1-45.00")
+        self.assertTrue(key1.startswith(
+            f"order-pay-{connection.schema_name}-ORD-1-45.00-"))
 
         # Items appended after the first payment: total 60, 45 already wallet-paid,
         # so the new outstanding is 15.00 — a different key, a real new debit.
@@ -144,7 +147,8 @@ class CustomerOrderPayWalletKeyTests(SimpleTestCase, _OrderPayWalletHelpers):
         resp2 = self.view(self._post({"customer_id": 42}), order_number="ORD-1")
         self.assertEqual(resp2.status_code, 200)
         key2 = debit.call_args.kwargs.get("idempotency_key")
-        self.assertEqual(key2, f"order-pay-{connection.schema_name}-ORD-1-15.00")
+        self.assertTrue(key2.startswith(
+            f"order-pay-{connection.schema_name}-ORD-1-15.00-"))
         self.assertNotEqual(key1, key2)
         self.assertEqual(debit.call_count, 2)
 
