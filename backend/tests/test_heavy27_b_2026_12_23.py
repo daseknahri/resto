@@ -150,6 +150,8 @@ class BonusCreditVoucherTests(Heavy27BBase):
             "amount": "20.005", "count": 1,
             "idempotency_key": "h27b-voucher-sub"}, AdminWalletVoucherView)
         self.assertEqual(resp.status_code, 400, resp.data)
+        before = WalletVoucher.objects.filter(
+            amount__in=[Decimal("20.00"), Decimal("21.00")]).count()
         for amount, tail in (("20.00", "a"), ("21.00", "b")):
             resp = self._post(admin, "/api/admin/wallet/vouchers/", {
                 "amount": amount, "count": 1,
@@ -159,7 +161,8 @@ class BonusCreditVoucherTests(Heavy27BBase):
             self.assertFalse(resp.data.get("idempotent_replay"), resp.data)
         self.assertEqual(
             WalletVoucher.objects.filter(
-                amount__in=[Decimal("20.00"), Decimal("21.00")]).count(), 2)
+                amount__in=[Decimal("20.00"), Decimal("21.00")]).count(),
+            before + 2)
         self.assertTrue(all(
             len(k) <= 128 for k in VoucherBatch.objects.values_list(
                 "idempotency_key", flat=True)))
