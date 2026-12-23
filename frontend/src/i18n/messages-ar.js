@@ -7499,6 +7499,7 @@ Object.assign(arabicMessages, {
   "reissuePrompt": "سبب إعادة إصدار هذه الفاتورة (مدقق):",
   "reissued": "تمت إعادة إصدار الفاتورة.",
   "amountInvalid": "المبلغ غير صالح",
+  "dueDateInvalid": "تاريخ الاستحقاق غير صالح",
   "healAmount": "إصلاح المبلغ",
   "healingAmount": "جارٍ إصلاح المبلغ...",
   "healAmountPrompt": "مبلغ الفاتورة المصحح لـ",

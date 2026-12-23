@@ -64,6 +64,7 @@
             <span class="ui-status-pill">{{ inv.status }}</span>
             <span v-if="inv.period_invalid" class="ui-status-pill">{{ t("adminBilling.periodInvalid") }}</span>
             <span v-if="inv.amount_invalid" class="ui-status-pill">{{ t("adminBilling.amountInvalid") }}</span>
+            <span v-if="inv.due_date_invalid" class="ui-status-pill">{{ t("adminBilling.dueDateInvalid") }}</span>
           </div>
         </div>
         <div v-if="inv.status !== 'paid' && inv.status !== 'void'" class="flex flex-wrap items-center gap-2">
@@ -93,8 +94,10 @@
           >
             {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
           </button>
+          <!-- Next28 A carried: a due_date_invalid row (valid
+               period, drifted due date) had no heal door either. -->
           <button
-            v-if="inv.period_invalid"
+            v-if="inv.period_invalid || inv.due_date_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
             :disabled="healingId === inv.id || voidingId === inv.id"
@@ -130,7 +133,7 @@
                rows, so the row was a dead end here. Heal first;
                reissue appears once the period is valid. -->
           <button
-            v-if="inv.period_invalid"
+            v-if="inv.period_invalid || inv.due_date_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
             :disabled="healingId === inv.id || reissuingId === inv.id"
@@ -312,7 +315,10 @@ const healPeriod = async (inv) => {
   const periodEnd =
     typeof window !== "undefined"
       ? window.prompt(
-          `${t("adminBilling.healPromptEnd")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start}`
+          `${t("adminBilling.healPromptEnd")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start}`,
+          // Next28 A carried: due-date-only heal keeps the period,
+          // so default the prompt to the current period end.
+          inv.due_date_invalid && !inv.period_invalid ? inv.period_end : ""
         )
       : "";
   if (!periodEnd || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd.trim())) return;

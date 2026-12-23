@@ -7435,6 +7435,7 @@ adminBilling: {
   reissuePrompt: "Motif de reemission de cette facture (audite) :",
   reissued: "Facture reemise.",
   amountInvalid: "Montant invalide",
+  dueDateInvalid: "Date d'echeance invalide",
   healAmount: "Corriger le montant",
   healingAmount: "Correction du montant...",
   healAmountPrompt: "Montant corrige de la facture pour",
