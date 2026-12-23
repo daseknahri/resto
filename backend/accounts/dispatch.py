@@ -55,6 +55,29 @@ def position_is_fresh(pos_at, now=None) -> bool:
     )
 
 
+def _lock_dispatch_offer():
+    """Serialize concurrent offerers for the pick (harden24 A).
+
+    The R12-D08 live-offer row locks only serialize offerers when a
+    live offer already exists -- with an empty lock set, two
+    concurrent offerers for different jobs both read an empty
+    reservation and offered the same driver two exclusive jobs.
+    This transaction-scoped advisory lock always exists: the loser
+    blocks until the winner commits, then its pick sees the
+    winner's offer as reserved. Lock order is job row, then this
+    lock, then live-offer rows. No-op off Postgres / outside a
+    transaction (unit-test doubles); production is Postgres.
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql" or not connection.in_atomic_block:
+        return
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            ["dispatch:offer"])
+
+
 def _tenant_name(tenant_id) -> str:
     try:
         from tenancy.models import Tenant
@@ -570,6 +593,7 @@ def offer_to_next_driver(job_id):
         # offer rows — never the reverse — so two offerers cannot deadlock.
         # The list() takes the row locks; the rows are only the lock set,
         # the pick still decides.
+        _lock_dispatch_offer()
         _live_offer_locks = list(
             DeliveryJob.objects.select_for_update().filter(
                 status=DeliveryJob.Status.SEARCHING,

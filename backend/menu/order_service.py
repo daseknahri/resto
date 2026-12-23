@@ -462,35 +462,51 @@ def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp
     """
     from menu.models import Dish  # function-local (cycle-avoidance + patch-target parity)
 
-    # Dish stock: validate every combo-dish before decrementing any (parity with both views).
+    # Harden24 A: aggregate BEFORE validating. stock_updates carries
+    # one entry per order LINE, so the same dish on two lines (or
+    # ordered directly AND as a combo component) used to validate
+    # each entry against the ORIGINAL stock_qty and write
+    # max(0, original - line) per entry -- two lines of 3 against
+    # stock 5 both passed (oversell) and stock ended at 2. The need
+    # per dish is direct lines + component need combined, validated
+    # once and decremented once.
+    _direct_agg = {}
     for _pk, _ordered in stock_updates:
-        _ld = locked_dishes.get(_pk)
-        if _ld and _ld.stock_qty is not None and _ld.stock_qty < _ordered:
-            return pk_to_slug.get(_pk, "")
-    for _pk, _ordered in stock_updates:
+        _direct_agg[_pk] = _direct_agg.get(_pk, 0) + _ordered
+    _combined = dict(_direct_agg)
+    for _cpk, _cqty in comp_stock_agg.items():
+        _combined[_cpk] = _combined.get(_cpk, 0) + _cqty
+
+    def _decrement(_pk, _qty):
         _ld = locked_dishes.get(_pk)
         if _ld and _ld.stock_qty is not None:
-            _new = max(0, _ld.stock_qty - _ordered)
+            _new = max(0, _ld.stock_qty - _qty)
             _fields = {"stock_qty": _new}
             if _new == 0:
                 _fields["is_available"] = False
                 _fields["stock_auto_zeroed"] = True
             Dish.objects.filter(pk=_pk).update(**_fields)
 
-    # Component stock: validate then decrement.
+    # Dish stock: validate every direct dish (against its COMBINED
+    # need) before decrementing any (parity with both views).
+    for _pk in _direct_agg:
+        _ld = locked_dishes.get(_pk)
+        if _ld and _ld.stock_qty is not None and _ld.stock_qty < _combined[_pk]:
+            return pk_to_slug.get(_pk, "")
+    for _pk in _direct_agg:
+        _decrement(_pk, _combined[_pk])
+
+    # Component-only stock: validate then decrement. (Components
+    # that were also ordered directly were settled above.)
     for _cpk, _cqty in comp_stock_agg.items():
+        if _cpk in _direct_agg:
+            continue
         _ld = locked_dishes.get(_cpk)
         if _ld and _ld.stock_qty is not None and _ld.stock_qty < _cqty:
             return comp_pk_to_name.get(_cpk, "")
     for _cpk, _cqty in comp_stock_agg.items():
-        _ld = locked_dishes.get(_cpk)
-        if _ld and _ld.stock_qty is not None:
-            _cnew = max(0, _ld.stock_qty - _cqty)
-            _cfields = {"stock_qty": _cnew}
-            if _cnew == 0:
-                _cfields["is_available"] = False
-                _cfields["stock_auto_zeroed"] = True
-            Dish.objects.filter(pk=_cpk).update(**_cfields)
+        if _cpk not in _direct_agg:
+            _decrement(_cpk, _cqty)
 
     return None
 
