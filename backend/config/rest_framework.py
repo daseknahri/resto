@@ -105,6 +105,9 @@ REST_FRAMEWORK = {
         "driver_cashout_confirm": "10/min",
         # OPS-5e: customer order rating — ownership-gated; throttle stops bulk probing.
         "customer_order_rate": "30/hour",
+        # Newwork23-D: customer cancel / pay-wallet (AllowAny, 404-vs-403
+        # order-number oracle, money/state change) — same budget as rating.
+        "customer_order_action": "30/hour",
         # OPS-5f: delivery rating — ownership-gated; throttle stops bulk order-number probing.
         "delivery_rating": "30/hour",
         # OPS-5f: owner wallet charge — money movement; per-actor rate backstop.

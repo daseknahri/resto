@@ -101,6 +101,7 @@ from accounts.throttles import (
     WaitlistJoinThrottle,
     DriverCashoutConfirmThrottle,
     CustomerOrderRateThrottle,
+    CustomerOrderActionThrottle,
     OwnerWalletChargeThrottle,
     OwnerMoneyThrottle,
     OrderPaymentThrottle,
@@ -5708,6 +5709,7 @@ class CustomerOrderCancelView(APIView):
     # caller is meant to receive. IsCustomer would 401 ahead of both.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    throttle_classes = [CustomerOrderActionThrottle]  # Newwork23-D: probing backstop
 
     def post(self, request, order_number, *args, **kwargs):
         order_number = (order_number or "").strip().upper()
@@ -20380,6 +20382,7 @@ class CustomerOrderPayWalletView(APIView):
     # caller is meant to receive. IsCustomer would 401 ahead of both.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]  # gated below: the principal must own the order
+    throttle_classes = [CustomerOrderActionThrottle]  # Newwork23-D: probing/money backstop
 
     def post(self, request, order_number, *args, **kwargs):
         order_number = (order_number or "").strip().upper()
