@@ -13,10 +13,16 @@ _CENT = Decimal("0.01")
 
 
 def _dec(value) -> Decimal:
+    # Next18 B fresh: NaN/Infinity passed through and the callers'
+    # comparisons raised InvalidOperation on receipts; True read as
+    # 1. Non-finite/bool money is 0.
+    if isinstance(value, bool):
+        return Decimal(0)
     try:
-        return Decimal(str(value if value is not None else 0))
+        amount = Decimal(str(value if value is not None else 0))
     except (InvalidOperation, ValueError, TypeError):
         return Decimal(0)
+    return amount if amount.is_finite() else Decimal(0)
 
 
 def vat_breakdown(gross, rate_percent):

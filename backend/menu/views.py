@@ -12657,12 +12657,21 @@ def _move_promotion_to_destination(src, dest) -> bool:
     _PROMOTION_MOVE_FIELDS.
     """
     _moved = False
-    try:
-        _discount = Decimal(str(getattr(src, "promotion_discount", 0) or "0"))
-        _dest_discount = Decimal(
-            str(getattr(dest, "promotion_discount", 0) or "0"))
-    except Exception:
-        _discount = _dest_discount = Decimal("0")
+    # Next18 B carried (merge stacking): a NaN stored discount
+    # crashed the merge on the comparison below and Infinity
+    # stacked onto the destination. Only finite positive money
+    # moves; a drifted destination amount reads as 0.
+    def _move_money(value):
+        if isinstance(value, bool):
+            return Decimal("0")
+        try:
+            amount = Decimal(str(value or "0"))
+        except Exception:
+            return Decimal("0")
+        return amount if amount.is_finite() and amount > 0 else Decimal("0")
+
+    _discount = _move_money(getattr(src, "promotion_discount", 0))
+    _dest_discount = _move_money(getattr(dest, "promotion_discount", 0))
     if _discount > Decimal("0"):
         dest.promotion_discount = _dest_discount + _discount
         src.promotion_discount = Decimal("0")
@@ -12725,11 +12734,19 @@ def _move_tip_to_destination(src, dest) -> bool:
     Partial transfer keeps the tip on the source (it still serves
     food); only the emptied-source paths call this. Caller saves
     both orders with _TIP_MOVE_FIELDS. Returns True when moved."""
-    try:
-        _tip = Decimal(str(getattr(src, "tip_amount", 0) or "0"))
-        _dest_tip = Decimal(str(getattr(dest, "tip_amount", 0) or "0"))
-    except Exception:
-        return False
+    # Next18 B carried: same drift rule as the promotion mover --
+    # NaN crashed, Infinity moved as a tip.
+    def _tip_money(value):
+        if isinstance(value, bool):
+            return Decimal("0")
+        try:
+            amount = Decimal(str(value or "0"))
+        except Exception:
+            return Decimal("0")
+        return amount if amount.is_finite() and amount > 0 else Decimal("0")
+
+    _tip = _tip_money(getattr(src, "tip_amount", 0))
+    _dest_tip = _tip_money(getattr(dest, "tip_amount", 0))
     if _tip <= Decimal("0"):
         return False
     dest.tip_amount = _dest_tip + _tip
