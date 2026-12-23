@@ -190,10 +190,16 @@ def plan_not_sellable_reason(plan) -> str | None:
     try:
         from decimal import Decimal
 
-        amount = Decimal(str(price)) if price is not None else Decimal("0")
+        # Next16 A fresh: NaN crashed ``amount <= 0`` and Infinity
+        # read as sellable. Non-finite/bool price is unpriced.
+        amount = (
+            Decimal(str(price))
+            if price is not None and not isinstance(price, bool)
+            else Decimal("0")
+        )
     except Exception:
         amount = Decimal("0")
-    if amount <= 0:
+    if not amount.is_finite() or amount <= 0:
         return "plan_unpriced"
     return None
 
