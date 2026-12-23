@@ -328,8 +328,9 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
         from accounts.wallet_service import transfer_between_customers
         # Original out-tx for sender 5; the in-tx mirror is looked up by "<key>:in".
         out = SimpleNamespace(id=1, customer_id=5, amount=Decimal("20.00"), type="transfer_out")
-        in_tx = SimpleNamespace(id=2, customer_id=8, amount=Decimal("20.00"))
+        in_tx = SimpleNamespace(id=2, customer_id=8, amount=Decimal("20.00"), type="transfer_in")
         wt = MagicMock()
+        wt.Type.TRANSFER_OUT = "transfer_out"  # harden24 integrator: unmock the enum
         wt.objects.filter.return_value.first.return_value = in_tx
         with patch.object(wallet_service, "_find_idempotent", return_value=out), \
                 patch.object(wallet_service, "WalletTransaction", wt):
@@ -346,6 +347,7 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
         # same sender, so the replay is honoured without an amount check.
         out = SimpleNamespace(id=3, customer_id=5, amount=Decimal("7.00"), type="transfer_out")
         wt = MagicMock()
+        wt.Type.TRANSFER_OUT = "transfer_out"  # harden24 integrator: unmock the enum
         wt.objects.filter.return_value.first.return_value = None
         with patch.object(wallet_service, "_find_idempotent", return_value=out), \
                 patch.object(wallet_service, "WalletTransaction", wt):
