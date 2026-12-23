@@ -428,7 +428,8 @@ class P1NextBPgTests(TransactionTestCase):
 
     # item 2: cash/card cancellation ledger -------------------------------
     def test_cash_card_and_legacy_cancel_ledger_rows(self):
-        from menu.views import _record_cash_refund_for_cancelled_order
+        from menu.views import (
+            _record_cash_refund_for_cancelled_order, _refund_ledger_key)
 
         cash = self._order(
             payment_status=Order.PaymentStatus.PAID, paid_at=timezone.now())
@@ -445,7 +446,8 @@ class P1NextBPgTests(TransactionTestCase):
                          [Decimal("80.00"), Decimal("-80.00")])
         self.assertEqual(
             rows[1].idempotency_key,
-            f"cancelcashrefund:{SCHEMA}:{cash.id}:cash")
+            # Next23 B: hashed key (long-schema safe), prefix kept.
+            _refund_ledger_key("cancelcashrefund", SCHEMA, cash.id, "cash"))
         self.assertIn("refund due", rows[1].note)
 
         card = self._order(
