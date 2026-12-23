@@ -7352,6 +7352,17 @@ class StaffAppendOrderItemsView(APIView):
         # (within one cache backend; a dedup-row migration remains the
         # cross-process backstop if that's ever needed).
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next29 B carried: reserved ledger prefixes are
+        # server-minted only -- the remaining cache-only lanes
+        # (append/mark-paid/drawer) refuse them at write too.
+        if idempotency_key and idempotency_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         _append_idem_key = None
         if idempotency_key:
             from django.db import connection as _staff_append_conn
@@ -12760,8 +12771,12 @@ def _create_refund_row(key, defaults, *, expect_negative=True):
             return row, True
         _amt = _finite_money(row.amount)
         _is_record = _amt < 0 if expect_negative else _amt == 0
+        # Next29 B fresh: sign/order/method matched a -1.00 plant
+        # as the -50.00 refund record. Amount is part of the
+        # record identity; a wrong-amount row walks derived.
         if _is_record and row.order_id == defaults.get("order_id") \
-                and row.method == defaults.get("method"):
+                and row.method == defaults.get("method") \
+                and _amt == _finite_money(defaults.get("amount")):
             return row, False
     return row, False
 
@@ -12827,14 +12842,22 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
     # positive payment row carrying a reserved-prefix client key
     # counted as "already recorded" here, so the cancel refund row
     # was never written and the refund due never surfaced.
-    _existing_refund_methods = {
-        p.method for p in rows
-        if _finite_money(p.amount) < 0
-        and str(getattr(p, "idempotency_key", "") or "").startswith(
-            ("cancelcashrefund:", "cancelwalletrefund:"))
-    }
-    if _wallet_net > _Dec("0") and \
-            OrderPayment.Method.WALLET not in _existing_refund_methods:
+    # Next29 B fresh: a PARTIAL negative row (-1.00 plant) also
+    # counted as fully recorded and hid the remainder. Track the
+    # recorded amount per tender; only the unrecorded remainder
+    # (net held, which already nets the partial row) records.
+    _existing_refund_by_method = {}
+    for p in rows:
+        _p_amt = _finite_money(p.amount)
+        if _p_amt < 0 and str(
+                getattr(p, "idempotency_key", "") or "").startswith(
+                ("cancelcashrefund:", "cancelwalletrefund:")):
+            _existing_refund_by_method[p.method] = (
+                _existing_refund_by_method.get(p.method, _Dec("0"))
+                - _p_amt)
+    _existing_refund_total = sum(
+        _existing_refund_by_method.values(), _Dec("0"))
+    if _wallet_net > _Dec("0"):
         _create_refund_row(
             _refund_ledger_key(
                 "cancelwalletrefund", _conn.schema_name, order.id),
@@ -12849,8 +12872,16 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
         )
     recorded = {}
     for method, amount in held.items():
-        if method in _existing_refund_methods:
-            continue  # old-format row already recorded this tender
+        if was_paid and method == OrderPayment.Method.CASH:
+            # The uncovered add-back above (cash only) re-added
+            # money already recorded as refund rows (collected
+            # nets them); the cash remainder excludes that total,
+            # so a fully-recorded refund stays a no-op and a
+            # partial plant records only the missing remainder.
+            # Other tenders' net held already nets their partials.
+            amount = amount - _existing_refund_total
+            if amount <= _Dec("0"):
+                continue
         key = _refund_ledger_key(
             "cancelcashrefund", _conn.schema_name, order.id, method)
         _row, created = _create_refund_row(
@@ -14747,6 +14778,15 @@ class OwnerOrderMarkPaidView(APIView):
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next29 B carried: reserved-prefix block (see append lane).
+        if idempotency_key and idempotency_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # R8-12: parsed up here (was only parsed on the slow path) so the
         # already-paid fast paths below can honour `complete` too.
         _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
@@ -22650,6 +22690,16 @@ class DrawerTransactionView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        # Next29 B carried: reserved-prefix block (see append lane).
+        _raw_idem = str(request.data.get("idempotency_key") or "")[:128]
+        if _raw_idem and _raw_idem.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         session = DrawerSession.objects.filter(status=DrawerSession.Status.OPEN).order_by("-opened_at").first()
         if session is None:
             return Response(
