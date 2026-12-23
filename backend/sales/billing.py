@@ -76,6 +76,18 @@ def grace_days() -> int:
     return int(getattr(Tenant, "GRACE_PERIOD_DAYS", 7) or 7)
 
 
+def _valid_anchor_day(anchor_day, fallback: int) -> int:
+    """Next16 A carried (drifted-anchor reset): only a real int
+    1..31 is an anchor. 0/negative crashed date(), True silently
+    meant day 1, 99 clamped to month-end, 1.9/"15" crashed the
+    comparison/date. Anything invalid falls back to the date's
+    own day -- never a crash, never a silent day-1 anchor."""
+    if isinstance(anchor_day, int) and not isinstance(anchor_day, bool) \
+            and 1 <= anchor_day <= 31:
+        return anchor_day
+    return fallback
+
+
 def add_one_month(d: date, anchor_day: int | None = None) -> date:
     """One calendar month after ``d``, anchored to ``anchor_day``.
 
@@ -88,7 +100,8 @@ def add_one_month(d: date, anchor_day: int | None = None) -> date:
     month = d.month + 1
     year = d.year + (month - 1) // 12
     month = (month - 1) % 12 + 1
-    day = min(anchor_day or d.day, calendar.monthrange(year, month)[1])
+    day = min(_valid_anchor_day(anchor_day, d.day),
+              calendar.monthrange(year, month)[1])
     return date(year, month, day)
 
 
@@ -99,11 +112,16 @@ def plan_amount(plan) -> Decimal:
     is never billed -- and never silently billed at a founding price
     the operator just cleared (21 Dec 2026 P0-3)."""
     price = getattr(plan, "price_monthly", None)
-    if price is None:
+    if price is None or isinstance(price, bool):
         return Decimal("0.00")
     try:
         amount = Decimal(str(price))
     except Exception:
+        return Decimal("0.00")
+    # Next16 A fresh: NaN raised InvalidOperation on ``amount > 0``
+    # (outside the try) and Infinity was returned as a billable
+    # amount. A non-finite price is unpriced, never billable.
+    if not amount.is_finite():
         return Decimal("0.00")
     return amount if amount > 0 else Decimal("0.00")
 
@@ -182,7 +200,8 @@ def subtract_one_month(d: date, anchor_day: int | None = None) -> date:
     month = d.month - 1
     year = d.year + (month - 1) // 12
     month = (month - 1) % 12 + 1
-    day = min(anchor_day or d.day, calendar.monthrange(year, month)[1])
+    day = min(_valid_anchor_day(anchor_day, d.day),
+              calendar.monthrange(year, month)[1])
     return date(year, month, day)
 
 
@@ -194,7 +213,19 @@ def prorated_upgrade_amount(current_amount, target_amount, period_start, period_
     nothing -- renewal then bills the full target price, and the 10 MAD
     floor must not invent a charge for a period that is already over.
     """
-    diff = Decimal(str(target_amount)) - Decimal(str(current_amount))
+    # Next16 A fresh: non-finite/bool amounts crashed the diff
+    # comparison/quantize. Unpriceable upgrade charges nothing here;
+    # the sellability guard refuses the tier change itself.
+    if isinstance(current_amount, bool) or isinstance(target_amount, bool):
+        return Decimal("0.00")
+    try:
+        _current = Decimal(str(current_amount))
+        _target = Decimal(str(target_amount))
+    except Exception:
+        return Decimal("0.00")
+    if not (_current.is_finite() and _target.is_finite()):
+        return Decimal("0.00")
+    diff = _target - _current
     period_days = (period_end - period_start).days
     remaining_days = max(0, min((period_end - today).days, period_days))
     if diff <= 0 or period_days <= 0 or remaining_days <= 0:
@@ -697,7 +728,9 @@ def _subscription_anchor_day(sub, anchor: date) -> int:
     anchor's own day.
     """
     stored = getattr(sub, "billing_anchor_day", None) if sub is not None else None
-    if isinstance(stored, int) and 1 <= stored <= 31:
+    # Next16 A carried: stored True read as anchor day 1.
+    if isinstance(stored, int) and not isinstance(stored, bool) \
+            and 1 <= stored <= 31:
         return stored
     if anchor.day >= 28 and sub is not None:
         earliest = (
