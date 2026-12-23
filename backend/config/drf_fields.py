@@ -41,8 +41,18 @@ class QuantizedMoneyField(serializers.DecimalField):
         # Match the legacy `Decimal(str(x)).quantize(Decimal("0.01"))` exactly: coerce, then
         # round over-precision (never reject it). Anything Decimal can't parse — including the
         # non-finite NaN/Infinity that quantize refuses — becomes DRF's standard "invalid" 400.
+        # Next33 B fresh: pre-quantizing rounded a sub-cent drawer /
+        # invoice amount (10.015 -> 10.02) instead of refusing, the
+        # last serializer lane of the sub-cent family (next8/31/32/33
+        # refuse everywhere else). Bool/list/dict are not amounts.
+        if isinstance(data, bool) or isinstance(data, (list, tuple, dict)):
+            self.fail("invalid")
         try:
-            quantized = Decimal(str(data)).quantize(Decimal("0.01"))
+            parsed = Decimal(str(data).strip())
+            if not parsed.is_finite() or parsed != parsed.quantize(
+                    Decimal("0.01")):
+                self.fail("invalid")
+            quantized = parsed.quantize(Decimal("0.01"))
         except (InvalidOperation, ValueError, TypeError):
             self.fail("invalid")
         # DecimalField now enforces max_digits (→ clean 400 instead of a DB-overflow 500) and

@@ -140,13 +140,18 @@ def _money(value) -> Decimal:
     if isinstance(value, bool):
         raise WalletError("invalid amount")
     try:
-        amount = Decimal(str(value if value is not None else 0)).quantize(
-            _CENT, rounding=ROUND_HALF_UP)
+        amount = Decimal(str(value if value is not None else 0))
     except (InvalidOperation, ValueError, TypeError):
         raise WalletError("invalid amount")
     if not amount.is_finite() or abs(amount) >= Decimal("1000000000000"):
         raise WalletError("invalid amount")
-    return amount
+    # Next33 B carried: the service boundary HALF_UP-rounded sub-cent
+    # amounts (10.015 moved 10.02) while every view lane refuses
+    # sub-cent (next8/31/32). Refuse here too, once; stored balances
+    # and totals are cent-exact columns so internal reads pass.
+    if amount != amount.quantize(_CENT):
+        raise WalletError("invalid amount")
+    return amount.quantize(_CENT)
 
 
 def _coerce_id(value, what):
