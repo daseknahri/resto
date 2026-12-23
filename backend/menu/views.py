@@ -7714,6 +7714,9 @@ class StaffAppendOrderItemsView(APIView):
             parsed.append({
                 "slug": slug, "qty": qty, "note": note,
                 "option_ids": option_ids, "course": _line_course, "seat": _line_seat,
+                # Heavy27 C: fractional kg for weight dishes (fingerprint
+                # includes it via parsed, so replays stay truthful).
+                "qty_decimal": entry.get("qty_decimal"),
             })
 
         # WAITER-COURSING: the append modal's "Send now / Hold for course" toggle.
@@ -7810,8 +7813,24 @@ class StaffAppendOrderItemsView(APIView):
             )
             if _line_err:
                 return Response(_line_err, status=status.HTTP_400_BAD_REQUEST)
-            qty = p["qty"]
-            subtotal = unit_price * qty
+            # Heavy27 C: selling-mode truth — weight appends as estimated
+            # kg (qty 1 + band), quote/service refused, never priced.
+            from menu.shop_pricing import (
+                ShopLineError as _AppendShopLineError,
+                price_shop_line as _append_price_shop_line,
+            )
+            try:
+                _append_line = _append_price_shop_line(
+                    dish, unit_price, qty=p["qty"],
+                    qty_decimal_raw=p.get("qty_decimal"))
+            except _AppendShopLineError as _append_line_err:
+                return Response(
+                    {"detail": str(_append_line_err),
+                     "code": _append_line_err.code, "dish_slug": dish.slug},
+                    status=status.HTTP_400_BAD_REQUEST)
+            qty = _append_line["qty"]
+            _append_qty_decimal = _append_line["qty_decimal"]
+            subtotal = _append_line["subtotal"]
             # Build combo snapshot (per-unit qty, not pre-multiplied)
             _combo_snapshot = [
                 {"dish_id": cc.component_id, "name": cc.component.name, "qty": cc.qty}
@@ -7841,9 +7860,14 @@ class StaffAppendOrderItemsView(APIView):
                 "station": _staff_station_snap,
                 "tva_rate": getattr(_staff_cat, "tva_rate", None),
                 "seat": p.get("seat", 0),
+                "qty_decimal": _append_qty_decimal,
+                "unit_label": _append_line["unit_label"],
+                "selling_mode": _append_line["selling_mode"],
+                "estimated_low": _append_line["estimated_low"],
+                "estimated_high": _append_line["estimated_high"],
             })
             _pk_to_slug[dish.pk] = dish.slug
-            if dish.stock_qty is not None:
+            if dish.stock_qty is not None and _append_qty_decimal is None:
                 _stock_updates.append((dish.pk, qty))
             # Component stock: decrement each component by (component.qty × ordered_qty)
             for _cc_snap in _combo_snapshot:

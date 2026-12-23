@@ -103,3 +103,63 @@ export function snapWeightQty(dish, qtyKg) {
   const snapped = Math.round(qty / step) * step;
   return Math.round(Math.max(effectiveMin, snapped) * 1000) / 1000;
 }
+
+/** Heavy27 C: seed fields for a fractional-kg cart line, or null. */
+export function weightLineFields(dish) {
+  if (!isWeightMode(dish)) return null;
+  return {
+    selling_mode: "weight",
+    qty: 1,
+    qty_decimal: weightMinOf(dish),
+    unit_step: weightStepOf(dish),
+    min_qty: weightMinOf(dish),
+  };
+}
+
+/** Real amount of a cart line: kg for weight lines, pieces otherwise. */
+export function lineQtyAmount(line) {
+  return line?.qty_decimal != null ? Number(line.qty_decimal) : Number(line?.qty) || 0;
+}
+
+/**
+ * Step a cart line one tap. Weight lines move by unit_step kg (removing
+ * at the minimum); piece lines move by 1 (cap 99). Returns the new
+ * {qty, qty_decimal}, or null when the line should be removed.
+ */
+export function stepLineQty(line, direction) {
+  if (line?.qty_decimal != null) {
+    const step = Number(line.unit_step) > 0 ? Number(line.unit_step) : 0.25;
+    const min = Number(line.min_qty) > 0 ? Number(line.min_qty) : step;
+    const current = Number(line.qty_decimal) || min;
+    if (direction < 0 && current <= min + 1e-9) return null;
+    const next = Math.round(Math.min(Math.max(current + direction * step, min), 999) * 1000) / 1000;
+    return { qty: 1, qty_decimal: next };
+  }
+  const qty = Number(line?.qty) || 1;
+  if (direction < 0 && qty <= 1) return null;
+  return { qty: Math.min(99, Math.max(1, qty + direction)), qty_decimal: null };
+}
+
+/** Move a gallery photo one slot; never wraps, never mutates. */
+export function moveGalleryUrl(urls, index, direction) {
+  const out = [...(urls || [])];
+  const target = index + direction;
+  if (index < 0 || index >= out.length || target < 0 || target >= out.length) return out;
+  [out[index], out[target]] = [out[target], out[index]];
+  return out;
+}
+
+/** Catalogue search incl. dish + variant SKU/barcode (owner truth). */
+export function dishMatchesSearch(dish, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+  const values = [
+    dish?.name, dish?.description, dish?.slug,
+    dish?.attributes?.sku, dish?.attributes?.barcode, dish?.attributes?.brand,
+  ];
+  for (const opt of dish?.options || []) values.push(opt?.sku, opt?.barcode, opt?.name);
+  for (const grp of dish?.option_groups || []) {
+    for (const opt of grp?.options || []) values.push(opt?.sku, opt?.barcode, opt?.name);
+  }
+  return values.filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
+}

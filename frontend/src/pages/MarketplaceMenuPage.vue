@@ -237,7 +237,7 @@
                       >
                         <svg viewBox="0 0 12 12" class="h-3 w-3 shrink-0" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 6h8"/></svg>
                       </button>
-                      <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ cartQty(dish.slug) }}</span>
+                      <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ cartQtyLabel(dish) }}</span>
                       <button
                         class="ui-press ui-tap-expand flex h-7 w-7 items-center justify-center rounded-full text-[var(--color-secondary)] transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                         :aria-label="`${t('dishPage.increaseQuantity')} ${dish.name}`"
@@ -470,7 +470,7 @@
                         >
                           <svg viewBox="0 0 12 12" class="h-3 w-3 shrink-0" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 6h8"/></svg>
                         </button>
-                        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ cartQty(dish.slug) }}</span>
+                        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ cartQtyLabel(dish) }}</span>
                         <button
                           class="ui-press ui-tap-expand flex h-7 w-7 items-center justify-center rounded-full text-[var(--color-secondary)] transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                           :aria-label="`${t('dishPage.increaseQuantity')} ${dish.name}`"
@@ -886,6 +886,7 @@ import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
 import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { resolveMarketplaceReorderItems } from '../lib/reorder';
+import { formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, stepLineQty, weightLineFields } from '../lib/shopCatalog';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
@@ -1291,9 +1292,15 @@ const cartLineKey = (line) => line?.key ?? mktLineKey(line?.slug, line?.options)
 // Total quantity of a dish across ALL its configurations (the menu tile aggregates
 // every configured line of that dish into one stepper count).
 const cartQty = (dishSlug) =>
-  cart.value.reduce((sum, i) => (i.slug === dishSlug ? sum + i.qty : sum), 0);
+  cart.value.reduce((sum, i) => (i.slug === dishSlug ? sum + lineQtyAmount(i) : sum), 0);
+const cartQtyLabel = (dish) => {
+  const amount = cartQty(dish.slug);
+  return isWeightMode(dish) ? `${formatWeightQty(amount)} kg` : amount;
+};
 
 const addToCart = (dish) => {
+  // Heavy27 C: quote/service is request-only — never cart-priced here.
+  if (isQuoteMode(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
   // Dishes with option groups are always configured through the selection panel — the
   // tile's quick +/- can't know WHICH configuration to add, and each distinct
   // configuration is its own cart line (see confirmOptionSelection).
@@ -1309,7 +1316,8 @@ const addToCart = (dish) => {
   const lineKey = mktLineKey(dish.slug, []);
   const existing = cart.value.find((i) => cartLineKey(i) === lineKey);
   if (existing) {
-    if (existing.qty < 99) existing.qty++;
+    const stepped = stepLineQty(existing, 1);
+    if (stepped) { existing.qty = stepped.qty; existing.qty_decimal = stepped.qty_decimal; }
     // refresh happy_hour_ends_at / happy_hour_starts_at in case window changed
     existing.happy_hour_ends_at = dish.happy_hour?.ends_at ?? null;
     existing.happy_hour_starts_at = dish.happy_hour?.starts_at ?? null;
@@ -1321,6 +1329,8 @@ const addToCart = (dish) => {
       price: dish.price,
       unitPrice: effectivePrice,
       qty: 1,
+      // Heavy27 C: weight dishes seed at the sellable kg minimum.
+      ...(weightLineFields(dish) || {}),
       options: [],
       happy_hour_ends_at: dish.happy_hour?.ends_at ?? null,
       happy_hour_starts_at: dish.happy_hour?.starts_at ?? null,
@@ -1335,14 +1345,17 @@ const addToCart = (dish) => {
 // configs and use removeFromCart(slug) / addToCart(dish).)
 const incrementCartLine = (key) => {
   const line = cart.value.find((i) => cartLineKey(i) === key);
-  if (line && line.qty < 99) line.qty++;
+  const stepped = line && stepLineQty(line, 1);
+  if (stepped) { line.qty = stepped.qty; line.qty_decimal = stepped.qty_decimal; }
 };
 
 const decrementCartLine = (key) => {
   const idx = cart.value.findIndex((i) => cartLineKey(i) === key);
   if (idx < 0) return;
-  if (cart.value[idx].qty > 1) {
-    cart.value[idx].qty--;
+  const stepped = stepLineQty(cart.value[idx], -1);
+  if (stepped) {
+    cart.value[idx].qty = stepped.qty;
+    cart.value[idx].qty_decimal = stepped.qty_decimal;
   } else {
     cart.value.splice(idx, 1);
   }
@@ -1354,8 +1367,10 @@ const decrementCartLine = (key) => {
 const removeFromCart = (dishSlug) => {
   const idx = cart.value.findIndex((i) => i.slug === dishSlug);
   if (idx < 0) return;
-  if (cart.value[idx].qty > 1) {
-    cart.value[idx].qty--;
+  const stepped = stepLineQty(cart.value[idx], -1);
+  if (stepped) {
+    cart.value[idx].qty = stepped.qty;
+    cart.value[idx].qty_decimal = stepped.qty_decimal;
   } else {
     cart.value.splice(idx, 1);
   }
@@ -1367,7 +1382,7 @@ const removeFromCart = (dishSlug) => {
 const cartTotalQty = computed(() => cart.value.reduce((s, i) => s + i.qty, 0));
 
 const cartTotal = computed(() =>
-  cart.value.reduce((s, i) => s + Number(i.unitPrice ?? i.price) * i.qty, 0)
+  cart.value.reduce((s, i) => s + Number(i.unitPrice ?? i.price) * lineQtyAmount(i), 0)
 );
 
 // (The checkout's flash-sale vs restaurant-promo discount is resolved after the delivery fee,
@@ -1507,6 +1522,7 @@ const dishUnavailableToast = (dish) =>
   isScheduleOnlyUnavailable(dish) ? t('mktMenu.notAvailableNow') : t('menu.soldOutToast');
 
 const openOptionPanel = (dish) => {
+  if (isQuoteMode(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
   if (!isDishOrderable(dish)) {
     toastStore.show(dishUnavailableToast(dish), 'error', 2500);
     return;
@@ -1598,7 +1614,8 @@ const confirmOptionSelection = () => {
   const lineKey = mktLineKey(dish.slug, selectedOptions);
   const existing = cart.value.find((i) => cartLineKey(i) === lineKey);
   if (existing) {
-    if (existing.qty < 99) existing.qty++;
+    const stepped = stepLineQty(existing, 1);
+    if (stepped) { existing.qty = stepped.qty; existing.qty_decimal = stepped.qty_decimal; }
     existing.unitPrice = unitPrice;
     existing.options = selectedOptions;
     existing.happy_hour_ends_at = dish.happy_hour?.ends_at ?? null;
@@ -1611,6 +1628,7 @@ const confirmOptionSelection = () => {
       price: dish.price,
       unitPrice,
       qty: 1,
+      ...(weightLineFields(dish) || {}),
       options: selectedOptions,
       happy_hour_ends_at: dish.happy_hour?.ends_at ?? null,
       happy_hour_starts_at: dish.happy_hour?.starts_at ?? null,
@@ -2025,6 +2043,7 @@ const placeOrder = async () => {
     const items = cart.value.map((i) => ({
       slug: i.slug,
       qty: i.qty,
+      ...(i.qty_decimal != null ? { qty_decimal: i.qty_decimal } : {}),
       ...(i.options?.length ? { option_ids: i.options.map(o => o.id) } : {}),
     }));
     const payload = {

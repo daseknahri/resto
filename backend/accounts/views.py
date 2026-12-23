@@ -7215,7 +7215,26 @@ class MarketplacePlaceOrderView(APIView):
                         qty = max(1, min(99, int(it.get("qty", 1))))
                     except (TypeError, ValueError):
                         return Response({"detail": "Each item quantity must be a whole number.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-                    subtotal = unit_price * qty
+                    # Heavy27 C: selling-mode truth (weight kg estimate +
+                    # band, quote refused, qty_decimal only for weight) —
+                    # marketplace used to sell weight as integer pieces.
+                    from menu.shop_pricing import (
+                        ShopLineError as _MktShopLineError,
+                        price_shop_line as _mkt_price_shop_line,
+                    )
+                    try:
+                        _mkt_line = _mkt_price_shop_line(
+                            dish, unit_price, qty=qty,
+                            qty_decimal_raw=it.get("qty_decimal"))
+                    except _MktShopLineError as _mkt_line_err:
+                        return Response(
+                            {"detail": str(_mkt_line_err),
+                             "code": _mkt_line_err.code,
+                             "dish_slug": dish.slug},
+                            status=status.HTTP_400_BAD_REQUEST)
+                    qty = _mkt_line["qty"]
+                    _mkt_qty_decimal = _mkt_line["qty_decimal"]
+                    subtotal = _mkt_line["subtotal"]
                     food_subtotal += subtotal
                     # Build combo snapshot (per-unit qty, not pre-multiplied)
                     _mkt_combo_snapshot = [
@@ -7237,6 +7256,11 @@ class MarketplacePlaceOrderView(APIView):
                         "combo_components": _mkt_combo_snapshot,
                         "course": _mkt_course_snap,
                         "station": _mkt_station_snap,
+                        "qty_decimal": _mkt_qty_decimal,
+                        "unit_label": _mkt_line["unit_label"],
+                        "selling_mode": _mkt_line["selling_mode"],
+                        "estimated_low": _mkt_line["estimated_low"],
+                        "estimated_high": _mkt_line["estimated_high"],
                     })
                     for _cc_snap in _mkt_combo_snapshot:
                         _mkt_component_stock_updates.append(
@@ -7612,12 +7636,12 @@ class MarketplacePlaceOrderView(APIView):
                             )
                         use_wallet = True  # pay-now: always settle from the wallet
 
-                _stock_updates = []
+                _stock_updates = []  # Heavy27 C: kg lines skip piece stock below
                 _pk_to_slug = {}
                 for _item_d in order_items_data:
                     _d = dishes_map[_item_d["dish_slug"]]
                     _pk_to_slug[_d.pk] = _d.slug
-                    if _d.stock_qty is not None:
+                    if _d.stock_qty is not None and _item_d.get("qty_decimal") is None:
                         _stock_updates.append((_d.pk, _item_d["qty"]))
 
                 # Aggregate component stock updates from the snapshots
