@@ -91,9 +91,9 @@ class DocExpiryWarningDedupeTests(SimpleTestCase):
                 patch("accounts.models.Customer") as cust_m:
             ctx_m.return_value.__enter__ = lambda s: s
             ctx_m.return_value.__exit__ = MagicMock(return_value=False)
-            # Expire sweep empty, warning sweep has the driver.
+            # Expire + de-approval retry sweeps empty, warning sweep has driver.
             cust_m.objects.filter.return_value.filter.side_effect = [
-                [], [driver]]
+                [], [], [driver]]
             cmd.handle(dry_run=False)
         return cmd.stdout.getvalue()
 
