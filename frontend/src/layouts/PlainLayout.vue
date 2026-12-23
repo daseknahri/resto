@@ -11,7 +11,7 @@
   -->
   <div class="ui-shell">
     <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-[9999] focus:rounded-lg focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:text-white focus:outline-none focus:ring-2 focus:ring-[var(--color-secondary)]">{{ t('common.skipToMain') }}</a>
-    <main id="main-content" tabindex="-1" class="min-h-screen w-full">
+    <main id="main-content" tabindex="-1" class="min-h-dvh w-full">
       <RouterView />
     </main>
   </div>

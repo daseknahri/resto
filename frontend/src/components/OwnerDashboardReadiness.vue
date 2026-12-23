@@ -83,7 +83,7 @@
               v-if="item.to"
               :to="item.to"
               :aria-label="`${item.actionLabel} — ${item.label}`"
-              class="mt-1.5 inline-flex text-[11px] text-brand-secondary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)] sm:text-xs"
+              class="mt-1.5 inline-flex min-h-[44px] items-center text-[11px] text-brand-secondary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)] sm:text-xs"
             >
               {{ item.actionLabel }}
             </RouterLink>

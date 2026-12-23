@@ -671,23 +671,23 @@
 
         <!-- Per-currency breakdown (mixed-currency months only) -->
         <div v-if="(statementPreview.per_currency || []).length > 1" class="overflow-x-auto rounded-xl border border-slate-800">
-          <table class="w-full text-left text-sm">
+          <table class="w-full text-start text-sm">
             <thead>
               <tr class="border-b border-slate-800 text-xs text-slate-500">
                 <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementCurrency') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementOrders') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementCommission') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementOrders') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementCommission') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="pc in statementPreview.per_currency" :key="pc.currency" class="border-b border-slate-800/60 last:border-0">
                 <td class="px-3 py-2 font-medium text-slate-200">{{ pc.currency }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ pc.order_count }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_revenue, pc.currency) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_commission, pc.currency) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(pc.net_payout, pc.currency) }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ pc.order_count }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_revenue, pc.currency) }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(pc.total_commission, pc.currency) }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(pc.net_payout, pc.currency) }}</td>
               </tr>
             </tbody>
           </table>
@@ -695,25 +695,25 @@
 
         <!-- Per-order rows -->
         <div v-if="(statementPreview.orders || []).length" class="overflow-x-auto rounded-xl border border-slate-800">
-          <table class="w-full text-left text-sm">
+          <table class="w-full text-start text-sm">
             <thead>
               <tr class="border-b border-slate-800 text-xs text-slate-500">
                 <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementOrderNumber') }}</th>
                 <th class="px-3 py-2 font-medium">{{ t('ownerBilling.statementDate') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementCommission') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
-                <th class="px-3 py-2 text-right font-medium">{{ t('ownerBilling.statementPayment') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementRevenue') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementCommission') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementNetPayout') }}</th>
+                <th class="px-3 py-2 text-end font-medium">{{ t('ownerBilling.statementPayment') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="o in statementPreview.orders" :key="o.order_number" class="border-b border-slate-800/60 last:border-0">
                 <td class="px-3 py-2 font-medium text-slate-200">{{ o.order_number }}</td>
                 <td class="px-3 py-2 text-slate-400">{{ (o.created_at || '').slice(0, 10) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.total, o.currency) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.commission_amount, o.currency) }}</td>
-                <td class="px-3 py-2 text-right tabular-nums text-slate-300">{{ fmtStatementMoney(o.net_payout, o.currency) }}</td>
-                <td class="px-3 py-2 text-right">
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(o.total, o.currency) }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(o.commission_amount, o.currency) }}</td>
+                <td class="px-3 py-2 text-end tabular-nums text-slate-300">{{ fmtStatementMoney(o.net_payout, o.currency) }}</td>
+                <td class="px-3 py-2 text-end">
                   <span
                     class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                     :class="o.is_cod ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'"

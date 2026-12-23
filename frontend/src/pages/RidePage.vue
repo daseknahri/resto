@@ -1,5 +1,5 @@
 <template>
-  <div class="ui-safe-bottom min-h-screen bg-slate-950">
+  <div class="ui-safe-bottom min-h-dvh bg-slate-950">
 
     <!-- ══════════════════════════ LOADING ══════════════════════════ -->
     <div

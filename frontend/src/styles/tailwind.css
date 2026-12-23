@@ -2971,3 +2971,59 @@ html[data-owner-theme="light"] .border-sky-900\/40 {
   }
 }
 
+/* ==========================================================================
+   Heavy24-C (23 Dec 2026) — touch tap floor, iOS input zoom, dark muted
+   contrast. Unlayered on purpose: Tailwind utilities live in @layer
+   utilities, and unlayered author CSS wins over layered CSS, so these
+   floors hold even where a component sets py-1 / text-sm / text-slate-500.
+   Desktop (fine pointer) density is unchanged.
+   ========================================================================== */
+@media (pointer: coarse) {
+  /* 293 raw small buttons measured 16-38px tall on owner/waiter/driver/
+     guest surfaces (order filter chips 31px, checklist links 17px).
+     Inline sentence links ignore min-height; standalone flex/block
+     links and every button reach the 44px house target. The compact
+     qty steppers keep their visual box: ui-tap-expand's pseudo-element
+     already provides the 44px hit area. */
+  button:not(.ui-tap-expand):not(.sr-only),
+  [role="button"]:not(.ui-tap-expand),
+  a {
+    min-height: 2.75rem;
+  }
+  button:not(.ui-tap-expand):not(.sr-only) {
+    min-width: 2.75rem;
+  }
+  /* Checkbox/radio: the label row is the tap target (44px), the box
+     itself grows from the 13px native default to a visible 20px. */
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    min-height: 2.75rem;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex-shrink: 0;
+  }
+  /* 16px form text on touch: iOS Safari zooms the page on focus below
+     16px. The old .ui-shell rule lost to explicit text-xs/text-sm
+     utilities (179 inputs) and never covered owner/waiter/driver. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+}
+
+/* Muted text on dark surfaces: slate-500 #64748b is 3.75:1 on slate-900
+   and 4.24:1 on slate-950; slate-600 #475569 is 2.36:1 — both fail
+   WCAG AA 4.5:1 for the small text they carry (926 + 150 uses).
+   Lifted only where the surface is dark; light/warm themes keep the
+   original slate scale (which passes on white). #93a5bb = 7.1:1 on
+   slate-900; #8494ab = 5.8:1 on slate-900, 4.7:1 on slate-800. */
+html:not([data-menu-theme="light"]):not([data-menu-theme="warm"]):not([data-owner-theme="light"]) .text-slate-500 {
+  color: #93a5bb;
+}
+html:not([data-menu-theme="light"]):not([data-menu-theme="warm"]):not([data-owner-theme="light"]) .text-slate-600 {
+  color: #8494ab;
+}

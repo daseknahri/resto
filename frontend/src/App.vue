@@ -22,7 +22,7 @@
          host) — instead of a broken shell + a raw console error. -->
     <div
       v-if="tenant.notFound"
-      class="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center"
+      class="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center"
     >
       <div class="text-5xl" aria-hidden="true">🔍</div>
       <h1 class="ui-display text-2xl font-bold text-white">{{ t('tenantStore.notFoundTitle') }}</h1>

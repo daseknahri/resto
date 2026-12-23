@@ -1,5 +1,5 @@
 <template>
-  <main class="min-h-screen bg-slate-950 px-4 py-6">
+  <main class="min-h-dvh bg-slate-950 px-4 py-6">
     <div class="mx-auto max-w-md">
       <!-- Screen-reader live region: announces the status label only when it changes,
            not on every poll tick that re-assigns the same track object. -->
