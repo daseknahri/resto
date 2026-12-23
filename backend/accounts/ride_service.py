@@ -47,12 +47,20 @@ AVG_CITY_SPEED_KMH = 24  # used to estimate trip duration for the per-minute far
 
 
 def _dec(value) -> Decimal:
+    # Next16 C fresh: NaN/Infinity fare config crashed max()/
+    # quantize and a negative config priced a ride below zero.
+    # Non-finite/bool/negative fare config reads as 0.
+    if isinstance(value, bool):
+        return Decimal("0")
     try:
         if value in (None, ""):
             return Decimal("0")
-        return Decimal(str(value))
+        amount = Decimal(str(value))
     except Exception:
         return Decimal("0")
+    if not amount.is_finite() or amount < 0:
+        return Decimal("0")
+    return amount
 
 
 def estimate_ride(pickup_lat, pickup_lng, dropoff_lat, dropoff_lng) -> dict:
