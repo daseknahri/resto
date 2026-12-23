@@ -74,6 +74,13 @@ MFA_BACKUP_CODE_BYTES = 8
 MFA_PENDING_TTL_SECONDS = 600  # 10 minutes
 
 
+def _strict_text(raw) -> str:
+    """Next33 C carried: raw-JSON .strip() crashed (500) on a
+    non-string password/code/backup_code. A non-string is missing,
+    so the existing required/invalid responses judge it."""
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def _mfa_fail_cache_key(user_pk: int) -> str:
     return f"mfa_fail:u{user_pk}"
 
@@ -241,7 +248,7 @@ class MFASetupView(APIView):
         # path skips it: the fresh login proof from the 202 challenge IS the
         # re-auth, and the pending actor has no password to re-check here.
         if not via_pending:
-            password = (request.data.get("password") or "").strip()
+            password = _strict_text(request.data.get("password"))
             if not password:
                 return Response(
                     {"detail": "Current password is required to begin MFA setup.",
@@ -352,7 +359,7 @@ class MFAConfirmView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        code = (request.data.get("code") or "").strip()
+        code = _strict_text(request.data.get("code"))
         if not code:
             return Response({"detail": "code is required."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -506,8 +513,8 @@ class MFAVerifyView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        code = (request.data.get("code") or "").strip()
-        backup_code = (request.data.get("backup_code") or "").strip()
+        code = _strict_text(request.data.get("code"))
+        backup_code = _strict_text(request.data.get("backup_code"))
 
         if not code and not backup_code:
             return Response(
@@ -637,8 +644,8 @@ class MFADisableView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        password = (request.data.get("password") or "").strip()
-        code = (request.data.get("code") or "").strip()
+        password = _strict_text(request.data.get("password"))
+        code = _strict_text(request.data.get("code"))
 
         if not password and not code:
             return Response(
