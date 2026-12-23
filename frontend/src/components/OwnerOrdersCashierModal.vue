@@ -113,7 +113,15 @@ const emit = defineEmits(['close', 'settle']);
 const outstandingAmount = computed(() => {
   const o = props.order;
   if (!o) return '0.00';
-  return o.outstanding !== undefined && o.outstanding !== null ? o.outstanding : o.total;
+  // Next21 B fresh: drifted outstanding ("NaN"/"Infinity"/negative)
+  // rendered as the big number and prefilled the cash input. Only
+  // finite non-negative money counts; drift falls back to a finite
+  // total, else 0.00 -- never collect against a non-number.
+  const finite = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n.toFixed(2) : null;
+  };
+  return finite(o.outstanding) ?? finite(o.total) ?? '0.00';
 });
 const paidSoFar = computed(() => {
   const o = props.order;

@@ -118,6 +118,13 @@
       <p v-if="Number(order.amount_paid) > 0 && order.payment_status !== 'paid'" class="mt-0.5 text-[11px] tabular-nums text-amber-400">
         {{ t('waiterPage.paidSoFar', { paid: fmtOrderPrice(order.amount_paid, order.currency), left: fmtOrderPrice(order.outstanding, order.currency) }) }}
       </p>
+      <!-- Next21 B carried: refund-due drawer. next20 surfaced
+           refund_due in the staff payload; no FE surface rendered
+           it, so cash/card cancel refunds owed back to the customer
+           stayed invisible where staff work. -->
+      <p v-if="Number(order.refund_due) > 0" class="mt-0.5 text-[11px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
+        {{ t('ownerOrders.refundDue', { amount: fmtOrderPrice(order.refund_due, order.currency) }) }}<span v-if="refundDueSplit"> ({{ refundDueSplit }})</span>
+      </p>
     </div>
     <!-- Action footer — primary CTA + compact secondaries + overflow -->
     <div class="space-y-2 border-t px-4 py-3" :class="statusBorderClass(order.status)">
@@ -191,12 +198,13 @@
 // advance / settle / append / fireCourse / allReady / overflow (order-scoped, the
 // parent supplies `order` from its v-for), and toggleItemReady / compItem /
 // voidItem (payload: the item).
+import { computed } from 'vue';
 import WaiterOrderItem from './WaiterOrderItem.vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** The order to render. */
   order: { type: Object, required: true },
   /** Row index within the loop (staggered --ui-delay reveal). */
@@ -242,6 +250,15 @@ defineProps({
   lowestHeldCourse: { type: Function, required: true },
   orderElapsedLabel: { type: Function, required: true },
   orderElapsedClass: { type: Function, required: true },
+});
+
+const refundDueSplit = computed(() => {
+  const by = props.order?.refund_due_by_method;
+  if (!by || typeof by !== 'object') return '';
+  return Object.entries(by)
+    .filter(([, v]) => Number(v) > 0)
+    .map(([method, v]) => `${method} ${props.fmtOrderPrice(v, props.order.currency)}`)
+    .join(' \u00b7 ');
 });
 
 const emit = defineEmits([

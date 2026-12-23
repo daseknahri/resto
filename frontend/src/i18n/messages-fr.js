@@ -5714,6 +5714,7 @@ ownerOrders: {
   promoDiscount: "Promo",
   tip: "Pourboire",
   walletPaid: "Portefeuille",
+  refundDue: "Remboursement du {amount}",
   deliveryJobTitle: "Livraison",
   djStatus_searching: "Recherche",
   djStatus_assigned: "Assigne",

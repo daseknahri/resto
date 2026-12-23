@@ -2143,14 +2143,22 @@ const payWalletForSeat = async (order, seat) => {
 // understated by double-crediting a wallet payment.
 const orderOutstanding = (order) => {
   if (!order) return 0;
-  if (order.outstanding !== undefined && order.outstanding !== null)
+  // Next21 B fresh: drifted outstanding ("NaN"/"Infinity") made
+  // Math.max(0, NaN) = NaN -- settle sheet showed NaN and the
+  // bill wallet button hid. Only finite money counts.
+  const finite = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  if (order.outstanding !== undefined && order.outstanding !== null
+      && Number.isFinite(Number(order.outstanding)))
     return Math.max(0, +Number(order.outstanding).toFixed(2));
-  const total = Number(order.total) || 0;
-  const ledger = Number(order.amount_paid) || 0;
-  const wallet = Number(order.wallet_amount_paid) || 0;
+  const total = finite(order.total);
+  const ledger = finite(order.amount_paid);
+  const wallet = finite(order.wallet_amount_paid);
   if (Array.isArray(order.payments)) {
     const walletInLedger = order.payments.reduce(
-      (sum, p) => sum + (p.method === 'wallet' ? Number(p.amount) || 0 : 0), 0);
+      (sum, p) => sum + (p.method === 'wallet' ? finite(p.amount) : 0), 0);
     return Math.max(0, +(total - ledger - Math.max(0, wallet - walletInLedger)).toFixed(2));
   }
   return Math.max(0, +(total - Math.max(ledger, wallet)).toFixed(2));
