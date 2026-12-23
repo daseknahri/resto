@@ -295,14 +295,35 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
             )
         now = timezone.now()
         if action == "reassign":
-            note = (food_transfer_note or "").strip()
+            # Next33 C fresh: non-string note crashed .strip() (500);
+            # it is a missing note, judged below.
+            note = (food_transfer_note.strip()
+                    if isinstance(food_transfer_note, str) else "")
             if not note:
                 raise FrozenResolutionError(
                     "A food-transfer note is required to reassign a frozen job.",
                     code="food_transfer_note_required",
                 )
+            # Next33 C fresh: int() coerced True/1.9 to driver 1 --
+            # food could be reassigned to the wrong driver. Only
+            # int / digit-string ids are judged.
+            if isinstance(driver_id, bool) or isinstance(
+                    driver_id, float):
+                raise FrozenResolutionError(
+                    "A driver_id is required to reassign a frozen job.",
+                    code="driver_required",
+                )
             try:
-                new_driver_id = int(driver_id)
+                if isinstance(driver_id, str):
+                    _text = driver_id.strip()
+                    if not (_text and _text.isascii()
+                            and _text.isdigit()):
+                        raise ValueError("bad driver id")
+                    new_driver_id = int(_text)
+                elif isinstance(driver_id, int):
+                    new_driver_id = driver_id
+                else:
+                    raise ValueError("bad driver id")
             except (TypeError, ValueError):
                 raise FrozenResolutionError(
                     "A driver_id is required to reassign a frozen job.",
@@ -384,7 +405,7 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
             ])
             return job
         # fail
-        fail_reason = (reason or "").strip()
+        fail_reason = reason.strip() if isinstance(reason, str) else ""
         if not fail_reason:
             raise FrozenResolutionError(
                 "A reason is required to fail a frozen job.",

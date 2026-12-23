@@ -1346,7 +1346,11 @@ class CustomerPhoneRequestView(APIView):
     throttle_classes = [CustomerOtpRequestThrottle]
 
     def post(self, request):
-        phone = (request.data.get("phone") or "").strip()
+        # Next33 C carried: raw-JSON .strip() crashed (500) on a
+        # non-string phone/code/email -- strict-text 400 instead.
+        phone, _err = _strict_text_value(request.data, "phone", 1000)
+        if _err is not None:
+            return _err
         if not phone:
             return Response({"detail": "Phone number is required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(phone) > 30:
@@ -1389,9 +1393,15 @@ class CustomerPhoneVerifyView(APIView):
     throttle_classes = [CustomerOtpVerifyThrottle]
 
     def post(self, request):
-        phone = (request.data.get("phone") or "").strip()
-        code = (request.data.get("code") or "").strip()
-        name = (request.data.get("name") or "").strip()[:80]
+        phone, _err = _strict_text_value(request.data, "phone", 1000)
+        if _err is not None:
+            return _err
+        code, _err = _strict_text_value(request.data, "code", 1000)
+        if _err is not None:
+            return _err
+        name, _err = _strict_text_value(request.data, "name", 80)
+        if _err is not None:
+            return _err
 
         if not phone or not code:
             return Response(
@@ -2062,7 +2072,10 @@ class CustomerEmailRequestView(APIView):
 
     def post(self, request):
         from .messaging import send_otp_email
-        email = (request.data.get("email") or "").strip().lower()
+        email, _err = _strict_text_value(request.data, "email", 1000)
+        if _err is not None:
+            return _err
+        email = email.lower()
         if not email or "@" not in email:
             return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(email) > 254:
@@ -2098,9 +2111,16 @@ class CustomerEmailVerifyView(APIView):
     throttle_classes = [CustomerEmailOtpVerifyThrottle]
 
     def post(self, request):
-        email = (request.data.get("email") or "").strip().lower()
-        code = (request.data.get("code") or "").strip()
-        name = (request.data.get("name") or "").strip()[:80]
+        email, _err = _strict_text_value(request.data, "email", 1000)
+        if _err is not None:
+            return _err
+        email = email.lower()
+        code, _err = _strict_text_value(request.data, "code", 1000)
+        if _err is not None:
+            return _err
+        name, _err = _strict_text_value(request.data, "name", 80)
+        if _err is not None:
+            return _err
 
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
