@@ -46,16 +46,47 @@ def papers_missing(customer) -> list:
     return [k for k, v in papers_state(customer).items() if not v]
 
 
+def _expiry_date(value):
+    """Normalize a stored paper expiry to a date, or None.
+
+    Next17 C fresh: papers_expired compared the raw value against
+    today, so a datetime/ISO-string expiry (import/JSON drift)
+    raised TypeError and crashed every can-work gate. A datetime
+    reads as its date and an ISO string parses; anything else
+    present-but-unparseable returns the _INVALID_EXPIRY sentinel
+    (counts as expired -- fail closed). Null/blank stays None:
+    the deliberate legacy grandfathering, unchanged."""
+    from datetime import date, datetime
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip())
+        except ValueError:
+            return _INVALID_EXPIRY
+    return _INVALID_EXPIRY
+
+
+_INVALID_EXPIRY = object()
+
+
 def papers_expired(customer) -> list:
     from django.utils import timezone
     today = timezone.localdate()
-    return [
-        name for name, exp in (
+    expired = []
+    for name, raw in (
             ("licence", getattr(customer, "driver_licence_expiry", None)),
             ("insurance", getattr(customer, "driver_insurance_expiry", None)),
-        )
-        if exp is not None and exp < today
-    ]
+    ):
+        exp = _expiry_date(raw)
+        if exp is _INVALID_EXPIRY or (exp is not None and exp < today):
+            expired.append(name)
+    return expired
 
 
 def driver_can_work(customer, *, require_online=False):
