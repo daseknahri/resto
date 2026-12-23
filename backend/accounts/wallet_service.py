@@ -199,6 +199,26 @@ def _find_idempotent_float(idempotency_key):
     return TenantFloatTransaction.objects.filter(idempotency_key=idempotency_key).first()
 
 
+def _assert_replay_type(existing, tx_type, what):
+    """Harden24 A: a replay is only a replay when the movement TYPE
+    matches. Replay identity asserted customer/tenant only, so a key
+    first used for a REFUND replayed as a TOPUP (or a float FUND key
+    replayed as a DISTRIBUTION) returned success with no money moved
+    -- even while real money is OFF, because replay runs before the
+    licence gate. Amount stays warn-only (partial debits store a
+    different amount); type is identity, never a partial."""
+    want = str(getattr(tx_type, "value", tx_type))
+    if str(getattr(existing, "type", "")) != want:
+        payments_logger.error(
+            "wallet idempotency-key collision type mismatch %s "
+            "existing_type=%s requested_type=%s key=%s",
+            what, getattr(existing, "type", None), want,
+            getattr(existing, "idempotency_key", None),
+        )
+        raise WalletError(
+            "idempotency key collision: different wallet movement")
+
+
 def _require_verified(customer):
     """Enforce the 'no verified phone → no wallet' rule before crediting a wallet."""
     if not getattr(customer, "phone_verified", False):
@@ -277,6 +297,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
                 _schema(), customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _assert_replay_type(existing, tx_type, "wallet credit")
         _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
         return existing
 
@@ -305,6 +326,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         if existing is not None:
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _assert_replay_type(existing, tx_type, "wallet credit")
             _warn_idempotency_amount_mismatch(existing, amount, "wallet credit")
             return existing
     if require_verified:
@@ -358,6 +380,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
                 _schema(), customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _assert_replay_type(existing, tx_type, "wallet debit")
         _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
         return existing
 
@@ -382,6 +405,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         if existing is not None:
             if existing.customer_id != int(customer_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _assert_replay_type(existing, tx_type, "wallet debit")
             _warn_idempotency_amount_mismatch(existing, amount, "wallet debit")
             return existing
     balance = _money(cust.wallet_balance)
@@ -452,6 +476,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
                 _schema(), tenant_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant")
+        _assert_replay_type(existing, TenantFloatTransaction.Type.FUND, "float funding")
         _warn_idempotency_amount_mismatch(existing, amount, "float funding")
         return existing
 
@@ -467,6 +492,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
         if existing is not None:
             if existing.tenant_id != int(tenant_id):
                 raise WalletError("idempotency key collision: belongs to another tenant")
+            _assert_replay_type(existing, TenantFloatTransaction.Type.FUND, "float funding")
             _warn_idempotency_amount_mismatch(existing, amount, "float funding")
             return existing
     _require_active_tenant(tenant)
@@ -520,6 +546,17 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
                 _schema(), tenant_id, customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant")
+        _assert_replay_type(
+            existing, TenantFloatTransaction.Type.DISTRIBUTION,
+            "float transfer")
+        if existing.customer_id != int(customer_id):
+            payments_logger.error(
+                "float transfer idempotency-key collision recipient "
+                "schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: belongs to another customer")
         _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
         wallet_tx = None
         if idempotency_key:
@@ -546,6 +583,17 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         if existing is not None:
             if existing.tenant_id != int(tenant_id):
                 raise WalletError("idempotency key collision: belongs to another tenant")
+            _assert_replay_type(
+                existing, TenantFloatTransaction.Type.DISTRIBUTION,
+                "float transfer")
+            if existing.customer_id != int(customer_id):
+                payments_logger.error(
+                    "float transfer idempotency-key collision recipient "
+                    "schema=%s tenant_id=%s customer_id=%s key=%s",
+                    _schema(), tenant_id, customer_id, idempotency_key,
+                )
+                raise WalletError(
+                    "idempotency key collision: belongs to another customer")
             _warn_idempotency_amount_mismatch(existing, amount, "float transfer")
             wallet_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:w"
@@ -636,12 +684,22 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
                 _schema(), sender_id, recipient_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        _assert_replay_type(
+            existing, WalletTransaction.Type.TRANSFER_OUT, "p2p transfer")
         _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
         in_tx = None
         if idempotency_key:
             in_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:in"
             ).first()
+        if in_tx is not None and in_tx.customer_id != int(recipient_id):
+            payments_logger.error(
+                "p2p transfer idempotency-key collision recipient "
+                "schema=%s sender_id=%s recipient_id=%s key=%s",
+                _schema(), sender_id, recipient_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: belongs to another customer")
         return existing, in_tx
 
     require_wallet_real_money()
@@ -662,10 +720,20 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         if existing is not None:
             if existing.customer_id != int(sender_id):
                 raise WalletError("idempotency key collision: belongs to another customer")
+            _assert_replay_type(
+                existing, WalletTransaction.Type.TRANSFER_OUT, "p2p transfer")
             _warn_idempotency_amount_mismatch(existing, amount, "p2p transfer")
             in_tx = WalletTransaction.objects.filter(
                 idempotency_key=f"{idempotency_key}:in"
             ).first()
+            if in_tx is not None and in_tx.customer_id != int(recipient_id):
+                payments_logger.error(
+                    "p2p transfer idempotency-key collision recipient "
+                    "schema=%s sender_id=%s recipient_id=%s key=%s",
+                    _schema(), sender_id, recipient_id, idempotency_key,
+                )
+                raise WalletError(
+                    "idempotency key collision: belongs to another customer")
             return existing, in_tx
     _require_verified(sender)
     _require_verified(recipient)

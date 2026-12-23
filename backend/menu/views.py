@@ -2811,6 +2811,45 @@ class OrderHandoffView(APIView):
                     or _dish_schedule_closed(_dish, _when)
                 ):
                     _blocked.append(_slug)
+            # Harden24 A: component stock QUANTITY. The check above
+            # only refused a combo whose component is unavailable /
+            # stock-0; ordering 3 combos against component stock 2
+            # (or 3 combos + 3 direct portions against stock 5)
+            # still quoted a total checkout's deplete_stock refuses.
+            # Aggregate need per component dish (combo qty x
+            # component qty, plus direct lines of the same dish).
+            _need = {}
+            for _slug, _qty in _qty_by_slug.items():
+                _dish = dishes_by_slug[_slug]
+                _stock = getattr(_dish, "stock_qty", None)
+                if _stock is not None and not isinstance(_stock, bool):
+                    _entry = _need.setdefault(_slug, [0, _stock, set()])
+                    _entry[0] += _qty
+                    _entry[2].add(_slug)
+                try:
+                    _comps = list(_dish.combo_components.all())
+                except Exception:
+                    _comps = []
+                for _cc in _comps:
+                    try:
+                        _comp = _cc.component
+                        _cstock = getattr(_comp, "stock_qty", None)
+                        if _cstock is None or isinstance(_cstock, bool):
+                            continue
+                        _key = getattr(_comp, "slug", None) or (
+                            "id:%s" % getattr(_cc, "component_id", None))
+                        _entry = _need.setdefault(
+                            _key, [0, _cstock, set()])
+                        _entry[0] += _qty * int(
+                            getattr(_cc, "qty", 1) or 1)
+                        _entry[2].add(_slug)
+                    except Exception:
+                        continue
+            for _need_qty, _need_stock, _need_slugs in _need.values():
+                if _need_qty > _need_stock:
+                    for _slug in sorted(_need_slugs):
+                        if _slug not in _blocked:
+                            _blocked.append(_slug)
             if _blocked:
                 return Response(
                     {
@@ -7684,38 +7723,19 @@ class StaffAppendOrderItemsView(APIView):
                     if _ld and not _ld.is_available:
                         raise _OutOfStock(_ld.name)
 
-                if _stock_updates:
-                    for _dish_pk, _ordered_qty in _stock_updates:
-                        _ld = _locked.get(_dish_pk)
-                        if _ld and _ld.stock_qty is not None and _ld.stock_qty < _ordered_qty:
-                            raise _OutOfStock(_ld.name)
-                    for _dish_pk, _ordered_qty in _stock_updates:
-                        _ld = _locked.get(_dish_pk)
-                        if _ld and _ld.stock_qty is not None:
-                            _new_qty = max(0, _ld.stock_qty - _ordered_qty)
-                            if _new_qty == 0:
-                                Dish.objects.filter(pk=_dish_pk).update(
-                                    stock_qty=0, is_available=False, stock_auto_zeroed=True
-                                )
-                            else:
-                                Dish.objects.filter(pk=_dish_pk).update(stock_qty=_new_qty)
-
-                # Component stock: validate then decrement
-                if _comp_stock_agg:
-                    for _cpk, _cqty in _comp_stock_agg.items():
-                        _ld = _locked.get(_cpk)
-                        if _ld and _ld.stock_qty is not None and _ld.stock_qty < _cqty:
-                            raise _OutOfStock(_comp_pk_to_name.get(_cpk, ""))
-                    for _cpk, _cqty in _comp_stock_agg.items():
-                        _ld = _locked.get(_cpk)
-                        if _ld and _ld.stock_qty is not None:
-                            _cnew = max(0, _ld.stock_qty - _cqty)
-                            if _cnew == 0:
-                                Dish.objects.filter(pk=_cpk).update(
-                                    stock_qty=0, is_available=False, stock_auto_zeroed=True
-                                )
-                            else:
-                                Dish.objects.filter(pk=_cpk).update(stock_qty=_cnew)
+                # Harden24 A: shared aggregated deplete (the inline
+                # copy validated each line against the original
+                # stock, so duplicate lines / direct+component
+                # oversold exactly like checkout did). Name map
+                # preserves the _OutOfStock name contract.
+                from menu.order_service import deplete_stock as _append_deplete
+                _sold_out = _append_deplete(
+                    _locked, _stock_updates,
+                    {pk: d.name for pk, d in _locked.items()},
+                    _comp_stock_agg, _comp_pk_to_name,
+                )
+                if _sold_out is not None:
+                    raise _OutOfStock(_sold_out)
 
                 # Insert appended lines in one round-trip (see bulk_create rationale on the
                 # placement path). Safe: no OrderItem save()/signals, flat item dicts, and the
