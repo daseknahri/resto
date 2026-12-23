@@ -112,7 +112,20 @@ def effective_unit_price(dish, active_rules: list) -> tuple:
     NOTE: option price_delta is never discounted and must be added on top
     of the effective base by the caller.
     """
-    base = Decimal(str(dish.price))
+    # Next18 B fresh: percent_off was compared raw -- Infinity/150
+    # made the dish free, True discounted 1%, and a NaN dish price
+    # crashed max(). Only a real int 1..90 (the serializer rule)
+    # discounts; an unpriceable dish reads 0.00, never a crash/free
+    # -by-drift price.
+    if isinstance(getattr(dish, "price", None), bool):
+        base = Decimal("0.00")
+    else:
+        try:
+            base = Decimal(str(dish.price))
+        except Exception:
+            base = Decimal("0.00")
+        if not base.is_finite() or base <= 0:
+            base = Decimal("0.00")
     best_rule = None
     best_pct = 0
 
@@ -130,8 +143,10 @@ def effective_unit_price(dish, active_rules: list) -> tuple:
         if cat_ids and dish_category_id not in cat_ids:
             continue  # rule does not cover this dish's category
 
-        if rule.percent_off > best_pct:
-            best_pct = rule.percent_off
+        pct = getattr(rule, "percent_off", None)
+        if isinstance(pct, int) and not isinstance(pct, bool) \
+                and 1 <= pct <= 90 and pct > best_pct:
+            best_pct = pct
             best_rule = rule
 
     if best_rule is None:
