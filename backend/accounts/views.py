@@ -7330,6 +7330,7 @@ class MarketplacePlaceOrderView(APIView):
                         "selling_mode": _mkt_line["selling_mode"],
                         "estimated_low": _mkt_line["estimated_low"],
                         "estimated_high": _mkt_line["estimated_high"],
+                        "stock_deferred": _mkt_line.get("stock_deferred", False),
                     })
                     for _cc_snap in _mkt_combo_snapshot:
                         _mkt_component_stock_updates.append(

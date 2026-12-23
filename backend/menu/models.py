@@ -1,4 +1,4 @@
-﻿from decimal import Decimal
+from decimal import Decimal
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -196,6 +196,34 @@ class Dish(models.Model):
         max_digits=5, decimal_places=2, null=True, blank=True, default=None,
         help_text="Weight mode: +/- % band around the estimated total (final weighed price).",
     )
+    # Heavy29 C Magic Stic R1: B2B shop depth. price_visibility
+    # on_request = quote path only, price hidden from public payloads,
+    # never cart-priced. pack_min/step = order in packs (piece mode).
+    # stock_on_confirmation = decrement at owner confirmation, not at
+    # placement (unconfirmed WhatsApp orders must not eat stock).
+    # is_demo = seeded demo catalogue row, clearable in one click.
+    price_visibility = models.CharField(
+        max_length=12,
+        choices=[("public", "Public price"), ("on_request", "Price on request")],
+        default="public",
+        help_text="on_request hides the price publicly and routes to quote.",
+    )
+    pack_min_qty = models.PositiveIntegerField(
+        null=True, blank=True, default=None,
+        help_text="Piece mode: minimum order qty (packs). Null = no minimum.",
+    )
+    pack_step_qty = models.PositiveIntegerField(
+        null=True, blank=True, default=None,
+        help_text="Piece mode: qty step (packs). Null = step 1.",
+    )
+    stock_on_confirmation = models.BooleanField(
+        default=False,
+        help_text="Decrement stock at owner confirmation, not placement.",
+    )
+    is_demo = models.BooleanField(
+        default=False,
+        help_text="Seeded demo catalogue row (marked DEMO, clearable).",
+    )
     stock_auto_zeroed = models.BooleanField(
         default=False,
         help_text=(
@@ -299,6 +327,15 @@ class DishOption(models.Model):
         default=True,
         help_text="False = variant hidden/blocked at checkout even if stock remains.",
     )
+    # Heavy29 C R1: absolute variant price replaces the base price
+    # (null = legacy price_delta on top). brand/unit_label mirror the
+    # product attributes at variant level (carton x12 etc.).
+    price_absolute = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True, default=None,
+        help_text="Absolute variant price replacing base. Null = use price_delta.",
+    )
+    brand = models.CharField(max_length=80, blank=True, default="")
+    unit_label = models.CharField(max_length=40, blank=True, default="")
 
     class Meta:
         ordering = ("position", "name")
@@ -730,6 +767,11 @@ class Order(models.Model):
     # later cancel must restore EVERY consumed use, duplicates kept
     # (the same auto-promo on two rounds consumed two uses).
     merged_promotion_ids = models.JSONField(default=list, blank=True)
+    # Heavy29 C R1: deferred (stock_on_confirmation) lines decrement
+    # once at owner confirmation; the timestamp is the idempotency
+    # marker, stock_shortage records the flagged over-stock lines.
+    deferred_stock_decremented_at = models.DateTimeField(null=True, blank=True)
+    stock_shortage = models.JSONField(default=list, blank=True)
     owner_note = models.TextField(blank=True)
     estimated_ready_minutes = models.PositiveIntegerField(null=True, blank=True)
     # Absolute "ready by" target, stamped = now + estimated_ready_minutes whenever the ETA is
@@ -1067,6 +1109,10 @@ class OrderItem(models.Model):
     estimated_high = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, default=None,
     )
+    # Heavy29 C R1 snapshot: stock for this line decrements at owner
+    # confirmation (dish.stock_on_confirmation at placement), so a
+    # cancel/void before confirmation must not restock it.
+    stock_deferred = models.BooleanField(default=False)
 
     class Meta:
         ordering = ("id",)

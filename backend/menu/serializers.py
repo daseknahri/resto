@@ -1,4 +1,4 @@
-﻿import re
+import re
 from decimal import Decimal
 from urllib.parse import urlparse
 
@@ -197,7 +197,8 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     class Meta:
         model = DishOption
         fields = ["id", "dish", "group", "name", "name_i18n", "price_delta", "is_required", "max_select", "position",
-                  "sku", "barcode", "stock_qty", "image_url", "is_available"]
+                  "sku", "barcode", "stock_qty", "image_url", "is_available",
+                  "price_absolute", "brand", "unit_label"]
 
     def validate_name(self, value):
         cleaned = (value or "").strip()
@@ -213,6 +214,12 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     def validate_price_delta(self, value):
         if value is None or value < 0:
             raise serializers.ValidationError("Price delta must be zero or greater.")
+        return value
+
+    def validate_price_absolute(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError(
+                "Absolute variant price must be zero or greater.")
         return value
 
     def validate_max_select(self, value):
@@ -256,7 +263,8 @@ class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer
     class Meta:
         model = DishOption
         fields = ["id", "name", "name_i18n", "price_delta", "position",
-                  "sku", "barcode", "stock_qty", "image_url", "is_available"]
+                  "sku", "barcode", "stock_qty", "image_url", "is_available",
+                  "price_absolute", "brand", "unit_label"]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -340,6 +348,26 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             "unit_step",
             "min_qty",
             "weight_tolerance_pct",
+            "price_visibility",
+            "pack_min_qty",
+            "pack_step_qty",
+            "stock_on_confirmation",
+            "is_demo",
+            "price_visibility",
+            "pack_min_qty",
+            "pack_step_qty",
+            "stock_on_confirmation",
+            "is_demo",
+            "price_visibility",
+            "pack_min_qty",
+            "pack_step_qty",
+            "stock_on_confirmation",
+            "is_demo",
+            "price_visibility",
+            "pack_min_qty",
+            "pack_step_qty",
+            "stock_on_confirmation",
+            "is_demo",
             "tags",
             "allergens",
             "attributes",
@@ -739,6 +767,21 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             attrs["unit_step"] = None
             attrs["min_qty"] = None
             attrs["weight_tolerance_pct"] = None
+        # Heavy29 C R1 pack knobs: positive, minimum a step multiple
+        # (an unreachable minimum could never be ordered).
+        pack_step = attrs.get(
+            "pack_step_qty", getattr(instance, "pack_step_qty", None))
+        pack_min = attrs.get(
+            "pack_min_qty", getattr(instance, "pack_min_qty", None))
+        for field, value in (("pack_step_qty", pack_step),
+                             ("pack_min_qty", pack_min)):
+            if value is not None and (value <= 0 or value > 9999):
+                raise serializers.ValidationError(
+                    {field: "Pack quantity must be between 1 and 9999."})
+        if pack_min is not None and pack_min % (pack_step or 1) != 0:
+            raise serializers.ValidationError(
+                {"pack_min_qty":
+                 "Pack minimum must be a multiple of the pack step."})
         return attrs
 
     def validate_currency(self, value):
@@ -859,6 +902,21 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
         data["description"] = self._localized_text(data.get("description"), data.get("description_i18n"))
         data["image_url"] = _normalize_local_media_url(data.get("image_url", ""), self.context.get("request"))
+        # Heavy29 C R1 price visibility: on-request prices never reach
+        # public payloads (owner preview keeps the stored price).
+        if (getattr(instance, "price_visibility", "public") == "on_request"
+                and not self.context.get("can_preview")):
+            data["price"] = None
+            data["effective_price"] = None
+            data["happy_hour"] = None
+            data["cost_price"] = None
+            for opt in data.get("options") or []:
+                opt["price_delta"] = None
+                opt["price_absolute"] = None
+            for grp in data.get("option_groups") or []:
+                for opt in grp.get("options") or []:
+                    opt["price_delta"] = None
+                    opt["price_absolute"] = None
         return data
 
 

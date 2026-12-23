@@ -382,7 +382,8 @@ class PriceLineOptionsTests(SimpleTestCase):
         self.assertEqual(price, Decimal("12.00"))
         self.assertEqual([s["id"] for s in snaps], [1, 2])
         self.assertEqual(snaps[0], {"id": 1, "name": "cheese", "price_delta": "1.50",
-                                    "sku": "", "barcode": ""})  # heavy24 A variant snapshot
+                                    "price_absolute": None, "sku": "", "barcode": "",
+                                    "brand": "", "unit_label": ""})  # heavy29 C R1 snapshot
 
     def test_foreign_option_rejected_stale_options(self):
         # OPS-5f: an option bound to a DIFFERENT dish is rejected before pricing — no negative

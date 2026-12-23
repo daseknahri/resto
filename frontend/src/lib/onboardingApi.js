@@ -338,6 +338,19 @@ export const dishApi = {
       position: Number(dish.position) || 0,
       is_published: dish.is_published ?? true,
       attributes: dish.attributes && typeof dish.attributes === 'object' ? dish.attributes : {},
+      // Heavy29 C R1 (+ heavy24 shop depth): these editor fields were
+      // silently dropped from the payload, so selling mode / gallery /
+      // pack / price-visibility never reached the server.
+      selling_mode: dish.selling_mode || "piece",
+      unit_step: dish.unit_step ?? null,
+      min_qty: dish.min_qty ?? null,
+      weight_tolerance_pct: dish.weight_tolerance_pct ?? null,
+      gallery_urls: Array.isArray(dish.gallery_urls) ? dish.gallery_urls : [],
+      price_visibility: dish.price_visibility || "public",
+      pack_min_qty: dish.pack_min_qty ?? null,
+      pack_step_qty: dish.pack_step_qty ?? null,
+      stock_on_confirmation: dish.stock_on_confirmation === true,
+      is_demo: dish.is_demo === true,
       availability_schedule: normalizeAvailabilitySchedule(dish.availability_schedule),
       ...(sendStock && { stock_qty: stockQty }),
       // A3-03: availability is an explicit owner choice (bulk mark
@@ -403,6 +416,15 @@ export const dishOptionApi = {
       is_required: option.is_required === true,
       max_select: Math.max(1, Number(option.max_select) || 1),
       position: Number(option.position) || 0,
+      // Heavy29 C R1 variant depth (sku/stock were dropped too).
+      sku: String(option.sku || "").trim(),
+      barcode: String(option.barcode || "").trim(),
+      stock_qty: option.stock_qty ?? null,
+      image_url: option.image_url || "",
+      is_available: option.is_available ?? true,
+      price_absolute: option.price_absolute ?? null,
+      brand: String(option.brand || "").trim(),
+      unit_label: String(option.unit_label || "").trim(),
     };
     try {
       if (option.id) {
@@ -438,6 +460,11 @@ export const dishOptionApi = {
         is_required: option.is_required,
         max_select: option.max_select,
         position: option.position ?? optIdx,
+        sku: option.sku, barcode: option.barcode,
+        stock_qty: option.stock_qty, image_url: option.image_url,
+        is_available: option.is_available,
+        price_absolute: option.price_absolute,
+        brand: option.brand, unit_label: option.unit_label,
       });
       if (saved?.id) keepIds.add(saved.id);
       savedOptions.push(saved);
@@ -513,6 +540,11 @@ export const optionGroupApi = {
           is_required: false,
           max_select: 1,
           position: optIdx,
+          sku: opt.sku, barcode: opt.barcode,
+          stock_qty: opt.stock_qty, image_url: opt.image_url,
+          is_available: opt.is_available,
+          price_absolute: opt.price_absolute,
+          brand: opt.brand, unit_label: opt.unit_label,
         });
         if (savedOpt?.id) keepOptionIds.add(savedOpt.id);
         savedOptions.push(savedOpt);
