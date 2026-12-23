@@ -631,8 +631,15 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
                     code="tenant_required",
                 )
             tenant_id = held_rows[0]["tenant_id"]
+        # Next32 C fresh: int() coerced JSON true -> tenant 1 and
+        # 1.9 -> tenant 1, attributing the hand-in to the wrong
+        # restaurant's cash. Only an int (not bool) or a digit
+        # string names a tenant.
+        if isinstance(tenant_id, bool) or not isinstance(
+                tenant_id, (int, str)):
+            raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
         try:
-            tenant_id = int(tenant_id)
+            tenant_id = int(str(tenant_id).strip())
         except (TypeError, ValueError):
             raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
         if idempotency_key:
@@ -724,6 +731,12 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
     """
     from .models import DriverCashHandIn, WalletTransaction
     from .wallet_service import UnverifiedWallet, credit_wallet, resolve_partner_customer
+
+    # Next32 C carried: a non-string code (JSON number/list)
+    # crashed .strip() below -- a 500 instead of a bad code.
+    # Cash-out parity (next31): treat it as no matching code.
+    if code is not None and not isinstance(code, str):
+        code = ""
 
     # Gap round 14 Dec 2026: expire a stale pending hand-in in its OWN
     # transaction first — expiring inside the confirm atomic and then

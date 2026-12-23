@@ -10550,7 +10550,10 @@ class OwnerDriverCashHandInView(APIView):
             row.pop("code", None)
             row["restaurant_name"] = getattr(tenant, "name", "") or ""
             return Response({"ok": True, "handin": row})
-        code = (request.data.get("code") or "").strip()
+        # Next32 C carried: .strip() on a non-string JSON code
+        # crashed (500); cash-out confirm refuses it as missing.
+        _raw_code = request.data.get("code")
+        code = _raw_code.strip() if isinstance(_raw_code, str) else ""
         handin_id = request.data.get("handin_id")
         # P1-7: the code is the physical-presence proof. ID-only confirm
         # from the list is refused; if both are sent they must match.
