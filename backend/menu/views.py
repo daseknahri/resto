@@ -6902,8 +6902,23 @@ def _staff_order_payload(order, tenant_id=None):
     # Payment ledger totals (R4)
     payment_rows = list(order.payments.all()) if hasattr(order, "payments") else []
     ledger_paid = sum(
-        (Decimal(str(p.amount)) for p in payment_rows), Decimal("0")
+        (_finite_money(p.amount) for p in payment_rows), Decimal("0")
     ).quantize(_CENT)
+    # Next20 B carried (refund-due drawer): cash/card cancel refunds
+    # live as negative cancelcashrefund ledger rows that no surface
+    # showed, so the money owed back to the customer was invisible
+    # where staff work. Surface the total + per-method split.
+    _refund_due_by_method = {}
+    for _p in payment_rows:
+        if str(getattr(_p, "idempotency_key", "") or "").startswith(
+                "cancelcashrefund:"):
+            _amt = _finite_money(_p.amount)
+            if _amt < 0:
+                _refund_due_by_method[_p.method] = (
+                    _refund_due_by_method.get(_p.method, Decimal("0"))
+                    - _amt)
+    _refund_due = sum(
+        _refund_due_by_method.values(), Decimal("0")).quantize(_CENT)
     # Outstanding must reflect ALL real payments, not just the ledger (M4). The legacy
     # one-shot settle endpoints (StaffSettleView / WalletSettleView) write NO ledger
     # row — they flip payment_status to PAID and, for wallet, bump wallet_amount_paid —
@@ -6915,9 +6930,9 @@ def _staff_order_payload(order, tenant_id=None):
     if order.payment_status == Order.PaymentStatus.PAID:
         outstanding = Decimal("0.00")
     else:
-        wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
+        wallet_paid = _finite_money(order.wallet_amount_paid)
         wallet_in_ledger = sum(
-            (Decimal(str(p.amount)) for p in payment_rows if p.method == OrderPayment.Method.WALLET),
+            (_finite_money(p.amount) for p in payment_rows if p.method == OrderPayment.Method.WALLET),
             Decimal("0"),
         )
         # R10 M1: net off prior void/comp wallet refunds — the ledger rows
@@ -6939,7 +6954,7 @@ def _staff_order_payload(order, tenant_id=None):
             wallet_paid,
             _prior_wallet_refunds(getattr(order, "order_number", None), tenant_id),
         )
-        outstanding = max(Decimal("0"), Decimal(str(order.total or "0")) - credited).quantize(_CENT)
+        outstanding = max(Decimal("0"), _finite_money(order.total) - credited).quantize(_CENT)
     _items = list(order.items.all())
 
     return {
@@ -6982,6 +6997,10 @@ def _staff_order_payload(order, tenant_id=None):
         # R4 split-bill fields
         "amount_paid": str(ledger_paid),
         "outstanding": str(outstanding),
+        "refund_due": str(_refund_due),
+        "refund_due_by_method": {
+            _m: str(_v.quantize(_CENT))
+            for _m, _v in sorted(_refund_due_by_method.items())},
         "payments": [
             {
                 "amount": str(p.amount),
@@ -12524,6 +12543,23 @@ class OwnerPromotionDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _finite_money(value) -> Decimal:
+    """Next20 B fresh: stored money that is not finite (NaN/Infinity
+    drift via raw SQL / legacy writes) counts as 0 everywhere
+    collected/refund figures are built. A NaN ledger row crashed
+    every settle door (Decimal NaN in max()/comparisons), an
+    Infinity row read as fully collected and minted infinite
+    refund-due rows on cancel. Finite negative correction rows
+    still net -- only non-finite/bool/unparseable reads 0."""
+    if isinstance(value, bool):
+        return Decimal("0")
+    try:
+        amount = Decimal(str(value if value is not None else "0"))
+    except Exception:
+        return Decimal("0")
+    return amount if amount.is_finite() else Decimal("0")
+
+
 def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
     """Credit the customer's wallet when a wallet-paid order is cancelled.
 
@@ -12553,7 +12589,7 @@ def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
 
     if not order.customer_id:
         return
-    refund_amount = _Dec(str(order.wallet_amount_paid or "0"))
+    refund_amount = _finite_money(order.wallet_amount_paid)
     if refund_amount <= _Dec("0"):
         return
 
@@ -12621,13 +12657,13 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
     held = {}
     for method in (OrderPayment.Method.CASH, OrderPayment.Method.CARD):
         net = sum(
-            (_Dec(str(p.amount or "0")) for p in rows if p.method == method),
+            (_finite_money(p.amount) for p in rows if p.method == method),
             _Dec("0"),
         )
         if net > _Dec("0"):
             held[method] = net.quantize(_Dec("0.01"))
     if was_paid:
-        total = _Dec(str(order.total or "0"))
+        total = _finite_money(order.total)
         uncovered = total - _order_collected(order)
         if uncovered > _Dec("0"):
             held[OrderPayment.Method.CASH] = (
@@ -12641,7 +12677,7 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
     # The money itself returns via _refund_wallet_for_cancelled_order;
     # this row is ledger-only, exactly like the cash/card rows below.
     _wallet_net = sum(
-        (_Dec(str(p.amount or "0")) for p in rows
+        (_finite_money(p.amount) for p in rows
          if p.method == OrderPayment.Method.WALLET),
         _Dec("0"),
     )
@@ -19870,12 +19906,12 @@ def _order_collected_breakdown(order):
     """
     from menu.models import OrderPayment
     rows = list(OrderPayment.objects.filter(order_id=order.id))
-    ledger_paid = sum((Decimal(str(p.amount or "0")) for p in rows), Decimal("0"))
+    ledger_paid = sum((_finite_money(p.amount) for p in rows), Decimal("0"))
     ledger_wallet = sum(
-        (Decimal(str(p.amount or "0")) for p in rows if p.method == OrderPayment.Method.WALLET),
+        (_finite_money(p.amount) for p in rows if p.method == OrderPayment.Method.WALLET),
         Decimal("0"),
     )
-    wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
+    wallet_paid = _finite_money(order.wallet_amount_paid)
     return ledger_paid, ledger_wallet, wallet_paid
 
 
@@ -19930,10 +19966,10 @@ def _net_collected_from_parts(ledger_paid, ledger_wallet, wallet_amount_paid, pr
     payment_short on a settled bill and the waiter can no longer collect
     the refunded amount a second time). That IS the point of the fix.
     """
-    _lp = Decimal(str(ledger_paid or "0"))
-    _lw = Decimal(str(ledger_wallet or "0"))
-    _wp = Decimal(str(wallet_amount_paid or "0"))
-    _rf = Decimal(str(prior_refunds or "0"))
+    _lp = _finite_money(ledger_paid)
+    _lw = _finite_money(ledger_wallet)
+    _wp = _finite_money(wallet_amount_paid)
+    _rf = _finite_money(prior_refunds)
     _unreflected = max(Decimal("0"), min(_rf, _lw - _wp))
     return _lp + max(Decimal("0"), _wp - _lw) - _unreflected
 
@@ -20002,7 +20038,7 @@ def _customer_order_amount_due(order, tenant_id=None):
     try:
         return max(
             Decimal("0"),
-            Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id),
+            _finite_money(order.total) - _order_collected_net(order, tenant_id),
         )
     except Exception:
         return None
