@@ -143,14 +143,17 @@ class OwnerLoyaltyViewTests(SimpleTestCase):
         self.assertEqual(cfg.points_per_unit, 20)
 
     @patch("menu.views.LoyaltyConfig.objects")
-    def test_patch_invalid_points_per_unit_ignored(self, mock_cfg_objs):
+    def test_patch_invalid_points_per_unit_rejected(self, mock_cfg_objs):
+        # Next15 B: invalid loyalty config is a hard 400 (was
+        # silently ignored while the rest of the PATCH saved).
         cfg = _make_loyalty_config(points_per_unit=10)
         mock_cfg_objs.get_or_create.return_value = (cfg, False)
 
         resp = self._patch({"points_per_unit": "bad"})
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        # Original value unchanged
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        # Original value unchanged, nothing saved
         self.assertEqual(cfg.points_per_unit, 10)
+        cfg.save.assert_not_called()
 
     @patch("menu.views.LoyaltyConfig.objects")
     def test_patch_updates_points_value(self, mock_cfg_objs):
