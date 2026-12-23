@@ -63,11 +63,12 @@
             <p class="text-lg font-bold tabular-nums text-white">{{ inv.amount }} {{ inv.currency }}</p>
             <span class="ui-status-pill">{{ inv.status }}</span>
             <span v-if="inv.period_invalid" class="ui-status-pill">{{ t("adminBilling.periodInvalid") }}</span>
+            <span v-if="inv.amount_invalid" class="ui-status-pill">{{ t("adminBilling.amountInvalid") }}</span>
           </div>
         </div>
         <div v-if="inv.status !== 'paid' && inv.status !== 'void'" class="flex flex-wrap items-center gap-2">
           <select
-            v-if="!inv.period_invalid"
+            v-if="!inv.period_invalid && !inv.amount_invalid"
             v-model="methods[inv.id]"
             class="ui-input max-w-[12rem] text-sm"
             :aria-label="t('adminBilling.method')"
@@ -76,7 +77,7 @@
             <option value="bank_transfer">{{ t("adminBilling.methodWire") }}</option>
           </select>
           <input
-            v-if="!inv.period_invalid"
+            v-if="!inv.period_invalid && !inv.amount_invalid"
             v-model.trim="notes[inv.id]"
             type="text"
             class="ui-input max-w-xs text-sm"
@@ -84,7 +85,7 @@
             :aria-label="t('adminBilling.note')"
           />
           <button
-            v-if="!inv.period_invalid"
+            v-if="!inv.period_invalid && !inv.amount_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
             :disabled="recordingId === inv.id || voidingId === inv.id || healingId === inv.id"
@@ -100,6 +101,18 @@
             @click="healPeriod(inv)"
           >
             {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
+          </button>
+          <!-- Next27 A fresh: an amount_invalid row only offered
+               Record, which the backend always refuses until the
+               amount is healed -- and no heal-amount door existed. -->
+          <button
+            v-if="inv.amount_invalid"
+            type="button"
+            class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="healingAmountId === inv.id || voidingId === inv.id"
+            @click="healAmount(inv)"
+          >
+            {{ healingAmountId === inv.id ? t("adminBilling.healingAmount") : t("adminBilling.healAmount") }}
           </button>
           <button
             type="button"
@@ -126,7 +139,16 @@
             {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
           </button>
           <button
-            v-if="!inv.period_invalid"
+            v-if="inv.amount_invalid"
+            type="button"
+            class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="healingAmountId === inv.id || reissuingId === inv.id"
+            @click="healAmount(inv)"
+          >
+            {{ healingAmountId === inv.id ? t("adminBilling.healingAmount") : t("adminBilling.healAmount") }}
+          </button>
+          <button
+            v-if="!inv.period_invalid && !inv.amount_invalid"
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
             :disabled="reissuingId === inv.id || healingId === inv.id"
@@ -169,6 +191,7 @@ const methods = reactive({});
 const recordingId = ref(null);
 const voidingId = ref(null);
 const healingId = ref(null);
+const healingAmountId = ref(null);
 const reissuingId = ref(null);
 const reversingId = ref(null);
 const message = ref("");
@@ -366,6 +389,40 @@ const reversePayment = async (inv) => {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
     reversingId.value = null;
+  }
+};
+
+const healAmount = async (inv) => {
+  // Next27 A fresh: prompt for the corrected amount, then the
+  // audited reason, like heal-period.
+  const amount =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.healAmountPrompt")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.currency}`
+        )
+      : "";
+  if (!amount || !/^\d+(\.\d{1,2})?$/.test(amount.trim())) return;
+  const reason =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.healAmountReasonPrompt")} ${inv.tenant_name} (${inv.tenant_slug})`
+        )
+      : "";
+  if (!reason || !reason.trim()) return;
+  healingAmountId.value = inv.id;
+  message.value = "";
+  error.value = "";
+  try {
+    await api.post(`/admin/billing/invoices/${inv.id}/heal-amount/`, {
+      amount: amount.trim(),
+      reason: reason.trim(),
+    });
+    message.value = t("adminBilling.amountHealed");
+    await load();
+  } catch (err) {
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
+  } finally {
+    healingAmountId.value = null;
   }
 };
 

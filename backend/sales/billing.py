@@ -1374,6 +1374,10 @@ def serialize_invoice(invoice) -> dict:
         # Next24 A fresh: an invalid-period row is unpayable drift --
         # flag it for the admin heal surface and never read overdue.
         "period_invalid": _invoice_period_invalid(invoice),
+        # Next27 A fresh: an uncollectable amount (0/negative/NaN
+        # drift) is refused by record/reissue ("heal the amount
+        # first") -- flag it so admin can find heal candidates.
+        "amount_invalid": invoice_amount_value(invoice.amount) <= 0,
         "is_overdue": invoice.status
         in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED)
         and not _invoice_period_invalid(invoice),
@@ -1843,11 +1847,21 @@ def heal_invoice_period(invoice_id: int, actor, period_end,
                 "Healed period must span 1 to 62 days after period_start.")
         old_end = invoice.period_end
         invoice.period_end = period_end
+        # Next27 A carried: a drifted due_date outside the healed
+        # period kept the row not-due for a year (due after
+        # period_end) or overdue before it starts. Normalize to
+        # period_start, the mint rule (due_date=period_start).
+        old_due = invoice.due_date
+        _fields = ["period_end", "payment_note", "updated_at"]
+        if not isinstance(old_due, date) or not (
+                invoice.period_start <= old_due <= period_end):
+            invoice.due_date = invoice.period_start
+            _fields.append("due_date")
         note = f"Period healed: {reason}"
         invoice.payment_note = (
             f"{invoice.payment_note} | {note}" if invoice.payment_note else note
         )[:500]
-        invoice.save(update_fields=["period_end", "payment_note", "updated_at"])
+        invoice.save(update_fields=_fields)
         AdminAuditLog.objects.create(
             action="subscription_invoice_period_healed",
             actor=actor if getattr(actor, "pk", None) else None,
@@ -1859,6 +1873,79 @@ def heal_invoice_period(invoice_id: int, actor, period_end,
                 "period_start": invoice.period_start.isoformat(),
                 "old_period_end": old_end.isoformat(),
                 "period_end": period_end.isoformat(),
+                "old_due_date": (
+                    old_due.isoformat()
+                    if isinstance(old_due, date) else None),
+                "due_date": invoice.due_date.isoformat(),
+                "status": invoice.status,
+                "reason": reason[:500],
+            },
+        )
+        sync_tenant_billing(invoice.tenant)
+        invoice.refresh_from_db()
+        return invoice
+
+
+def heal_invoice_amount(invoice_id: int, actor, amount,
+                        reason: str = "", request=None):
+    """Admin heals an uncollectable-amount invoice (next27 A fresh).
+
+    Next19/20 refuse record-payment and reissue on a 0/negative/NaN
+    amount with "heal the amount first", but no heal existed -- the
+    row was unpayable, unreissuable and only voidable (write-off).
+    Heal sets a finite positive amount with a required reason,
+    audits old/new, and sync re-judges immediately. A PAID row
+    refuses (reverse first -- collected history is never rewritten)
+    and a collectable amount refuses (nothing to heal; repricing a
+    live invoice is not this door)."""
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to heal an invoice amount.")
+    if amount is None or isinstance(amount, bool) or isinstance(
+            amount, (list, tuple, dict)):
+        raise ValueError("amount must be a positive decimal.")
+    try:
+        new_amount = Decimal(str(amount).strip())
+    except Exception:
+        raise ValueError("amount must be a positive decimal.")
+    if not new_amount.is_finite() or new_amount <= 0:
+        raise ValueError("amount must be a positive decimal.")
+    if new_amount != new_amount.quantize(Decimal("0.01")):
+        raise ValueError("amount must have at most two decimals.")
+    new_amount = new_amount.quantize(Decimal("0.01"))
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        invoice = (
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
+            .filter(pk=invoice_id)
+            .first()
+        )
+        if invoice is None:
+            raise ValueError("Invoice not found.")
+        if invoice.status == SubscriptionInvoice.Status.PAID:
+            raise ValueError(
+                "This invoice is already paid; reverse the payment "
+                "before healing its amount.")
+        if invoice_amount_value(invoice.amount) > 0:
+            raise ValueError("This invoice amount is already collectable.")
+        old_amount = invoice.amount
+        invoice.amount = new_amount
+        note = f"Amount healed: {reason}"
+        invoice.payment_note = (
+            f"{invoice.payment_note} | {note}" if invoice.payment_note else note
+        )[:500]
+        invoice.save(update_fields=["amount", "payment_note", "updated_at"])
+        AdminAuditLog.objects.create(
+            action="subscription_invoice_amount_healed",
+            actor=actor if getattr(actor, "pk", None) else None,
+            tenant_id=invoice.tenant_id,
+            target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
+            metadata={
+                "old_amount": str(old_amount),
+                "amount": str(new_amount),
+                "currency": invoice.currency,
+                "period_start": invoice.period_start.isoformat(),
+                "period_end": invoice.period_end.isoformat(),
                 "status": invoice.status,
                 "reason": reason[:500],
             },

@@ -49,6 +49,7 @@ from tenancy.tiering import (
 
 from .billing import (
     TRIAL_DAYS,
+    heal_invoice_amount,
     heal_invoice_period,
     record_payment,
     reissue_invoice,
@@ -1234,6 +1235,43 @@ class AdminHealInvoicePeriodView(APIView):
                 actor=request.user,
                 period_end=_data.get("period_end") or "",
                 reason=_data.get("reason") or "",
+                request=request,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            invoice = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by").get(pk=invoice.pk)
+            return Response({"invoice": serialize_invoice(invoice)})
+
+
+class AdminHealInvoiceAmountView(APIView):
+    """POST /api/admin/billing/invoices/<id>/heal-amount/ -- heal an
+    uncollectable-amount invoice with a required reason (next27 A
+    fresh; paid/collectable rows refuse, amount bounded in the
+    service)."""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, invoice_id):
+        _data = request.data or {}
+        for _field in ("reason", "amount"):
+            _val = _data.get(_field)
+            if _val is not None and not isinstance(_val, (str, int, float)):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if isinstance(_val, bool):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        try:
+            invoice = heal_invoice_amount(
+                invoice_id,
+                actor=request.user,
+                amount=_data.get("amount"),
+                reason=str(_data.get("reason") or ""),
                 request=request,
             )
         except ValueError as exc:
