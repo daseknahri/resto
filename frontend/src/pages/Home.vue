@@ -278,7 +278,7 @@
         </li>
       </ol>
       <div class="mt-6 flex flex-wrap items-center gap-3">
-        <RouterLink to="/get-started" class="ui-btn-primary ui-touch-target">{{ t("home.journeyCta") }}</RouterLink>
+        <RouterLink to="/get-started" class="ui-btn-primary ui-touch-target">{{ t("home.journeyCta", { days: trialDays }) }}</RouterLink>
         <p class="text-sm text-slate-300">{{ t("home.journeyPayNote") }}</p>
       </div>
     </section>
@@ -391,7 +391,7 @@ import { useI18n } from "../composables/useI18n";
 import { useSessionStore } from "../stores/session";
 import { SERVICES } from "../lib/services";
 import { BRAND_DOMAIN, DEMO_MENU_URL } from "../lib/brand";
-import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
+import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing, trialDaysFromPricing } from "../lib/pricing";
 
 // Full literal Tailwind class strings per accent — never compute by string concat
 // so that the Tailwind scanner can reliably detect these classes.
@@ -449,9 +449,12 @@ const planCard = (code, recommended) => {
 };
 
 const plans = computed(() => [planCard("basic", true), planCard("growth", false), planCard("pro", false)]);
+// Heavy24 D: journey trial length is server truth (public plans),
+// never hardcoded 14 -- TRIAL_DAYS is env-configurable.
+const trialDays = computed(() => trialDaysFromPricing(livePricing.value));
 const journeySteps = computed(() => [
   { title: t("home.journeyStep1Title"), text: t("home.journeyStep1Text") },
-  { title: t("home.journeyStep2Title"), text: t("home.journeyStep2Text") },
+  { title: t("home.journeyStep2Title", { days: trialDays.value }), text: t("home.journeyStep2Text") },
   { title: t("home.journeyStep3Title"), text: t("home.journeyStep3Text") },
   { title: t("home.journeyStep4Title"), text: t("home.journeyStep4Text") },
 ]);

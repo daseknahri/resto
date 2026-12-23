@@ -45,7 +45,8 @@
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.ownerName") }}
-            <input v-model.trim="form.owner_name" type="text" class="ui-input mt-1" autocomplete="name" />
+            <input v-model.trim="form.owner_name" type="text" class="ui-input mt-1" autocomplete="name" :aria-invalid="errors.owner_name ? 'true' : undefined" :aria-describedby="errors.owner_name ? 'signup-owner-error' : undefined" @input="clearError('owner_name')" />
+            <p v-if="errors.owner_name" id="signup-owner-error" class="text-xs text-red-300" role="alert">{{ errors.owner_name }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("common.email") }}
@@ -108,6 +109,7 @@
             <span v-if="planBadge('pro')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('pro') }}</span>
           </button>
         </fieldset>
+        <p v-if="errors.plan_code" id="signup-plan-error" class="text-xs text-red-300" role="alert">{{ errors.plan_code }}</p>
 
         <input v-model="form.hp" type="text" class="hidden" autocomplete="off" tabindex="-1" aria-hidden="true" />
         <div v-if="captchaSiteKey" class="space-y-1">
@@ -132,7 +134,7 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
-import { fetchPlanPricing, formatPlanPrice, resolvePlanPricing } from "../lib/pricing";
+import { fetchPlanPricing, formatPlanPrice, graceDaysFromPricing, resolvePlanPricing, trialDaysFromPricing } from "../lib/pricing";
 import { renderTurnstile, resetTurnstile, turnstileSiteKey } from "../lib/turnstile";
 import { BUSINESS_TYPES } from "../lib/verticals";
 
@@ -150,7 +152,7 @@ const form = reactive({
   plan_code: "basic",
   hp: "",
 });
-const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "", business_type: "", captcha: "" });
+const errors = reactive({ restaurant_name: "", owner_name: "", email: "", phone: "", password: "", slug: "", business_type: "", plan_code: "", captcha: "" });
 const captchaSiteKey = turnstileSiteKey();
 const captchaEl = ref(null);
 const captchaToken = ref("");
@@ -174,16 +176,14 @@ const planBadge = (code) => {
     : t("common.soon");
 };
 // Newwork23 B: trial/grace are server truth (public plans payload),
-// never hardcoded copy -- TRIAL_DAYS is env-configurable.
-const trialDays = computed(() => {
-  const row = Object.values(livePricing.value || {})[0];
-  return Number(row?.trial_days) > 0 ? Number(row.trial_days) : 14;
-});
-const graceDays = computed(() => {
-  const row = Object.values(livePricing.value || {})[0];
-  return Number.isFinite(Number(row?.grace_days)) && row?.grace_days !== undefined
-    ? Number(row.grace_days) : 7;
-});
+// never hardcoded copy -- TRIAL_DAYS is env-configurable. Heavy24 D:
+// after signup the response's own trial_days wins over the pricing
+// row (pricing may have failed while signup still succeeded).
+const trialDays = computed(() =>
+  Number(created.value?.trial_days) > 0
+    ? Number(created.value.trial_days)
+    : trialDaysFromPricing(livePricing.value));
+const graceDays = computed(() => graceDaysFromPricing(livePricing.value));
 const anySellable = computed(() =>
   ["basic", "growth", "pro"].some((code) => planSellable(code)));
 const successTrialEnd = computed(() =>
@@ -249,6 +249,7 @@ const applyPlanFromQuery = () => {
 };
 const validate = () => {
   Object.keys(errors).forEach((k) => { errors[k] = ""; });
+  submitError.value = "";
   let valid = true;
   if (!planSellable(form.plan_code)) {
     submitError.value = t("common.soon");
@@ -279,8 +280,38 @@ const submit = async () => {
     created.value = data;
   } catch (err) {
     const data = err?.response?.data || {};
-    if (data.errors) Object.assign(errors, data.errors);
-    submitError.value = data.detail || t("signup.failed");
+    if (data.errors) {
+      for (const [field, message] of Object.entries(data.errors)) {
+        if (field in errors) {
+          errors[field] = Array.isArray(message) ? message.join(" ") : String(message);
+        }
+      }
+    }
+    // Heavy24 D: coded refusals map to localized copy on the field
+    // that owns them -- the raw BE detail is English-only, and a
+    // stale-cache plan_unavailable must refresh pricing/selection
+    // instead of inviting a retry on the same dead tier.
+    const fieldByCode = {
+      email_exists: ["email", "signup.emailExists"],
+      phone_exists: ["phone", "signup.phoneExists"],
+      slug_taken: ["slug", "signup.slugTaken"],
+      captcha_failed: ["captcha", "signup.captchaFailed"],
+    };
+    const submitByCode = {
+      plan_unavailable: "signup.planUnavailable",
+      tenant_canceled: "signup.tenantCanceled",
+      provisioning_failed: "signup.provisioningFailed",
+      rate_limited: "signup.rateLimited",
+    };
+    if (fieldByCode[data.code]) {
+      const [field, key] = fieldByCode[data.code];
+      errors[field] = t(key);
+    } else if (submitByCode[data.code]) {
+      submitError.value = t(submitByCode[data.code]);
+      if (data.code === "plan_unavailable") await loadPricing();
+    } else if (!data.errors) {
+      submitError.value = data.detail || t("signup.failed");
+    }
     captchaToken.value = "";
     resetTurnstile(captchaWidgetId);
   } finally {

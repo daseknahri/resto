@@ -208,9 +208,15 @@ def send_renewal_reminder_email(
         )
     elif stage == "grace":
         subject = f"Action required: renew your {tenant_name} subscription"
+        # Heavy24 D: 0 days left = today is the last grace day.
+        _remaining = (
+            "Today is the last day of your grace period"
+            if grace_days == 0
+            else f"You have {grace_days} day(s) remaining"
+        )
         lead = (
             f"Your Kepoli subscription payment for {tenant_name} is overdue.{amount_note}"
-            f"You have {grace_days} day(s) remaining"
+            f"{_remaining}"
             f"{f' (grace ends {grace_ends_at})' if grace_ends_at else ''} "
             "before your account is suspended.\n\n"
         )

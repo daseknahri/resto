@@ -76,7 +76,12 @@ class Command(BaseCommand):
             "--grace-days",
             type=int,
             default=None,
-            help="Override the grace window in days (defaults to Tenant.GRACE_PERIOD_DAYS).",
+            help=(
+                "Override the LEGACY (no-invoice) grace window in days "
+                "(defaults to Tenant.GRACE_PERIOD_DAYS). Invoice tenants "
+                "always use the billing grace window; this flag does not "
+                "move their suspension date."
+            ),
         )
 
     def handle(self, *args, **options):
@@ -281,6 +286,27 @@ class Command(BaseCommand):
             except Exception:
                 pass
 
+        # Heavy24 D operator truth: the counts above are the legacy
+        # no-invoice loops. Invoice tenants (the normal signup shape)
+        # transition only through sync_tenant_billing on --apply, so a
+        # dry-run suspending nobody does NOT mean --apply suspends
+        # nobody; and a --grace-days override never moved invoice
+        # grace. Say both instead of letting the summary lie.
+        if not apply:
+            self.stdout.write(
+                "[dry-run] note: counts cover legacy no-invoice tenants "
+                "only; invoice tenants are evaluated by billing sync "
+                "only with --apply (reminders also send only then)."
+            )
+        if options["grace_days"] is not None:
+            from sales.billing import grace_days as _billing_grace_days
+
+            if grace_days != _billing_grace_days():
+                self.stdout.write(
+                    f"warning: --grace-days={grace_days} applies to legacy "
+                    f"no-invoice tenants only; invoice tenants keep the "
+                    f"billing grace window of {_billing_grace_days()} day(s)."
+                )
         prefix = "" if apply else "[dry-run] "
         self.stdout.write(
             f"{prefix}recovered={len(recovered)} flagged_overdue={len(flagged)} "
