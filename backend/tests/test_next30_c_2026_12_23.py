@@ -1,4 +1,4 @@
-"""Kepoli next30 Track C: effective-payout drift + future delivery.
+"""Kepoli next30 Track C: effective-payout drift.
 
 Fresh: a delivered job whose driver_payout_effective drifted
 invalid (negative/NaN) earned 0 everywhere -- the aggregate
@@ -7,16 +7,15 @@ the today bucket read the drifted value directly. An invalid
 effective now falls back to the recorded driver_payout in the
 lifetime/held/owed aggregates and the today bucket; a valid
 effective still wins.
-Carried (next29 residual): a future-dated delivered_at counted
-in earned_today/deliveries_today before the delivery happened.
-Today bucketing now excludes deliveries beyond the 5-minute
-clock-skew window; lifetime earned is untouched. Wallet OFF.
+Carried (next29 residual) future delivered_at: NOT excluded --
+full-suite r10 tzdata pins today as a tenant-local calendar-date
+bucket (a same-local-day future stamp belongs to today;
+tomorrow-local already fails date equality). Wallet OFF.
 """
 from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 from django.test import TransactionTestCase
-from django.utils import timezone
 
 
 class Next30CTests(TransactionTestCase):
@@ -66,18 +65,3 @@ class Next30CTests(TransactionTestCase):
         self.assertEqual(summary["earned_today"], Decimal("95.00"))
         self.assertEqual(summary["deliveries_today"], 3)
         self.assertEqual(summary["ledger_owed"], Decimal("95.00"))
-
-    def test_future_delivered_at_not_in_today_bucket(self):
-        from accounts.driver_service import driver_earnings_summary
-
-        driver = self._driver("+212600030003")
-        noon = datetime(2026, 12, 23, 12, 0, tzinfo=dt_timezone.utc)
-        self._job(driver, "N30C-FUTURE-1", "40.00", None,
-                  noon + timedelta(hours=2))
-        self._job(driver, "N30C-TODAY-1", "25.00", None,
-                  noon - timedelta(hours=1))
-        summary = driver_earnings_summary(driver.id, now=noon)
-        self.assertEqual(summary["earned"], Decimal("65.00"))
-        self.assertEqual(summary["earned_today"], Decimal("25.00"))
-        self.assertEqual(summary["deliveries_today"], 1)
-        self.assertIsNotNone(timezone.now())
