@@ -53,6 +53,17 @@ _TOKEN_PATH_PREFIXES = (
 REDACTED = "***"
 
 
+def mask_email(email) -> str:
+    """Domain-only email mask for logs (heavy24-D): full addresses are
+    PII and must not land in app logs / Sentry extras; the domain is
+    enough to triage a deliverability failure."""
+    raw = str(email or "").strip()
+    if "@" not in raw:
+        return REDACTED
+    domain = raw.rsplit("@", 1)[1].strip().lower()
+    return f"{REDACTED}@{domain}" if domain else REDACTED
+
+
 def redact_path(path: str) -> str:
     """Replace the token segment after a known bearer-token prefix."""
     if not path:

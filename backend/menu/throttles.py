@@ -199,6 +199,64 @@ class WaiterCallThrottle(SimpleRateThrottle):
         }
 
 
+class OrderStatusThrottle(SimpleRateThrottle):
+    """Heavy24-D: tenant order-status polling was unthrottled while the
+    marketplace sibling had a cap (order_status scope existed unused).
+    AllowAny + order-number addressed: key on (schema, trusted IP) so
+    enumeration burns one bucket and shared restaurant NATs are split
+    per tenant. 300/hour matches marketplace_order_status."""
+    scope = "order_status"
+
+    def get_cache_key(self, request, view):
+        schema = ""
+        try:
+            schema = getattr(getattr(connection, "tenant", None),
+                             "schema_name", "") or ""
+        except Exception:
+            pass
+        ident = _trusted_ident(self, request)
+        if schema:
+            ident = f"{schema}:{ident}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class GuestTableSessionReadThrottle(SimpleRateThrottle):
+    """Heavy24-D: guest table-session GET (slug-addressed, participant
+    payload) had no cap while its POST actions did. Same
+    (schema, slug, trusted IP) keying as the action throttle."""
+    scope = "guest_table_session_read"
+
+    def get_cache_key(self, request, view):
+        table_slug = str(getattr(view, "kwargs", {}).get("table_slug") or "")
+        schema = ""
+        try:
+            schema = getattr(getattr(connection, "tenant", None),
+                             "schema_name", "") or ""
+        except Exception:
+            pass
+        ident = _trusted_ident(self, request)
+        if table_slug:
+            ident = f"tbl:{schema}:{table_slug}:{ident}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class OwnerExportThrottle(SimpleRateThrottle):
+    """Heavy24-D: owner CSV exports (orders 5k rows / reservations /
+    analytics) were unthrottled heavy PII reads, unlike the capped
+    data-export. Per-user, trusted-IP fallback."""
+    scope = "owner_export"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {
+                    "scope": self.scope, "ident": f"user:{pk}"}
+        return self.cache_format % {
+            "scope": self.scope, "ident": _trusted_ident(self, request)}
+
+
 class GuestTableSessionActionThrottle(SimpleRateThrottle):
     """Guest table-session actions (ask-bill / pay-wallet), 19 Dec.
 

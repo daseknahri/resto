@@ -1,4 +1,4 @@
-﻿import os as _os
+import os as _os
 
 _DEBUG = _os.getenv("DJANGO_DEBUG", "False") == "True"
 
@@ -58,6 +58,10 @@ REST_FRAMEWORK = {
         # OPS-5d: cap reservation-list reads (AllowAny, session customer_id keyed) so a
         # session holder cannot bulk-poll the endpoint.
         "customer_reservations": "60/hour",
+        # Heavy24-D: customer order lists / guest table read / owner exports.
+        "customer_orders": "120/hour",
+        "guest_table_session_read": "300/hour",
+        "owner_export": "30/hour",
         "staff_order_list": "300/min",
         "marketplace_order": "60/hour",
         "marketplace_order_status": "300/hour",

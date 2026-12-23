@@ -4,6 +4,7 @@ import re
 
 # Import shared CSV-injection sanitiser (see menu/views.py for the rationale).
 from menu.views import _csv_safe, get_or_create_default_super_category
+from menu.throttles import OwnerExportThrottle
 from datetime import date, timedelta
 from math import ceil
 from urllib.parse import quote_plus
@@ -2879,6 +2880,7 @@ class OwnerReservationBulkReminderResultView(APIView):
 
 class OwnerReservationExportView(APIView):
     permission_classes = [IsAuthenticated, IsTenantEditor]
+    throttle_classes = [OwnerExportThrottle]
 
     def get(self, request):
         tenant = getattr(request, "tenant", None)

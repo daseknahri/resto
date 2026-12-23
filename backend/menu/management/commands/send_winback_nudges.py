@@ -38,6 +38,7 @@ Beat entry (settings.py):
 from __future__ import annotations
 
 import logging
+from config.logging_utils import mask_email
 from datetime import datetime, timedelta, timezone as _tz
 from zoneinfo import ZoneInfo
 
@@ -246,7 +247,7 @@ def _send_nudge_email(
             customer_id=customer_id, tenant_id=tenant_id,
         )
     except Exception:
-        logger.exception("send_winback_nudges: email failed for %s at %s", email, slug)
+        logger.exception("send_winback_nudges: email failed for %s at %s", mask_email(email), slug)
         return 0
 
 

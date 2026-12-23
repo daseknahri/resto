@@ -3,6 +3,7 @@ from urllib.parse import quote_plus
 import logging
 from django.conf import settings
 from django.core.mail import send_mail
+from config.logging_utils import mask_email
 
 logger = logging.getLogger("app.email")
 
@@ -114,7 +115,7 @@ def send_reservation_confirmation_email(tenant, lead, manage_url: str) -> int:
         fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
     )
     if sent < 1:
-        logger.warning("Reservation confirmation email not sent", extra={"target_email": email})
+        logger.warning("Reservation confirmation email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
@@ -152,7 +153,7 @@ def send_reservation_confirmed_email(tenant, lead, manage_url: str) -> int:
         fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
     )
     if sent < 1:
-        logger.warning("Reservation confirmed email not sent", extra={"target_email": email})
+        logger.warning("Reservation confirmed email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
@@ -319,7 +320,7 @@ def send_activation_email(
         fail_silently=getattr(settings, "EMAIL_FAIL_SILENTLY", True),
     )
     if sent < 1:
-        logger.warning("Activation email not sent", extra={"target_email": email})
+        logger.warning("Activation email not sent", extra={"target_email": mask_email(email)})
     return sent
 
 
