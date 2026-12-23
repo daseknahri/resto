@@ -8,7 +8,8 @@ import logging
 from decimal import Decimal
 
 from django.db import connection, transaction
-from django.db.models import F, Sum
+from django.db.models import F, Sum, Value
+from django.db.models.functions import Greatest
 from django.db.models.functions import Coalesce
 
 from .cache_fail_closed import (
@@ -24,6 +25,15 @@ from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + e
 # rate-trackable. Messages carry schema + driver/tenant/request ids and only the
 # NON-secret namespace of any reference (never the raw 6-digit cash-out code).
 payments_logger = logging.getLogger("payments")
+
+# Next19 C fresh: payout MATH floored at 0 (next18) but the earnings
+# aggregates summed raw stored payouts -- a negative job row reduced
+# earned/held/owed, a negative DriverPayout row inflated the owed
+# cap. Per-row money floors at 0 in every aggregate below.
+_PAYOUT_EXPR = Greatest(
+    Coalesce("driver_payout_effective", F("driver_payout")),
+    Value(Decimal("0")))
+_PAID_EXPR = Greatest(F("amount"), Value(Decimal("0")))
 
 
 def _schema() -> str:
@@ -118,7 +128,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     delivered_earned = (
         DeliveryJob.objects
         .filter(driver_id=driver_id, status=DeliveryJob.Status.DELIVERED)
-        .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
+        .aggregate(s=Sum(_PAYOUT_EXPR))["s"]
     ) or Decimal("0")
     # Daily-readiness P1-4: return/no-show pay and tips are real wallet
     # earnings — the tiles must include them or they never reconcile
@@ -149,7 +159,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         + Decimal(str(tips_earned))
     )
     paid = (
-        DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]
+        DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum(_PAID_EXPR))["s"]
     ) or Decimal("0")
     # Next6-C: photo-COD earnings inside the 48h hold are in the
     # lifetime `earned` sum but are NOT in the wallet yet -- surface
@@ -162,8 +172,7 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
             driver_id=driver_id, status=DeliveryJob.Status.DELIVERED,
             earnings_hold_until__gt=_tz_held.now(),
             earnings_released_at__isnull=True)
-        .aggregate(s=Sum(Coalesce(
-            "driver_payout_effective", F("driver_payout"))))["s"]
+        .aggregate(s=Sum(_PAYOUT_EXPR))["s"]
     ) or Decimal("0")
 
     ride_earned_raw = (
@@ -208,7 +217,8 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
         if _job_tenant_id not in _tz_cache:
             _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
         if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
-            earned_today_raw += (_payout_eff if _payout_eff is not None else _payout) or Decimal("0")
+            _row_payout = (_payout_eff if _payout_eff is not None else _payout) or Decimal("0")
+            earned_today_raw += max(Decimal("0"), _row_payout)
             deliveries_today += 1
 
     # Return/no-show/tip credits bucketed by tenant-local day, same
@@ -319,10 +329,10 @@ def _owed(driver_id) -> Decimal:
         .exclude(
             earnings_hold_until__gt=_tz_owed.now(),
             earnings_released_at__isnull=True)
-        .aggregate(s=Sum(Coalesce("driver_payout_effective", F("driver_payout"))))["s"]
+        .aggregate(s=Sum(_PAYOUT_EXPR))["s"]
     ) or Decimal("0")
     paid = (
-        DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum("amount"))["s"]
+        DriverPayout.objects.filter(driver_id=driver_id).aggregate(s=Sum(_PAID_EXPR))["s"]
     ) or Decimal("0")
     return _money(_money(earned) - _money(paid))
 

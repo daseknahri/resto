@@ -598,6 +598,14 @@ def prune_customer_ratings():
     _run_command("prune_customer_ratings")
 
 
+@shared_task(name="cron.prune_driver_history_addresses", acks_late=True, **_CRON_RETRY)
+def prune_driver_history_addresses():
+    # Next19 C carried: the command existed but no task/beat entry
+    # ever ran it -- terminal-job dropoff addresses only pruned by
+    # hand. Daily like the other retention prunes.
+    _run_command("prune_driver_history_addresses")
+
+
 # ── Ride-hailing push tasks ──────────────────────────────────────────────────────
 
 @shared_task(name="accounts.tasks.ride_dispatch_to_drivers", **_RETRY)
