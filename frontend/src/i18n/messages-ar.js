@@ -7498,6 +7498,10 @@ Object.assign(arabicMessages, {
   "reissuing": "جارٍ إعادة الإصدار...",
   "reissuePrompt": "سبب إعادة إصدار هذه الفاتورة (مدقق):",
   "reissued": "تمت إعادة إصدار الفاتورة.",
+  "reversePayment": "عكس الدفع",
+  "reversing": "جارٍ عكس الدفع...",
+  "reversePrompt": "سبب عكس دفع هذه الفاتورة (مدقق):",
+  "reversed": "تم عكس الدفع.",
 },
 
 thermal: {
