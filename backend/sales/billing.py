@@ -152,6 +152,18 @@ def invoice_amount_value(amount) -> Decimal:
     return value
 
 
+def _invoice_period_valid(invoice) -> bool:
+    """Next21 A fresh: a stored period that ends on/before it starts
+    (raw-SQL/legacy drift) is not a billable period. Paying it set
+    sub.end_date to the bogus period_end and sync catch-up then
+    minted overlapping periods from that anchor (double-billing a
+    paid period); reissuing put the same trap back due."""
+    start = getattr(invoice, "period_start", None)
+    end = getattr(invoice, "period_end", None)
+    return isinstance(start, date) and isinstance(end, date) \
+        and end > start
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -1476,6 +1488,10 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         # a negative row, 0 paid a zero row) and the subscription
         # extended. Only a finite positive collectable amount can
         # be recorded paid; heal/void the drifted row instead.
+        if not _invoice_period_valid(invoice):
+            raise ValueError(
+                "This invoice period is invalid; heal the period "
+                "before recording a payment.")
         collectable = invoice_amount_value(invoice.amount)
         if collectable <= 0:
             raise ValueError(
@@ -1725,6 +1741,10 @@ def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
             raise ValueError(
                 "This invoice amount is not collectable; heal the "
                 "amount before reissuing it.")
+        if not _invoice_period_valid(invoice):
+            raise ValueError(
+                "This invoice period is invalid; heal the period "
+                "before reissuing it.")
         invoice.status = SubscriptionInvoice.Status.DUE
         invoice.status = invoice_effective_status(invoice)
         note = f"Reissued: {reason}"
@@ -1793,14 +1813,22 @@ def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
         sub = latest_subscription(invoice.tenant)
         if sub is not None:
             sub = Subscription.objects.select_for_update().get(pk=sub.pk)
-            remaining = (
+            # Next21 A carried: remaining cover counts only PAID rows
+            # whose amount is collectable -- a drifted paid row
+            # (0/negative/NaN, money that never arrived) kept
+            # end_date extended and blocked the trial restore.
+            remaining = None
+            for _amt, _end in (
                 SubscriptionInvoice.objects.filter(
                     tenant_id=invoice.tenant_id,
                     status=SubscriptionInvoice.Status.PAID)
                 .order_by("-period_end")
-                .values_list("period_end", flat=True)
-                .first()
-            )
+                .values_list("amount", "period_end")
+            ):
+                if invoice_amount_value(_amt) > 0 \
+                        and isinstance(_end, date):
+                    remaining = _end
+                    break
             if sub.end_date is not None:
                 if remaining is not None and remaining < sub.end_date:
                     sub.end_date = remaining
