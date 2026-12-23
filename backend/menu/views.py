@@ -3758,6 +3758,22 @@ class PlaceOrderView(APIView):
                                    "your cart and try again.",
                          "code": "idempotency_mismatch"},
                         status=status.HTTP_409_CONFLICT)
+                if _existing is None and _idem_key.strip().lower(
+                ).startswith((
+                        "cancelcashrefund:", "cancelwalletrefund:",
+                        "refundhandedback:", "voiditem:",
+                        "compitem:")):
+                    # Next28 B carried: reserved ledger prefixes are
+                    # server-minted only -- staff-pay (next26) and
+                    # session-pay (next27) refuse them at write, but
+                    # checkout still stored one raw on Order. A
+                    # legacy already-placed order above still
+                    # replays; no new reserved key is written.
+                    return Response(
+                        {"detail": "This idempotency key prefix is "
+                                   "reserved.",
+                         "code": "reserved_idempotency_key"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 if _existing is not None:
                     _existing.refresh_from_db(fields=["points_earned"])
                     return Response({
@@ -12731,17 +12747,23 @@ def _create_refund_row(key, defaults, *, expect_negative=True):
     key is held by a row that is not this record (wrong sign for a
     refund, non-zero for a marker), write under a derived key; the
     prefix reads still see it. Returns (row, created)."""
-    row, created = OrderPayment.objects.get_or_create(
-        idempotency_key=key, defaults=defaults)
-    if created:
-        return row, True
-    _amt = _finite_money(row.amount)
-    _is_record = _amt < 0 if expect_negative else _amt == 0
-    if _is_record and row.order_id == defaults.get("order_id"):
-        return row, False
-    row, created = OrderPayment.objects.get_or_create(
-        idempotency_key=f"{key}:n27"[:64], defaults=defaults)
-    return row, created
+    # Next28 B fresh: the derived fallback was one level deep -- a
+    # plant on BOTH the exact key and the :n27 key still blocked the
+    # record, and a negative row of the WRONG tender under the exact
+    # key counted as the refund. Walk bounded derived levels; a row
+    # is this record only when sign, order AND method all match.
+    for _suffix in ("", ":n27", ":n28", ":n28b", ":n28c", ":n28d",
+                    ":n28e", ":n28f"):
+        row, created = OrderPayment.objects.get_or_create(
+            idempotency_key=f"{key}{_suffix}"[:64], defaults=defaults)
+        if created:
+            return row, True
+        _amt = _finite_money(row.amount)
+        _is_record = _amt < 0 if expect_negative else _amt == 0
+        if _is_record and row.order_id == defaults.get("order_id") \
+                and row.method == defaults.get("method"):
+            return row, False
+    return row, False
 
 
 def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
