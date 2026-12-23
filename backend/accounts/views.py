@@ -5494,12 +5494,25 @@ def _promo_badge_from_denorm(promos, now_local=None):
             continue
         promo_type = _p.get("promo_type")
         discount_value = _p.get("discount_value")
+        # Next17 B fresh: int(float("NaN")) crashed the listing and
+        # "-NaN off" is not a badge. An unusable discount value is
+        # not a live badge; keep scanning for a usable promo.
+        if promo_type == "free_delivery":
+            return "Free delivery"
+        from decimal import Decimal as _BadgeDec
+
+        try:
+            _dv = _BadgeDec(str(discount_value))
+        except Exception:
+            continue
+        if isinstance(discount_value, bool) or not _dv.is_finite() \
+                or _dv <= 0:
+            continue
         if promo_type == "percentage":
-            return f"{int(float(discount_value))}% off"
+            return f"{int(_dv)}% off"
         elif promo_type == "fixed":
             return f"-{discount_value} off"
-        else:
-            return "Free delivery"
+        continue
     return None
 
 
@@ -7148,17 +7161,20 @@ class MarketplacePlaceOrderView(APIView):
                 for _p in _Promo.objects.filter(is_active=True, code="").order_by("-discount_value"):
                     if _p.max_uses is not None and _p.use_count >= _p.max_uses:
                         continue
-                    if Decimal(str(_p.min_order_amount or "0")) > food_subtotal:
+                    try:
+                        _min_order = Decimal(
+                            str(_p.min_order_amount or "0"))
+                    except Exception:
+                        continue
+                    if not _min_order.is_finite() \
+                            or _min_order > food_subtotal:
                         continue
                     if not _is_promo_active_now(_p, now_local=_promo_now_local):
                         continue
-                    _d_amt = Decimal("0")
-                    if _p.promo_type == "percentage":
-                        _d_amt = (food_subtotal * min(Decimal("100"), max(Decimal("0"), Decimal(str(_p.discount_value)))) / Decimal("100")).quantize(Decimal("0.01"))
-                    elif _p.promo_type == "fixed":
-                        _d_amt = max(Decimal("0"), min(food_subtotal, Decimal(str(_p.discount_value)))).quantize(Decimal("0.01"))
-                    elif _p.promo_type == "free_delivery":
-                        _d_amt = max(Decimal("0"), _delivery_fee)
+                    from menu.promos import promo_discount_amount as _pda
+
+                    _d_amt = _pda(_p.promo_type, _p.discount_value,
+                                  food_subtotal, _delivery_fee)
                     if _d_amt > _promo_discount:
                         _promo_discount = _d_amt
                         _best_promo = _p
@@ -7175,11 +7191,12 @@ class MarketplacePlaceOrderView(APIView):
                     if _opted_sale_ids:
                         for _fs in _PFS.objects.filter(id__in=_opted_sale_ids, is_active=True):
                             if _fs.is_live():
-                                _fd = (
-                                    food_subtotal
-                                    * min(Decimal("100"), Decimal(str(_fs.discount_value)))
-                                    / Decimal("100")
-                                ).quantize(Decimal("0.01"))
+                                from menu.promos import (
+                                    promo_discount_amount as _pda_fs)
+
+                                _fd = _pda_fs(
+                                    "percentage", _fs.discount_value,
+                                    food_subtotal, _delivery_fee)
                                 if _fd > _flash_discount:
                                     _flash_discount = _fd
                                     _flash_sale_used = _fs

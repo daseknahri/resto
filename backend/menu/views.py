@@ -3221,17 +3221,14 @@ def _is_promo_active_now(promo, now_local=None) -> bool:
 
 def _compute_promo_discount(promo, food_subtotal, delivery_fee) -> "Decimal":
     """Compute the discount amount (Decimal) for a given Promotion."""
-    from decimal import Decimal as _Dec
-    if promo.promo_type == "percentage":
-        pct = min(_Dec("100"), max(_Dec("0"), _Dec(str(promo.discount_value))))
-        return (food_subtotal * pct / _Dec("100")).quantize(_Dec("0.01"))
-    elif promo.promo_type == "fixed":
-        # Floor at 0: a legacy negative fixed discount must never RAISE
-        # the total (audit C6); create/patch now refuse negatives too.
-        return max(_Dec("0"), min(food_subtotal, _Dec(str(promo.discount_value)))).quantize(_Dec("0.01"))
-    elif promo.promo_type == "free_delivery":
-        return max(_Dec("0"), delivery_fee)
-    return _Dec("0")
+    from menu.promos import promo_discount_amount
+
+    # Next17 B: one shared rule with the marketplace copy; a
+    # non-finite discount is no discount, never a checkout crash
+    # or free food. Legacy-negative fixed still floors at 0 (C6).
+    return promo_discount_amount(
+        promo.promo_type, promo.discount_value, food_subtotal,
+        delivery_fee)
 
 
 def _generate_order_number() -> str:
