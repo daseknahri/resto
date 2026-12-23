@@ -79,7 +79,7 @@ import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
 
-defineProps({
+const props = defineProps({
   tenants: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['settled']);
@@ -95,29 +95,47 @@ const receivedAt = ref('');
 const busy = ref(false);
 const error = ref('');
 let idemKey = null;
+let idemFingerprint = null; // payload the key was minted for
 
 const fmtMoney = (v) => formatCurrencyString(currentLocale.value, v ?? 0, 'MAD', { maximumFractionDigits: 2 });
 
 const submit = async () => {
   if (busy.value) return;
   error.value = '';
-  const amountNum = amount.value === '' ? null : Number(amount.value);
+  // Strict 2dp: Number()+toFixed silently rounded 10.999 to 11.00.
+  const amountRaw = String(amount.value ?? '').trim();
+  const amountNum = amountRaw === '' ? null
+    : (/^\d+(\.\d{1,2})?$/.test(amountRaw) ? Number(amountRaw) : NaN);
   if (amountNum !== null && (!Number.isFinite(amountNum) || amountNum <= 0)) {
     error.value = t('dailyReady.adminSettleFailed');
     return;
   }
+  if (mode.value === 'topup' && receivedAt.value && new Date(receivedAt.value) > new Date()) {
+    error.value = t('dailyReady.adminTopupFuture');
+    return;
+  }
+  const tenantName = props.tenants.find((tn) => String(tn.id) === tenantId.value)?.name
+    || props.tenants.find((tn) => String(tn.id) === tenantId.value)?.slug
+    || `#${tenantId.value}`;
   const ok = await confirm({
     title: t('dailyReady.adminSettleConfirmTitle'),
     body: t('dailyReady.adminSettleConfirmBody', {
       mode: mode.value === 'topup' ? t('dailyReady.adminSettleModeTopup') : t('dailyReady.adminSettleModeSettle'),
-      tenant: tenantId.value,
+      tenant: tenantName,
       amount: amountNum === null ? t('dailyReady.adminSettleAmountHint') : fmtMoney(amountNum),
     }),
     confirmLabel: t('dailyReady.adminSettleCta'),
     danger: true,
   });
   if (!ok) return;
-  if (!idemKey) idemKey = newIdempotencyKey();
+  // Bind the key to this exact payload: an exact retry reuses it, but
+  // editing mode/tenant/amount/reference/date after a failure is a NEW
+  // money movement and must not replay under the old key.
+  const fingerprint = JSON.stringify([mode.value, tenantId.value, amountNum, reference.value, receivedAt.value]);
+  if (!idemKey || fingerprint !== idemFingerprint) {
+    idemKey = newIdempotencyKey();
+    idemFingerprint = fingerprint;
+  }
   busy.value = true;
   try {
     if (mode.value === 'topup') {
@@ -138,6 +156,7 @@ const submit = async () => {
       });
     }
     idemKey = null;
+    idemFingerprint = null;
     amount.value = '';
     reference.value = '';
     toast.show(t('dailyReady.adminSettleDone'), 'success');

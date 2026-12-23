@@ -35,7 +35,11 @@
       </div>
     </div>
 
-    <section v-if="sharedEnabled" class="ui-panel ui-reveal space-y-1 p-4 md:p-5">
+    <section v-if="sharedError" class="ui-panel ui-reveal space-y-2 p-4 md:p-5" role="alert">
+      <p class="text-sm text-red-300">{{ t('ownerWallet.sharedLoadError') }}</p>
+      <button type="button" class="ui-press rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-semibold text-red-300 transition hover:bg-red-500/10" @click="fetchShared">{{ t('common.retry') }}</button>
+    </section>
+    <section v-else-if="sharedEnabled" class="ui-panel ui-reveal space-y-1 p-4 md:p-5">
       <p class="ui-kicker">{{ t('ownerWallet.sharedTitle') }}</p>
       <p class="text-2xl font-bold tabular-nums" :class="Number(sharedSettlement) < 0 ? 'text-amber-300' : 'text-emerald-400'">{{ fmtBalance(sharedSettlement) }}</p>
       <p class="text-xs text-slate-500">{{ t('ownerWallet.sharedHint') }}</p>
@@ -131,7 +135,8 @@
         />
         <button
           class="ui-btn-outline ui-press ui-touch-target shrink-0 px-4 text-sm disabled:opacity-50"
-          :disabled="!manualToken.trim()"
+          :disabled="!manualToken.trim() || resolving"
+          :aria-busy="resolving"
           @click="resolveToken(manualToken)"
         >
           {{ t('ownerWallet.scanFind') }}
@@ -271,8 +276,10 @@
               ref="topupAmountRef"
               v-model="topupAmount"
               type="number"
+              inputmode="decimal"
               step="0.01"
               min="0.01"
+              :aria-invalid="topupError ? 'true' : undefined"
               class="ui-input w-full ps-12 pe-4 text-sm"
               :placeholder="t('ownerWallet.amountPlaceholder')"
             />
@@ -313,6 +320,7 @@
           v-if="sharedEnabled"
           class="ui-btn-outline ui-press inline-flex w-full items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50"
           :disabled="saving || !topupAmount"
+          :aria-busy="saving"
           @click="doCounterTopup"
         >
           {{ t('ownerWallet.sharedCounterBtn') }}
@@ -352,7 +360,7 @@
             >
               <div class="min-w-0">
                 <p class="truncate font-medium" :class="isDebitTx(tx) ? 'text-red-300' : 'text-slate-200'" :title="tx.note || tx.type || undefined">
-                  {{ tx.note || tx.type }}
+                  {{ tx.note || txTypeLabel(tx.type) }}
                 </p>
                 <p class="mt-0.5 text-[10px] text-slate-500">{{ fmtDate(tx.created_at) }}</p>
               </div>
@@ -418,25 +426,63 @@ const loadingFloat = ref(true);
 const floatError = ref(false);
 const sharedEnabled = ref(false);
 const sharedSettlement = ref('0.00');
+// A failed shared-settlement load used to hide the settlement AND the
+// counter top-up button with no trace — a transient error read as
+// "shared wallet off". Surface it with a retry instead.
+const sharedError = ref(false);
 const fetchShared = async () => {
+  sharedError.value = false;
   try {
     const res = await api.get('/owner/wallet/shared/');
     sharedEnabled.value = res.data?.enabled === true;
     sharedSettlement.value = res.data?.settlement_balance_owed_to_owner ?? '0.00';
-  } catch { sharedEnabled.value = false; }
+  } catch {
+    sharedEnabled.value = false;
+    sharedError.value = true;
+  }
 };
+// Stable across retries of the same counter top-up; cleared on success
+// and on customer change. (Previously a fresh key per tap: a retry after
+// a lost response credited the customer twice.)
+let counterTopupKey = null;
 const doCounterTopup = async () => {
   if (!selected.value || saving.value) return;
-  saving.value = true; topupError.value = '';
+  topupError.value = '';
+  // Same strict money validation + confirm as the float top-up below:
+  // the counter path sent the raw input (negative / 3dp / junk) with no
+  // amount echo, and success left the amount in place with no toast, so
+  // a second tap silently repeated the credit.
+  const amount = parseStrictAmount(topupAmount.value);
+  if (amount === null) {
+    topupError.value = t('ownerWallet.amountInvalid');
+    return;
+  }
+  const projected = parseFloat(selected.value.wallet_balance || 0) + amount;
+  const okCounter = await confirm({
+    title: t('ownerWallet.topupConfirmTitle'),
+    body: t('ownerWallet.topupConfirmBody', { amount: fmtBalance(amount), name: selected.value.name, balance: fmtBalance(projected) }),
+    confirmLabel: t('ownerWallet.topupConfirmCta'),
+    danger: false,
+  });
+  if (!okCounter) return;
+  saving.value = true;
+  if (!counterTopupKey) counterTopupKey = newIdempotencyKey();
   try {
     const res = await api.post('/owner/wallet/shared/', {
-      customer_id: selected.value.id, amount: topupAmount.value,
-      note: topupNote.value.trim(), idempotency_key: newIdempotencyKey(),
+      customer_id: selected.value.id, amount: amount.toFixed(2),
+      note: topupNote.value.trim(), idempotency_key: counterTopupKey,
     });
     selected.value = { ...selected.value, wallet_balance: res.data.new_balance };
+    const idx = searchResults.value.findIndex((c) => c.id === selected.value.id);
+    if (idx >= 0) searchResults.value[idx] = { ...searchResults.value[idx], wallet_balance: res.data.new_balance };
     sharedSettlement.value = res.data.settlement_balance_owed_to_owner;
+    counterTopupKey = null; // confirmed — next counter top-up gets a fresh key
+    topupAmount.value = '';
+    topupNote.value = '';
+    toast.show(t('ownerWallet.topupSuccess'));
+    fetchHistory(selected.value.id);
   } catch (e) {
-    topupError.value = e?.response?.data?.detail || t('ownerWallet.floatError');
+    topupError.value = e?.response?.data?.detail || t('ownerWallet.topupFailed');
   } finally { saving.value = false; }
 };
 
@@ -529,6 +575,20 @@ const fmtBalance = (bal) =>
 // out shown as money in.
 const DEBIT_TYPES = new Set(['payment', 'cashout', 'transfer_out']);
 const isDebitTx = (tx) => DEBIT_TYPES.has(tx?.type);
+// History rows with no note printed the raw type code (transfer_out)
+// untranslated on FR/AR tablets; reuse the customer wallet labels.
+const TX_TYPE_LABELS = {
+  topup: 'customerAccount.walletTxTopup',
+  payment: 'customerAccount.walletTxPayment',
+  refund: 'customerAccount.walletTxRefund',
+  bonus: 'customerAccount.walletTxBonus',
+  loyalty: 'customerAccount.walletTxLoyalty',
+  transfer_out: 'customerAccount.walletTxTransferOut',
+  transfer_in: 'customerAccount.walletTxTransferIn',
+  earning: 'customerAccount.walletTxEarning',
+  cashout: 'customerAccount.walletTxCashout',
+};
+const txTypeLabel = (type) => t(TX_TYPE_LABELS[type] || 'customerAccount.walletTxFallback');
 
 const fmtDate = (iso) => {
   if (!iso) return '';
@@ -541,10 +601,13 @@ const fmtDate = (iso) => {
   }
 };
 
+let searchSeq = 0;
 const onSearchInput = () => {
   clearTimeout(searchTimer);
   const q = searchQuery.value.trim();
   if (q.length < 2) {
+    searchSeq += 1; // an in-flight search must not repopulate a cleared box
+    searching.value = false;
     searchResults.value = [];
     return;
   }
@@ -552,10 +615,12 @@ const onSearchInput = () => {
 };
 
 const runSearch = async (q) => {
+  const seq = ++searchSeq;
   searching.value = true;
   searchError.value = false;
   try {
     const res = await api.get('/owner/customers/', { params: { search: q } });
+    if (seq !== searchSeq) return; // stale response for an older query
     // The owner/customers/ API returns { summary: {...}, customers: [...] }
     const raw = res.data?.customers || [];
     searchLimit.value = SEARCH_PAGE_SIZE; // a fresh search starts on page 1
@@ -569,10 +634,11 @@ const runSearch = async (q) => {
         wallet_balance: c.wallet_balance || '0.00',
       }));
   } catch {
+    if (seq !== searchSeq) return;
     searchResults.value = [];
     searchError.value = true;
   } finally {
-    searching.value = false;
+    if (seq === searchSeq) searching.value = false;
   }
 };
 
@@ -584,6 +650,7 @@ const selectCustomer = (c) => {
   topupNote.value = '';
   topupError.value = '';
   topupKey = null; // fresh idempotency key for each new customer selection
+  counterTopupKey = null;
   fetchHistory(c.id);
   // Move keyboard focus into the amount field once the top-up section renders (WCAG 2.4.3).
   nextTick(() => topupAmountRef.value?.focus());
@@ -591,6 +658,7 @@ const selectCustomer = (c) => {
 
 // ── Scan pay code (QR) → resolve customer for a fast top-up ────────────────────
 const scanning = ref(false);
+const resolving = ref(false);
 const manualToken = ref('');
 const resolveError = ref('');
 const videoEl = ref(null);
@@ -599,7 +667,8 @@ let scanRaf = null;
 
 const resolveToken = async (token) => {
   const value = String(token || '').trim();
-  if (!value) return;
+  if (!value || resolving.value) return;
+  resolving.value = true;
   resolveError.value = '';
   try {
     const { data } = await api.post('/owner/wallet/resolve-token/', { token: value });
@@ -608,6 +677,8 @@ const resolveToken = async (token) => {
     toast.show(t('ownerWallet.scanResolved', { name: data.name || data.phone }), 'success');
   } catch (err) {
     resolveError.value = err?.response?.data?.detail || t('ownerWallet.scanFailed');
+  } finally {
+    resolving.value = false;
   }
 };
 
@@ -653,18 +724,22 @@ const startScan = async () => {
 
 onBeforeUnmount(stopScan);
 
+let historySeq = 0;
 const fetchHistory = async (customerId) => {
+  const seq = ++historySeq;
   walletHistory.value = [];
   loadingHistory.value = true;
   historyError.value = false;
   try {
     const res = await api.get(`/owner/wallet/history/${customerId}/`);
+    if (seq !== historySeq) return; // previous customer's history
     walletHistory.value = res.data.transactions || [];
   } catch {
+    if (seq !== historySeq) return;
     walletHistory.value = [];
     historyError.value = true;
   } finally {
-    loadingHistory.value = false;
+    if (seq === historySeq) loadingHistory.value = false;
   }
 };
 
@@ -678,6 +753,7 @@ const parseStrictAmount = (raw) => {
 };
 
 const doTopup = async () => {
+  if (saving.value) return;
   topupError.value = '';
   if (!String(topupAmount.value ?? '').trim()) {
     topupError.value = t('ownerWallet.amountRequired');

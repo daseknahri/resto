@@ -238,7 +238,7 @@
               :href="whatsappUrl(c.phone)"
               target="_blank"
               rel="noopener noreferrer"
-              class="ml-1 flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+              class="ms-1 flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400 hover:bg-emerald-500/20 transition-colors"
               :aria-label="t('ownerCustomers.whatsappLabel')"
             >WA</a>
           </div>
@@ -371,7 +371,7 @@
     <!-- Grant points modal -->
     <Teleport to="body">
       <div v-if="grantModal.open" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm px-4" @click.self="closeGrantModal" @keydown.esc="closeGrantModal">
-        <div class="ui-panel-soft w-full max-w-xs space-y-4 p-5" role="dialog" aria-modal="true" :aria-labelledby="`grant-modal-title-${grantModal.customerId}`">
+        <div ref="grantDialogRef" class="ui-panel-soft w-full max-w-xs space-y-4 p-5" role="dialog" aria-modal="true" :aria-labelledby="`grant-modal-title-${grantModal.customerId}`">
           <div class="flex items-center justify-between">
             <h2 :id="`grant-modal-title-${grantModal.customerId}`" class="text-sm font-bold text-white">{{ t("ownerCustomers.grantPointsTitle") }}</h2>
             <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" @click="closeGrantModal">
@@ -402,10 +402,10 @@
             <div v-if="grantModal.error" class="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">{{ grantModal.error }}</div>
           </div>
           <div class="flex gap-2">
-            <button type="button" class="flex-1 rounded-xl border border-slate-700/60 px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors" @click="closeGrantModal">{{ t("common.cancel") }}</button>
+            <button type="button" class="ui-touch-target flex-1 rounded-xl border border-slate-700/60 px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors" @click="closeGrantModal">{{ t("common.cancel") }}</button>
             <button
               type="button"
-              class="flex-1 ui-btn-primary justify-center text-xs disabled:opacity-50"
+              class="ui-touch-target flex-1 ui-btn-primary justify-center text-xs disabled:opacity-50"
               :disabled="grantModal.loading"
               @click="submitGrantPoints"
             >{{ grantModal.loading ? t("common.loading") : t("ownerCustomers.grantPointsSubmit") }}</button>
@@ -451,6 +451,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
+import { useFocusTrap } from "../composables/useFocusTrap";
 import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
@@ -700,6 +701,7 @@ const saveNotes = async (c) => {
 };
 
 // ── Loyalty point grant ───────────────────────────────────────────────────────
+const grantDialogRef = ref(null);
 const grantModal = reactive({
   open: false,
   customerId: null,
@@ -710,6 +712,9 @@ const grantModal = reactive({
   error: "",
 });
 
+// Focus moves into the dialog on open, Tab stays inside, focus returns
+// to the grant button on close (aria-modal without this was a lie).
+useFocusTrap(grantDialogRef, () => grantModal.open);
 const openGrantPoints = (c) => {
   grantModal.open = true;
   grantModal.customerId = c.customer_id;
