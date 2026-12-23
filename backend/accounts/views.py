@@ -159,6 +159,16 @@ def _strict_money_value(raw):
     except (_InvOp, TypeError, ValueError):
         return None
     return quantized if value == quantized else None
+def _override_text(data, *keys):
+    """Next35 C fresh: required-reason gates str()-coerced a list
+    reason into "['x']", which passed as typed text. Only a real
+    string counts as an override/reason; anything else is no
+    override (the gate then refuses as if it were missing)."""
+    for key in keys:
+        raw = data.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()[:300]
+    return ""
 
 
 def _strict_bool_value(raw, default=False):
@@ -2835,8 +2845,16 @@ class StaffChangePasswordView(APIView):
     def post(self, request, *args, **kwargs):
         user = request.user
 
-        current_password = (request.data.get("current_password") or "").strip()
-        new_password = (request.data.get("new_password") or "").strip()
+        # Next35 C carried: non-string fields crashed .strip()
+        # (500) instead of a clean bad_<key> refusal.
+        current_password, _err = _strict_text_value(
+            request.data, "current_password", 1000)
+        if _err is not None:
+            return _err
+        new_password, _err = _strict_text_value(
+            request.data, "new_password", 1000)
+        if _err is not None:
+            return _err
 
         if not current_password:
             return Response(
@@ -6776,13 +6794,24 @@ class MarketplacePlaceOrderView(APIView):
         # prior Order with this key already exists inside the tenant schema we
         # return it immediately without re-decrementing stock or re-charging the
         # wallet. This closes the timeout+retry double-order / double-charge gap.
-        _mkt_idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        # Next35 C carried: marketplace text fields .strip()ed raw
+        # JSON (number/list = 500) and str()-coerced the idempotency
+        # key. Strict text only (bad_<key> 400).
+        _mkt_idem_key, _err = _strict_text_value(
+            request.data, "idempotency_key", 64)
+        if _err is not None:
+            return _err
+        _mkt_idem_key = _mkt_idem_key or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _mkt_checkout_fingerprint,
             checkout_replay_mismatch as _mkt_checkout_mismatch,
         )
 
-        restaurant_slug = (request.data.get("restaurant") or "").strip().lower()
+        restaurant_slug, _err = _strict_text_value(
+            request.data, "restaurant", 200)
+        if _err is not None:
+            return _err
+        restaurant_slug = restaurant_slug.lower()
         if not restaurant_slug:
             return Response({"detail": "restaurant is required.", "code": "missing_restaurant"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -6812,20 +6841,37 @@ class MarketplacePlaceOrderView(APIView):
         if not items_raw or not isinstance(items_raw, list):
             return Response({"detail": "items is required.", "code": "missing_items"}, status=status.HTTP_400_BAD_REQUEST)
 
-        fulfillment_type = (request.data.get("fulfillment_type") or "pickup").strip().lower()
+        fulfillment_type, _err = _strict_text_value(
+            request.data, "fulfillment_type", 20)
+        if _err is not None:
+            return _err
+        fulfillment_type = (fulfillment_type or "pickup").lower()
         if fulfillment_type not in ("pickup", "delivery"):
             fulfillment_type = "pickup"
 
-        customer_name = (request.data.get("customer_name") or "").strip()[:80]
-        customer_phone = (request.data.get("customer_phone") or "").strip()[:30]
-        customer_note = (request.data.get("customer_note") or "").strip()[:300]
-        delivery_address = (request.data.get("delivery_address") or "").strip()[:180]
-        # Wave D-C: structured dropoff detail (all optional).
-        delivery_quarter = (request.data.get("delivery_quarter") or "").strip()[:120]
-        delivery_landmark = (request.data.get("delivery_landmark") or "").strip()[:200]
-        delivery_floor = (request.data.get("delivery_floor") or "").strip()[:60]
-        delivery_instructions = (request.data.get("delivery_instructions") or "").strip()[:300]
-        _raw_loc_url = (request.data.get("delivery_location_url") or "").strip()[:500]
+        _mkt_text = {}
+        for _key, _limit in (
+                ("customer_name", 80), ("customer_phone", 30),
+                ("customer_note", 300), ("delivery_address", 180),
+                # Wave D-C: structured dropoff detail (all optional).
+                ("delivery_quarter", 120),
+                ("delivery_landmark", 200), ("delivery_floor", 60),
+                ("delivery_instructions", 300),
+                ("delivery_location_url", 500)):
+            _val, _err = _strict_text_value(
+                request.data, _key, _limit)
+            if _err is not None:
+                return _err
+            _mkt_text[_key] = _val
+        customer_name = _mkt_text["customer_name"]
+        customer_phone = _mkt_text["customer_phone"]
+        customer_note = _mkt_text["customer_note"]
+        delivery_address = _mkt_text["delivery_address"]
+        delivery_quarter = _mkt_text["delivery_quarter"]
+        delivery_landmark = _mkt_text["delivery_landmark"]
+        delivery_floor = _mkt_text["delivery_floor"]
+        delivery_instructions = _mkt_text["delivery_instructions"]
+        _raw_loc_url = _mkt_text["delivery_location_url"]
         # Only allow http/https schemes — reject javascript:, data:, etc.
         delivery_location_url = (
             _raw_loc_url
@@ -13033,8 +13079,8 @@ class DriverJobStatusUpdateView(APIView):
                 try:
                     _released = _release_job(
                         job.id, customer.id,
-                        reason=str(request.data.get("release_reason")
-                                   or request.data.get("reason") or ""),
+                        reason=_override_text(
+                            request.data, "release_reason", "reason"),
                     )
                 except _DAErr as _e:
                     return Response(
@@ -13077,9 +13123,9 @@ class DriverJobStatusUpdateView(APIView):
                             _tlat, _tlng, job.pickup_lat, job.pickup_lng)
                     except Exception:
                         _tdist = None
-                    _toverride = str(
-                        request.data.get("gps_override_reason")
-                        or request.data.get("override_reason") or "").strip()
+                    _toverride = _override_text(
+                        request.data, "gps_override_reason",
+                        "override_reason")
                     if _tdist is not None and _tdist > 0.5:
                         if not _toverride:
                             return Response(
@@ -13167,9 +13213,9 @@ class DriverJobStatusUpdateView(APIView):
                     except Exception:
                         _pickup_gps_km = None
                 _radius = _gps_radius()
-                _pickup_override = str(
-                    request.data.get("gps_override_reason")
-                    or request.data.get("override_reason") or "").strip()[:300]
+                _pickup_override = _override_text(
+                    request.data, "gps_override_reason",
+                    "override_reason")
                 if (
                     _pickup_gps_km is not None and _radius > 0
                     and _pickup_gps_km > _radius and not _pickup_override
@@ -13204,9 +13250,9 @@ class DriverJobStatusUpdateView(APIView):
                             _alat, _alng, job.delivery_lat, job.delivery_lng)
                     except Exception:
                         _adist = None
-                    _aoverride = str(
-                        request.data.get("gps_override_reason")
-                        or request.data.get("override_reason") or "").strip()
+                    _aoverride = _override_text(
+                        request.data, "gps_override_reason",
+                        "override_reason")
                     if _adist is not None and _adist > 0.5 and not _aoverride:
                         return Response(
                             {"detail": "You don't appear to be at the customer. "
@@ -13227,10 +13273,9 @@ class DriverJobStatusUpdateView(APIView):
             # the job closes as returned but pay waits for owner confirm.
             _return_confirmed = False
             if new_status == DeliveryJob.Status.RETURNING:
-                _rreason = str(
-                    request.data.get("return_reason")
-                    or request.data.get("failure_note")
-                    or request.data.get("reason") or "").strip()
+                _rreason = _override_text(
+                    request.data, "return_reason", "failure_note",
+                    "reason")
                 if not _rreason:
                     return Response(
                         {"detail": "A return reason is required.",
