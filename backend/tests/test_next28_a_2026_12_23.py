@@ -74,7 +74,7 @@ class Next28ATests(TransactionTestCase):
         self.assertIsNone(state["amount_due"])
         self.assertIsNone(state["whatsapp_reminder"])
         inv.refresh_from_db()
-        self.assertEqual(inv.status, "suspended")  # ledger row kept
+        self.assertEqual(inv.status, "due")  # next30: drift label normalised
         tenant.refresh_from_db()
         self.assertNotEqual(tenant.lifecycle_status, "suspended")
 
