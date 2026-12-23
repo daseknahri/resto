@@ -406,11 +406,20 @@ def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | Non
                          remaining_days=(trial_end - today).days,
                          period_days=max((trial_end - today).days, 0))
             return _finish(Decimal("0.00"))
-    invoice = (
-        SubscriptionInvoice.objects.filter(
-            tenant_id=tenant.id, period_start__lte=today, period_end__gt=today,
+    # Next30 A fresh: an amount-invalid covering row (0/negative
+    # drift) is excluded from arrears/base (next28/29) but still
+    # drove this basis -- a 0.00 EUR row refused the quote on
+    # currency and a 0.00 MAD row based proration on 0 paid.
+    # Skip amount-invalid drift; the subscription-period basis
+    # below prices the remaining days from the plan actually run.
+    invoice = next(
+        (i for i in SubscriptionInvoice.objects.filter(
+            tenant_id=tenant.id, period_start__lte=today,
+            period_end__gt=today,
         ).exclude(status=SubscriptionInvoice.Status.VOID)
-        .order_by("-period_start", "-id").first()
+        .order_by("-period_start", "-id")
+         if not _invoice_amount_invalid(i)),
+        None,
     )
     if invoice is not None:
         if (getattr(invoice, "currency", "") or "MAD").upper() != currency.upper():
@@ -1032,7 +1041,26 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
     for invoice in invoices:
         if _invoice_period_invalid(invoice) \
                 or _invoice_amount_invalid(invoice):
-            continue  # Next22/28 A: unpayable drift never escalates.
+            # Next22/28 A: unpayable drift never escalates.
+            # Next30 A carried: the stored label stayed
+            # suspended/overdue until heal, so the ledger read
+            # suspended for money that can never be paid.
+            # Normalise an unpaid drift label to due (conditional,
+            # paid/void history untouched); the row stays flagged
+            # for the heal doors.
+            if invoice.status not in (
+                SubscriptionInvoice.Status.PAID,
+                SubscriptionInvoice.Status.VOID,
+                SubscriptionInvoice.Status.DUE,
+            ):
+                flipped = SubscriptionInvoice.objects.filter(
+                    pk=invoice.pk, status=invoice.status
+                ).update(status=SubscriptionInvoice.Status.DUE)
+                if flipped:
+                    invoice.status = SubscriptionInvoice.Status.DUE
+                else:
+                    invoice.refresh_from_db(fields=["status"])
+            continue
         effective = invoice_effective_status(invoice, today)
         if invoice.status != effective and invoice.status not in (
             SubscriptionInvoice.Status.PAID,

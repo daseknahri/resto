@@ -13913,7 +13913,13 @@ class OwnerOrderStatusUpdateView(APIView):
             from django.db import connection as _stu_conn
             _schema = getattr(getattr(_stu_conn, "tenant", None), "schema_name", None) or _stu_conn.schema_name
             _idem_cache_key = f"owner_status_idem:{_schema}:{order_id}:{_idem_key}"
-            if cache.get(_idem_cache_key):
+            # Next30 B fresh: the marker was lane-blind -- the
+            # same key reused for a DIFFERENT transition (confirm,
+            # then cancel) replayed 200 and silently dropped the
+            # cancel and its refund. The marker carries the
+            # transition; only an exact retry replays, a different
+            # status falls through and applies.
+            if cache.get(_idem_cache_key) == new_status:
                 _idem_order = Order.objects.filter(id=order_id).first()
                 if _idem_order is None:
                     return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -14455,7 +14461,7 @@ class OwnerOrderStatusUpdateView(APIView):
 
         # Mark the idempotency key as committed so retries skip the DB lock.
         if _idem_cache_key:
-            cache.set(_idem_cache_key, 1, 300)
+            cache.set(_idem_cache_key, new_status, 300)
 
         return Response(resp)
 
@@ -19307,6 +19313,21 @@ class CustomerLoyaltyRedeemView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Next30 B carried: reserved ledger prefixes are
+        # server-minted only -- loyalty/owner-charge/owner-topup
+        # namespaced them, never blocked at write. Refuse like
+        # the other lanes (next26-29).
+        _reserved_key = str(
+            request.data.get("idempotency_key") or "")
+        if _reserved_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # Get loyalty config
         try:
             _cfg = LoyaltyConfig.objects.filter(enabled=True).first()
@@ -20841,6 +20862,21 @@ class OwnerWalletChargeView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next30 B carried: reserved ledger prefixes are
+        # server-minted only -- loyalty/owner-charge/owner-topup
+        # namespaced them, never blocked at write. Refuse like
+        # the other lanes (next26-29).
+        _reserved_key = str(
+            request.data.get("idempotency_key") or "")
+        if _reserved_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)
@@ -21504,6 +21540,21 @@ class OwnerWalletTopupView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Next30 B carried: reserved ledger prefixes are
+        # server-minted only -- loyalty/owner-charge/owner-topup
+        # namespaced them, never blocked at write. Refuse like
+        # the other lanes (next26-29).
+        _reserved_key = str(
+            request.data.get("idempotency_key") or "")
+        if _reserved_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
         # partner customer - an owner can no longer credit an arbitrary
