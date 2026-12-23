@@ -62,11 +62,9 @@ class LocalizedContentMixin:
         request = self.context.get("request")
         tenant = getattr(request, "tenant", None) if request is not None else None
         plan = getattr(tenant, "plan", None) if tenant is not None else None
-        try:
-            max_languages = int(getattr(plan, "max_languages", 1) or 1)
-        except (TypeError, ValueError):
-            max_languages = 1
-        return max(max_languages, 1)
+        from tenancy.tiering import plan_limit
+
+        return max(1, plan_limit(getattr(plan, "max_languages", 1), 1))
 
     def _validate_i18n_map(self, value, *, field_label: str, max_length: int):
         if value in (None, ""):

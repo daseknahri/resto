@@ -11,7 +11,7 @@ claim, the edit stands and the first claim keeps priority.
 import logging
 
 from django.db import IntegrityError, transaction
-from django.db.models.signals import post_save
+from django.db.models.signals import post_save, pre_delete
 from django.dispatch import receiver
 from django_tenants.utils import get_public_schema_name, schema_context
 
@@ -66,3 +66,26 @@ def claim_profile_phone(sender, instance, update_fields=None, **kwargs):
         logger.exception(
             "signup phone claim sync failed tenant_id=%s", instance.tenant_id
         )
+
+
+@receiver(pre_delete, sender="tenancy.Tenant",
+          dispatch_uid="sales_release_claims_on_tenant_delete")
+def release_claims_on_tenant_delete(sender, instance, **kwargs):
+    """Next17 A carried (claim rows for deleted tenants): the claim
+    FK is SET_NULL, so a deleted tenant left a tenant-null claim
+    blocking the number until the 1h stale window from claim
+    creation. Deleting the tenant releases its claims outright --
+    pre_delete, while they still point at it. Best-effort like the
+    profile sync: never block the tenant delete itself."""
+    if not getattr(instance, "pk", None):
+        return
+    from .models import SignupPhoneClaim
+
+    try:
+        with schema_context(get_public_schema_name()):
+            SignupPhoneClaim.objects.filter(
+                tenant_id=instance.pk).delete()
+    except Exception:
+        logger.exception(
+            "signup phone claim release failed tenant_id=%s",
+            instance.pk)

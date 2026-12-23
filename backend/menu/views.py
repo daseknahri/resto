@@ -1197,7 +1197,9 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
                     with schema_context(get_public_schema_name()):
                         plan_qs = Plan.objects.select_for_update().filter(tenants__id=tenant.id)
                         plan_obj = plan_qs.first()
-                        max_dishes = int(getattr(plan_obj, "max_dishes", 0) or 0)
+                        from tenancy.tiering import plan_limit
+                        max_dishes = plan_limit(
+                            getattr(plan_obj, "max_dishes", 0), 0)
 
                     # Phase 2: re-count dishes and create (tenant schema restored by
                     # schema_context exit).  The lock from phase 1 is still held.

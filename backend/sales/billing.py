@@ -73,7 +73,14 @@ TRIAL_DAYS = _trial_days_from_env(
 
 
 def grace_days() -> int:
-    return int(getattr(Tenant, "GRACE_PERIOD_DAYS", 7) or 7)
+    # Next17 A fresh: drifted grace (True=1 day, negative=instant
+    # suspension, "7"/NaN crash, 999=never suspend) must not move
+    # enforcement. Only a real int 0..30 counts; else the 7 default.
+    value = getattr(Tenant, "GRACE_PERIOD_DAYS", 7)
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and 0 <= value <= 30:
+        return value
+    return 7
 
 
 def _valid_anchor_day(anchor_day, fallback: int) -> int:

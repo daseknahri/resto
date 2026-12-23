@@ -278,6 +278,21 @@ def plan_feature_flag_catalog() -> list[dict]:
     return rows
 
 
+def plan_limit(value, default: int) -> int:
+    """Next17 A fresh: only a real int >= 0 is a plan limit.
+
+    Bare int() crashed entitlements/staff-cap on NaN/"x", the dish
+    cap's crash fell through its broad except to UNLIMITED dish
+    creation, int(True) capped a plan at 1, int(1.9) truncated and
+    a negative limit read as unlimited (cap checks are ``> 0``).
+    Anything invalid falls back to the field default (languages 1,
+    dishes/staff 0 = unlimited, the documented 0)."""
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value >= 0:
+        return value
+    return default
+
+
 def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
     # Per-plan ordering-channel gating (the real plan flags drive what a tenant can do).
     # The backend already enforces these at the order/checkout endpoints; this makes the
@@ -339,8 +354,10 @@ def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
         "can_whatsapp_order": can_whatsapp_order,
         "can_in_app_order": can_in_app_order,
         "menu_only_mode": bool(menu_only_mode),
-        "max_languages": int(getattr(plan, "max_languages", 1) or 1),
-        "max_dishes": int(getattr(plan, "max_dishes", 0) or 0),
-        "max_staff_accounts": int(getattr(plan, "max_staff_accounts", 0) or 0),
+        "max_languages": max(1, plan_limit(
+            getattr(plan, "max_languages", 1), 1)),
+        "max_dishes": plan_limit(getattr(plan, "max_dishes", 0), 0),
+        "max_staff_accounts": plan_limit(
+            getattr(plan, "max_staff_accounts", 0), 0),
         "is_active": bool(getattr(plan, "is_active", True)),
     }
