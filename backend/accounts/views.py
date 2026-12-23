@@ -2392,7 +2392,10 @@ class OwnerStaffListCreateView(APIView):
         # lock and each re-counts before proceeding — preventing two simultaneous requests
         # from both reading the same count and overshooting the cap.
         from django.db import transaction as _tx
-        max_staff = int(getattr(getattr(tenant, "plan", None), "max_staff_accounts", 0) or 0)
+        from tenancy.tiering import plan_limit as _plan_limit
+        max_staff = _plan_limit(
+            getattr(getattr(tenant, "plan", None),
+                    "max_staff_accounts", 0), 0)
         _limit_error_response = None
         if max_staff > 0:
             with _tx.atomic():
