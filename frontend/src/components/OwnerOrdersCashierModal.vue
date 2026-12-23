@@ -46,18 +46,33 @@
             >{{ t('dailyReady.cardTender') }}</button>
           </div>
           <p v-if="method === 'card'" class="mt-2 text-xs text-slate-400">{{ t('dailyReady.cardTenderHint') }}</p>
-          <label class="mt-6 block text-left">
-            <span class="text-xs font-medium uppercase tracking-widest text-slate-400">{{ t('ownerOrders.cashierCashAmount') }}</span>
+          <label class="mt-6 block text-start">
+            <span class="text-xs font-medium uppercase tracking-widest text-slate-400">{{ method === 'card' ? t('dailyReady.cardTender') : t('ownerOrders.cashierCashAmount') }}</span>
             <input
               v-model="cashAmount"
               type="number"
               step="0.01"
               min="0"
               inputmode="decimal"
-              class="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-right font-mono text-lg tabular-nums text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              class="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-end font-mono text-lg tabular-nums text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               :placeholder="outstandingAmount"
             />
           </label>
+          <!-- Tendered vs due (uiux23-b): "Cash received" is what the
+               customer handed over. Over-tender shows the change to give
+               and settles only the collected outstanding -- sending the
+               tendered 200 for a 137.50 bill was refused overpay_cash.
+               Mirrors the driver delivery-code modal's change helper. -->
+          <p
+            v-if="method === 'cash' && change !== null"
+            class="mt-2 text-sm font-bold tabular-nums"
+            :class="change >= 0 ? 'text-emerald-300' : 'text-amber-300'"
+            role="status"
+          >
+            {{ change >= 0
+              ? t('driver.changeDue', { amount: formatCurrency(change.toFixed(2), order.currency) })
+              : t('driver.changeShort', { amount: formatCurrency((-change).toFixed(2), order.currency) }) }}
+          </p>
           <div class="mt-6 flex gap-3">
             <button
               type="button"
@@ -68,9 +83,9 @@
               type="button"
               class="ui-press flex-[2] rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-md hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               :disabled="settling"
-              @click="emit('settle', method === 'card' ? { order, cashAmount: cashAmount || null, method: 'card' } : { order, cashAmount: cashAmount || null })"
+              @click="onSettle"
             >
-              <span v-if="settling" class="inline-block animate-spin h-4 w-4 border-2 border-white/60 border-t-white rounded-full mr-2 align-middle" aria-hidden="true" />
+              <span v-if="settling" class="inline-block animate-spin h-4 w-4 border-2 border-white/60 border-t-white rounded-full me-2 align-middle" aria-hidden="true" />
               {{ t('ownerOrders.markPaid') }}
             </button>
           </div>
@@ -130,6 +145,30 @@ const paidSoFar = computed(() => {
 });
 const cashAmount = ref('');
 const method = ref('cash');
+// Tendered minus outstanding (cash only): >= 0 is change to give back,
+// < 0 is still short. Null when the field is empty/non-numeric.
+const change = computed(() => {
+  if (cashAmount.value === '' || cashAmount.value === null) return null;
+  const tendered = Number(cashAmount.value);
+  const due = Number(outstandingAmount.value);
+  if (!Number.isFinite(tendered) || !Number.isFinite(due)) return null;
+  return Math.round((tendered - due) * 100) / 100;
+});
+// Settle records the COLLECTED amount: cap an over-tender at the
+// outstanding (the excess is change, never drawer money -- the BE
+// refuses overpay_cash). A short tender travels as typed (partial).
+const onSettle = () => {
+  const tendered = Number(cashAmount.value);
+  const due = Number(outstandingAmount.value);
+  const collected = cashAmount.value === '' || cashAmount.value === null
+    ? null
+    : (Number.isFinite(tendered) && Number.isFinite(due) && tendered > due
+      ? outstandingAmount.value
+      : cashAmount.value);
+  emit('settle', method.value === 'card'
+    ? { order: props.order, cashAmount: collected, method: 'card' }
+    : { order: props.order, cashAmount: collected });
+};
 watch(() => props.order, (o) => {
   cashAmount.value = o ? String(outstandingAmount.value ?? '') : '';
   method.value = 'cash';

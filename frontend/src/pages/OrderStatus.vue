@@ -516,7 +516,11 @@
         >
           <span v-if="orderData.payment_status === 'paid'">{{ t('orderStatus.paid') }}</span>
           <span v-else-if="orderData.requires_prepayment">{{ t('orderStatus.paymentDue') }}</span>
-          <span v-else>{{ t('orderStatus.payAtTable') }}</span>
+          <!-- COD (uiux23-b): only a table order pays at the table. An
+               unpaid delivery/pickup order pays cash on handover --
+               name it and the amount so the customer has it ready. -->
+          <span v-else-if="orderData.fulfillment_type === 'table'">{{ t('orderStatus.payAtTable') }}</span>
+          <span v-else>{{ t('mktMenu.payCashOnHandoverTitle') }} · {{ formatCurrency(orderData.amount_due ?? orderData.total, orderData.currency) }}</span>
           <span v-if="orderData.payment_status === 'paid'" class="font-semibold">✓</span>
         </div>
 

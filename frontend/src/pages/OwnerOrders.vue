@@ -906,14 +906,14 @@
                   </div>
                   <div class="flex gap-2">
                     <button
-                      class="flex-1 rounded-full border border-rose-500/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+                      class="ui-touch-target min-h-[44px] flex-1 rounded-full border border-rose-500/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
                       :disabled="deliveryActing === o.id"
                       @click="deliveryAction(o, 'refund_cancel')"
                     >
                       {{ deliveryActing === o.id ? t('common.saving') : t('ownerOrders.djRefundCancelYes') }}
                     </button>
                     <button
-                      class="rounded-full border border-slate-600/60 px-2.5 py-1 text-[11px] font-semibold text-slate-400 hover:border-slate-500/60 hover:text-slate-300 disabled:opacity-50"
+                      class="ui-touch-target min-h-[44px] rounded-full border border-slate-600/60 px-2.5 py-1 text-[11px] font-semibold text-slate-400 hover:border-slate-500/60 hover:text-slate-300 disabled:opacity-50"
                       :disabled="deliveryActing === o.id"
                       @click="djConfirmId = null"
                     >{{ t('common.back') }}</button>
@@ -923,18 +923,18 @@
                 <!-- Normal action buttons -->
                 <div v-else key="init" class="flex flex-wrap gap-2">
                   <button
-                    class="rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                    class="ui-touch-target min-h-[44px] rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
                     :disabled="deliveryActing === o.id"
                     @click="deliveryAction(o, 'redispatch')"
                   >{{ t('ownerOrders.djRedispatch') }}</button>
                   <button
-                    class="rounded-full border border-red-500/30 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
+                    class="ui-touch-target min-h-[44px] rounded-full border border-red-500/30 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
                     :disabled="deliveryActing === o.id"
                     @click="djConfirmId = o.id"
                   >{{ t('ownerOrders.djRefundCancel') }}</button>
                   <button
                     v-if="o.delivery_job.failure_reason === 'customer_no_show'"
-                    class="rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                    class="ui-touch-target min-h-[44px] rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
                     :disabled="deliveryActing === o.id"
                     @click="deliveryAction(o, 'confirm_noshow')"
                   >{{ t('ownerOrders.djPayNoshow') }}</button>
@@ -966,7 +966,7 @@
                     <button
                       v-for="n in 5"
                       :key="n"
-                      class="text-lg transition-transform hover:scale-110"
+                      class="ui-tap-expand min-h-[44px] min-w-[44px] text-lg transition-transform hover:scale-110"
                       :class="ratingScore >= n ? 'text-amber-400' : 'text-slate-600'"
                       :aria-label="t('ownerOrders.djRateStar', { n })"
                       @click="ratingScore = n"
@@ -982,7 +982,7 @@
                 />
                 <div class="flex gap-2">
                   <button
-                    class="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-secondary,#f59e0b)] px-3 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-50"
+                    class="ui-touch-target min-h-[44px] inline-flex items-center gap-1.5 rounded-full bg-[var(--color-secondary,#f59e0b)] px-3 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-50"
                     :disabled="!ratingScore || submittingRating"
                     :aria-busy="submittingRating"
                     @click="submitJobRating(o)"
@@ -990,12 +990,12 @@
                     <svg v-if="submittingRating" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3 w-3 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
                     {{ submittingRating ? t('common.loading') : t('ownerOrders.djSubmitRating') }}
                   </button>
-                  <button class="text-slate-500 hover:text-slate-300 text-[11px]" @click="ratingJobId = null; ratingScore = 0; ratingNote = ''">{{ t('common.cancel') }}</button>
+                  <button class="ui-touch-target min-h-[44px] px-2 text-slate-500 hover:text-slate-300 text-[11px]" @click="ratingJobId = null; ratingScore = 0; ratingNote = ''">{{ t('common.cancel') }}</button>
                 </div>
               </div>
               <button
                 v-else
-                class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                class="ui-touch-target min-h-[44px] rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20"
                 @click="ratingJobId = o.id; ratingScore = 0; ratingNote = ''"
               ><span aria-hidden="true">★</span> {{ t('ownerOrders.djRateDriver') }}</button>
             </div>
@@ -1109,7 +1109,7 @@
               v-for="method in ['cash', 'wallet']"
               :key="method"
               type="button"
-              class="rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/60"
+              class="ui-touch-target min-h-[44px] rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/60"
               :class="correctMethodPanel.newMethod === method
                 ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
                 : 'border-slate-700 text-slate-300 hover:border-slate-500'"
@@ -1157,7 +1157,7 @@
                 :key="preset"
                 type="button"
                 :aria-pressed="editMinutes === preset"
-                class="rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors"
+                class="ui-touch-target min-h-[44px] rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors"
                 :class="editMinutes === preset
                   ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/15 text-[var(--color-secondary)]'
                   : 'border-slate-700 text-slate-300 hover:border-slate-500'"
@@ -1313,7 +1313,7 @@
               v-for="code in CANCEL_REASON_CODES"
               :key="code"
               type="button"
-              class="rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60"
+              class="ui-touch-target min-h-[44px] rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60"
               :class="cancelReasonPanel.code === code
                 ? 'border-red-400/60 bg-red-500/20 text-red-200'
                 : 'border-slate-700 text-slate-300 hover:border-slate-500'"
@@ -1436,7 +1436,7 @@
       :settling="settlingOrderId === cashierOrder?.id"
       :format-currency="formatCurrency"
       @close="cashierOrder = null"
-      @settle="settleOrder($event); cashierOrder = null"
+      @settle="settleFromCashier($event)"
     />
 
     <!-- Fiscal receipt (facture ICE/RC/IF + TVA) — issue/print/PDF -->
@@ -2409,6 +2409,7 @@ const settleOrder = async (payload) => {
       if (res.data.payment_status === "paid") o.outstanding = "0.00";
     }
     toast.show(t("ownerOrders.markedPaid"), "success");
+    return true;
   } catch (err) {
     // Mirror the waiter path: when the order has tracked partial payments that don't
     // cover the total, the backend refuses with `payment_short` + collected/total —
@@ -2430,9 +2431,15 @@ const settleOrder = async (payload) => {
     } else {
       toast.show(t("ownerOrders.markPaidFailed"), "error");
     }
+    return false;
   } finally {
     settlingOrderId.value = null;
   }
+};
+// Cashier modal stays open on a refused settle (overpay/short) so the
+// owner fixes the amount in place instead of reopening + retyping.
+const settleFromCashier = async (payload) => {
+  if (await settleOrder(payload)) cashierOrder.value = null;
 };
 
 // ── Driver rating (restaurant rates driver) ───────────────────────────────────

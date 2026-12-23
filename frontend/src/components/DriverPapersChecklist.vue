@@ -10,11 +10,11 @@
     <div
       v-for="doc in DOCS"
       :key="doc.kind"
-      class="flex items-center justify-between gap-3"
+      class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5"
       :data-paper="doc.kind"
     >
       <span class="text-sm text-slate-300">{{ t(doc.label) }}</span>
-      <div class="flex items-center gap-2 shrink-0">
+      <div class="flex flex-wrap items-center justify-end gap-2">
         <span
           v-if="papers[doc.kind]"
           class="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300"
@@ -23,8 +23,8 @@
           v-else
           class="rounded-full bg-slate-700/60 px-2.5 py-0.5 text-[11px] text-slate-400"
         >—</span>
-        <label class="ui-btn-outline ui-press cursor-pointer px-3 py-1.5 text-xs">
-          {{ papers[doc.kind] ? t('driverDocs.replace') : t('driverDocs.upload') }}
+        <label class="ui-btn-outline ui-press ui-touch-target min-h-[44px] cursor-pointer px-3 py-1.5 text-xs" :aria-busy="uploading && uploadingKind === doc.kind">
+          {{ uploading && uploadingKind === doc.kind ? t('common.loading') : (papers[doc.kind] ? t('driverDocs.replace') : t('driverDocs.upload')) }}
           <input
             type="file"
             accept="image/*"
@@ -48,6 +48,8 @@ defineProps({
   /** Per-doc submitted flags: { id, licence, insurance, registration }. */
   papers: { type: Object, default: () => ({}) },
   uploading: { type: Boolean, default: false },
+  /** Which document is uploading, so only its row shows busy. */
+  uploadingKind: { type: String, default: '' },
 });
 defineEmits(['upload']);
 
