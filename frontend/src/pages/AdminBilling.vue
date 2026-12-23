@@ -62,10 +62,12 @@
           <div class="text-end">
             <p class="text-lg font-bold tabular-nums text-white">{{ inv.amount }} {{ inv.currency }}</p>
             <span class="ui-status-pill">{{ inv.status }}</span>
+            <span v-if="inv.period_invalid" class="ui-status-pill">{{ t("adminBilling.periodInvalid") }}</span>
           </div>
         </div>
         <div v-if="inv.status !== 'paid' && inv.status !== 'void'" class="flex flex-wrap items-center gap-2">
           <select
+            v-if="!inv.period_invalid"
             v-model="methods[inv.id]"
             class="ui-input max-w-[12rem] text-sm"
             :aria-label="t('adminBilling.method')"
@@ -74,6 +76,7 @@
             <option value="bank_transfer">{{ t("adminBilling.methodWire") }}</option>
           </select>
           <input
+            v-if="!inv.period_invalid"
             v-model.trim="notes[inv.id]"
             type="text"
             class="ui-input max-w-xs text-sm"
@@ -81,20 +84,40 @@
             :aria-label="t('adminBilling.note')"
           />
           <button
+            v-if="!inv.period_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="recordingId === inv.id || voidingId === inv.id"
+            :disabled="recordingId === inv.id || voidingId === inv.id || healingId === inv.id"
             @click="recordCash(inv)"
           >
             {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
           </button>
           <button
+            v-if="inv.period_invalid"
+            type="button"
+            class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="healingId === inv.id || voidingId === inv.id"
+            @click="healPeriod(inv)"
+          >
+            {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
+          </button>
+          <button
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="voidingId === inv.id || recordingId === inv.id"
+            :disabled="voidingId === inv.id || recordingId === inv.id || healingId === inv.id"
             @click="voidInvoice(inv)"
           >
             {{ voidingId === inv.id ? t("adminBilling.voiding") : t("adminBilling.voidInvoice") }}
+          </button>
+        </div>
+        <div v-if="inv.status === 'void'" class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="reissuingId === inv.id"
+            @click="reissueInvoice(inv)"
+          >
+            {{ reissuingId === inv.id ? t("adminBilling.reissuing") : t("adminBilling.reissueInvoice") }}
           </button>
         </div>
       </article>
@@ -116,6 +139,8 @@ const notes = reactive({});
 const methods = reactive({});
 const recordingId = ref(null);
 const voidingId = ref(null);
+const healingId = ref(null);
+const reissuingId = ref(null);
 const message = ref("");
 const error = ref("");
 
@@ -223,6 +248,70 @@ const voidInvoice = async (inv) => {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
     voidingId.value = null;
+  }
+};
+
+const healPeriod = async (inv) => {
+  // Next25 A carried: next24 added the heal-period API + the
+  // period_invalid flag, but this page never showed the flag,
+  // offered record-payment on an unpayable invalid row, and had no
+  // heal door (void/write-off was the only button). Prompt for the
+  // corrected period end, then the audited reason.
+  const periodEnd =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.healPromptEnd")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.period_start}`
+        )
+      : "";
+  if (!periodEnd || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd.trim())) return;
+  const reason =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.healPromptReason")} ${inv.tenant_name} (${inv.tenant_slug})`
+        )
+      : "";
+  if (!reason || !reason.trim()) return;
+  healingId.value = inv.id;
+  message.value = "";
+  error.value = "";
+  try {
+    await api.post(`/admin/billing/invoices/${inv.id}/heal-period/`, {
+      period_end: periodEnd.trim(),
+      reason: reason.trim(),
+    });
+    message.value = t("adminBilling.healed");
+    await load();
+  } catch (err) {
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
+  } finally {
+    healingId.value = null;
+  }
+};
+
+const reissueInvoice = async (inv) => {
+  // Next25 A fresh: the reissue API exists since next19 but void
+  // rows had no door back from this page, so an admin void was
+  // final here. Prompt for the audited reason, like void.
+  const reason =
+    typeof window !== "undefined"
+      ? window.prompt(
+          `${t("adminBilling.reissuePrompt")} ${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`
+        )
+      : "";
+  if (!reason || !reason.trim()) return;
+  reissuingId.value = inv.id;
+  message.value = "";
+  error.value = "";
+  try {
+    await api.post(`/admin/billing/invoices/${inv.id}/reissue/`, {
+      reason: reason.trim(),
+    });
+    message.value = t("adminBilling.reissued");
+    await load();
+  } catch (err) {
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
+  } finally {
+    reissuingId.value = null;
   }
 };
 
