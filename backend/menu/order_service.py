@@ -83,17 +83,31 @@ def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, deli
 def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     """Parse + clamp the customer gratuity (RISK STRUCT-1, extracted from PlaceOrderView.post).
 
-    Behavior is byte-identical to the former inline block: coerce to 2 dp; any parse failure or a
-    negative value → ``Decimal("0")``; capped at 100% of the food subtotal when the subtotal is
-    positive (a fat-finger runaway guard). When the subtotal is 0 (or negative) the cap does not
-    apply, matching the original ``if _food_subtotal > 0 and ...`` guard.
+    Any parse failure or a negative value -> ``Decimal("0")``; capped
+    at 100% of the food subtotal when the subtotal is positive (a
+    fat-finger runaway guard). When the subtotal is 0 (or negative)
+    the cap does not apply, matching the original
+    ``if _food_subtotal > 0 and ...`` guard.
+    Next36 B carried: the last quantize() rounding lane -- a
+    sub-cent tip rounded (5.017 -> 5.02) and NaN slipped through as
+    a NaN tip. Strict like strict_tip_amount: sub-cent / bool /
+    list / non-finite is no tip, never an invented amount.
     """
+    if isinstance(tip_raw, bool) or not isinstance(
+            tip_raw, (int, float, str, Decimal)):
+        return Decimal("0")
     try:
-        tip = Decimal(str(tip_raw)).quantize(Decimal("0.01"))
+        tip = Decimal(str(tip_raw).strip())
     except Exception:
         return Decimal("0")
-    if tip < Decimal("0"):
+    if not tip.is_finite() or tip < Decimal("0"):
         return Decimal("0")
+    try:
+        if tip != tip.quantize(Decimal("0.01")):
+            return Decimal("0")
+    except Exception:
+        return Decimal("0")
+    tip = tip.quantize(Decimal("0.01"))
     if food_subtotal > Decimal("0") and tip > food_subtotal:
         return food_subtotal
     return tip
@@ -629,19 +643,48 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
 
 
 def _idem_norm_int(value, default=0):
-    if isinstance(value, bool):
-        return default
+    # Next36 B fresh: int() truncated a float lane (qty 1.9 -> 1,
+    # redeem 0.9 -> 0) and bool read as the default, so a replay
+    # with a changed garbage lane fingerprinted as the clean order.
+    # Garbage fingerprints as a distinct negative sentinel (option
+    # ids filter >= 0, so it can never join a clean set); integral
+    # floats / digit strings keep matching their int spelling.
+    if isinstance(value, bool) or isinstance(value, (list, tuple, dict)):
+        return -1_000_000 - _idem_bad_lane_hash(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return int(value)
+        return -1_000_000 - _idem_bad_lane_hash(value)
     try:
         return int(value)
     except (TypeError, ValueError):
         return default
 
 
+def _idem_bad_lane_hash(value) -> int:
+    return int(hashlib.sha256(
+        repr(value).encode("utf-8")).hexdigest()[:8], 16)
+
+
 def _idem_norm_money(value) -> str:
+    # Next36 B fresh: quantize() collapsed a sub-cent tip lane onto
+    # the clean amount (10.015 -> "10.02"), so a same-key replay
+    # with a refusable tip returned the first order. Sub-cent /
+    # bool / list / non-finite fingerprints distinctly; clean
+    # respellings (10, "10.00", "10.020") still match.
+    if value is None or value == "":
+        return "0.00"
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return f"bad:{value!r}"
     try:
-        return str(Decimal(str(value or "0")).quantize(Decimal("0.01")))
+        amount = Decimal(str(value).strip())
+        if not amount.is_finite() or amount != amount.quantize(
+                Decimal("0.01")):
+            return f"bad:{value!r}"
+        return str(amount.quantize(Decimal("0.01")))
     except Exception:
-        return str(value or "")
+        return f"bad:{value!r}"
 
 
 def _idem_norm_text(value) -> str:
