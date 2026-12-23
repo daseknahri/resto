@@ -34,6 +34,9 @@ export function usePromptModal() {
    * @returns {Promise<string|null>}  null = cancelled; string = confirmed value
    */
   const prompt = (opts = {}) => {
+    // A second dialog supersedes a pending one: settle the first as
+    // cancelled instead of orphaning its promise forever (uiux23-d).
+    if (_resolve) { const prev = _resolve; _resolve = null; prev(null); }
     _opts.value = opts;
     visible.value = true;
     return new Promise((resolve) => {

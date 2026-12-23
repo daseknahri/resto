@@ -6574,6 +6574,7 @@ Object.assign(arabicMessages, {
     done: "تم.",
     error: "تعذّر الحفظ. حاول مرة أخرى.",
     reportedBy: "أبلغ عنه {email}",
+    scoreLabel: "{score} من 5 نجوم",
   },
   ownerRatings: {
     "deleteReplyConfirmTitle": "حذف ردك العلني؟",
@@ -7487,7 +7488,18 @@ Object.assign(arabicMessages, {
   "voidInvoice": "إلغاء الفاتورة",
   "voiding": "جار الإلغاء...",
   "voided": "تم إلغاء الفاتورة.",
-  "voidPrompt": "سبب إلغاء هذه الفاتورة (شطب، مدقق):"
+  "voidPrompt": "سبب إلغاء هذه الفاتورة (شطب، مدقق):",
+  "statusDue": "مستحقة",
+  "statusOverdue": "متأخرة",
+  "statusGrace": "فترة سماح",
+  "statusSuspended": "موقوفة",
+  "statusPaid": "مدفوعة",
+  "statusVoid": "ملغاة",
+  "periodInvalid": "فترة فوترة غير صالحة: لا يمكن دفع هذه الفاتورة حتى يتم إصلاح الفترة.",
+  "healPeriod": "إصلاح الفترة",
+  "healing": "جارٍ الإصلاح...",
+  "healed": "تم إصلاح فترة الفوترة.",
+  "healPrompt": "سبب إصلاح هذه الفترة (مدقق):"
 },
 
 thermal: {

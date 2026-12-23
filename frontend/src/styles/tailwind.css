@@ -274,6 +274,7 @@ body[dir="rtl"] .ui-section-kicker {
 
   .ui-segmented-button {
     @apply inline-flex items-center justify-center rounded-full px-3 py-2 text-xs font-medium text-slate-300 transition;
+    min-height: 2.75rem;
   }
 
   .ui-segmented-button:hover {
@@ -885,7 +886,16 @@ body[dir="rtl"] .ui-section-kicker {
   }
 
   .ui-pill-nav {
-    @apply rounded-full border border-slate-700/80 bg-slate-900/65 px-3 py-1.5 text-sm text-slate-100 shadow-sm shadow-black/10 backdrop-blur-xl transition;
+    @apply inline-flex items-center justify-center rounded-full border border-slate-700/80 bg-slate-900/65 px-3 py-1.5 text-sm text-slate-100 shadow-sm shadow-black/10 backdrop-blur-xl transition;
+    min-height: 2.75rem;
+  }
+
+  .ui-pill-nav:focus-visible,
+  .ui-segmented-button:focus-visible,
+  .ui-chip:focus-visible,
+  .ui-top-link:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.65);
   }
 
   .ui-pill-nav:hover {

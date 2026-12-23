@@ -6483,6 +6483,7 @@ adminRatings: {
   done: "Done.",
   error: "Could not save. Try again.",
   reportedBy: "Reported by {email}",
+  scoreLabel: "{score} out of 5 stars",
 },
 ownerRatings: {
   deleteReplyConfirmTitle: "Delete your public reply?",
@@ -7436,6 +7437,17 @@ adminBilling: {
   voiding: "Voiding...",
   voided: "Invoice voided.",
   voidPrompt: "Reason for voiding this invoice (write-off, audited):",
+  statusDue: "Due",
+  statusOverdue: "Overdue",
+  statusGrace: "Grace period",
+  statusSuspended: "Suspended",
+  statusPaid: "Paid",
+  statusVoid: "Void",
+  periodInvalid: "Invalid billing period: this invoice cannot be paid until the period is repaired.",
+  healPeriod: "Repair period",
+  healing: "Repairing...",
+  healed: "Billing period repaired.",
+  healPrompt: "Reason for repairing this period (audited):",
 },
 
 thermal: {

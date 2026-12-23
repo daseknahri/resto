@@ -5,8 +5,13 @@
       <p class="text-sm text-slate-400">{{ t("adminRatings.subtitle") }}</p>
     </header>
 
-    <p v-if="loading" class="text-sm text-slate-400">{{ t("common.loading") }}</p>
-    <p v-else-if="error" class="text-sm text-red-300" role="alert">{{ t("adminRatings.error") }}</p>
+    <p v-if="loading" role="status" aria-busy="true" class="text-sm text-slate-400">{{ t("common.loading") }}</p>
+    <div v-else-if="error" class="flex flex-wrap items-center gap-3">
+      <p class="text-sm text-red-300" role="alert">{{ t("adminRatings.error") }}</p>
+      <button type="button" class="ui-btn-outline ui-touch-target px-4 py-2 text-sm" @click="load">
+        {{ t("common.retry") }}
+      </button>
+    </div>
     <p v-else-if="!reports.length" class="text-sm text-slate-400">{{ t("adminRatings.empty") }}</p>
 
     <article
@@ -16,7 +21,7 @@
     >
       <div class="flex flex-wrap items-center gap-2 text-sm">
         <span class="font-semibold text-slate-100">{{ r.tenant_name || r.tenant_slug }}</span>
-        <span class="text-amber-400">{{ "★".repeat(r.score) }}<span class="text-slate-700">{{ "★".repeat(5 - r.score) }}</span></span>
+        <span class="text-amber-400" role="img" :aria-label="t('adminRatings.scoreLabel', { score: clampedScore(r.score) })"><span aria-hidden="true">{{ "★".repeat(clampedScore(r.score)) }}<span class="text-slate-700">{{ "★".repeat(5 - clampedScore(r.score)) }}</span></span></span>
         <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">{{ reasonLabel(r.reason) }}</span>
         <span class="font-mono text-xs text-slate-500">#{{ r.order_number }}</span>
       </div>
@@ -46,10 +51,15 @@
 import { onMounted, ref } from "vue";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { useConfirmModal } from "../composables/useConfirmModal";
 import { useToastStore } from "../stores/toast";
 
 const { t, currentLocale } = useI18n();
 const toast = useToastStore();
+const { confirm } = useConfirmModal();
+// A legacy/out-of-range score must never crash the page:
+// "★".repeat(5 - 9) throws RangeError (uiux23-d).
+const clampedScore = (score) => Math.min(5, Math.max(0, Math.round(Number(score) || 0)));
 const reports = ref([]);
 const loading = ref(false);
 const error = ref(false);
@@ -78,6 +88,15 @@ const load = async () => {
 };
 
 const act = async (r, action) => {
+  if (action === "confirm_hide") {
+    const ok = await confirm({
+      title: t("adminRatings.confirmHide"),
+      body: r.comment || `${r.tenant_name || r.tenant_slug} #${r.order_number}`,
+      confirmLabel: t("adminRatings.confirmHide"),
+      danger: true,
+    });
+    if (!ok) return;
+  }
   actingId.value = r.id;
   try {
     await api.post(`/admin/rating-moderation/${r.id}/action/`, { action });

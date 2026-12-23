@@ -6481,6 +6481,7 @@ adminRatings: {
   done: "Termine.",
   error: "Impossible d'enregistrer. Reessayez.",
   reportedBy: "Signale par {email}",
+  scoreLabel: "{score} sur 5 etoiles",
 },
 ownerRatings: {
   deleteReplyConfirmTitle: "Supprimer votre reponse publique ?",
@@ -7424,6 +7425,17 @@ adminBilling: {
   voiding: "Annulation...",
   voided: "Facture annulee.",
   voidPrompt: "Motif d'annulation de cette facture (abandon, audite) :",
+  statusDue: "A payer",
+  statusOverdue: "En retard",
+  statusGrace: "Delai de grace",
+  statusSuspended: "Suspendu",
+  statusPaid: "Paye",
+  statusVoid: "Annule",
+  periodInvalid: "Periode de facturation invalide : cette facture ne peut pas etre payee avant reparation de la periode.",
+  healPeriod: "Reparer la periode",
+  healing: "Reparation...",
+  healed: "Periode de facturation reparee.",
+  healPrompt: "Motif de reparation de cette periode (audite) :",
 },
 
 thermal: {
