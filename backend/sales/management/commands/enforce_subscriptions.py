@@ -32,6 +32,7 @@ def _send_renewal_reminder(tenant, grace_days: int) -> None:
     """Best-effort: email the tenant owner a grace-period warning."""
     try:
         from accounts.messaging import send_renewal_reminder_email
+        from sales.messaging import tenant_mail_locale
         from sales.models import Subscription
 
         owner = getattr(tenant, "owner", None)
@@ -58,6 +59,7 @@ def _send_renewal_reminder(tenant, grace_days: int) -> None:
             tenant_name=tenant.name,
             grace_days=grace_days,
             subscription_end_date=sub_end.isoformat() if sub_end else None,
+            locale=tenant_mail_locale(tenant),
         )
     except Exception:
         pass

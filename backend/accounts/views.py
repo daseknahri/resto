@@ -560,7 +560,10 @@ class PasswordResetRequestView(APIView):
         if reset is not None:
             base_url = build_frontend_base_url(request, reset.user)
             reset_url = f"{base_url}/reset-password?token={reset.token}"
-            send_password_reset_email(reset.user.email, reset_url, reset.token)
+            send_password_reset_email(
+                reset.user.email, reset_url, reset.token,
+                locale=request.headers.get("Accept-Language", ""),
+            )
 
         # M-19: the reset URL is NEVER returned in the response (not even in
         # DEBUG) — it is a live credential-equivalent link.
@@ -2087,7 +2090,7 @@ class CustomerEmailRequestView(APIView):
                  "code": "service_unavailable"},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        send_otp_email(email, code)
+        send_otp_email(email, code, locale=request.headers.get("Accept-Language", ""))
         _otp_recipient_mark_sent(email)
 
         # M-19: the code is NEVER returned in the response (not even in DEBUG).

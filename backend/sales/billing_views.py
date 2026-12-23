@@ -368,7 +368,7 @@ class PublicSignupView(APIView):
                 "restaurant_name", "Restaurant name is required.")
         elif len(restaurant_name) > 200:
             # Tenant.name max_length: longer names 500'd in provisioning.
-            errors["restaurant_name"] = "Restaurant name is too long."
+            errors["restaurant_name"] = "Business name is too long."
         if len(owner_name) > 150:
             errors["owner_name"] = "Owner name is too long."
         if len(password) > 256:
@@ -436,7 +436,7 @@ class PublicSignupView(APIView):
                 # for a tenant that cannot trade.
                 return Response(
                     {
-                        "detail": "This restaurant was canceled. Contact Kepoli support to reactivate it.",
+                        "detail": "This account was canceled. Contact Kepoli support to reactivate it.",
                         "code": "tenant_canceled",
                     },
                     status=status.HTTP_409_CONFLICT,
@@ -619,7 +619,7 @@ class PublicSignupView(APIView):
             # Profile scan this replaces also raced concurrent signups.
             if requested_slug and Tenant.objects.filter(slug=requested_slug).exists():
                 return Response(
-                    {"detail": "This restaurant address is taken.", "code": "slug_taken"},
+                    {"detail": "This address is taken.", "code": "slug_taken"},
                     status=status.HTTP_409_CONFLICT,
                 )
 
@@ -687,7 +687,7 @@ class PublicSignupView(APIView):
                 if phone_claim is None:
                     return Response(
                         {
-                            "detail": "This WhatsApp number already has a restaurant. Sign in instead.",
+                            "detail": "This WhatsApp number already has an account. Sign in instead.",
                             "code": "phone_exists",
                         },
                         status=status.HTTP_409_CONFLICT,

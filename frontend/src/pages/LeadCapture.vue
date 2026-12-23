@@ -153,6 +153,22 @@ const form = reactive({
   hp: "",
 });
 const errors = reactive({ restaurant_name: "", owner_name: "", email: "", phone: "", password: "", slug: "", business_type: "", plan_code: "", captcha: "" });
+
+// Backend signup refusal codes (sales/billing_views.py) -> localised
+// copy (heavy24 D x F union): field-owned codes land on their field,
+// the rest on the submit error; raw BE detail is English-only and is
+// never shown. F's signup.error* catalog keys remain as duplicates
+// for the native-copy cleanup; D's keys are the rendered ones.
+const SIGNUP_ERROR_KEYS = {
+  email_exists: { field: "email", key: "signup.emailExists" },
+  phone_exists: { field: "phone", key: "signup.phoneExists" },
+  slug_taken: { field: "slug", key: "signup.slugTaken" },
+  captcha_failed: { field: "captcha", key: "signup.captchaFailed" },
+  plan_unavailable: { key: "signup.planUnavailable" },
+  tenant_canceled: { key: "signup.tenantCanceled" },
+  provisioning_failed: { key: "signup.provisioningFailed" },
+  rate_limited: { key: "signup.rateLimited" },
+};
 const captchaSiteKey = turnstileSiteKey();
 const captchaEl = ref(null);
 const captchaToken = ref("");
@@ -287,30 +303,18 @@ const submit = async () => {
         }
       }
     }
-    // Heavy24 D: coded refusals map to localized copy on the field
-    // that owns them -- the raw BE detail is English-only, and a
-    // stale-cache plan_unavailable must refresh pricing/selection
-    // instead of inviting a retry on the same dead tier.
-    const fieldByCode = {
-      email_exists: ["email", "signup.emailExists"],
-      phone_exists: ["phone", "signup.phoneExists"],
-      slug_taken: ["slug", "signup.slugTaken"],
-      captcha_failed: ["captcha", "signup.captchaFailed"],
-    };
-    const submitByCode = {
-      plan_unavailable: "signup.planUnavailable",
-      tenant_canceled: "signup.tenantCanceled",
-      provisioning_failed: "signup.provisioningFailed",
-      rate_limited: "signup.rateLimited",
-    };
-    if (fieldByCode[data.code]) {
-      const [field, key] = fieldByCode[data.code];
-      errors[field] = t(key);
-    } else if (submitByCode[data.code]) {
-      submitError.value = t(submitByCode[data.code]);
+    // Heavy24 D x F: coded refusals map to localized copy on the
+    // field that owns them; a stale-cache plan_unavailable must
+    // refresh pricing/selection instead of inviting a retry on the
+    // same dead tier; unknown codes never show raw English detail.
+    const mapped = SIGNUP_ERROR_KEYS[data.code];
+    if (mapped?.field) {
+      errors[mapped.field] = t(mapped.key);
+    } else if (mapped) {
+      submitError.value = t(mapped.key);
       if (data.code === "plan_unavailable") await loadPricing();
     } else if (!data.errors) {
-      submitError.value = data.detail || t("signup.failed");
+      submitError.value = t("signup.failed");
     }
     captchaToken.value = "";
     resetTurnstile(captchaWidgetId);
