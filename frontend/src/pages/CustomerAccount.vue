@@ -1154,6 +1154,7 @@
                       :max="loyaltyPoints"
                       :step="loyaltyConfig.redeem_threshold"
                       :aria-label="t('customerAccount.loyaltyRedeemLabel')"
+                      :disabled="redeeming"
                       class="ui-input w-24 text-sm"
                     />
                   </div>
@@ -2047,14 +2048,22 @@ const fetchLoyaltyHistory = async () => {
 let redeemKey = null; // stable across retries of the same redemption; cleared on success
 
 const redeemPoints = async () => {
+  if (redeeming.value) return;
   redeemError.value = '';
   redeemSuccess.value = '';
-  const pts = parseInt(redeemAmount.value, 10);
-  if (!Number.isFinite(pts) || pts <= 0) { redeemError.value = t('customerAccount.loyaltyRedeemFailed'); return; }
+  // Strict whole points within [threshold, balance]: parseInt accepted
+  // junk, the raw binding was sent, and an over-balance amount only
+  // failed after a round-trip.
+  const pts = Number(redeemAmount.value);
+  const threshold = loyaltyConfig.value?.redeem_threshold || 0;
+  if (!Number.isInteger(pts) || pts <= 0 || pts < threshold || pts > loyaltyPoints.value) {
+    redeemError.value = t('customerAccount.loyaltyRedeemFailed');
+    return;
+  }
   redeeming.value = true;
   if (!redeemKey) redeemKey = newIdempotencyKey();
   try {
-    const res = await api.post('/customer/loyalty/redeem/', { points: redeemAmount.value, idempotency_key: redeemKey });
+    const res = await api.post('/customer/loyalty/redeem/', { points: pts, idempotency_key: redeemKey });
     if (customerStore.customer) {
       customerStore.setCustomer({
         ...customerStore.customer,
@@ -2124,8 +2133,12 @@ const TX_LABEL_MAP = {
   loyalty: 'customerAccount.walletTxLoyalty',
   transfer_out: 'customerAccount.walletTxTransferOut',
   transfer_in:  'customerAccount.walletTxTransferIn',
+  earning: 'customerAccount.walletTxEarning',
+  cashout: 'customerAccount.walletTxCashout',
 };
-const OUTFLOW_TYPES = new Set(['payment', 'transfer_out']);
+// cashout is money OUT (OwnerWallet/AdminCustomers already sign it so);
+// here it rendered as a green +credit with the fallback label.
+const OUTFLOW_TYPES = new Set(['payment', 'transfer_out', 'cashout']);
 const isOutflow = (tx) => OUTFLOW_TYPES.has(tx.type);
 const txLabel = (tx) => {
   const base = t(TX_LABEL_MAP[tx.type] || 'customerAccount.walletTxFallback');
@@ -2279,7 +2292,7 @@ const isValidTopUpAmount = (value) => {
 };
 
 const initTopUp = async () => {
-  if (topUpCoolingDown.value) return;
+  if (topUpLoading.value || topUpCoolingDown.value) return;
   if (!isValidTopUpAmount(topUpAmount.value)) {
     topUpError.value = t('customerAccount.topUpAmountError', { min: TOP_UP_MIN, max: TOP_UP_MAX });
     return;
@@ -2350,9 +2363,14 @@ const sendSuccess = ref('');
 let sendKey = null; // stable across retries of the same transfer; cleared on success
 
 const sendCredit = async () => {
+  if (sending.value) return;
   sendError.value = '';
   sendSuccess.value = '';
-  const amount = parseFloat(sendAmount.value);
+  // Strict 2dp amount: parseFloat accepted junk and toFixed silently
+  // rounded a 3dp entry to a different amount than typed.
+  const amount = /^\d+(\.\d{1,2})?$/.test(String(sendAmount.value ?? '').trim())
+    ? Number(sendAmount.value)
+    : NaN;
   const recipientPhone = sendPhone.value.trim();
   if (!recipientPhone) { sendError.value = t('customerAccount.sendPhoneRequired'); return; }
   if (!amount || amount <= 0) { sendError.value = t('customerAccount.sendAmountRequired'); return; }
