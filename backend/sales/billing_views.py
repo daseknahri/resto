@@ -49,6 +49,7 @@ from tenancy.tiering import (
 
 from .billing import (
     TRIAL_DAYS,
+    heal_invoice_period,
     record_payment,
     reissue_invoice,
     reverse_payment,
@@ -1202,6 +1203,37 @@ class AdminReissueInvoiceView(APIView):
                 invoice_id,
                 actor=request.user,
                 reason=_reason or "",
+                request=request,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        with schema_context(get_public_schema_name()):
+            invoice = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by").get(pk=invoice.pk)
+            return Response({"invoice": serialize_invoice(invoice)})
+
+
+class AdminHealInvoicePeriodView(APIView):
+    """POST /api/admin/billing/invoices/<id>/heal-period/ -- heal an
+    invalid-period invoice with a required reason (next24 A carried;
+    paid/valid rows refuse, span bounded in the service)."""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, invoice_id):
+        _data = request.data or {}
+        for _field in ("reason", "period_end"):
+            if _data.get(_field) is not None and not isinstance(
+                    _data.get(_field), str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        try:
+            invoice = heal_invoice_period(
+                invoice_id,
+                actor=request.user,
+                period_end=_data.get("period_end") or "",
+                reason=_data.get("reason") or "",
                 request=request,
             )
         except ValueError as exc:
