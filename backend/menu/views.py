@@ -7032,12 +7032,25 @@ def _recompute_order_totals(order):
     voided item — it stays on the ticket but is excluded from the money math.
     Does NOT save — caller must call order.save(update_fields=...).
     """
+    # Next19 B fresh: stored money was parsed raw -- a NaN discount
+    # crashed max() (InvalidOperation), Infinity zeroed/inflated
+    # the bill, a negative discount charged extra. Only finite
+    # positive money counts; drift reads as 0.
+    def _money(value):
+        if isinstance(value, bool):
+            return Decimal("0")
+        try:
+            amount = Decimal(str(value or "0"))
+        except Exception:
+            return Decimal("0")
+        return amount if amount.is_finite() and amount > 0 else Decimal("0")
+
     non_voided = [i for i in order.items.all() if not i.is_voided and not i.is_comped]
-    food_subtotal = sum(Decimal(str(i.subtotal)) for i in non_voided)
-    promo_discount = Decimal(str(order.promotion_discount or "0"))
-    loyalty_discount = Decimal(str(order.loyalty_discount or "0"))
-    delivery_fee = Decimal(str(order.delivery_fee or "0"))
-    tip_amount = Decimal(str(order.tip_amount or "0"))
+    food_subtotal = sum((_money(i.subtotal) for i in non_voided), Decimal("0"))
+    promo_discount = _money(order.promotion_discount)
+    loyalty_discount = _money(order.loyalty_discount)
+    delivery_fee = _money(order.delivery_fee)
+    tip_amount = _money(order.tip_amount)
     total = max(Decimal("0"), food_subtotal + delivery_fee - promo_discount - loyalty_discount + tip_amount)
     order.total = total
     return food_subtotal
@@ -9091,11 +9104,22 @@ class StaffTransferItemsView(APIView):
             missing = requested - src_item_ids
             if missing:
                 return Response({"detail": "Some items not found in source order.", "code": "items_not_found"}, status=status.HTTP_409_CONFLICT)
+            # Next19 B fresh: a drifted line subtotal (NaN/Infinity/
+            # negative) poisoned or crashed the pro-rata ratio.
+            def _line_money(value):
+                if isinstance(value, bool):
+                    return Decimal("0")
+                try:
+                    amount = Decimal(str(value or "0"))
+                except Exception:
+                    return Decimal("0")
+                return amount if amount.is_finite() and amount > 0 else Decimal("0")
+
             _pre_transfer_subtotal = sum(
-                (Decimal(str(i.subtotal)) for i in _src_non_voided), Decimal("0")
+                (_line_money(i.subtotal) for i in _src_non_voided), Decimal("0")
             )
             _moved_subtotal = sum(
-                (Decimal(str(i.subtotal)) for i in _src_non_voided if i.pk in requested),
+                (_line_money(i.subtotal) for i in _src_non_voided if i.pk in requested),
                 Decimal("0"),
             )
 
@@ -9138,9 +9162,21 @@ class StaffTransferItemsView(APIView):
                 # full price on the destination (food 100, promo 50, move
                 # 90 -> combined 90 instead of 50; sum-of-bills violated).
                 # Pro-rata shares keep combined == original exactly (the
-                # source keeps the rounding remainder). Promo/flash ids
-                # stay on the source: one consumed use cannot split, so a
-                # later source cancel still restores it (residual).
+                # source keeps the rounding remainder). Next19 B
+                # carried (split-use): the promo/flash stamps follow
+                # the MAJORITY discount share below -- one consumed
+                # use cannot split, and leaving it on the source let
+                # a source cancel restore the use while the
+                # destination kept most of the discount.
+                # Heal drifted stored money on both rows so a NaN/
+                # Infinity destination amount cannot survive the
+                # transfer in the ledger (next19 B fresh).
+                for _order in (src, dest):
+                    _order.promotion_discount = _line_money(
+                        _order.promotion_discount)
+                    _order.loyalty_discount = _line_money(
+                        _order.loyalty_discount)
+                    _order.tip_amount = _line_money(_order.tip_amount)
                 _moved_pts = _loyalty_points_for_moved_subtotal(
                     src.points_earned, _moved_subtotal, _pre_transfer_subtotal
                 )
@@ -9149,10 +9185,9 @@ class StaffTransferItemsView(APIView):
                     dest.points_earned = _loyalty_points_int(dest.points_earned) + _moved_pts
 
                 def _pro_rata_money(_amount):
-                    try:
-                        _amt = Decimal(str(_amount or "0"))
-                    except Exception:
-                        return Decimal("0")
+                    # Next19 B fresh: NaN crashed the <= comparison,
+                    # Infinity quantize-crashed / stacked whole.
+                    _amt = _line_money(_amount)
                     if _amt <= 0 or _pre_transfer_subtotal <= 0 \
                             or _moved_subtotal <= 0:
                         return Decimal("0")
@@ -9164,10 +9199,10 @@ class StaffTransferItemsView(APIView):
                 _moved_promo = _pro_rata_money(src.promotion_discount)
                 if _moved_promo:
                     src.promotion_discount = (
-                        Decimal(str(src.promotion_discount or "0"))
+                        _line_money(src.promotion_discount)
                         - _moved_promo)
                     dest.promotion_discount = (
-                        Decimal(str(dest.promotion_discount or "0"))
+                        _line_money(dest.promotion_discount)
                         + _moved_promo)
                 _moved_loyalty_disc = _pro_rata_money(src.loyalty_discount)
                 _moved_redeemed = _loyalty_points_for_moved_subtotal(
@@ -9175,10 +9210,10 @@ class StaffTransferItemsView(APIView):
                     _pre_transfer_subtotal)
                 if _moved_loyalty_disc:
                     src.loyalty_discount = (
-                        Decimal(str(src.loyalty_discount or "0"))
+                        _line_money(src.loyalty_discount)
                         - _moved_loyalty_disc)
                     dest.loyalty_discount = (
-                        Decimal(str(dest.loyalty_discount or "0"))
+                        _line_money(dest.loyalty_discount)
                         + _moved_loyalty_disc)
                 if _moved_redeemed:
                     src.redeemed_loyalty_points = (
@@ -9190,9 +9225,66 @@ class StaffTransferItemsView(APIView):
                 _moved_tip = _pro_rata_money(src.tip_amount)
                 if _moved_tip:
                     src.tip_amount = (
-                        Decimal(str(src.tip_amount or "0")) - _moved_tip)
+                        _line_money(src.tip_amount) - _moved_tip)
                     dest.tip_amount = (
-                        Decimal(str(dest.tip_amount or "0")) + _moved_tip)
+                        _line_money(dest.tip_amount) + _moved_tip)
+                # Next19 B carried: majority discount share carries
+                # the consumed-use stamps (promo + merged ids +
+                # flash), exactly once; minority keeps them on the
+                # source. A later cancel of the stamp holder restores
+                # the use; the other side restores nothing.
+                if _moved_promo and _moved_promo > _line_money(
+                        src.promotion_discount):
+                    _src_ids = []
+                    _pid = getattr(src, "applied_promotion_id", None)
+                    if isinstance(_pid, int) and not isinstance(_pid, bool):
+                        _src_ids.append(_pid)
+                    _merged_ids = getattr(
+                        src, "merged_promotion_ids", None)
+                    if isinstance(_merged_ids, (list, tuple)):
+                        _src_ids.extend(
+                            i for i in _merged_ids
+                            if isinstance(i, int)
+                            and not isinstance(i, bool))
+                    if _src_ids:
+                        _dest_merged = list(getattr(
+                            dest, "merged_promotion_ids", None) or [])
+                        if getattr(dest, "applied_promotion_id",
+                                   None) is None:
+                            dest.applied_promotion_id = _src_ids[0]
+                            _dest_merged.extend(_src_ids[1:])
+                        else:
+                            _dest_merged.extend(_src_ids)
+                        dest.merged_promotion_ids = _dest_merged
+                        src.applied_promotion_id = None
+                        src.merged_promotion_ids = []
+                        if not (getattr(dest, "applied_promotion_name",
+                                        "") or ""):
+                            dest.applied_promotion_name = (
+                                getattr(src, "applied_promotion_name",
+                                        "") or "")
+                    _flash_id = getattr(
+                        src, "applied_flash_sale_id", None)
+                    if isinstance(_flash_id, int) \
+                            and not isinstance(_flash_id, bool):
+                        if getattr(dest, "applied_flash_sale_id",
+                                   None) is None:
+                            dest.applied_flash_sale_id = _flash_id
+                        else:
+                            # Dest already holds a flash slot: give
+                            # the source slot back rather than strand
+                            # or double-count it (merge parity).
+                            from django.db.models import F as _F
+
+                            from accounts.models import (
+                                PlatformFlashSale)
+
+                            PlatformFlashSale.objects.filter(
+                                pk=_flash_id,
+                                redemption_count__gt=0).update(
+                                    redemption_count=_F(
+                                        "redemption_count") - 1)
+                        src.applied_flash_sale_id = None
                 # Recompute again now the adjustments moved (the first
                 # recompute ran with them whole on the source).
                 _recompute_order_totals(src)
@@ -9200,7 +9292,9 @@ class StaffTransferItemsView(APIView):
                 _partial_fields = [
                     "total", "updated_at", "points_earned",
                     "promotion_discount", "loyalty_discount",
-                    "redeemed_loyalty_points", "tip_amount"]
+                    "redeemed_loyalty_points", "tip_amount",
+                    "applied_promotion_id", "applied_promotion_name",
+                    "applied_flash_sale_id", "merged_promotion_ids"]
                 src.save(update_fields=_partial_fields)
                 dest.save(update_fields=_partial_fields)
 
@@ -12786,7 +12880,8 @@ def _loyalty_points_int(value) -> int:
     if isinstance(value, int):
         return value
     if isinstance(value, Decimal):
-        return int(value)
+        # Next19 B fresh: int(NaN/Infinity) raised in the mover.
+        return int(value) if value.is_finite() else 0
     if isinstance(value, str):
         try:
             return int(Decimal(value))
@@ -12813,7 +12908,8 @@ def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transf
         _moved = Decimal(str(moved_subtotal or "0"))
     except Exception:
         return 0
-    if _pre <= Decimal("0") or _moved <= Decimal("0"):
+    if not _pre.is_finite() or not _moved.is_finite() \
+            or _pre <= Decimal("0") or _moved <= Decimal("0"):
         return 0
     # R13-G4 (L-2): Decimal-exact via _proportional_points (same half-point
     # fix as the void clawback above).
