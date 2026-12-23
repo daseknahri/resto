@@ -621,6 +621,16 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
     from django.utils.crypto import get_random_string
     from .models import Customer, DriverCashoutRequest
 
+    # Next31 C fresh/carried: any ttl_seconds was accepted -- a
+    # custom TTL beyond the standard minted a code that reads
+    # dead by age before expires_at (next30 residual), and
+    # 0/negative/bool/str TTLs minted dead or crashing codes.
+    # Strict int within the standard window only.
+    if isinstance(ttl_seconds, bool) or not isinstance(
+            ttl_seconds, int) or not (
+            1 <= ttl_seconds <= CASHOUT_TTL_SECONDS):
+        raise CashoutError(
+            "Cash-out code lifetime is invalid", code="bad_ttl")
     amount = _money(amount)
     _idem_key = str(idempotency_key or "").strip()[:120] or None
 
@@ -747,7 +757,12 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
     from .wallet_service import debit_wallet, credit_tenant_float
     from .verticals import DRIVER
 
-    code = (code or "").strip()
+    # Next31 C fresh: a non-string code (JSON number/list from a
+    # client) crashed on .strip() -- a 500 instead of a bad-code
+    # refusal that counts toward the lockout like any wrong code.
+    if not isinstance(code, str):
+        code = ""
+    code = code.strip()
     now = timezone.now()
 
     # Per-actor brute-force lockout: a scanner iterating the 6-digit code racks up
