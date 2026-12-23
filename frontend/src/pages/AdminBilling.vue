@@ -120,13 +120,42 @@
           </button>
         </div>
         <div v-if="inv.status === 'void'" class="flex flex-wrap items-center gap-2">
+          <!-- Next26 A fresh: a void + period_invalid row only offered
+               Reissue, which the backend always refuses until the
+               period is healed -- and heal only existed on non-void
+               rows, so the row was a dead end here. Heal first;
+               reissue appears once the period is valid. -->
           <button
+            v-if="inv.period_invalid"
+            type="button"
+            class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="healingId === inv.id || reissuingId === inv.id"
+            @click="healInvoice(inv)"
+          >
+            {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
+          </button>
+          <button
+            v-if="!inv.period_invalid"
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="reissuingId === inv.id"
+            :disabled="reissuingId === inv.id || healingId === inv.id"
             @click="reissueInvoice(inv)"
           >
             {{ reissuingId === inv.id ? t("adminBilling.reissuing") : t("adminBilling.reissueInvoice") }}
+          </button>
+        </div>
+        <div v-if="inv.status === 'paid'" class="flex flex-wrap items-center gap-2">
+          <!-- Next26 A carried: the reverse-payment API exists since
+               next18 but paid rows had no door back from this page,
+               so a payment recorded on the wrong invoice could not
+               be undone here. -->
+          <button
+            type="button"
+            class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
+            :disabled="reversingId === inv.id"
+            @click="reversePayment(inv)"
+          >
+            {{ reversingId === inv.id ? t("adminBilling.reversing") : t("adminBilling.reversePayment") }}
           </button>
         </div>
       </article>
@@ -154,6 +183,7 @@ const recordingId = ref(null);
 const voidingId = ref(null);
 const healingId = ref(null);
 const reissuingId = ref(null);
+const reversingId = ref(null);
 
 // Raw status codes are English; label them through i18n (uiux23-d).
 const STATUS_KEYS = {
@@ -218,9 +248,8 @@ const setSearch = () => {
 };
 
 const recordCash = async (inv) => {
-  // Recording a payment is irreversible from this page (no
-  // void/reverse API), so a misclick must not become a ledger entry:
-  // confirm tenant + amount + method first.
+  // A misclick must not become a ledger entry (undoing one takes
+  // an audited reverse): confirm tenant + amount + method first.
   const method = methods[inv.id] || "cash";
   const ok = await confirm({
     title: t("adminBilling.recordPayment"),
@@ -345,6 +374,34 @@ const reissueInvoice = async (inv) => {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
     reissuingId.value = null;
+  }
+};
+
+const reversePayment = async (inv) => {
+  // Next26 A carried: prompt for the audited reason, like void.
+  // Integrator union (uiux23-d): app PromptModal, not window.prompt.
+  const reason = await prompt({
+    title: t("adminBilling.reversePayment"),
+    body: `${inv.tenant_name} (${inv.tenant_slug}) - ${inv.amount} ${inv.currency}`,
+    label: t("adminBilling.reversePrompt"),
+    required: true,
+    confirmLabel: t("adminBilling.reversePayment"),
+    danger: true,
+  });
+  if (!reason || !reason.trim()) return;
+  reversingId.value = inv.id;
+  message.value = "";
+  error.value = "";
+  try {
+    await api.post(`/admin/billing/invoices/${inv.id}/reverse-payment/`, {
+      reason: reason.trim(),
+    });
+    message.value = t("adminBilling.reversed");
+    await load();
+  } catch (err) {
+    error.value = err?.response?.data?.detail || t("adminBilling.failed");
+  } finally {
+    reversingId.value = null;
   }
 };
 

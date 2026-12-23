@@ -15310,7 +15310,13 @@ class DriverCashHandInView(APIView):
     permission_classes = [IsCustomer]
 
     def get(self, request, *args, **kwargs):
-        from .cash_service import _serialize_handin
+        from django.utils import timezone as _tz_handin
+
+        from .cash_service import (
+            HANDIN_FUTURE_SKEW,
+            HANDIN_TTL,
+            _serialize_handin,
+        )
         from .models import DriverCashHandIn
 
         handins = list(
@@ -15319,11 +15325,17 @@ class DriverCashHandInView(APIView):
         )
         # Pending queried separately (P1-8): an older pending hand-in
         # must never fall off the latest-20 history while it still
-        # reserves cash.
+        # reserves cash. Next26 C carried: stale/future pending rows
+        # reserve nothing and cannot confirm, yet listed here forever
+        # as awaiting confirmation (the admin board got the validity
+        # window in next25) -- same window as the reserve rule.
+        _now_handin = _tz_handin.now()
         pending = list(
             DriverCashHandIn.objects.filter(
                 driver_id=request.user.id,
                 status=DriverCashHandIn.Status.PENDING,
+                created_at__gt=_now_handin - HANDIN_TTL,
+                created_at__lte=_now_handin + HANDIN_FUTURE_SKEW,
             ).order_by("created_at")[:50]
         )
         return Response({

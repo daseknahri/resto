@@ -7456,6 +7456,10 @@ adminBilling: {
   reissuing: "Reissuing...",
   reissuePrompt: "Reason for reissuing this invoice (audited):",
   reissued: "Invoice reissued.",
+  reversePayment: "Reverse payment",
+  reversing: "Reversing...",
+  reversePrompt: "Reason for reversing this invoice payment (audited):",
+  reversed: "Payment reversed.",
 },
 
 thermal: {
