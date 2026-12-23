@@ -15237,6 +15237,39 @@ class OwnerOrderMarkPaidView(APIView):
             _CENT = Decimal("0.01")
             _order_total = Decimal(str(order.total or "0")).quantize(_CENT)
             _payment_rows = list(OrderPayment.objects.filter(order_id=order.id))
+            # Heavy25 B: cash/card legs carry a derived idempotency
+            # key. A short leg is recorded (real money, R11-01 pin)
+            # and the guard then 400s payment_short -- an exact
+            # retry used to record the same cash AGAIN and settle
+            # the bill on double-counted money. The derived key is
+            # hashed to fit OrderPayment.idempotency_key (64) for
+            # any client key length; replay finds the leg in the
+            # already-loaded rows, mismatch refuses.
+            def _leg_key(leg):
+                if not idempotency_key:
+                    return None
+                from django.db import connection as _leg_conn
+
+                _digest = hashlib.sha256(
+                    f"{_leg_conn.schema_name}:{order.id}:"
+                    f"{idempotency_key}:{leg}".encode()).hexdigest()
+                return f"markpaid:{_digest[:48]}"
+
+            def _existing_leg(leg, method, amount):
+                key = _leg_key(leg)
+                if not key:
+                    return None, None
+                for row in _payment_rows:
+                    if getattr(row, "idempotency_key", None) == key:
+                        if (row.method != method
+                                or Decimal(str(row.amount)) != amount):
+                            return key, Response(
+                                {"detail": "Idempotency key was used "
+                                           "for a different payment.",
+                                 "code": "idempotency_mismatch"},
+                                status=status.HTTP_409_CONFLICT)
+                        return key, row
+                return key, None
             _ledger_paid = sum(
                 (Decimal(str(p.amount)) for p in _payment_rows), Decimal("0")
             ).quantize(_CENT)
@@ -15290,6 +15323,18 @@ class OwnerOrderMarkPaidView(APIView):
             # refused (overpay) attempt writes nothing.
             _cash_recorded = None
             if _cash_amount is not None:
+                _cash_key, _cash_existing = _existing_leg(
+                    "cash", OrderPayment.Method.CASH,
+                    _cash_amount.quantize(_CENT))
+                if isinstance(_cash_existing, Response):
+                    return _cash_existing
+                if _cash_existing is not None:
+                    # Exact retry: leg already in _collected via the
+                    # ledger sum -- do not record or add it again.
+                    _cash_recorded = _cash_amount.quantize(_CENT)
+                    _has_tracked_payment = True
+                    _cash_amount = None
+            if _cash_amount is not None:
                 _outstanding = (_order_total - _collected).quantize(_CENT)
                 if _cash_amount > _outstanding:
                     return Response(
@@ -15314,11 +15359,22 @@ class OwnerOrderMarkPaidView(APIView):
                     recorded_by_user_id=_rec_id,
                     recorded_by_name=_rec_name,
                     note="Cash collected at owner mark-paid",
+                    idempotency_key=_cash_key,
                 )
                 _collected = (_collected + _cash_amount).quantize(_CENT)
                 _has_tracked_payment = True
                 _cash_recorded = _cash_amount.quantize(_CENT)
             _card_recorded = None
+            if _card_amount is not None:
+                _card_key, _card_existing = _existing_leg(
+                    "card", OrderPayment.Method.CARD,
+                    _card_amount.quantize(_CENT))
+                if isinstance(_card_existing, Response):
+                    return _card_existing
+                if _card_existing is not None:
+                    _card_recorded = _card_amount.quantize(_CENT)
+                    _has_tracked_payment = True
+                    _card_amount = None
             if _card_amount is not None:
                 _outstanding = (_order_total - _collected).quantize(_CENT)
                 if _card_amount > _outstanding:
@@ -15333,6 +15389,8 @@ class OwnerOrderMarkPaidView(APIView):
                             "overpay_card": str((_card_amount - _outstanding).quantize(_CENT)),
                             "collected": str((_collected + _card_amount).quantize(_CENT)),
                             "total": str(_order_total),
+                            **({"cash_recorded": str(_cash_recorded)}
+                               if _cash_recorded is not None else {}),
                         },
                         status=status.HTTP_409_CONFLICT,
                     )
@@ -15344,6 +15402,7 @@ class OwnerOrderMarkPaidView(APIView):
                     recorded_by_user_id=_rec_id,
                     recorded_by_name=_rec_name,
                     note="Card (TPE) collected at owner mark-paid",
+                    idempotency_key=_card_key,
                 )
                 _collected = (_collected + _card_amount).quantize(_CENT)
                 _has_tracked_payment = True
@@ -15353,6 +15412,12 @@ class OwnerOrderMarkPaidView(APIView):
             # closed the bill, keeping the excess. Mirror the void/comp
             # surfacing: 409 overpay_cash with the excess figure. Surfacing
             # only — the D2 cash-refund mechanism is NOT built here.
+            _recorded_legs = {
+                **({"cash_recorded": str(_cash_recorded)}
+                   if _cash_recorded is not None else {}),
+                **({"card_recorded": str(_card_recorded)}
+                   if _card_recorded is not None else {}),
+            }
             if _has_tracked_payment and _collected > _order_total:
                 return Response(
                     {
@@ -15365,6 +15430,7 @@ class OwnerOrderMarkPaidView(APIView):
                         "overpay_cash": str((_collected - _order_total).quantize(_CENT)),
                         "collected": str(_collected),
                         "total": str(_order_total),
+                        **_recorded_legs,
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
@@ -15378,6 +15444,7 @@ class OwnerOrderMarkPaidView(APIView):
                         "code": "payment_short",
                         "collected": str(_collected),
                         "total": str(_order_total),
+                        **_recorded_legs,
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
@@ -15407,6 +15474,7 @@ class OwnerOrderMarkPaidView(APIView):
                     recorded_by_name=_recorder_name,
                     note=("Marked paid by owner (card/TPE at till)" if _is_card
                           else "Marked paid by owner (cash at till)"),
+                    idempotency_key=_leg_key("attest"),
                 )
                 if _is_card:
                     _card_recorded = _order_total
@@ -20879,18 +20947,28 @@ class CustomerOrderPayWalletView(APIView):
             # f"order-pay-{order_number}" could collide with another tenant's order of the same
             # number — the OPS-5f customer-match guard would PASS (same customer can hold orders in
             # two tenants) and silently replay. Namespace the key with the tenant schema.
-            # W P2-8: the key is ALSO bound to the amount. The old key was amount-blind:
-            # a replay returned the ORIGINAL tx (original amount) while the view still
-            # added the NEW outstanding and marked PAID — e.g. after items were appended
-            # to a paid order, the extra amount was never debited but the bill claimed
-            # it. A different outstanding now mints a different key (a real new debit);
-            # the same outstanding replays the same tx (a true idempotent retry).
+            # W P2-8 bound the key to the amount; heavy25 B: amount
+            # alone is still not a cycle identity. After a refund /
+            # reopen cycle the SAME outstanding recurs, and the
+            # amount-bound key replayed the ORIGINAL debit while the
+            # view marked the bill paid again -- free food. A true
+            # retry never reaches here (the debit + PAID flip commit
+            # in this same atomic under the order lock, so a retry
+            # hits the already-PAID return above), so each attempt
+            # that reaches the debit is a new settlement cycle and
+            # mints a fresh nonce key. Double-taps serialise on the
+            # order lock and the loser sees PAID.
+            import uuid as _uuid_pay
+
             try:
                 tx = debit_wallet(
                     locked.customer_id, outstanding,
                     reference=order_number, tenant_id=(tenant.id if tenant else None),
                     note="Order payment",
-                    idempotency_key=f"order-pay-{_schema}-{order_number}-{outstanding.quantize(Decimal('0.01'))}",
+                    idempotency_key=(
+                        f"order-pay-{_schema}-{order_number}-"
+                        f"{outstanding.quantize(Decimal('0.01'))}-"
+                        f"{_uuid_pay.uuid4().hex[:16]}"),
                 )
             except InsufficientFunds:
                 cust = _Cust.objects.filter(pk=locked.customer_id).first()
@@ -21232,18 +21310,53 @@ class OwnerWalletChargeView(APIView):
                 "actor_user_id": getattr(request.user, "id", None),
                 "expires_at": _tz.now() + _td(seconds=_ttl),
             }
-            cr, _created = WalletChargeRequest.objects.get_or_create(
-                idempotency_key=idem, defaults=_cr_defaults,
-            )
-            if not _created and cr.status == WalletChargeRequest.Status.PENDING \
-                    and cr.expires_at is not None and cr.expires_at <= _tz.now():
-                # Stale fingerprint hit: the first request expired before the customer
-                # approved, so a retry would otherwise be stuck on a dead request_id.
-                # No money moved while PENDING, so retire it and mint a fresh one.
-                cr.delete()
+            # Heavy25 B: replay is payload-bound and terminal-honest.
+            # The old get_or_create returned the first request for
+            # ANY payload under the key (a changed amount reported
+            # pending at the new amount on the old request) and
+            # reported DECLINED/CHARGED requests as still pending,
+            # so a re-issue after decline never reached the customer.
+            # Exact pending replay returns the same request; charged
+            # replays as charged; declined/expired mints a fresh
+            # request under a derived key (audit row retained).
+            _cr_key = idem
+            cr = None
+            _created = False
+            for _cr_attempt in range(4):
                 cr, _created = WalletChargeRequest.objects.get_or_create(
-                    idempotency_key=idem, defaults=_cr_defaults,
+                    idempotency_key=_cr_key, defaults=_cr_defaults,
                 )
+                if _created:
+                    break
+                if (cr.customer_id != int(customer_id)
+                        or cr.tenant_id != tenant.id
+                        or Decimal(str(cr.amount)) != amount
+                        or (cr.order_number or "") != order_number
+                        or (cr.note or "") != note):
+                    return Response(
+                        {"detail": "Idempotency key was used for a "
+                                   "different charge request.",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
+                if cr.status == WalletChargeRequest.Status.CHARGED:
+                    return Response({
+                        "status": "charged",
+                        "request_id": cr.id,
+                        "customer_id": int(cr.customer_id),
+                        "amount": str(cr.amount),
+                        "duplicate": True,
+                    })
+                if cr.status == WalletChargeRequest.Status.PENDING \
+                        and (cr.expires_at is None
+                             or cr.expires_at > _tz.now()):
+                    break
+                _cr_key = f"{idem}:r{cr.id}"[:120]
+            else:
+                return Response(
+                    {"detail": "Charge request could not be created "
+                               "due to a conflict. Please try again.",
+                     "code": "idempotency_in_progress"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE)
             if _created:
                 # Best-effort push nudge so the customer sees the approval prompt even if
                 # their app is backgrounded. The in-app modal + polling is the fallback.
@@ -21255,9 +21368,10 @@ class OwnerWalletChargeView(APIView):
             return Response({
                 "status": "pending",
                 "request_id": cr.id,
-                "customer_id": int(customer_id),
-                "amount": str(amount),
+                "customer_id": int(cr.customer_id),
+                "amount": str(cr.amount),
                 "expires_at": cr.expires_at.isoformat(),
+                **({} if _created else {"duplicate": True}),
             }, status=status.HTTP_202_ACCEPTED)
 
         # ── Instant (sub-threshold) path: absolute velocity / amount cap ───────────
@@ -21275,6 +21389,46 @@ class OwnerWalletChargeView(APIView):
         from accounts.models import InstantChargeVelocity as _ICV
         _tok_digest = _hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
         _cid = int(customer_id)
+        # W P2-9 fingerprint (moved above the cap, heavy25 B): the
+        # instant path had no durable dedup when the client sent no
+        # key. Deterministic server fingerprint (actor + customer +
+        # amount + order + pay-token digest): a fresh scan is a NEW
+        # charge, a double-tap under the same scan replays.
+        if idem is None:
+            _fp_src = (
+                f"{getattr(request.user, 'id', None)}|{customer_id}|{amount}|"
+                f"{order_number}|{_tok_digest}"
+            )
+            _fp = _hashlib.sha256(_fp_src.encode("utf-8")).hexdigest()[:32]
+            idem = f"ownercharge:{getattr(tenant, 'schema_name', '')}:fp:{_fp}"
+        # Heavy25 B: an exact replay must not burn velocity-cap
+        # slots. The old order reserved a slot before debit_wallet
+        # replayed, so the 6th lost-response retry 429'd
+        # instant_cap instead of returning the charged result.
+        # Peek the ledger first: exact replay skips the cap (the
+        # order-apply below is itself idempotent on tx.id); a
+        # changed payload under the key refuses mismatch. A peek
+        # read failure falls through to the capped path, where
+        # debit_wallet's own payload binding still refuses.
+        _is_replay = False
+        try:
+            from accounts.models import WalletTransaction as _WTxPeek
+
+            _existing_tx = _WTxPeek.objects.filter(
+                idempotency_key=idem).first()
+        except Exception:
+            _existing_tx = None
+        if _existing_tx is not None:
+            if (_existing_tx.customer_id != _cid
+                    or Decimal(str(_existing_tx.amount)) != amount
+                    or (_existing_tx.reference or "") != order_number
+                    or _existing_tx.tenant_id != tenant.id):
+                return Response(
+                    {"detail": "Idempotency key was used for a "
+                               "different charge.",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            _is_replay = True
         # R13 M-3: DB-backed velocity cap. The old cap was a cache get/set
         # read-modify-write: concurrent charges under one 5-minute QR token
         # could each read the same count and all pass, a cache flush reset
@@ -21287,87 +21441,71 @@ class OwnerWalletChargeView(APIView):
         # 404 / 400 never burns a slot - as before. If the counter itself is
         # unreadable or unwritable the charge is REFUSED (503, fail-closed)
         # instead of proceeding uncapped.
-        _cap_ttl = int(
-            getattr(_settings, "WALLET_PAY_TTL", _WALLET_PAY_TTL) or _WALLET_PAY_TTL
-        )
-        _cap_now = _tz.now()
-        try:
-            with transaction.atomic():
-                # Bound table growth: one row per QR scan otherwise. Expired
-                # buckets for this customer are pruned on every charge.
-                _ICV.objects.filter(customer_id=_cid, expires_at__lte=_cap_now).delete()
-                try:
-                    with transaction.atomic():
-                        _vel, _ = _ICV.objects.select_for_update().get_or_create(
+        if not _is_replay:
+            _cap_ttl = int(
+                getattr(_settings, "WALLET_PAY_TTL", _WALLET_PAY_TTL) or _WALLET_PAY_TTL
+            )
+            _cap_now = _tz.now()
+            try:
+                with transaction.atomic():
+                    # Bound table growth: one row per QR scan otherwise. Expired
+                    # buckets for this customer are pruned on every charge.
+                    _ICV.objects.filter(customer_id=_cid, expires_at__lte=_cap_now).delete()
+                    try:
+                        with transaction.atomic():
+                            _vel, _ = _ICV.objects.select_for_update().get_or_create(
+                                customer_id=_cid,
+                                token_digest=_tok_digest,
+                                defaults={
+                                    "count": 0,
+                                    "total": _Dec("0"),
+                                    "expires_at": _cap_now + _td(seconds=_cap_ttl),
+                                },
+                            )
+                    except _IE:
+                        # Lost a create race with a concurrent first charge under
+                        # this token: the winner's row now exists - lock it. (The
+                        # nested atomic is a savepoint: without it the
+                        # IntegrityError would poison the outer transaction.)
+                        _vel = _ICV.objects.select_for_update().get(
                             customer_id=_cid,
                             token_digest=_tok_digest,
-                            defaults={
-                                "count": 0,
-                                "total": _Dec("0"),
-                                "expires_at": _cap_now + _td(seconds=_cap_ttl),
-                            },
                         )
-                except _IE:
-                    # Lost a create race with a concurrent first charge under
-                    # this token: the winner's row now exists - lock it. (The
-                    # nested atomic is a savepoint: without it the
-                    # IntegrityError would poison the outer transaction.)
-                    _vel = _ICV.objects.select_for_update().get(
-                        customer_id=_cid,
-                        token_digest=_tok_digest,
-                    )
-                if _vel.expires_at <= _cap_now:
-                    _vel.count = 0
-                    _vel.total = _Dec("0")
-                    _vel.expires_at = _cap_now + _td(seconds=_cap_ttl)
-                if (
-                    _vel.count + 1 > self.INSTANT_CHARGE_MAX_COUNT
-                    or _vel.total + amount > self.INSTANT_CHARGE_MAX_TOTAL
-                ):
-                    return Response(
-                        {
-                            "detail": "Instant-charge limit reached for this pay code. Ask the customer "
-                            "to approve this charge.",
-                            "code": "instant_cap",
-                        },
-                        status=status.HTTP_429_TOO_MANY_REQUESTS,
-                    )
-                _vel.count += 1
-                _vel.total = (_vel.total + amount).quantize(_Dec("0.01"))
-                _vel.save(update_fields=["count", "total", "expires_at"])
-        except Exception:
-            # Fail CLOSED: the cap store is unavailable, so the charge must
-            # not proceed uncapped. (The 429 above returns from inside the
-            # atomic block, not through here - a return is not an exception.)
-            import logging as _logging
+                    if _vel.expires_at <= _cap_now:
+                        _vel.count = 0
+                        _vel.total = _Dec("0")
+                        _vel.expires_at = _cap_now + _td(seconds=_cap_ttl)
+                    if (
+                        _vel.count + 1 > self.INSTANT_CHARGE_MAX_COUNT
+                        or _vel.total + amount > self.INSTANT_CHARGE_MAX_TOTAL
+                    ):
+                        return Response(
+                            {
+                                "detail": "Instant-charge limit reached for this pay code. Ask the customer "
+                                "to approve this charge.",
+                                "code": "instant_cap",
+                            },
+                            status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        )
+                    _vel.count += 1
+                    _vel.total = (_vel.total + amount).quantize(_Dec("0.01"))
+                    _vel.save(update_fields=["count", "total", "expires_at"])
+            except Exception:
+                # Fail CLOSED: the cap store is unavailable, so the charge must
+                # not proceed uncapped. (The 429 above returns from inside the
+                # atomic block, not through here - a return is not an exception.)
+                import logging as _logging
 
-            _logging.getLogger("payments").error(
-                "instant-charge velocity cap unavailable customer_id=%s",
-                _cid,
-                exc_info=True,
-            )
-            return Response(
-                {"detail": "Instant-charge limit cannot be checked right now. Try again.",
-                 "code": "instant_cap_unavailable"},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
-        # W P2-9: the instant path had no durable dedup when the client sent no key
-        # (idem=None) — only the velocity cap (5 charges / 100 MAD per pay-token,
-        # now DB-backed, R13 M-3) bounded a double-tap, and a replay debited twice.
-        # Mint the same
-        # deterministic server fingerprint the above-threshold path uses (actor +
-        # customer + amount + order), PLUS the pay-token digest: the token IS the
-        # consent here, so a fresh scan (new token) with the same amount is a NEW
-        # charge, while a double-tap under the same scan replays the same key and
-        # debit_wallet returns the original tx instead of debiting twice.
-        if idem is None:
-            _fp_src = (
-                f"{getattr(request.user, 'id', None)}|{customer_id}|{amount}|"
-                f"{order_number}|{_tok_digest}"
-            )
-            _fp = _hashlib.sha256(_fp_src.encode("utf-8")).hexdigest()[:32]
-            idem = f"ownercharge:{getattr(tenant, 'schema_name', '')}:fp:{_fp}"
+                _logging.getLogger("payments").error(
+                    "instant-charge velocity cap unavailable customer_id=%s",
+                    _cid,
+                    exc_info=True,
+                )
+                return Response(
+                    {"detail": "Instant-charge limit cannot be checked right now. Try again.",
+                     "code": "instant_cap_unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
         try:
             tx = debit_wallet(
                 customer_id, amount,
@@ -21376,7 +21514,8 @@ class OwnerWalletChargeView(APIView):
         except InsufficientFunds:
             # R13 M-3: the debit failed, so release the reserved cap slot -
             # a 402 must never burn a slot (as before).
-            _release_instant_charge_slot(_cid, _tok_digest, amount)
+            if not _is_replay:
+                _release_instant_charge_slot(_cid, _tok_digest, amount)
             cust = Customer.objects.filter(pk=customer_id).first()
             return Response(
                 {"detail": "Insufficient wallet balance.", "code": "insufficient",
@@ -21385,11 +21524,13 @@ class OwnerWalletChargeView(APIView):
             )
         except Customer.DoesNotExist:
             # R13 M-3: release the reserved cap slot (see above).
-            _release_instant_charge_slot(_cid, _tok_digest, amount)
+            if not _is_replay:
+                _release_instant_charge_slot(_cid, _tok_digest, amount)
             return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
         except WalletError as exc:
             # R13 M-3: release the reserved cap slot (see above).
-            _release_instant_charge_slot(_cid, _tok_digest, amount)
+            if not _is_replay:
+                _release_instant_charge_slot(_cid, _tok_digest, amount)
             _wcode = getattr(exc, "code", None)
             return Response(
                 {"detail": str(exc), **({"code": _wcode} if _wcode else {})},
@@ -21398,9 +21539,8 @@ class OwnerWalletChargeView(APIView):
                         else status.HTTP_400_BAD_REQUEST))
 
         # R13 M-3: the cap slot was already reserved (counted) before the debit,
-        # so there is no post-debit cache accounting any more. An idempotent
-        # retry of the SAME idem key re-reserves harmlessly - the cap is a
-        # velocity ceiling, not an exact-charge ledger.
+        # so there is no post-debit cache accounting any more. Heavy25 B:
+        # an exact replay skips the reservation entirely (peek above).
 
         # If this charge settles a specific order, reflect it on the order's bill.
         if order_number:
@@ -23161,47 +23301,82 @@ class DrawerTransactionView(APIView):
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
-        # Idempotency: a double-tapped / retried pay-in or pay-out must not record two rows (which
-        # would skew the drawer's expected_total at close). An optional client key stores the created
-        # transaction id in a short-TTL cache marker; a replay re-fetches and returns that same row.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
-        _txn_idem_key = None
-        if idempotency_key:
-            from django.db import connection as _drawer_txn_conn
-            _txn_idem_key = f"drawer_txn_idem:{_drawer_txn_conn.schema_name}:{session.id}:{idempotency_key}"
-            _existing_tx_id = cache.get(_txn_idem_key)
-            if _existing_tx_id:
-                _existing = DrawerTransaction.objects.filter(pk=_existing_tx_id).first()
-                if _existing is not None:
-                    return Response(_drawer_transaction_dict(_existing), status=status.HTTP_201_CREATED)
+        # Idempotency (heavy25 B): durable, payload-bound. The old
+        # 5-minute cache marker was payload-blind and racy -- a retry
+        # after TTL/flush, a changed amount under the same key, or
+        # two concurrent double-taps both missing the cache recorded
+        # the cash movement twice. The row now carries the key
+        # (unique per tenant schema); replay is checked pre-lock and
+        # again under the session lock, and a changed
+        # session/kind/amount/reason refuses idempotency_mismatch.
+        idempotency_key = str(
+            request.data.get("idempotency_key") or "").strip()[:128] or None
+
+        def _drawer_replay():
+            if not idempotency_key:
+                return None
+            existing = DrawerTransaction.objects.filter(
+                idempotency_key=idempotency_key).first()
+            if existing is None:
+                return None
+            if (existing.session_id != session.id
+                    or existing.kind != kind
+                    or Decimal(str(existing.amount)) != amount
+                    or (existing.reason or "") != reason):
+                return Response(
+                    {"detail": "Idempotency key was used for a "
+                               "different drawer transaction.",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            return Response(
+                _drawer_transaction_dict(existing),
+                status=status.HTTP_201_CREATED)
+
+        _replay = _drawer_replay()
+        if _replay is not None:
+            return _replay
 
         # Lock the session row and re-assert OPEN before inserting: DrawerCloseView locks the same
         # row to finalize, so this serializes pay-in/out against close — a transaction can't land in a
         # just-closed session, and a close can't compute expected_total without an in-flight pay-in/out.
-        with transaction.atomic():
-            _locked = (
-                DrawerSession.objects.select_for_update()
-                .filter(pk=session.id, status=DrawerSession.Status.OPEN)
-                .first()
-            )
-            if _locked is None:
-                return Response(
-                    {"detail": "The drawer session was just closed.", "code": "session_closed"},
-                    status=status.HTTP_409_CONFLICT,
+        try:
+            with transaction.atomic():
+                _locked = (
+                    DrawerSession.objects.select_for_update()
+                    .filter(pk=session.id, status=DrawerSession.Status.OPEN)
+                    .first()
                 )
-            tx = DrawerTransaction.objects.create(
-                session=_locked,
-                kind=kind,
-                amount=amount,
-                reason=reason,
-                recorded_by_user_id=user.id,
-                recorded_by_name=user_name,
-                at=timezone.now(),
-            )
-        if _txn_idem_key:
-            cache.set(_txn_idem_key, tx.id, 300)
+                if _locked is None:
+                    return Response(
+                        {"detail": "The drawer session was just closed.", "code": "session_closed"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                _replay = _drawer_replay()
+                if _replay is not None:
+                    return _replay
+                tx = DrawerTransaction.objects.create(
+                    session=_locked,
+                    kind=kind,
+                    amount=amount,
+                    reason=reason,
+                    recorded_by_user_id=user.id,
+                    recorded_by_name=user_name,
+                    at=timezone.now(),
+                    idempotency_key=idempotency_key,
+                )
+        except IntegrityError:
+            # Cross-session same-key race: the unique constraint
+            # fired. Replay/mismatch via the same check; anything
+            # else (no row landed) is a retryable conflict.
+            _replay = _drawer_replay()
+            if _replay is not None:
+                return _replay
+            return Response(
+                {"detail": "Drawer transaction could not be recorded "
+                           "due to a conflict. Please try again.",
+                 "code": "idempotency_in_progress"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response(_drawer_transaction_dict(tx), status=status.HTTP_201_CREATED)
-
 
 class DrawerCloseView(APIView):
     """POST /api/owner/drawer/close/

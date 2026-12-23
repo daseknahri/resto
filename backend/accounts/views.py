@@ -5460,8 +5460,14 @@ class CustomerWalletRedeemVoucherView(APIView):
                 _record_failure()
                 return Response({"detail": "Invalid voucher code."}, status=status.HTTP_400_BAD_REQUEST)
 
-            # Run 8 G3a A-20: a revoked voucher is dead even if never used.
-            if voucher.is_revoked:
+            # Heavy25 B: the original redeemer's replay wins over a
+            # later revoke -- revoking after redemption must not
+            # falsify a lost-response retry into "revoked" when the
+            # credit already landed. An unused revoked voucher is
+            # still dead (Run 8 G3a A-20), and another customer
+            # probing a used+revoked code still gets revoked.
+            if voucher.is_revoked and not (
+                    voucher.is_used and voucher.used_by_id == customer.id):
                 return Response({"detail": "This voucher has been revoked."}, status=status.HTTP_400_BAD_REQUEST)
 
             if voucher.is_used:
@@ -5475,6 +5481,10 @@ class CustomerWalletRedeemVoucherView(APIView):
                     # original redeem included). Re-read the row so the
                     # replay returns the CURRENT balance, not the snapshot.
                     customer.refresh_from_db()
+                    try:
+                        _cache.delete(fail_key)
+                    except Exception:
+                        pass
                     return Response({
                         "credited": str(voucher.amount),
                         "new_balance": str(customer.wallet_balance),

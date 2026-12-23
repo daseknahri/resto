@@ -688,10 +688,13 @@ describe("OwnerOrders — R11-01 cashier modal settles the remainder with cash",
     const modalOrder = modal.props("order");
     await modal.vm.$emit("settle", { order: modalOrder, cashAmount: "60.00" });
     await flushPromises();
-    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/mark-paid/", {
-      complete: false,
-      cash_amount: "60.00",
-    });
+    expect(api.post).toHaveBeenCalledWith(
+      "/owner/orders/1/mark-paid/",
+      expect.objectContaining({
+        complete: false,
+        cash_amount: "60.00",
+        idempotency_key: expect.any(String),
+      }));
   });
 
   it("posts no cash_amount when the modal settles with a cleared amount", async () => {
@@ -699,9 +702,12 @@ describe("OwnerOrders — R11-01 cashier modal settles the remainder with cash",
     const modalOrder = modal.props("order");
     await modal.vm.$emit("settle", { order: modalOrder, cashAmount: null });
     await flushPromises();
-    expect(api.post).toHaveBeenCalledWith("/owner/orders/1/mark-paid/", {
-      complete: false,
-    });
+    expect(api.post).toHaveBeenCalledWith(
+      "/owner/orders/1/mark-paid/",
+      expect.objectContaining({
+        complete: false,
+        idempotency_key: expect.any(String),
+      }));
   });
 });
 

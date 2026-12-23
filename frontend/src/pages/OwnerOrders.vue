@@ -1460,6 +1460,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled, isDueSoon } from "../lib/ownerLiveFocus";
 import api from "../lib/api";
+import { boundIdempotencyKey } from "../lib/idempotency";
 import { useOrderStore } from "../stores/order";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
@@ -2360,6 +2361,11 @@ onUnmounted(() => { if (_trackPoll) clearInterval(_trackPoll); });
 // Customer trust ratings are no longer submitted from the owner dashboard — only
 // the staff/waiter who served the customer rates them (see the waiter view).
 const settlingOrderId = ref(null);
+// Heavy25 B: payload-bound settle key. A short cash leg is recorded
+// server-side before the payment_short refusal, so an exact retry
+// must replay under the same key (never record the cash twice),
+// while editing the amount mints fresh. Discarded on success.
+let settleKey = null;
 
 // Next22 B carried: record the cancel refund handed back to the
 // customer; the drawer line clears from the response payload.
@@ -2399,6 +2405,11 @@ const settleOrder = async (payload) => {
       body.payment_method = 'card';
       if (n > 0) body.card_amount = cashAmount;
     } else if (n > 0) body.cash_amount = cashAmount;
+    settleKey = boundIdempotencyKey(settleKey, [
+      o.id, body.complete, tenderMethod,
+      body.cash_amount ?? null, body.card_amount ?? null,
+    ]);
+    body.idempotency_key = settleKey.key;
     const res = await api.post(`/owner/orders/${o.id}/mark-paid/`, body);
     o.payment_status = res.data.payment_status;
     if (res.data.completed) o.status = res.data.status;
@@ -2408,6 +2419,7 @@ const settleOrder = async (payload) => {
       o.amount_paid = (prev + Number(recorded)).toFixed(2);
       if (res.data.payment_status === "paid") o.outstanding = "0.00";
     }
+    settleKey = null;
     toast.show(t("ownerOrders.markedPaid"), "success");
     return true;
   } catch (err) {
@@ -2416,6 +2428,18 @@ const settleOrder = async (payload) => {
     // surface the actual numbers instead of a generic error so the owner knows how much
     // is still owed.
     const d = err?.response?.data;
+    // Heavy25 B: a refused settle may still have recorded the leg
+    // (payment_short / overpay after a leg). Reflect it so the
+    // modal's next attempt types only the true remainder.
+    const recordedLeg = d?.cash_recorded ?? d?.card_recorded;
+    if (recordedLeg) {
+      const prev = Number(o.amount_paid) || 0;
+      o.amount_paid = (prev + Number(recordedLeg)).toFixed(2);
+      if (d?.collected != null && d?.total != null) {
+        o.outstanding = Math.max(
+          0, Number(d.total) - Number(d.collected)).toFixed(2);
+      }
+    }
     // R7-02: Mark Paid refuses an over-collected order with the excess figure.
     if (d?.code === "overpay_cash") {
       toast.show(t("ownerOrders.overpayCash", {

@@ -306,24 +306,22 @@ class DrawerTransactionViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, 201)
         self.assertEqual(resp.data["kind"], "pay_in")
 
-    @patch("menu.views.cache")
     @patch("menu.views.DrawerTransaction")
     @patch("menu.views.DrawerSession")
     @patch("menu.views._is_tenant_owner", return_value=True)
-    def test_idempotent_replay_returns_existing_tx(self, mock_owner, mock_ds, mock_dt, cache_mock):
-        """POS reliability: a retried / double-tapped pay-in with the same idempotency_key must NOT
-        record a second drawer transaction (which would skew expected_total); it re-fetches and
-        returns the original row."""
+    def test_idempotent_replay_returns_existing_tx(self, mock_owner, mock_ds, mock_dt):
+        """POS reliability (heavy25 B durable): a retried / double-tapped
+        pay-in with the same idempotency_key must NOT record a second
+        drawer transaction; the durable row lookup returns the original."""
         session = MagicMock(); session.id = 5
         mock_ds.Status.OPEN = "open"
         mock_ds.objects.filter.return_value.order_by.return_value.first.return_value = session
         mock_dt.Kind.PAY_IN = "pay_in"; mock_dt.Kind.PAY_OUT = "pay_out"
 
-        # The cache marker holds the ORIGINAL transaction id → replay re-fetches it, no new create.
-        cache_mock.get.return_value = 42
         existing = MagicMock()
-        existing.id = 42; existing.kind = "pay_in"; existing.amount = Decimal("25.00")
-        existing.reason = "Petty cash"; existing.recorded_by_name = "Owner Test"
+        existing.id = 42; existing.session_id = 5
+        existing.kind = "pay_in"; existing.amount = Decimal("25.00")
+        existing.reason = ""; existing.recorded_by_name = "Owner Test"
         existing.at = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
         mock_dt.objects.filter.return_value.first.return_value = existing
 
