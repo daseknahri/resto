@@ -394,9 +394,9 @@ class DrawerTransactionViewTests(SimpleTestCase):
     @patch("menu.views.DrawerTransaction")
     @patch("menu.views.DrawerSession")
     @patch("menu.views._is_tenant_owner", return_value=True)
-    def test_over_precision_amount_is_rounded_not_rejected(self, mock_owner, mock_ds, mock_dt):
-        # SER-1 behavior-preservation: the legacy code silently quantized >2dp input to 2dp and
-        # proceeded; the serializer must ROUND (not 400) so no currently-accepted input regresses.
+    def test_over_precision_amount_is_refused_not_rounded(self, mock_owner, mock_ds, mock_dt):
+        # Next33 B: sub-cent drawer amount refuses (400), superseding
+        # SER-1 legacy rounding parity.
         session = MagicMock()
         mock_ds.Status.OPEN = "open"
         mock_ds.objects.filter.return_value.order_by.return_value.first.return_value = session
@@ -412,9 +412,9 @@ class DrawerTransactionViewTests(SimpleTestCase):
             mock_tz.now.return_value = datetime(2024, 1, 1, 9, 0, tzinfo=_tz.utc)
             resp = DrawerTransactionView().post(req)
 
-        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.status_code, 400)
         # The persisted amount is the 2dp-rounded value, exactly like the legacy quantize.
-        self.assertEqual(mock_dt.objects.create.call_args.kwargs["amount"], Decimal("25.02"))
+        mock_dt.objects.create.assert_not_called()
 
 
 class DrawerCloseViewTests(SimpleTestCase):
