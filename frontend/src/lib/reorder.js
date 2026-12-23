@@ -1,3 +1,4 @@
+import { snapWeightQty, weightLineFields } from './shopCatalog';
 // Pure resolution of re-order items against a live menu, shared-shape helper for the
 // marketplace reorder path (MarketplaceMenuPage). Mirrors the tenant reorder spine's
 // contract: drop items that are no longer on the menu OR currently sold out
@@ -91,12 +92,18 @@ export function resolveMarketplaceReorderItems(items, dishMap) {
     const snapshotUnit = Number(item.price) || 0;
     if (snapshotUnit !== unitPrice) priceChanged = true;
 
+    // Heavy27 C: weight lines reorder as kg, not whole pieces.
+    const weightFields = weightLineFields(live);
+    const snapKg = Number(item.qty_decimal);
     cart.push({
       slug: live.slug,
       name: live.name || item.name || live.slug,
       price: base,
       unitPrice,
-      qty: Math.max(1, Math.floor(Number(item.qty) || 1)),
+      qty: weightFields ? 1 : Math.max(1, Math.floor(Number(item.qty) || 1)),
+      ...(weightFields
+        ? { ...weightFields, qty_decimal: snapKg > 0 ? snapWeightQty(live, snapKg) : weightFields.qty_decimal }
+        : {}),
       options: keptOptions,
       note: typeof item.note === 'string' ? item.note : '',
       happy_hour_ends_at: live.happy_hour?.ends_at ?? null,

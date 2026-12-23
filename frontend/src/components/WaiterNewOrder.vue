@@ -173,9 +173,9 @@
                     <button
                       class="ui-press flex h-6 w-6 items-center justify-center rounded-md border border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                       :aria-label="t('dishPage.decreaseQuantity')"
-                      @click.stop="decrement(dish.slug)"
+                      @click.stop="decrementDish(dish.slug)"
                     >−</button>
-                    <span class="w-5 tabular-nums text-center text-xs font-bold text-[var(--color-secondary)]" aria-live="polite">{{ cartQty(dish.slug) }}</span>
+                    <span class="w-5 tabular-nums text-center text-xs font-bold text-[var(--color-secondary)]" aria-live="polite">{{ cartQtyLabel(dish) }}</span>
                     <button
                       class="ui-press flex h-6 w-6 items-center justify-center rounded-md border border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)] hover:border-[var(--color-secondary)] text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                       :aria-label="t('dishPage.increaseQuantity')"
@@ -185,7 +185,7 @@
                 </template>
                 <!-- Add icon / chevron for options dishes or dish not yet in cart -->
                 <template v-else>
-                  <span v-if="cartQty(dish.slug)" class="tabular-nums rounded-full bg-[var(--color-secondary)]/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--color-secondary)]">×{{ cartQty(dish.slug) }}</span>
+                  <span v-if="cartQty(dish.slug)" class="tabular-nums rounded-full bg-[var(--color-secondary)]/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--color-secondary)]">×{{ cartQtyLabel(dish) }}</span>
                   <button
                     class="ui-press flex h-6 w-6 min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded-md text-slate-500 hover:text-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60 disabled:pointer-events-none"
                     :disabled="!dish.is_available"
@@ -236,7 +236,7 @@
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-xs font-medium text-slate-100">{{ item.dish_name }}</p>
                   <p v-if="item.options_label" class="truncate text-[10px] text-[var(--color-secondary)]/80">{{ item.options_label }}</p>
-                  <p class="tabular-nums text-[10px] text-slate-500">{{ fmtPrice(item.unit_price) }} {{ t('waiterPage.newOrderPriceEach') }}</p>
+                  <p class="tabular-nums text-[10px] text-slate-500">{{ fmtPrice(item.unit_price) }} {{ item.qty_decimal != null ? t('menu.perKg') : t('waiterPage.newOrderPriceEach') }}</p>
                 </div>
                 <!-- Qty controls -->
                 <div class="flex items-center gap-1 shrink-0" role="group" :aria-label="`${item.dish_name} ${t('waiterPage.newOrderQtyLabel')}`">
@@ -245,7 +245,7 @@
                     :aria-label="t('dishPage.decreaseQuantity')"
                     @click="decrement(item.line_key)"
                   >−</button>
-                  <span class="w-5 tabular-nums text-center text-xs font-semibold text-slate-100" aria-live="polite" :aria-label="`${item.dish_name} — ${t('waiterPage.newOrderQtyLabel')}: ${item.qty}`">{{ item.qty }}</span>
+                  <span class="w-5 tabular-nums text-center text-xs font-semibold text-slate-100" aria-live="polite" :aria-label="`${item.dish_name} — ${t('waiterPage.newOrderQtyLabel')}: ${lineQtyAmount(item)}`">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : item.qty }}</span>
                   <button
                     class="ui-press flex h-6 w-6 min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded-md border border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
                     :aria-label="t('dishPage.increaseQuantity')"
@@ -454,13 +454,13 @@
               <button
                 class="ui-press flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 text-lg text-slate-300 hover:border-slate-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                 :aria-label="t('dishPage.decreaseQuantity')"
-                @click="custQty = Math.max(1, custQty - 1)"
+                @click="custQty = isWeightMode(customizingDish) ? Math.max(weightMinOf(customizingDish), Math.round((custQty - weightStepOf(customizingDish)) * 1000) / 1000) : Math.max(1, custQty - 1)"
               >−</button>
-              <span class="w-7 tabular-nums text-center text-sm font-semibold text-slate-100" aria-live="polite">{{ custQty }}</span>
+              <span class="w-7 tabular-nums text-center text-sm font-semibold text-slate-100" aria-live="polite">{{ isWeightMode(customizingDish) ? `${formatWeightQty(custQty)} kg` : custQty }}</span>
               <button
                 class="ui-press flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 text-lg text-slate-300 hover:border-slate-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
                 :aria-label="t('dishPage.increaseQuantity')"
-                @click="custQty = Math.min(99, custQty + 1)"
+                @click="custQty = isWeightMode(customizingDish) ? Math.min(999, Math.round((custQty + weightStepOf(customizingDish)) * 1000) / 1000) : Math.min(99, custQty + 1)"
               >+</button>
             </div>
             <button
@@ -487,6 +487,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
+import { dishMatchesSearch, formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, stepLineQty, weightLineFields, weightMinOf, weightStepOf } from '../lib/shopCatalog';
 
 const props = defineProps({
   // When set, the component operates in "append" mode: posts items to the
@@ -664,10 +665,8 @@ const hasHeldCourse = computed(() =>
 const searchResults = computed(() => {
   const q = search.value.trim().toLowerCase();
   if (!q) return [];
-  return allDishes.value.filter((d) =>
-    d.name?.toLowerCase().includes(q) ||
-    d.description?.toLowerCase().includes(q)
-  );
+  // Heavy27 C: staff search finds dish + variant SKU/barcode too.
+  return allDishes.value.filter((d) => dishMatchesSearch(d, q));
 });
 
 const catDishes = computed(() => {
@@ -681,7 +680,7 @@ const displayedDishes = computed(() =>
 );
 
 const cartTotal = computed(() =>
-  cartItems.value.reduce((s, i) => s + i.unit_price * i.qty, 0)
+  cartItems.value.reduce((s, i) => s + i.unit_price * lineQtyAmount(i), 0)
 );
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -691,7 +690,11 @@ const fmtPrice = (amount) =>
 // Total qty of a dish across all its cart lines (a dish can appear with
 // different option combinations).
 const cartQty = (slug) =>
-  cartItems.value.filter((i) => i.dish_slug === slug).reduce((s, i) => s + i.qty, 0);
+  cartItems.value.filter((i) => i.dish_slug === slug).reduce((s, i) => s + lineQtyAmount(i), 0);
+const cartQtyLabel = (dish) => {
+  const amount = cartQty(dish.slug);
+  return isWeightMode(dish) ? `${formatWeightQty(amount)} kg` : amount;
+};
 
 const dishHasOptions = (dish) =>
   Boolean(dish?.option_groups?.length || dish?.options?.length);
@@ -780,7 +783,7 @@ const selectCat = (slug) => {
 // first line's seat/course/note was edited starts a new line, so the same dish
 // can be split across seats. seat/course default as before (0 / category
 // snapshot); callers may pass them explicitly.
-const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, qty, note, seat = 0, course = null }) => {
+const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, qty, note, seat = 0, course = null, qty_decimal = null, unit_step = null, min_qty = null, selling_mode = null }) => {
   bumpFreq(dish_slug);
   const lineCourse = course ?? dishCourse(dish_slug);
   const key = lineKey(dish_slug, option_ids, seat, lineCourse, note || '');
@@ -788,7 +791,12 @@ const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, 
     lineKey(i.dish_slug, i.option_ids, i.seat || 0, i.course || 0, i.note || '') === key
   );
   if (existing) {
-    existing.qty = Math.min(99, existing.qty + qty);
+    if (qty_decimal != null && existing.qty_decimal != null) {
+      existing.qty = 1;
+      existing.qty_decimal = Math.round(Math.min(existing.qty_decimal + qty_decimal, 999) * 1000) / 1000;
+    } else {
+      existing.qty = Math.min(99, existing.qty + qty);
+    }
   } else {
     cartItems.value.push({
       line_key: `${dish_slug}#${++lineSeq}`,
@@ -797,7 +805,8 @@ const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, 
       unit_price,
       option_ids: [...option_ids],
       options_label: options_label || '',
-      qty: Math.min(99, qty),
+      qty: qty_decimal != null ? 1 : Math.min(99, qty),
+      qty_decimal, unit_step, min_qty, selling_mode,
       note: note || '',
       // Default course = the dish's category snapshot (0 = no course). The waiter
       // can override per line via the picker. Stays 0 for non-coursing menus.
@@ -811,11 +820,13 @@ const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, 
 };
 
 const addDish = (dish) => {
+  // Heavy27 C: quote/service is request-only, never staff-priced.
+  if (isQuoteMode(dish)) { toast.show(t('menu.quoteRequest'), 'info'); return; }
   if (dishHasOptions(dish)) {
     openCustomize(dish);
     return;
   }
-  addLine({ dish_slug: dish.slug, dish_name: dish.name, unit_price: dish.price || 0, option_ids: [], qty: 1 });
+  addLine({ dish_slug: dish.slug, dish_name: dish.name, unit_price: dish.price || 0, option_ids: [], qty: 1, ...(weightLineFields(dish) || {}) });
 };
 
 // ── Customization actions ────────────────────────────────────────────────────
@@ -823,7 +834,7 @@ const openCustomize = (dish) => {
   customizingDish.value = dish;
   groupSel.value = {};
   addonSel.value = [];
-  custQty.value = 1;
+  custQty.value = isWeightMode(dish) ? weightMinOf(dish) : 1;
   custNote.value = '';
   // Pre-select the first option of required single-choice groups (sensible default).
   (dish.option_groups || []).forEach((g) => {
@@ -870,13 +881,15 @@ const toggleAddon = (optId) => {
 const confirmCustomize = () => {
   const d = customizingDish.value;
   if (!d || custRequiredUnmet.value) return;
+  const weightFields = weightLineFields(d);
   addLine({
     dish_slug: d.slug,
     dish_name: d.name,
     unit_price: custUnitPrice.value,
     option_ids: custOptionIds.value,
     options_label: custOptionsLabel.value,
-    qty: custQty.value,
+    qty: weightFields ? 1 : custQty.value,
+    ...(weightFields ? { ...weightFields, qty_decimal: custQty.value } : {}),
     note: custNote.value.trim(),
   });
   closeCustomize();
@@ -884,14 +897,23 @@ const confirmCustomize = () => {
 
 const increment = (key) => {
   const item = cartItems.value.find((i) => i.line_key === key);
-  if (item) item.qty = Math.min(99, item.qty + 1);
+  const stepped = item && stepLineQty(item, 1);
+  if (stepped) { item.qty = stepped.qty; item.qty_decimal = stepped.qty_decimal; }
 };
 
 const decrement = (key) => {
   const item = cartItems.value.find((i) => i.line_key === key);
   if (!item) return;
-  if (item.qty <= 1) removeItem(key);
-  else item.qty--;
+  const stepped = stepLineQty(item, -1);
+  if (!stepped) removeItem(key);
+  else { item.qty = stepped.qty; item.qty_decimal = stepped.qty_decimal; }
+};
+
+// Tile stepper targets the dish's first cart line (decrement() keys by
+// line_key, so passing the slug was a silent no-op).
+const decrementDish = (slug) => {
+  const item = cartItems.value.find((i) => i.dish_slug === slug);
+  if (item) decrement(item.line_key);
 };
 
 const removeItem = (key) => {
@@ -974,6 +996,7 @@ const submit = async () => {
         items: cartItems.value.map((i) => ({
           dish_slug: i.dish_slug,
           qty: i.qty,
+          ...(i.qty_decimal != null ? { qty_decimal: i.qty_decimal } : {}),
           note: i.note?.trim() || '',
           option_ids: i.option_ids || [],
           // Only send a course override when coursing is enabled, so existing
@@ -1027,6 +1050,7 @@ const submit = async () => {
       items: cartItems.value.map((i) => ({
         slug: i.dish_slug,
         qty: i.qty,
+        ...(i.qty_decimal != null ? { qty_decimal: i.qty_decimal } : {}),
         note: i.note?.trim() || '',
         option_ids: i.option_ids || [],
         // Per-line course override only when coursing is enabled — otherwise the

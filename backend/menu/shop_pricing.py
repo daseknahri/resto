@@ -41,13 +41,29 @@ def parse_qty_decimal(raw) -> Decimal:
     return qty.quantize(Decimal("0.001"))
 
 
+def _finite_decimal(raw, label) -> Decimal:
+    try:
+        value = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"{label} must be a number.") from None
+    if not value.is_finite():
+        raise ValueError(f"{label} must be a finite number.")
+    return value
+
+
 def validate_weight_qty(dish, raw) -> Decimal:
     """Fractional kg qty checked against the dish step + minimum."""
     qty = parse_qty_decimal(raw)
-    step = getattr(dish, "unit_step", None) or Decimal("0.250")
-    minimum = getattr(dish, "min_qty", None) or step
-    step = Decimal(str(step))
-    minimum = Decimal(str(minimum))
+    # Heavy27 C: legacy rows can carry non-finite / negative knobs; a
+    # NaN step made every comparison False and sold any qty.
+    step_raw = getattr(dish, "unit_step", None)
+    step = _finite_decimal(step_raw, "unit_step") if step_raw else Decimal("0.250")
+    if step <= 0:
+        raise ValueError("unit_step must be positive.")
+    minimum_raw = getattr(dish, "min_qty", None)
+    minimum = _finite_decimal(minimum_raw, "min_qty") if minimum_raw else step
+    if minimum <= 0:
+        raise ValueError("min_qty must be positive.")
     if qty < minimum:
         raise ValueError(f"Minimum quantity is {minimum} kg.")
     if step > 0 and (qty % step) != 0:
@@ -57,9 +73,12 @@ def validate_weight_qty(dish, raw) -> Decimal:
 
 def estimate_weight_line(unit_price_per_kg, qty_decimal, tolerance_pct) -> dict:
     """Estimated line total + tolerance band, half-up to centimes."""
-    price = Decimal(str(unit_price_per_kg))
-    qty = Decimal(str(qty_decimal))
-    pct = Decimal(str(tolerance_pct if tolerance_pct is not None else "10"))
+    price = _finite_decimal(unit_price_per_kg, "unit_price")
+    qty = _finite_decimal(qty_decimal, "qty_decimal")
+    if price < 0 or qty <= 0:
+        raise ValueError("unit_price and qty_decimal must be non-negative.")
+    pct = _finite_decimal(
+        tolerance_pct if tolerance_pct is not None else "10", "tolerance_pct")
     pct = max(Decimal("0"), min(pct, Decimal("50")))
     estimated = (price * qty).quantize(_CENT, rounding=ROUND_HALF_UP)
     low = (estimated * (Decimal("100") - pct) / Decimal("100")).quantize(
@@ -86,8 +105,12 @@ def reprice_weight_line(unit_price, estimated_low, estimated_high,
     if not price.is_finite() or price < 0:
         raise ValueError("unit_price must be a non-negative number.")
     subtotal = (price * qty).quantize(_CENT, rounding=ROUND_HALF_UP)
-    low = Decimal(str(estimated_low)) if estimated_low is not None else None
-    high = Decimal(str(estimated_high)) if estimated_high is not None else None
+    low = (_finite_decimal(estimated_low, "estimated_low")
+           if estimated_low is not None else None)
+    high = (_finite_decimal(estimated_high, "estimated_high")
+            if estimated_high is not None else None)
+    if low is not None and high is not None and low > high:
+        raise ValueError("estimated band is inverted.")
     within = True
     if low is not None and subtotal < low:
         within = False
@@ -97,3 +120,47 @@ def reprice_weight_line(unit_price, estimated_low, estimated_high,
         raise ValueError("weight_outside_tolerance")
     return {"actual_kg": qty, "subtotal": subtotal,
             "within_tolerance": within}
+
+
+class ShopLineError(ValueError):
+    """Order-line refusal carrying the API error code."""
+
+    def __init__(self, detail, code):
+        super().__init__(detail)
+        self.code = code
+
+
+def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
+    """Heavy27 C: one selling-mode truth for every order path.
+
+    Marketplace + staff-append used to ignore selling_mode (weight sold
+    as integer pieces at the per-kg price; quote priced on append).
+    Weight: fractional kg, estimated subtotal + tolerance band snapshot,
+    qty stays 1. Quote/service: never priced. Piece: qty_decimal refused.
+    """
+    mode = selling_mode_of(dish)
+    if mode in ("quote", "service"):
+        raise ShopLineError(
+            "This product is quote-only and cannot be ordered at a fixed price.",
+            "quote_request_only")
+    price = _finite_decimal(unit_price, "unit_price")
+    if mode == "weight":
+        try:
+            qty_decimal = validate_weight_qty(
+                dish, qty_decimal_raw if qty_decimal_raw is not None else qty)
+        except ValueError as exc:
+            raise ShopLineError(str(exc), "invalid_weight_qty") from None
+        est = estimate_weight_line(
+            price, qty_decimal, getattr(dish, "weight_tolerance_pct", None))
+        return {"qty": 1, "qty_decimal": qty_decimal,
+                "subtotal": est["estimated"],
+                "estimated_low": est["low"], "estimated_high": est["high"],
+                "unit_label": "kg", "selling_mode": mode}
+    if qty_decimal_raw is not None:
+        raise ShopLineError(
+            "qty_decimal is only for by-weight products.",
+            "qty_decimal_not_weight")
+    return {"qty": qty, "qty_decimal": None,
+            "subtotal": price * qty,
+            "estimated_low": None, "estimated_high": None,
+            "unit_label": "", "selling_mode": mode}

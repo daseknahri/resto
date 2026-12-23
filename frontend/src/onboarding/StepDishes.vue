@@ -577,6 +577,10 @@
                           :aria-label="t('stepDishes.removeImage')"
                           @click="editingDish.gallery_urls = editingDish.gallery_urls.filter((_, i) => i !== gi)"
                         >x</button>
+                        <span class="mt-0.5 flex justify-between">
+                          <button type="button" class="rounded border border-slate-700 px-1 text-[10px] text-slate-400 disabled:opacity-30" :disabled="gi === 0" :aria-label="t('stepDishes.movePhotoEarlier')" @click="editingDish.gallery_urls = moveGalleryUrl(editingDish.gallery_urls, gi, -1)">‹</button>
+                          <button type="button" class="rounded border border-slate-700 px-1 text-[10px] text-slate-400 disabled:opacity-30" :disabled="gi === editingDish.gallery_urls.length - 1" :aria-label="t('stepDishes.movePhotoLater')" @click="editingDish.gallery_urls = moveGalleryUrl(editingDish.gallery_urls, gi, 1)">›</button>
+                        </span>
                       </span>
                     </div>
                     <label
@@ -757,6 +761,11 @@
                     {{ t("stepDishes.requiredBeforeAddToCart") }}
                   </label>
                   <input v-model.trim="option.sku" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
+                  <input v-model.trim="option.barcode" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
+                  <span class="inline-flex items-center gap-1.5">
+                    <img v-if="option.image_url" :src="option.image_url" alt="" loading="lazy" decoding="async" class="h-8 w-8 rounded-lg border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
+                    <input v-model.trim="option.image_url" type="url" class="ui-input w-40 border-slate-700" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
+                  </span>
                   <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24 border-slate-700" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
                   <label class="inline-flex items-center gap-2 text-xs text-slate-300">
                     <input v-model="option.is_available" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
@@ -1560,7 +1569,7 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
-import { appendGalleryUrls } from "../lib/shopCatalog";
+import { appendGalleryUrls, dishMatchesSearch, moveGalleryUrl } from "../lib/shopCatalog";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
@@ -1759,11 +1768,7 @@ const activeCategoryDishes = computed(() =>
 const activeCategoryDishesFiltered = computed(() => {
   const query = dishSearch.value.trim().toLowerCase();
   if (!query) return activeCategoryDishes.value;
-  return activeCategoryDishes.value.filter((dish) =>
-    [dish.name, dish.description, dish.slug, dish.attributes?.sku, dish.attributes?.barcode, dish.attributes?.brand]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes(query))
-  );
+  return activeCategoryDishes.value.filter((dish) => dishMatchesSearch(dish, query));
 });
 // A3-39: orphan rows (no category) are invisible in the per-category list,
 // so they get their own filtered view, searchable like the rest.
@@ -1771,11 +1776,7 @@ const unassignedDishesFiltered = computed(() => {
   const query = dishSearch.value.trim().toLowerCase();
   const orphans = dishes.filter((dish) => !dish.category && hasMeaningfulDishContent(dish));
   if (!query) return orphans;
-  return orphans.filter((dish) =>
-    [dish.name, dish.description, dish.slug, dish.attributes?.sku, dish.attributes?.barcode, dish.attributes?.brand]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes(query))
-  );
+  return orphans.filter((dish) => dishMatchesSearch(dish, query));
 });
 const visibleDishes = computed(() => (unassignedOnly.value ? unassignedDishesFiltered.value : activeCategoryDishesFiltered.value));
 const hasPreviousCategory = computed(() => activeCategoryIndex.value > 0);

@@ -17,8 +17,8 @@
         <p v-if="unavailableSlugs.has(item.slug)" class="text-[10px] font-semibold text-red-400">{{ t('mktMenu.cartItemUnavailable') }}</p>
         <p v-if="item.options?.length" class="truncate text-[11px] text-slate-500 leading-snug">{{ item.options.map(o => o.name).join(', ') }}</p>
         <p class="text-xs tabular-nums">
-          <span class="font-semibold text-[var(--color-secondary)]">{{ fmtPrice((item.unitPrice ?? item.price) * item.qty) }}</span>
-          <span class="text-slate-500"> · {{ fmtPrice(item.unitPrice ?? item.price) }} ea.</span>
+          <span class="font-semibold text-[var(--color-secondary)]">{{ fmtPrice((item.unitPrice ?? item.price) * lineQtyAmount(item)) }}</span>
+          <span class="text-slate-500"> · {{ fmtPrice(item.unitPrice ?? item.price) }} {{ item.qty_decimal != null ? t('menu.perKg') : 'ea.' }}</span>
         </p>
       </div>
       <!-- stepper pill -->
@@ -30,7 +30,7 @@
         >
           <svg viewBox="0 0 12 12" class="h-3 w-3 shrink-0" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 6h8"/></svg>
         </button>
-        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ item.qty }}</span>
+        <span class="min-w-[1.25rem] text-center text-sm font-bold tabular-nums text-white" aria-live="polite" aria-atomic="true">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : item.qty }}</span>
         <button
           class="ui-press ui-tap-expand flex h-10 w-10 items-center justify-center rounded-full text-slate-400 transition hover:text-slate-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60"
           :aria-label="`${t('dishPage.increaseQuantity')} ${item.name}`"
@@ -55,6 +55,7 @@
 // mutation handlers and all of placeOrder. `unavailableSlugs` + `fmtPrice` are
 // passed in.
 import { useI18n } from '../composables/useI18n';
+import { formatWeightQty, lineQtyAmount } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 
