@@ -45,11 +45,17 @@ def _finite_positive_expr(field):
         default=Value(Decimal("0")), output_field=_OUT)
 
 
+# Next30 C fresh: an invalid effective payout (negative/NaN
+# drift) earned 0 -- fallback to driver_payout only ran when
+# effective was NULL. NaN >= _INF is true in Postgres, so the
+# invalid branch covers NaN/Infinity as well as <= 0.
 _PAYOUT_EXPR = Case(
     When(Q(driver_payout_effective__gt=0)
          & Q(driver_payout_effective__lt=_INF),
          then=F("driver_payout_effective")),
-    When(Q(driver_payout_effective__isnull=True)
+    When((Q(driver_payout_effective__isnull=True)
+          | Q(driver_payout_effective__lte=0)
+          | Q(driver_payout_effective__gte=_INF))
          & Q(driver_payout__gt=0) & Q(driver_payout__lt=_INF),
          then=F("driver_payout")),
     default=Value(Decimal("0")), output_field=_OUT)
@@ -260,10 +266,20 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     earned_today_raw = Decimal("0")
     deliveries_today = 0
     for _job_tenant_id, _delivered_at, _payout, _payout_eff in today_rows:
+        # Next30 C carried: a future-dated delivered_at (clock
+        # drift / legacy write) counted in today before the
+        # delivery happened. Beyond the 5-min skew it is not
+        # today yet; lifetime earned above is untouched.
+        if _delivered_at > now + _td(minutes=5):
+            continue
         if _job_tenant_id not in _tz_cache:
             _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
         if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
-            _row_payout = (_payout_eff if _payout_eff is not None else _payout)
+            # Next30 C fresh: same invalid-effective fallback
+            # in the today bucket (valid effective still wins).
+            _row_payout = (
+                _payout_eff if _row_money(_payout_eff) > 0
+                else _payout)
             earned_today_raw += _row_money(_row_payout)
             deliveries_today += 1
 
@@ -512,6 +528,12 @@ CASHOUT_FUTURE_SKEW_SECONDS = 300
 def _cashout_request_dead(req, now) -> bool:
     from datetime import datetime, timedelta
 
+    # Next30 C fresh: a NULL expires_at pending (legacy/drift)
+    # crashed confirm (None <= now) and stayed a zombie at create
+    # (already-pending only sees expires_at > now). No expiry
+    # stamp is a dead code, like future/stale pendings (next29).
+    if hasattr(req, "expires_at") and req.expires_at is None:
+        return True
     created = getattr(req, "created_at", None)
     if not isinstance(created, datetime):
         return False  # unit-test doubles: expires_at still judges
@@ -751,7 +773,8 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
         if req is None:
             _record_failure()
             raise CashoutError("No pending cash-out for that code", code="not_found")
-        if req.expires_at <= now or _cashout_request_dead(req, now):
+        if _cashout_request_dead(req, now) or (
+                req.expires_at is not None and req.expires_at <= now):
             # A well-formed but EXPIRED code is NOT a wrong-code guess — do NOT count it
             # against the per-actor brute-force lockout (that could lock out an honest
             # driver/restaurant whose valid code simply lapsed). Persist the EXPIRED
