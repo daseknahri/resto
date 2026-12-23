@@ -1848,49 +1848,108 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         # Heavy24-D privacy: store the pathname only -- a query string
         # can carry phone/token/email (order-status ?t=, find-my-order
         # ?phone=) and analytics rows are owner-visible + retained.
-        raw = str(value or "")
-        return raw.split("?", 1)[0].split("#", 1)[0][:320]
+        # Heavy28-D: path SEGMENTS can carry the same (track/<uuid>,
+        # order/<phone>) -- redact token/phone-shaped segments, keep
+        # ordinary slugs (menu/dish names) intact.
+        import re as _re
+
+        raw = str(value or "").split("?", 1)[0].split("#", 1)[0][:320]
+        segments = []
+        for seg in raw.split("/"):
+            digits = "".join(c for c in seg if c.isdigit())
+            is_uuid = bool(_re.fullmatch(
+                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", seg))
+            is_phone = len(digits) >= 9 and len(digits) >= len(seg) - 2
+            is_token = (
+                len(seg) >= 24
+                and bool(_re.fullmatch(r"[A-Za-z0-9_-]+", seg))
+                and any(c.isdigit() for c in seg)
+                and (any(c.isupper() for c in seg) or "_" in seg
+                     or seg.count("-") <= 2)
+            )
+            segments.append("_" if (is_uuid or is_phone or is_token
+                                    or "@" in seg) else seg)
+        return "/".join(segments)[:320]
 
     def validate_metadata(self, value):
         if not isinstance(value, dict):
             return {}
         # Gap 15 Dec: cap key count + string length and drop non-finite
-        # floats — a public ingest previously stored unbounded metadata
+        # floats -- a public ingest previously stored unbounded metadata
         # and NaN/Infinity made the Postgres jsonb insert 500.
-        import math as _math
         # Heavy24-D privacy: drop PII/secret-shaped keys (incl. nested)
         # -- public ingest must not become a phone/email/token store.
-        _sensitive = ("phone", "email", "token", "password", "secret",
-                      "otp", "address", "latitude", "longitude")
+        # Heavy28-D: PII also rode in the KEY itself (an email/phone as
+        # key), in free-text values (names/notes with no digits/@), in
+        # int phone values, and under lat/lng/name/whatsapp keys. Real
+        # FE metadata is snake_case keys with slug/number values
+        # (action, items_count, total, currency) -- enforce that shape
+        # and drop everything else.
+        import math as _math
+        import re as _re
+
+        _sensitive = (
+            "phone", "email", "token", "password", "secret", "otp",
+            "address", "latitude", "longitude", "whatsapp", "mobile",
+            "tel", "name", "lat", "lng", "gps", "coord", "cin", "rib",
+            "iban", "card", "customer", "guest", "user", "note",
+            "message", "comment", "birth", "passport",
+        )
+        _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
+        _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
+
+        def _clean_key(key):
+            safe_key = str(key).strip().lower()[:48]
+            if not _key_re.match(safe_key):
+                return ""
+            if any(s in safe_key for s in _sensitive):
+                return ""
+            return safe_key
+
+        def _clean_scalar(raw):
+            if isinstance(raw, bool) or raw is None:
+                return True, raw
+            if isinstance(raw, float):
+                return (_math.isfinite(raw), raw)
+            if isinstance(raw, int):
+                # A 9+ digit int is a phone/account number, not a count.
+                return (len(str(abs(raw))) < 9, raw)
+            if isinstance(raw, str):
+                text = raw.strip()
+                if not _slug_re.match(text):
+                    return False, None  # free text: names/notes/addresses
+                if _analytics_value_has_pii(text):
+                    return False, None
+                return True, text[:120]
+            return False, None
+
         safe = {}
         for key, raw in list(value.items())[:20]:
-            safe_key = str(key)[:48]
-            if any(s in safe_key.lower() for s in _sensitive):
+            safe_key = _clean_key(key)
+            if not safe_key:
                 continue
-            if isinstance(raw, bool) or raw is None:
-                safe[safe_key] = raw
-            elif isinstance(raw, float):
-                if _math.isfinite(raw):
-                    safe[safe_key] = raw
-            elif isinstance(raw, int):
-                safe[safe_key] = raw if abs(raw) <= 10**15 else str(raw)[:32]
-            elif isinstance(raw, str):
-                if not _analytics_value_has_pii(raw):
-                    safe[safe_key] = raw[:120]
-            elif isinstance(raw, (list, tuple)):
-                safe[safe_key] = [
-                    str(x)[:80] for x in list(raw)[:10]
-                    if not _analytics_value_has_pii(x)
-                ]
+            if isinstance(raw, (list, tuple)):
+                items = []
+                for x in list(raw)[:10]:
+                    ok, cleaned = _clean_scalar(x)
+                    if ok and cleaned is not None:
+                        items.append(cleaned)
+                safe[safe_key] = items
             elif isinstance(raw, dict):
-                safe[safe_key] = {
-                    str(k)[:32]: str(v)[:80]
-                    for k, v in list(raw.items())[:10]
-                    if not any(s in str(k).lower() for s in _sensitive)
-                    and not _analytics_value_has_pii(v)
-                }
+                nested = {}
+                for k, v in list(raw.items())[:10]:
+                    nested_key = _clean_key(k)
+                    if not nested_key:
+                        continue
+                    ok, cleaned = _clean_scalar(v)
+                    if ok:
+                        nested[nested_key] = cleaned
+                safe[safe_key] = nested
             else:
-                safe[safe_key] = str(raw)[:120]
+                ok, cleaned = _clean_scalar(raw)
+                if ok:
+                    safe[safe_key] = cleaned
         return safe
 
     def validate(self, attrs):

@@ -210,4 +210,8 @@ class CustomerWalletRedeemVoucherViewTests(SimpleTestCase):
             self.view(req)
 
         call_kwargs = mock_voucher_objs.select_for_update.return_value.get.call_args[1]
-        self.assertEqual(call_kwargs.get("code"), "GIFT1234AB")
+        # Heavy28-D: lookup by HMAC hash of the uppercased code.
+        from accounts.models import WalletVoucher
+        self.assertEqual(
+            call_kwargs.get("code_hash"),
+            WalletVoucher.hash_code("GIFT1234AB"))

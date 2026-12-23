@@ -175,10 +175,19 @@ def send_reservation_confirmed_email_by_ids(lead_id, tenant_id) -> int:
             if tenant is None:
                 return 0
             # Heavy27-D rotation-on-resend (see OwnerReservationDetailView).
+            # Heavy28-D: if the email does not go out, CAS-restore the
+            # previous hash so the already-delivered manage link keeps
+            # working (a newer rotation in between is never clobbered).
+            _prev_hash = lead.cancel_token_hash
             lead.issue_cancel_token(save=True)
-            return send_reservation_confirmed_email(
+            _sent = send_reservation_confirmed_email(
                 tenant, lead, build_reservation_manage_url(tenant, lead.cancel_token)
             )
+            if not _sent and _prev_hash:
+                Lead.objects.filter(
+                    pk=lead.pk, cancel_token_hash=lead.cancel_token_hash,
+                ).update(cancel_token_hash=_prev_hash)
+            return _sent
     except Exception:  # noqa: BLE001 — best-effort notification, never break the caller/task
         logger.warning("send_reservation_confirmed_email_by_ids failed", exc_info=True)
         return 0

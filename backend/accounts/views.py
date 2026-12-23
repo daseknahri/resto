@@ -5115,6 +5115,14 @@ def _mask_voucher_code(code) -> str:
     return f"{code[:2]}{'*' * (len(code) - 4)}{code[-2:]}"
 
 
+def _voucher_masked(voucher) -> str:
+    """Heavy28-D: masked form from the stored hint (raw code is gone)."""
+    masked = getattr(voucher, "masked_code", "")
+    if isinstance(masked, str) and masked:
+        return masked
+    return _mask_voucher_code(getattr(voucher, "code", ""))
+
+
 class AdminWalletVoucherView(APIView):
     """
     GET  /api/admin/wallet/vouchers/          — list recent vouchers (last 100)
@@ -5142,7 +5150,7 @@ class AdminWalletVoucherView(APIView):
                 # R13 M-6: the list never returns the redeemable code -
                 # only its masked form (the create response is the one
                 # place full codes are returned).
-                "code": _mask_voucher_code(v.code),
+                "code": _voucher_masked(v),
                 "amount": str(v.amount),
                 "note": v.note,
                 "is_used": v.is_used,
@@ -5284,6 +5292,10 @@ class AdminWalletVoucherView(APIView):
                 # Exact replay of an already-completed batch — return the same codes
                 # without minting a second batch.
                 _cached_out = {k: v for k, v in cached.items() if k != "_fp"}
+                # Heavy28-D: codes are shown once at mint; a replay (even
+                # of a legacy cached batch) never re-shows raw codes.
+                _cached_out["codes"] = []
+                _cached_out["codes_shown_once"] = True
                 return Response({**_cached_out, "idempotent_replay": True}, status=status.HTTP_200_OK)
             # Cache miss can mean "never seen" OR "seen but evicted". Consult the durable
             # record before minting: a committed batch replays even with a cold cache.
@@ -5292,14 +5304,16 @@ class AdminWalletVoucherView(APIView):
                 if not _voucher_payload_matches(
                         prior.result, prior.idempotency_fingerprint):
                     return _voucher_mismatch()
+                _stored = {**prior.result, "codes": [],
+                           "codes_shown_once": True}
                 _idem_cache.set(
                     idem_result_key,
-                    {**prior.result, "_fp": (
+                    {**_stored, "_fp": (
                         prior.idempotency_fingerprint
                         if isinstance(prior.idempotency_fingerprint, str)
                         else "")},
                     ADMIN_VOUCHER_IDEM_TTL)
-                return Response({**prior.result, "idempotent_replay": True}, status=status.HTTP_200_OK)
+                return Response({**_stored, "idempotent_replay": True}, status=status.HTTP_200_OK)
             if not _idem_cache.add(idem_lock_key, "1", ADMIN_VOUCHER_IDEM_TTL):
                 # This key is already in flight (a true concurrent double-submit) and its
                 # result isn't cached yet — refuse rather than duplicate.
@@ -5322,15 +5336,22 @@ class AdminWalletVoucherView(APIView):
                 payload = {
                     "created": len(vouchers),
                     "codes": [v.code for v in vouchers],
+                    "voucher_ids": [v.id for v in vouchers
+                                    if isinstance(v.id, int)],
                     "amount": str(amount),
                     "expires_at": expires_at.isoformat() if expires_at else None,
                 }
+                # Heavy28-D: persisted/cached replay payload has NO raw
+                # codes (shown once above); voucher_ids let an admin
+                # revoke the exact batch if the mint response was lost.
+                _stored_payload = {**payload, "codes": [],
+                                   "codes_shown_once": True}
                 if raw_idem:
                     # Claim the key durably. A prior COMMITTED batch with this key (or a
                     # racing insert) violates the unique constraint → IntegrityError rolls
                     # back these just-minted vouchers and we replay the original below.
                     VoucherBatch.objects.create(
-                        idempotency_key=raw_idem, result=payload,
+                        idempotency_key=raw_idem, result=_stored_payload,
                         idempotency_fingerprint=_voucher_fp)
         except IntegrityError:
             if idem_lock_key:
@@ -5340,14 +5361,16 @@ class AdminWalletVoucherView(APIView):
                 if not _voucher_payload_matches(
                         prior.result, prior.idempotency_fingerprint):
                     return _voucher_mismatch()
+                _stored = {**prior.result, "codes": [],
+                           "codes_shown_once": True}
                 _idem_cache.set(
                     idem_result_key,
-                    {**prior.result, "_fp": (
+                    {**_stored, "_fp": (
                         prior.idempotency_fingerprint
                         if isinstance(prior.idempotency_fingerprint, str)
                         else "")},
                     ADMIN_VOUCHER_IDEM_TTL)
-                return Response({**prior.result, "idempotent_replay": True}, status=status.HTTP_200_OK)
+                return Response({**_stored, "idempotent_replay": True}, status=status.HTTP_200_OK)
             raise
         except Exception:
             # Free the key so a genuine retry after a server-side failure isn't blocked.
@@ -5363,9 +5386,10 @@ class AdminWalletVoucherView(APIView):
                       "expires_at": expires_at.isoformat() if expires_at else None},
         )
         if raw_idem:
-            # Warm the cache so an exact replay returns the same codes without a DB hit.
+            # Warm the cache so an exact replay is recognised without a
+            # DB hit. Heavy28-D: cache the scrubbed payload, never codes.
             _idem_cache.set(
-                idem_result_key, {**payload, "_fp": _voucher_fp},
+                idem_result_key, {**_stored_payload, "_fp": _voucher_fp},
                 ADMIN_VOUCHER_IDEM_TTL)
         return Response(payload, status=status.HTTP_201_CREATED)
 
@@ -5414,7 +5438,7 @@ class AdminWalletVoucherRevokeView(APIView):
         return Response({
             "id": voucher.id,
             # R13 M-6: masked form only (see _mask_voucher_code).
-            "code": _mask_voucher_code(voucher.code),
+            "code": _voucher_masked(voucher),
             "amount": str(voucher.amount),
             "is_revoked": True,
         })
@@ -5511,7 +5535,8 @@ class CustomerWalletRedeemVoucherView(APIView):
         from django.db import transaction as _dbtx
         with _dbtx.atomic():
             try:
-                voucher = WalletVoucher.objects.select_for_update().get(code=code)
+                voucher = WalletVoucher.objects.select_for_update().get(
+                    code_hash=WalletVoucher.hash_code(code))
             except WalletVoucher.DoesNotExist:
                 # An invalid (nonexistent) code is the brute-force signal — count it.
                 _record_failure()
@@ -6528,6 +6553,9 @@ class MarketplaceMenuView(APIView):
     # full public menu; the customer session only personalises COD eligibility below.
     authentication_classes = [CustomerSessionAuthentication]
     permission_classes = [AllowAny]
+    # Heavy28-D: heavy public menu payload was the unthrottled sibling
+    # of MarketplaceView (browse throttle); same generous bucket.
+    throttle_classes = [MarketplaceBrowseThrottle]
 
     def get(self, request, slug, *args, **kwargs):
         import copy

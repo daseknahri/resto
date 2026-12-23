@@ -271,7 +271,7 @@ class MFASetupView(APIView):
                 )
             # Unconfirmed — regenerate the secret so a stale QR scan can't be used.
             existing.secret = pyotp.random_base32()
-            existing.save(update_fields=["secret"])
+            existing.save(update_fields=["secret_encrypted"])
             device = existing
         except UserTOTPDevice.DoesNotExist:
             device = UserTOTPDevice.objects.create(
@@ -363,6 +363,11 @@ class MFAConfirmView(APIView):
         if not code:
             return Response({"detail": "code is required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        if not device.secret:
+            return Response(
+                {"detail": "Invalid or expired TOTP code."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         totp = pyotp.TOTP(device.secret)
         if not totp.verify(code, valid_window=1):
             # M-11: count the failure toward the per-account lockout.
@@ -386,6 +391,7 @@ class MFAConfirmView(APIView):
         device.confirmed_at = timezone.now()
         device.backup_codes = hashed_codes
         device.save(update_fields=["confirmed", "confirmed_at", "backup_codes"])
+        device.reencrypt_legacy_secret()
 
         logger.info("MFA confirmed for user %s", user.pk)
 
@@ -535,10 +541,12 @@ class MFAVerifyView(APIView):
                         # Treat replay exactly like a wrong code — don't reveal why.
                         pass
                     else:
-                        totp = pyotp.TOTP(device.secret)
-                        verified = totp.verify(code, valid_window=1)
+                        if device.secret:
+                            totp = pyotp.TOTP(device.secret)
+                            verified = totp.verify(code, valid_window=1)
                         if verified:
                             _record_totp_used(user.pk, code)
+                            device.reencrypt_legacy_secret()
             except UserTOTPDevice.DoesNotExist:
                 pass
 
@@ -656,7 +664,7 @@ class MFADisableView(APIView):
         authed = False
         if password:
             authed = user.check_password(password)
-        if not authed and code and device.confirmed:
+        if not authed and code and device.confirmed and device.secret:
             totp = pyotp.TOTP(device.secret)
             authed = totp.verify(code, valid_window=1)
 

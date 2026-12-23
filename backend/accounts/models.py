@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import hmac
 import secrets
 from datetime import timedelta
 from decimal import Decimal
@@ -1040,9 +1042,22 @@ class PartnerCashReceipt(models.Model):
 
 
 class WalletVoucher(models.Model):
-    """Single-use wallet credit voucher.  Created by admins; redeemed by customers."""
+    """Single-use wallet credit voucher.  Created by admins; redeemed by customers.
 
-    code = models.CharField(max_length=32, unique=True, db_index=True)
+    Heavy28-D: only an HMAC of the code is stored. The code is a 10-char
+    bearer credential (whoever knows it credits a wallet); plaintext at
+    rest meant a DB/backup leak yielded every unused voucher, and plain
+    SHA-256 of a 10-char code is offline-brute-forceable, so the digest
+    is HMAC-SHA256 keyed by SECRET_KEY (same pattern as customer OTPs).
+    The raw code exists transiently on the minting instance (``.code``)
+    and in the one mint response; ``code_hint`` keeps the masked form
+    (first/last 2) so admins can still identify a row. Rotating
+    SECRET_KEY invalidates outstanding vouchers (wallet OFF; revoke and
+    re-mint after a rotation).
+    """
+
+    code_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    code_hint = models.CharField(max_length=32, blank=True, default="")
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     note = models.CharField(max_length=200, blank=True)
     is_used = models.BooleanField(default=False, db_index=True)
@@ -1064,7 +1079,40 @@ class WalletVoucher(models.Model):
         ordering = ("-created_at",)
 
     def __str__(self) -> str:
-        return f"Voucher {self.code} ({self.amount})"
+        return f"Voucher {self.masked_code} ({self.amount})"
+
+    @staticmethod
+    def hash_code(raw) -> str:
+        from django.conf import settings as _settings
+
+        normalized = str(raw or "").strip().upper()
+        return hmac.new(
+            str(_settings.SECRET_KEY).encode("utf-8"),
+            f"wallet-voucher:{normalized}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    @staticmethod
+    def _mask(raw) -> str:
+        code = str(raw or "")
+        if len(code) <= 4:
+            return "*" * len(code)
+        return f"{code[:2]}{'*' * (len(code) - 4)}{code[-2:]}"
+
+    @property
+    def code(self) -> str:
+        return getattr(self, "_raw_code", "")
+
+    @code.setter
+    def code(self, raw) -> None:
+        normalized = str(raw or "").strip().upper()
+        self._raw_code = normalized
+        self.code_hash = self.hash_code(normalized) if normalized else ""
+        self.code_hint = self._mask(normalized)
+
+    @property
+    def masked_code(self) -> str:
+        return self.code_hint or self._mask(getattr(self, "_raw_code", ""))
 
     @staticmethod
     def generate_code(length: int = 10) -> str:
@@ -1078,7 +1126,8 @@ class WalletVoucher(models.Model):
         chars = string.ascii_uppercase + string.digits
         while True:
             code = "".join(secrets.choice(chars) for _ in range(length))
-            if not WalletVoucher.objects.filter(code=code).exists():
+            if not WalletVoucher.objects.filter(
+                    code_hash=WalletVoucher.hash_code(code)).exists():
                 return code
 
 
@@ -1093,8 +1142,9 @@ class VoucherBatch(models.Model):
     fail inside the create transaction, and the stored `result` lets the retry replay the
     ORIGINAL batch's response instead of minting again.
 
-    `result` holds the same payload the endpoint returns (created count, codes, amount,
-    expiry). The voucher codes are bearer credentials — they already live in the DB as
+    `result` holds the replay payload (created count, amount, expiry, voucher
+    ids) with `codes` EMPTY: heavy28-D codes are shown once at mint and never
+    persisted, so a replay cannot re-show them. The voucher codes are bearer credentials — they already live in the DB as
     WalletVoucher rows; like those, this row is never logged. Lives in the public schema.
     """
 
@@ -2583,7 +2633,10 @@ class UserTOTPDevice(models.Model):
         related_name="totp_device",
     )
     # pyotp.random_base32() secret — base32, never stored in logs.
-    secret = models.CharField(max_length=64)
+    # Heavy28-D: Fernet-encrypted pyotp secret; never logged. Legacy
+    # rows may hold plaintext until lazy re-encryption on next
+    # successful confirm/verify (see `secret` property below).
+    secret_encrypted = models.CharField(max_length=255)
     # False until the user completes the confirm step by verifying a live TOTP code.
     confirmed = models.BooleanField(default=False)
     # JSON list of make_password()-hashed single-use backup codes.
@@ -2599,6 +2652,68 @@ class UserTOTPDevice(models.Model):
     def __str__(self) -> str:
         state = "confirmed" if self.confirmed else "pending"
         return f"TOTPDevice({self.user_id}, {state})"
+
+    # Heavy28-D: the TOTP secret must be reversible (pyotp needs it), so
+    # it cannot be hashed like a bearer token -- encrypt it at rest
+    # instead. Key: TOTP_SECRET_ENCRYPTION_KEY (a Fernet key) when set,
+    # else derived from SECRET_KEY. A DB-only leak no longer yields
+    # live second factors; DB + key custody is the residual (set the
+    # dedicated key in the host env and keep it out of DB backups).
+    # Rotating the key without re-enrolling devices breaks MFA verify.
+    _SECRET_PREFIX = "enc:v1:"
+
+    @staticmethod
+    def _fernet():
+        from cryptography.fernet import Fernet
+        from django.conf import settings as _settings
+
+        configured = str(
+            getattr(_settings, "TOTP_SECRET_ENCRYPTION_KEY", "") or ""
+        ).strip()
+        if configured:
+            return Fernet(configured.encode("utf-8"))
+        derived = hashlib.sha256(
+            f"totp-secret:{_settings.SECRET_KEY}".encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(derived))
+
+    @property
+    def secret_is_legacy_plaintext(self) -> bool:
+        stored = self.secret_encrypted or ""
+        return bool(stored) and not stored.startswith(self._SECRET_PREFIX)
+
+    @property
+    def secret(self) -> str:
+        stored = self.secret_encrypted or ""
+        if not stored:
+            return ""
+        if not stored.startswith(self._SECRET_PREFIX):
+            return stored  # legacy plaintext row, pre-heavy28-D
+        try:
+            return self._fernet().decrypt(
+                stored[len(self._SECRET_PREFIX):].encode("utf-8")
+            ).decode("utf-8")
+        except Exception:  # noqa: BLE001 - wrong/rotated key: unusable
+            return ""
+
+    @secret.setter
+    def secret(self, raw) -> None:
+        raw = str(raw or "")
+        if not raw:
+            self.secret_encrypted = ""
+            return
+        token = self._fernet().encrypt(raw.encode("utf-8")).decode("utf-8")
+        self.secret_encrypted = f"{self._SECRET_PREFIX}{token}"
+
+    def reencrypt_legacy_secret(self) -> bool:
+        """Lazy-migrate a plaintext row to ciphertext. Best-effort."""
+        if not self.pk or not self.secret_is_legacy_plaintext:
+            return False
+        try:
+            self.secret = self.secret_encrypted
+            self.save(update_fields=["secret_encrypted"])
+            return True
+        except Exception:  # noqa: BLE001 - never break the auth path
+            return False
 
     # ── Backup code helpers ────────────────────────────────────────────────────
 
