@@ -266,12 +266,9 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     earned_today_raw = Decimal("0")
     deliveries_today = 0
     for _job_tenant_id, _delivered_at, _payout, _payout_eff in today_rows:
-        # Next30 C carried: a future-dated delivered_at (clock
-        # drift / legacy write) counted in today before the
-        # delivery happened. Beyond the 5-min skew it is not
-        # today yet; lifetime earned above is untouched.
-        if _delivered_at > now + _td(minutes=5):
-            continue
+        # Next30 C: today is a tenant-local calendar-date bucket
+        # (r10 tzdata) -- a same-local-day future stamp still
+        # belongs to today; tomorrow-local fails date equality.
         if _job_tenant_id not in _tz_cache:
             _tz_cache[_job_tenant_id] = _tenant_timezone(_job_tenant_id)
         if _is_tenant_today(_delivered_at, _tz_cache[_job_tenant_id], now):
