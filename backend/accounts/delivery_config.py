@@ -24,10 +24,29 @@ _ZERO = Decimal("0.00")
 
 
 def _money(value) -> Decimal:
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return _ZERO
     try:
-        return Decimal(str(value or "0")).quantize(_CENT, rounding=ROUND_HALF_UP)
+        amount = Decimal(str(value or "0")).quantize(
+            _CENT, rounding=ROUND_HALF_UP)
     except Exception:
         return _ZERO
+    return amount if amount.is_finite() else _ZERO
+
+
+def _cfg_money(value, default) -> Decimal:
+    """Cfg money with default fallback (next15 C): an invalid cfg
+    value must not silently become 0 pay."""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return Decimal(default)
+    try:
+        amount = Decimal(str(value).strip()).quantize(
+            _CENT, rounding=ROUND_HALF_UP)
+    except Exception:
+        return Decimal(default)
+    return amount if amount.is_finite() else Decimal(default)
 
 
 def _config_row():
@@ -108,7 +127,8 @@ def load_config() -> dict:
 
 def driver_min_payout(cfg=None) -> Decimal:
     if cfg is not None:
-        return max(_ZERO, _money(cfg.get("driver_min_payout", "10")))
+        return max(_ZERO, _cfg_money(cfg.get("driver_min_payout", "10"),
+                                     "10.00"))
     row = _config_row()
     if row is not None:
         return max(_ZERO, _money(row.driver_min_payout))
@@ -127,17 +147,11 @@ def driver_min_payout_funder(cfg=None) -> str:
 
 def noshow_wait_minutes(cfg=None) -> int:
     if cfg is not None:
-        try:
-            return max(0, int(cfg.get("noshow_wait_minutes", 10)))
-        except (TypeError, ValueError):
-            return 10
+        return _as_int(cfg.get("noshow_wait_minutes", 10), 10)
     row = _config_row()
     value = row.delivery_noshow_wait_minutes if row is not None else _setting(
         "DELIVERY_NOSHOW_WAIT_MINUTES", 10)
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return 10
+    return _as_int(value, 10)
 
 
 def noshow_payout_rule(cfg=None) -> str:
@@ -152,7 +166,8 @@ def noshow_payout_rule(cfg=None) -> str:
 
 def return_payout_pct(cfg=None) -> Decimal:
     if cfg is not None:
-        return min(Decimal("100.00"), max(_ZERO, _money(cfg.get("return_payout_pct", "50"))))
+        return min(Decimal("100.00"), max(
+            _ZERO, _cfg_money(cfg.get("return_payout_pct", "50"), "50.00")))
     row = _config_row()
     value = row.delivery_return_payout_pct if row is not None else _setting(
         "DELIVERY_RETURN_PAYOUT_PCT", "50")
@@ -162,44 +177,31 @@ def return_payout_pct(cfg=None) -> Decimal:
 
 def release_exclusion_minutes(cfg=None) -> int:
     if cfg is not None:
-        try:
-            return max(0, int(cfg.get("release_exclusion_minutes", 10)))
-        except (TypeError, ValueError):
-            return 10
+        return _as_int(cfg.get("release_exclusion_minutes", 10), 10)
     row = _config_row()
     value = row.delivery_release_exclusion_minutes if row is not None else _setting(
         "DELIVERY_RELEASE_EXCLUSION_MINUTES", 10)
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return 10
+    return _as_int(value, 10)
 
 
 def pickup_gps_radius_km(cfg=None) -> float:
     if cfg is not None:
-        try:
-            return max(0.0, float(cfg.get("pickup_gps_radius_km", 0.5)))
-        except (TypeError, ValueError):
-            return 0.5
+        return _as_float(cfg.get("pickup_gps_radius_km", 0.5), 0.5)
     row = _config_row()
     value = row.delivery_pickup_gps_radius_km if row is not None else _setting(
         "DELIVERY_PICKUP_GPS_RADIUS_KM", "0.5")
-    try:
-        return max(0.0, float(value))
-    except (TypeError, ValueError):
-        return 0.5
+    return _as_float(value, 0.5)
 
 
 def pickup_code_required(cfg=None) -> bool:
+    # Next15 C carried: cfg "false" bool()-coerced to True, so the
+    # pickup code stayed required after being switched off.
     if cfg is not None:
-        return bool(cfg.get("pickup_code_required", True))
+        return _as_bool(cfg.get("pickup_code_required", True), True)
     row = _config_row()
     if row is not None:
         return bool(row.delivery_pickup_code_required)
-    value = _setting("DELIVERY_PICKUP_CODE_REQUIRED", True)
-    if isinstance(value, str):
-        return value.strip().lower() not in ("0", "false", "no", "off", "")
-    return bool(value)
+    return _as_bool(_setting("DELIVERY_PICKUP_CODE_REQUIRED", True), True)
 
 
 
@@ -218,23 +220,58 @@ def _cfg_value(cfg, key, row_attr, setting_name, default):
 
 
 def _as_int(value, default, minimum=0):
-    try:
-        return max(minimum, int(value))
-    except (TypeError, ValueError):
+    # Next15 C carried: int(True) read max_active_jobs as 1 and
+    # int(1.9) truncated config. Bool/fractional/list cfg values
+    # fall back to the flagged default; digit strings (env) parse.
+    if isinstance(value, bool):
         return default
+    if isinstance(value, float):
+        if not value.is_integer():
+            return default
+        value = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not (text.lstrip("-").isascii() and text.lstrip("-").isdigit()):
+            return default
+        value = int(text)
+    elif not isinstance(value, int):
+        return default
+    return max(minimum, value)
 
 
 def _as_float(value, default, minimum=0.0):
+    # Next15 C carried: float(True) read min_driver_rating as 1.0
+    # (gate effectively off) / dispatch radius as 1 km, and
+    # non-finite floats propagated. Invalid falls back to default.
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return default
     try:
-        return max(minimum, float(value))
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(parsed):
+        return default
+    return max(minimum, parsed)
 
 
 def _as_bool(value, default):
+    # Next15 C carried: bool(["x"]) enabled shift enforcement and
+    # bool("false")-style cfg values flipped gates. Only real
+    # bools, 0/1 and recognised env strings count.
+    if isinstance(value, bool):
+        return value
     if isinstance(value, str):
-        return value.strip().lower() not in ("0", "false", "no", "off", "")
-    return default if value is None else bool(value)
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off", ""):
+            return False
+        return default
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return default
 
 
 def max_active_jobs(cfg=None) -> int:
@@ -319,13 +356,15 @@ def shift_reminder_minutes(cfg=None) -> int:
 
 
 def support_phone(cfg=None) -> str:
-    return str(_cfg_value(cfg, "support_phone", "delivery_support_phone",
-                          "DELIVERY_SUPPORT_PHONE", "") or "").strip()
+    value = _cfg_value(cfg, "support_phone", "delivery_support_phone",
+                       "DELIVERY_SUPPORT_PHONE", "")
+    return value.strip() if isinstance(value, str) else ""
 
 
 def support_whatsapp(cfg=None) -> str:
-    return str(_cfg_value(cfg, "support_whatsapp", "delivery_support_whatsapp",
-                          "DELIVERY_SUPPORT_WHATSAPP", "") or "").strip()
+    value = _cfg_value(cfg, "support_whatsapp", "delivery_support_whatsapp",
+                       "DELIVERY_SUPPORT_WHATSAPP", "")
+    return value.strip() if isinstance(value, str) else ""
 
 
 def zone_polygon_enforced(cfg=None) -> bool:
