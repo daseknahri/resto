@@ -718,8 +718,9 @@
               {{ t('waiterPage.paidSoFar', { paid: formatCurrency(o.amount_paid, o.currency), left: formatCurrency(o.outstanding, o.currency) }) }}
             </p>
             <!-- Next21 B carried: refund-due drawer (see WaiterOrderCard). -->
-            <p v-if="Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
+            <p v-if="Number.isFinite(Number(o.refund_due)) && Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
               {{ t('ownerOrders.refundDue', { amount: formatCurrency(o.refund_due, o.currency) }) }}<span v-if="refundDueSplit(o)"> ({{ refundDueSplit(o) }})</span>
+              <button type="button" class="ms-1 underline" data-testid="refund-handed-back" @click.stop="markRefundHandedBack(o)">{{ t('ownerOrders.refundHandedBack') }}</button>
             </p>
           </div>
         </div>
@@ -2100,7 +2101,7 @@ const refundDueSplit = (o) => {
   const by = o?.refund_due_by_method;
   if (!by || typeof by !== 'object') return '';
   return Object.entries(by)
-    .filter(([, v]) => Number(v) > 0)
+    .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
     .map(([method, v]) => `${method} ${formatCurrency(v, o.currency)}`)
     .join(' \u00b7 ');
 };
@@ -2359,6 +2360,19 @@ onUnmounted(() => { if (_trackPoll) clearInterval(_trackPoll); });
 // Customer trust ratings are no longer submitted from the owner dashboard — only
 // the staff/waiter who served the customer rates them (see the waiter view).
 const settlingOrderId = ref(null);
+
+// Next22 B carried: record the cancel refund handed back to the
+// customer; the drawer line clears from the response payload.
+const markRefundHandedBack = async (o) => {
+  try {
+    const res = await api.post(`/staff/orders/${o.id}/refund-handed-back/`, {});
+    o.refund_due = res.data.refund_due;
+    o.refund_due_by_method = res.data.refund_due_by_method;
+    toast.show(t("ownerOrders.refundHandedBack"), "success");
+  } catch {
+    toast.show(t("ownerOrders.markPaidFailed"), "error");
+  }
+};
 // R11-01: the cashier modal emits { order, cashAmount } — the cash
 // remainder collected at the table travels as cash_amount so mark-paid
 // can record the leg and settle in one call. A bare order (old callers)

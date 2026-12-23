@@ -122,7 +122,7 @@
            refund_due in the staff payload; no FE surface rendered
            it, so cash/card cancel refunds owed back to the customer
            stayed invisible where staff work. -->
-      <p v-if="Number(order.refund_due) > 0" class="mt-0.5 text-[11px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
+      <p v-if="Number.isFinite(Number(order.refund_due)) && Number(order.refund_due) > 0" class="mt-0.5 text-[11px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
         {{ t('ownerOrders.refundDue', { amount: fmtOrderPrice(order.refund_due, order.currency) }) }}<span v-if="refundDueSplit"> ({{ refundDueSplit }})</span>
       </p>
     </div>
@@ -256,7 +256,7 @@ const refundDueSplit = computed(() => {
   const by = props.order?.refund_due_by_method;
   if (!by || typeof by !== 'object') return '';
   return Object.entries(by)
-    .filter(([, v]) => Number(v) > 0)
+    .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
     .map(([method, v]) => `${method} ${props.fmtOrderPrice(v, props.order.currency)}`)
     .join(' \u00b7 ');
 });
