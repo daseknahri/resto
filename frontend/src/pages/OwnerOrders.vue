@@ -720,7 +720,7 @@
             <!-- Next21 B carried: refund-due drawer (see WaiterOrderCard). -->
             <p v-if="Number.isFinite(Number(o.refund_due)) && Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
               {{ t('ownerOrders.refundDue', { amount: formatCurrency(o.refund_due, o.currency) }) }}<span v-if="refundDueSplit(o)"> ({{ refundDueSplit(o) }})</span>
-              <button type="button" class="ms-1 underline" data-testid="refund-handed-back" @click.stop="markRefundHandedBack(o)">{{ t('ownerOrders.refundHandedBack') }}</button>
+              <button type="button" class="ms-1 underline disabled:opacity-50" data-testid="refund-handed-back" :disabled="refundHandingBackIds.has(o.id)" @click.stop="markRefundHandedBack(o)">{{ t('ownerOrders.refundHandedBack') }}</button>
             </p>
           </div>
         </div>
@@ -2363,7 +2363,11 @@ const settlingOrderId = ref(null);
 
 // Next22 B carried: record the cancel refund handed back to the
 // customer; the drawer line clears from the response payload.
+// Next24 B carried: double-tap guard (waiter card parity).
+const refundHandingBackIds = ref(new Set());
 const markRefundHandedBack = async (o) => {
+  if (refundHandingBackIds.value.has(o.id)) return;
+  refundHandingBackIds.value = new Set([...refundHandingBackIds.value, o.id]);
   try {
     const res = await api.post(`/staff/orders/${o.id}/refund-handed-back/`, {});
     o.refund_due = res.data.refund_due;
@@ -2371,6 +2375,10 @@ const markRefundHandedBack = async (o) => {
     toast.show(t("ownerOrders.refundHandedBack"), "success");
   } catch {
     toast.show(t("ownerOrders.markPaidFailed"), "error");
+  } finally {
+    const next = new Set(refundHandingBackIds.value);
+    next.delete(o.id);
+    refundHandingBackIds.value = next;
   }
 };
 // R11-01: the cashier modal emits { order, cashAmount } — the cash
