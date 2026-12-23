@@ -57,7 +57,9 @@ async function load() {
     // keep the panel hidden rather than showing an empty bill.
     session.value = data?.bill ? data : null;
   } catch {
-    session.value = null;
+    // Uiux23C: a transient poll failure (lift wifi, tunnel) must not
+    // make the guest's bill vanish mid-meal; keep the last payload.
+    // First-load failure still renders nothing (session stays null).
   }
 }
 
@@ -125,14 +127,15 @@ watch(() => props.tableSlug, load);
     data-testid="guest-table-bill"
   >
     <header class="flex flex-wrap items-center justify-between gap-2">
-      <h3 class="text-sm font-bold text-slate-100">
+      <h3 class="min-w-0 text-sm font-bold text-slate-100 break-words">
         {{ session.table_label }} ·
         {{ t(`tableSession.state_${session.status}`) }}
       </h3>
       <button
         type="button"
-        class="ui-touch-target rounded-lg bg-slate-700 px-3 text-xs font-semibold text-white"
+        class="ui-touch-target rounded-lg bg-slate-700 px-3 text-xs font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
         :disabled="busy"
+        :aria-busy="busy"
         @click="load"
       >
         {{ t("common.refresh") }}
@@ -160,30 +163,30 @@ watch(() => props.tableSlug, load);
         class="rounded-xl border border-slate-800 bg-slate-950/40 p-3"
       >
         <p class="flex items-center justify-between text-xs font-semibold text-slate-300">
-          <span>
+          <span class="min-w-0 truncate">
             {{ t("tableSession.round", { n: round.round_number }) }}
             <span
               v-if="round.confirm_state === 'pending_confirm'"
               class="ms-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
             >{{ t("tableSession.guestPendingBadge") }}</span>
           </span>
-          <span class="tabular-nums">{{ formatPrice(Number(round.total)) }}</span>
+          <span class="shrink-0 tabular-nums">{{ formatPrice(Number(round.total)) }}</span>
         </p>
         <ul class="mt-1.5 space-y-0.5">
           <li
             v-for="item in round.items"
             :key="item.id"
-            class="flex items-center justify-between text-xs text-slate-400"
+            class="flex items-center justify-between gap-2 text-xs text-slate-400"
             :class="{ 'line-through opacity-60': item.is_voided || item.is_comped }"
           >
-            <span>{{ item.qty }} × {{ item.dish_name }}</span>
-            <span class="tabular-nums">{{ formatPrice(Number(item.amount)) }}</span>
+            <span class="min-w-0 truncate">{{ item.qty }} × {{ item.dish_name }}</span>
+            <span class="shrink-0 tabular-nums">{{ formatPrice(Number(item.amount)) }}</span>
           </li>
         </ul>
       </li>
     </ul>
 
-    <dl class="space-y-1 border-t border-slate-800 pt-3 text-sm">
+    <dl class="space-y-1 border-t border-slate-800 pt-3 text-sm" aria-live="polite">
       <div class="flex justify-between text-slate-300">
         <dt>{{ t("tableSession.bill") }}</dt>
         <dd class="tabular-nums">{{ formatPrice(Number(bill.total)) }}</dd>

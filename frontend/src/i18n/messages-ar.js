@@ -5548,6 +5548,7 @@ Object.assign(arabicMessages, {
     tableOrders_other: "{n} \u0637\u0644\u0628\u0627\u062a",
     splitAmount: "\u0627\u0644\u0645\u0628\u0644\u063a",
     splitHint: "\u0627\u062a\u0631\u0643 \u0627\u0644\u0645\u0628\u0644\u063a \u0643\u0627\u0645\u0644\u0627\u064b\u060c \u0623\u0648 \u0623\u062f\u062e\u0644 \u0645\u0627 \u064a\u062f\u0641\u0639\u0647 \u0647\u0630\u0627 \u0627\u0644\u0636\u064a\u0641.",
+  splitAmountInvalid: "أدخل مبلغا أكبر من 0 وحتى {amount} — تبقى أزرار التقسيم معطلة حتى ذلك الحين.",
     seatPickerLabel: "\u0645\u0642\u0639\u062f",
     seatUnassigned: "\u0628\u062f\u0648\u0646 \u0645\u0642\u0639\u062f",
     splitBySeat: "\u062a\u0642\u0633\u064a\u0645 \u062d\u0633\u0628 \u0627\u0644\u0645\u0642\u0639\u062f",
@@ -7593,7 +7594,18 @@ photoImport: {
     "guestPendingTotal": "في انتظار التأكيد",
     "guestPayWallet": "ادفع حصتي بالمحفظة ({amount})",
     "guestPayWaiter": "يمكنك أيضا الدفع للنادل نقدا أو بالبطاقة عند الطاولة.",
-    "guestSignInToPay": "سجل الدخول للدفع بالمحفظة، أو ادفع للنادل عند الطاولة."
+    "guestSignInToPay": "سجل الدخول للدفع بالمحفظة، أو ادفع للنادل عند الطاولة.",
+    "pickItemsFirst": "اختر صنفا واحدا على الأقل للدفع عنه.",
+    "sharesInvalid": "عدد الحصص يجب أن يكون عددا صحيحا بين 2 و50.",
+    "showSplitFirst": "اعرض التقسيم أولا لترى كل مبلغ قبل قبض المال.",
+    "pickSeatToPay": "المس مقعدا أعلاه لقبض دفع ذلك المقعد.",
+    "queuedOffline": "حفظ دون اتصال — ستتم المزامنة عند عودة الاتصال. لا تقبض المال مرتين.",
+    "actionFailed": "لم يتم ذلك. تحقق من الطاولة وحاول مرة أخرى.",
+    "alreadyPaid": "هذا الحساب مدفوع بالفعل.",
+    "roundRejected": "مرفوضة",
+    "noBillableItems": "لم تبق أصناف للاختيار في هذا الحساب.",
+    "seatLabel": "المقعد {n}",
+    "shareLabel": "الحصة {n}"
   },
 });
 export default arabicMessages;

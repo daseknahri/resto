@@ -21,7 +21,7 @@
            full price, so the visible lines did not sum to the outstanding
            header and the customer saw a removed dish charged). Mirrors the
            comped-line treatment above. -->
-      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> <span :class="(item.is_comped || item.is_voided) ? 'text-slate-500 line-through' : ''">{{ item.dish_name }}</span> <span v-if="item.is_voided" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-red-500/40 bg-red-500/10 px-1.5 py-px text-[10px] font-semibold text-red-300">{{ t('waiterPage.voidedBadge') }}</span> <span v-else-if="item.is_comped" class="ml-1 inline-flex shrink-0 items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></span>
+      <span class="min-w-0 truncate text-slate-300"><span class="text-slate-500">{{ item.qty }}×</span> <span :class="(item.is_comped || item.is_voided) ? 'text-slate-500 line-through' : ''">{{ item.dish_name }}</span> <span v-if="item.is_voided" class="ms-1 inline-flex shrink-0 items-center rounded-full border border-red-500/40 bg-red-500/10 px-1.5 py-px text-[10px] font-semibold text-red-300">{{ t('waiterPage.voidedBadge') }}</span> <span v-else-if="item.is_comped" class="ms-1 inline-flex shrink-0 items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></span>
       <span class="shrink-0 tabular-nums" :class="(item.is_comped || item.is_voided) ? 'text-slate-500' : 'text-slate-400'">{{ fmtOrderPrice((item.is_comped || item.is_voided) ? 0 : (item.subtotal ?? item.unit_price * item.qty), order.currency) }}</span>
     </li>
   </ul>
@@ -51,27 +51,27 @@
       <div
         v-for="seat in seatGroups"
         :key="seat.seat"
-        class="flex items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-2"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-2"
       >
         <div class="min-w-0 flex-1">
-          <p class="text-xs font-semibold text-slate-200">{{ seatGroupLabel(seat) }} <span v-if="isSeatFullyComped(seat)" class="ml-1 inline-flex items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></p>
+          <p class="text-xs font-semibold text-slate-200">{{ seatGroupLabel(seat) }} <span v-if="isSeatFullyComped(seat)" class="ms-1 inline-flex items-center rounded-full border border-slate-600/70 bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-400">{{ t('waiterPage.compedBadge') }}</span></p>
           <p class="text-[10px] text-slate-500">{{ seat.items.length === 1 ? t('waiterPage.seatItemsCount_one', { n: seat.items.length }) : t('waiterPage.seatItemsCount_other', { n: seat.items.length }) }}</p>
         </div>
-        <div class="flex shrink-0 items-center gap-1.5">
+        <div class="flex w-full shrink-0 items-center gap-1.5 sm:w-auto">
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60 disabled:opacity-50"
+            class="ui-press ui-touch-target min-w-0 flex-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60 disabled:opacity-50"
             :disabled="busy || seatPayableAmount(seat) <= 0"
-            @click="emit('payCashForSeat', seat)"
+            type="button" @click="emit('payCashForSeat', seat)"
           >{{ t('waiterPage.payCash') }}</button>
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 disabled:opacity-50"
+            class="ui-press ui-touch-target min-w-0 flex-1 rounded-lg border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]/60 disabled:opacity-50"
             :disabled="busy || seatPayableAmount(seat) <= 0"
-            @click="emit('payWalletForSeat', seat)"
+            type="button" @click="emit('payWalletForSeat', seat)"
           >{{ t('waiterPage.payWalletForSeat') }}</button>
           <button
-            class="ui-press ui-touch-target shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-300 transition-colors hover:border-sky-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500/60 disabled:opacity-50"
+            class="ui-press ui-touch-target min-w-0 flex-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-300 transition-colors hover:border-sky-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500/60 disabled:opacity-50"
             :disabled="busy || seatPayableAmount(seat) <= 0"
-            @click="emit('payCardForSeat', seat)"
+            type="button" @click="emit('payCardForSeat', seat)"
           >{{ t('dailyReady.payCard') }}</button>
         </div>
       </div>
@@ -109,6 +109,7 @@
          closed without clearing it). The split-section Cash button below passes
          nothing and keeps the typed partial. -->
     <button
+      type="button"
       class="ui-press ui-touch-target w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-4 text-emerald-300 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
       :disabled="busy"
       @click="emit('payCash', 'full')"
@@ -118,6 +119,7 @@
     </button>
     <!-- Secondary CTA: Wallet — equally prominent -->
     <button
+      type="button"
       class="ui-press ui-touch-target w-full flex items-center justify-center gap-2 rounded-xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-4 py-4 text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] hover:bg-[var(--color-secondary)]/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
       :disabled="busy"
       @click="emit('payWallet')"
@@ -127,6 +129,7 @@
     </button>
     <!-- Card (TPE) — recording only, never enters the cash drawer -->
     <button
+      type="button"
       class="ui-press ui-touch-target w-full flex items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-4 text-sky-300 transition-colors hover:border-sky-400 hover:bg-sky-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
       :disabled="busy"
       @click="emit('payCard', 'full')"
@@ -170,12 +173,18 @@
           :max="settleOutstanding(order)"
           class="w-full rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-[var(--color-secondary)] focus:outline-none"
           :disabled="busy"
+          :aria-invalid="!splitAmountValid"
+          aria-describedby="settle-split-hint"
         />
-        <p class="text-[11px] text-slate-500">{{ t('waiterPage.splitHint') }}</p>
+        <p id="settle-split-hint" class="text-[11px] leading-relaxed" :class="splitAmountValid ? 'text-slate-500' : 'text-amber-300'" :role="splitAmountValid ? undefined : 'alert'">
+          {{ splitAmountValid ? t('waiterPage.splitHint') : t('waiterPage.splitAmountInvalid', { amount: fmtOrderPrice(settleOutstanding(order), order.currency) }) }}
+        </p>
         <div class="grid grid-cols-3 gap-2 pt-1">
           <button
             class="ui-press ui-touch-target flex flex-col items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-3 text-emerald-300 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-            :disabled="busy"
+            type="button"
+            data-testid="split-pay"
+            :disabled="busy || !splitAmountValid"
             @click="emit('payCash')"
           >
             <span class="text-xl" aria-hidden="true">💵</span>
@@ -183,7 +192,9 @@
           </button>
           <button
             class="ui-press ui-touch-target flex flex-col items-center gap-1 rounded-xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 px-3 py-3 text-[var(--color-secondary)] transition-colors hover:border-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
-            :disabled="busy"
+            type="button"
+            data-testid="split-pay"
+            :disabled="busy || !splitAmountValid"
             @click="emit('payWallet')"
           >
             <span class="text-xl" aria-hidden="true">💳</span>
@@ -191,7 +202,9 @@
           </button>
           <button
             class="ui-press ui-touch-target flex flex-col items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-3 text-sky-300 transition-colors hover:border-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
-            :disabled="busy"
+            type="button"
+            data-testid="split-pay"
+            :disabled="busy || !splitAmountValid"
             @click="emit('payCard')"
           >
             <span class="text-sm font-semibold">{{ t('dailyReady.payCard') }}</span>
@@ -202,6 +215,7 @@
   </template>
 
   <button
+    type="button"
     class="ui-press ui-touch-target w-full px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 focus-visible:outline-none"
     :disabled="busy"
     @click="emit('close')"
@@ -226,11 +240,12 @@
 // exact same values. `cashChange` (a parent computed) and `settleOutstanding` /
 // `fmtOrderPrice` / `seatGroupLabel` (parent helpers) come in as props. Actions are
 // emits: close / loadSeatGroups / payCash / payWallet / payCashForSeat / payWalletForSeat.
+import { computed } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** The order being settled (settleChooser). */
   order: { type: Object, required: true },
   /** Per-seat groupings from the seat-split fetch (seatGroups). */
@@ -295,6 +310,15 @@ const seatPayableAmount = (seat) => {
 
 // Preserve the parent's inline toggle handler verbatim: flip the mode, and when
 // turning it ON, ask the parent to (re)load the seat groups.
+// Uiux23C: the parent resolves an empty/<=0 split amount to the FULL
+// outstanding balance, so an invalid split amount must never reach a
+// tender tap. Valid = a number in (0, outstanding].
+const splitAmountValid = computed(() => {
+  const amt = Number(splitAmount.value);
+  return Number.isFinite(amt) && amt > 0
+    && amt <= props.settleOutstanding(props.order) + 0.005;
+});
+
 const toggleSeatSplit = () => {
   splitBySeatMode.value = !splitBySeatMode.value;
   if (splitBySeatMode.value) emit('loadSeatGroups');

@@ -8,7 +8,7 @@
           <h1 class="ui-display text-2xl font-bold tracking-tight text-white sm:text-3xl">{{ t("zReport.title") }}</h1>
           <p class="ui-subtle">{{ t("zReport.description") }}</p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 print:hidden">
           <!-- Date picker -->
           <label class="flex items-center gap-1.5 text-xs text-slate-400">
             <span>{{ t("zReport.date") }}</span>
@@ -124,8 +124,17 @@
     </div>
 
     <!-- Error -->
-    <div v-if="error" role="alert" class="mx-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-      {{ error }}
+    <div v-if="error" role="alert" class="mx-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300 print:hidden">
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="ui-btn-outline ui-press inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs"
+        :disabled="loading"
+        @click="fetchReport"
+      >
+        <AppIcon name="refresh" class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t("zReport.retry") }}
+      </button>
     </div>
 
     <!-- Loading skeleton -->
@@ -537,7 +546,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from "vue";
+import { ref, onMounted, computed, nextTick } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
@@ -688,6 +697,7 @@ const fetchReport = async () => {
     report.value = reportResp.data;
     voidsExpanded.value = true;
     compsExpanded.value = true;
+    laborExpanded.value = true;
   } catch (err) {
     error.value = err?.response?.data?.detail || t("zReport.loadFailed");
   } finally {
@@ -721,7 +731,13 @@ const downloadCsv = async () => {
   }
 };
 
-const printReport = () => {
+const printReport = async () => {
+  // Uiux23C: a collapsed section must not print as a missing section
+  // of the Z -- expand everything, let it render, then print.
+  voidsExpanded.value = true;
+  compsExpanded.value = true;
+  laborExpanded.value = true;
+  await nextTick();
   window.print();
 };
 

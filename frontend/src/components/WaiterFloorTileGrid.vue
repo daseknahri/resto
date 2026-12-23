@@ -9,7 +9,7 @@
       class="ui-press ui-touch-target relative flex min-h-[120px] flex-col items-start gap-1 overflow-hidden rounded-2xl border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
       :class="floorTileClass(tile.tableStatus)"
       :aria-label="t('waiterPage.floorTileAriaLabel', { label: tile.tableLabel, status: t(`waiterPage.tableStatus_${tile.tableStatus}`) })"
-      :aria-pressed="expandedKey === tile.tableKey"
+      :aria-expanded="expandedKey === tile.tableKey"
       @click="emit('toggle', tile)"
     >
       <!-- "Ready to serve" pulse ring — overlays the status dot when food is ready -->
@@ -24,16 +24,17 @@
       </span>
       <!-- Status dot (hidden when ready pulse is shown) -->
       <span
+        v-else
         class="absolute end-2.5 top-2.5 h-2.5 w-2.5 rounded-full"
         :class="floorDotClass(tile.tableStatus)"
         aria-hidden="true"
       />
 
       <!-- Table label + active order count -->
-      <span class="pe-4 text-base font-bold leading-tight text-white">{{ tile.tableLabel }}</span>
+      <span class="min-w-0 pe-4 text-base font-bold leading-tight text-white break-words">{{ tile.tableLabel }}</span>
       <span
         v-if="tile.orders.length > 0"
-        class="ms-auto me-6 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[9px] font-bold tabular-nums text-amber-300"
+        class="ms-auto me-6 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-bold tabular-nums text-amber-300"
         :title="tile.orders.length === 1 ? t('waiterPage.floorOrderCount_one', { n: tile.orders.length }) : t('waiterPage.floorOrderCount_other', { n: tile.orders.length })"
       >{{ tile.orders.length }}</span>
 
@@ -60,7 +61,7 @@
         </span>
         <span
           v-if="tile.longestElapsedLabel"
-          class="rounded-full border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums"
+          class="rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
           :class="tile.longestElapsedClass"
         >{{ tile.longestElapsedLabel }}</span>
       </template>

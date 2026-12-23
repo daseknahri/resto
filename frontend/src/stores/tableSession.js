@@ -96,8 +96,10 @@ export const useTableSessionStore = defineStore("tableSession", {
           : await api.get(`/staff/table-sessions/${sessionId}/split/`, {
               params: { mode, ...params },
             });
-      this.split = res.data;
-      return res.data;
+      // Uiux23C: stamp the preview so the panel can refuse a stale
+      // split fetched for another table/mode (amounts would lie).
+      this.split = { ...res.data, _sessionId: sessionId, _mode: mode };
+      return this.split;
     },
     async pay(sessionId, { method, amount = null, splitMode = "full",
       splitKey = "", itemIds = null, shares = null, customerId = null,
