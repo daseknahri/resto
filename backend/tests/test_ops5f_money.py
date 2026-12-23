@@ -327,7 +327,7 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
         from accounts import wallet_service
         from accounts.wallet_service import transfer_between_customers
         # Original out-tx for sender 5; the in-tx mirror is looked up by "<key>:in".
-        out = SimpleNamespace(id=1, customer_id=5, amount=Decimal("20.00"))
+        out = SimpleNamespace(id=1, customer_id=5, amount=Decimal("20.00"), type="transfer_out")
         in_tx = SimpleNamespace(id=2, customer_id=8, amount=Decimal("20.00"))
         wt = MagicMock()
         wt.objects.filter.return_value.first.return_value = in_tx
@@ -344,7 +344,7 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
         from accounts.wallet_service import transfer_between_customers
         # requested 20, but the stored out-tx is 7 (e.g. a different earlier call shape) —
         # same sender, so the replay is honoured without an amount check.
-        out = SimpleNamespace(id=3, customer_id=5, amount=Decimal("7.00"))
+        out = SimpleNamespace(id=3, customer_id=5, amount=Decimal("7.00"), type="transfer_out")
         wt = MagicMock()
         wt.objects.filter.return_value.first.return_value = None
         with patch.object(wallet_service, "_find_idempotent", return_value=out), \
