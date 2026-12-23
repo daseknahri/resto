@@ -6873,6 +6873,52 @@ class StaffOrderItemReadyView(APIView):
         return Response({"id": item.id, "is_ready": item.is_ready})
 
 
+def _refund_due_map(rows):
+    """{method: amount still due} from cancel-refund ledger rows.
+
+    Next24 B fresh: netting was by METHOD forever -- a second
+    cancel-refund row for the same tender recorded after the
+    hand-back (late reversal/correction) stayed invisible. The
+    marker note attests the handed amount, so due = refund rows
+    minus handed amounts per tender. A legacy marker without a
+    parseable amount still blanket-nets its tender.
+    Returns (due, marked_methods, handed_by_method).
+    """
+    import re as _re
+
+    due = {}
+    handed = {}
+    blanket = set()
+    marked_methods = set()
+    for _p in rows:
+        _key = str(getattr(_p, "idempotency_key", "") or "")
+        if _key.startswith("refundhandedback:"):
+            marked_methods.add(_p.method)
+            _m = _re.search(
+                r"refund handed back: ([0-9]+(?:\.[0-9]+)?)\s*$",
+                str(getattr(_p, "note", "") or ""))
+            if _m:
+                handed[_p.method] = (
+                    handed.get(_p.method, Decimal("0"))
+                    + _finite_money(_m.group(1)))
+            else:
+                blanket.add(_p.method)
+        elif _key.startswith("cancelcashrefund:"):
+            _amt = _finite_money(_p.amount)
+            if _amt < 0:
+                due[_p.method] = due.get(_p.method, Decimal("0")) - _amt
+    for _method in list(due):
+        if _method in blanket:
+            due.pop(_method)
+            continue
+        _left = due[_method] - handed.get(_method, Decimal("0"))
+        if _left <= 0:
+            due.pop(_method)
+        else:
+            due[_method] = _left
+    return due, marked_methods, handed
+
+
 def _staff_order_payload(order, tenant_id=None):
     """Return the refreshed staff-list order dict for a single order.
 
@@ -6908,22 +6954,8 @@ def _staff_order_payload(order, tenant_id=None):
     # live as negative cancelcashrefund ledger rows that no surface
     # showed, so the money owed back to the customer was invisible
     # where staff work. Surface the total + per-method split.
-    _refund_due_by_method = {}
-    _refund_handed_back = set()
-    for _p in payment_rows:
-        _key = str(getattr(_p, "idempotency_key", "") or "")
-        if _key.startswith("refundhandedback:"):
-            # Next22 B carried: staff recorded the cash/card handed
-            # back (zero-amount marker, ledger sums unchanged).
-            _refund_handed_back.add(_p.method)
-        elif _key.startswith("cancelcashrefund:"):
-            _amt = _finite_money(_p.amount)
-            if _amt < 0:
-                _refund_due_by_method[_p.method] = (
-                    _refund_due_by_method.get(_p.method, Decimal("0"))
-                    - _amt)
-    for _m in _refund_handed_back:
-        _refund_due_by_method.pop(_m, None)
+    _refund_due_by_method, _refund_handed_back, _handed = (
+        _refund_due_map(payment_rows))
     _refund_due = sum(
         _refund_due_by_method.values(), Decimal("0")).quantize(_CENT)
     # Outstanding must reflect ALL real payments, not just the ledger (M4). The legacy
@@ -16373,18 +16405,7 @@ class StaffRefundHandedBackView(APIView):
                 return Response({"detail": "Order not found.", "code": "not_found"},
                                 status=status.HTTP_404_NOT_FOUND)
             rows = list(OrderPayment.objects.filter(order_id=order_id))
-            due = {}
-            marked_methods = set()
-            for _p in rows:
-                _key = str(getattr(_p, "idempotency_key", "") or "")
-                if _key.startswith("refundhandedback:"):
-                    marked_methods.add(_p.method)
-                elif _key.startswith("cancelcashrefund:"):
-                    _amt = _finite_money(_p.amount)
-                    if _amt < 0:
-                        due[_p.method] = due.get(_p.method, Decimal("0")) - _amt
-            for _m in marked_methods:
-                due.pop(_m, None)
+            due, marked_methods, handed = _refund_due_map(rows)
             if not due and not marked_methods:
                 return Response(
                     {"detail": "No refund is due on this order.",
@@ -16393,10 +16414,15 @@ class StaffRefundHandedBackView(APIView):
                 )
             marked = {}
             for method, amount in sorted(due.items()):
+                # Next24 B fresh: a remainder hand-back needs a
+                # distinct marker -- key on the cumulative handed
+                # total so replay stays a no-op but a second
+                # hand-back for the same tender records.
+                _cumulative = handed.get(method, Decimal("0")) + amount
                 OrderPayment.objects.get_or_create(
                     idempotency_key=_refund_ledger_key(
                         "refundhandedback", _conn.schema_name,
-                        order_id, method),
+                        order_id, f"{method}:{_cumulative}"),
                     defaults={
                         "order_id": order_id,
                         "amount": Decimal("0.00"),

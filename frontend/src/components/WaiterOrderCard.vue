@@ -124,7 +124,7 @@
            stayed invisible where staff work. -->
       <p v-if="Number.isFinite(Number(order.refund_due)) && Number(order.refund_due) > 0" class="mt-0.5 text-[11px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
         {{ t('ownerOrders.refundDue', { amount: fmtOrderPrice(order.refund_due, order.currency) }) }}<span v-if="refundDueSplit"> ({{ refundDueSplit }})</span>
-        <button type="button" class="ms-1 underline" data-testid="refund-handed-back" @click.stop="emit('refundHandedBack')">{{ t('ownerOrders.refundHandedBack') }}</button>
+        <button type="button" class="ms-1 underline disabled:opacity-50" data-testid="refund-handed-back" :disabled="handingBack" @click.stop="onRefundHandedBack">{{ t('ownerOrders.refundHandedBack') }}</button>
       </p>
     </div>
     <!-- Action footer — primary CTA + compact secondaries + overflow -->
@@ -199,7 +199,7 @@
 // advance / settle / append / fireCourse / allReady / overflow (order-scoped, the
 // parent supplies `order` from its v-for), and toggleItemReady / compItem /
 // voidItem (payload: the item).
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import WaiterOrderItem from './WaiterOrderItem.vue';
 import { useI18n } from '../composables/useI18n';
 
@@ -261,6 +261,16 @@ const refundDueSplit = computed(() => {
     .map(([method, v]) => `${method} ${props.fmtOrderPrice(v, props.order.currency)}`)
     .join(' \u00b7 ');
 });
+
+// Next24 B carried: double-tap guard -- one hand-back, one POST.
+// Re-arms when the due changes (remainder surfaces / new order row).
+const handingBack = ref(false);
+watch(() => props.order?.refund_due, () => { handingBack.value = false; });
+const onRefundHandedBack = () => {
+  if (handingBack.value) return;
+  handingBack.value = true;
+  emit('refundHandedBack');
+};
 
 const emit = defineEmits([
   'advance', 'settle', 'append', 'fireCourse', 'allReady', 'overflow',
