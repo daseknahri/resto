@@ -9807,6 +9807,18 @@ class StaffOrderPaymentView(APIView):
         # payload is returned without creating a duplicate row.  The cache TTL
         # is 5 minutes — long enough to cover any realistic network-retry window.
         idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next26 B carried: reserved ledger prefixes are server-minted
+        # only (cancel refunds, handed-back markers, void/comp wallet
+        # refunds). A client key carrying one pre-plants a row the
+        # money reads treat as a server record -- refuse at write.
+        if idempotency_key and idempotency_key.strip().lower().startswith((
+                "cancelcashrefund:", "cancelwalletrefund:",
+                "refundhandedback:", "voiditem:", "compitem:")):
+            return Response(
+                {"detail": "This idempotency key prefix is reserved.",
+                 "code": "reserved_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         _idem_cache_key = None
         if idempotency_key:
             from django.db import connection as _staff_pay_conn
@@ -12765,9 +12777,14 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
          if p.method == OrderPayment.Method.WALLET),
         _Dec("0"),
     )
+    # Next26 B fresh: only a NEGATIVE row is a recorded refund. A
+    # positive payment row carrying a reserved-prefix client key
+    # counted as "already recorded" here, so the cancel refund row
+    # was never written and the refund due never surfaced.
     _existing_refund_methods = {
         p.method for p in rows
-        if str(getattr(p, "idempotency_key", "") or "").startswith(
+        if _finite_money(p.amount) < 0
+        and str(getattr(p, "idempotency_key", "") or "").startswith(
             ("cancelcashrefund:", "cancelwalletrefund:"))
     }
     if _wallet_net > _Dec("0") and \
