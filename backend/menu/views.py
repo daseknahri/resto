@@ -19168,11 +19168,15 @@ class OwnerPushSubscribeView(APIView):
         # means a foreign-owned endpoint row is never matched/stolen; the
         # unique endpoint constraint then rejects the insert instead, which
         # surfaces here as a 409 (not a 500).
+        from config.secret_crypto import encrypt_push_auth
         try:
             PushSubscription.objects.update_or_create(
                 user_id=request.user.id,
                 endpoint=endpoint,
-                defaults={"p256dh": p256dh, "auth": auth_key},
+                defaults={
+                    "p256dh": p256dh,
+                    "auth_encrypted": encrypt_push_auth(auth_key),
+                },
             )
         except IntegrityError:
             return Response(

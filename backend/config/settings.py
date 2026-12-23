@@ -95,6 +95,10 @@ SECRET_KEY = _raw_secret
 # Unset = derived from SECRET_KEY. Set in host env for key custody
 # separate from the DB; rotating it breaks enrolled MFA devices.
 TOTP_SECRET_ENCRYPTION_KEY = os.getenv("TOTP_SECRET_ENCRYPTION_KEY", "").strip()
+# Heavy29-D: optional dedicated Fernet key for push auth secrets at
+# rest. Unset = derived from SECRET_KEY. Rotating it breaks stored
+# push subscriptions (browsers re-register on next visit).
+PUSH_SECRET_ENCRYPTION_KEY = os.getenv("PUSH_SECRET_ENCRYPTION_KEY", "").strip()
 MEDIA_STORAGE_BACKEND = os.getenv("DJANGO_MEDIA_STORAGE_BACKEND", "local").strip().lower()
 USE_S3_MEDIA_STORAGE = MEDIA_STORAGE_BACKEND in {"s3", "s3boto3", "object"}
 allowed_hosts = set(parse_csv_env("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,.localhost"))

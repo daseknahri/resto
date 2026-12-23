@@ -126,6 +126,21 @@ def _mfa_last_code_cache_key(user_pk: int) -> str:
     return f"mfa_last_code:u{user_pk}"
 
 
+def _mfa_code_fingerprint(user_pk: int, code: str) -> str:
+    """Heavy29-D: cache an HMAC of the accepted code, never the code
+    itself -- a cache dump must not yield a live second factor."""
+    import hashlib
+    import hmac
+
+    from django.conf import settings
+
+    return hmac.new(
+        str(settings.SECRET_KEY).encode("utf-8"),
+        f"mfa-replay:{user_pk}:{code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def _is_totp_replay(user_pk: int, code: str) -> bool:
     """Return True if *code* was the last successfully accepted TOTP for this user.
 
@@ -139,13 +154,17 @@ def _is_totp_replay(user_pk: int, code: str) -> bool:
         )
     except CacheUnavailable:
         return True
-    return bool(found) and value == code
+    return bool(found) and value == _mfa_code_fingerprint(user_pk, code)
 
 
 def _record_totp_used(user_pk: int, code: str) -> None:
     """Record *code* as the last accepted TOTP for this user (TTL = 90 s)."""
     try:
-        cache.set(_mfa_last_code_cache_key(user_pk), code, _TOTP_REPLAY_TTL)
+        cache.set(
+            _mfa_last_code_cache_key(user_pk),
+            _mfa_code_fingerprint(user_pk, code),
+            _TOTP_REPLAY_TTL,
+        )
     except Exception:
         pass  # best-effort; the lockout/replay checks above already fail
         # closed before this runs, so a record failure here cannot admit a

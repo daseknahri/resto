@@ -7,9 +7,110 @@ Used by the web-push / SMS / email / WhatsApp dispatch functions across the app.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+# Heavy29-D: NotificationLog.recipient used to store raw phone/email
+# for 180 days, and erase/export matched on the raw value. Now the
+# row stores a masked recipient plus an HMAC of the normalized
+# phone/email (keyed by SECRET_KEY -- a phone number is
+# offline-brute-forceable under plain SHA-256), so matching still
+# works without raw PII at rest. Operational labels ("3/5 subs",
+# "driver:12", "tenant:5") are not PII and stay verbatim.
+_EMAIL_RE = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+")
+_PHONEISH_RE = re.compile(r"^\+?[\d\s().-]{7,}$")
+_DIGIT_RUN_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+
+
+def _normalize_recipient(value: str) -> str:
+    """Canonical form hashed for matching: email lowercased, phone digits."""
+    raw = str(value or "").strip()
+    if "@" in raw:
+        return raw.lower()
+    return "".join(ch for ch in raw if ch.isdigit())
+
+
+def recipient_hash_for(value) -> str:
+    normalized = _normalize_recipient(str(value or ""))
+    if not normalized:
+        return ""
+    from django.conf import settings
+
+    return hmac.new(
+        str(settings.SECRET_KEY).encode("utf-8"),
+        f"notification-recipient:{normalized}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _mask_email_value(raw: str) -> str:
+    domain = raw.rsplit("@", 1)[1].strip().lower()
+    return f"***@{domain}" if domain else "***"
+
+
+def _mask_phone_value(raw: str) -> str:
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return f"***{digits[-2:]}" if len(digits) >= 2 else "***"
+
+
+def mask_recipient(recipient) -> tuple[str, str]:
+    """Return (stored_recipient, recipient_hash) for a raw recipient.
+
+    Single email/phone -> masked + hash. Comma list (admin alerts) ->
+    each masked, no single hash. Anything else -> verbatim, no hash.
+    """
+    raw = str(recipient or "").strip()
+    if not raw:
+        return "", ""
+    if "," in raw or ";" in raw:
+        parts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
+        if parts and all("@" in p for p in parts):
+            return ", ".join(_mask_email_value(p) for p in parts), ""
+        return raw, ""
+    if _EMAIL_RE.fullmatch(raw):
+        return _mask_email_value(raw), recipient_hash_for(raw)
+    if _PHONEISH_RE.match(raw) and len(
+        "".join(ch for ch in raw if ch.isdigit())
+    ) >= 7:
+        return _mask_phone_value(raw), recipient_hash_for(raw)
+    return raw, ""
+
+
+def scrub_pii_text(text) -> str:
+    """Mask email addresses and phone-like digit runs in free text."""
+    raw = str(text or "")
+    raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
+
+    def _phone_sub(match):
+        digits = "".join(ch for ch in match.group(0) if ch.isdigit())
+        if len(digits) < 9:
+            return match.group(0)
+        return _mask_phone_value(match.group(0))
+
+    return _DIGIT_RUN_RE.sub(_phone_sub, raw)
+
+
+def notification_recipient_q(phone, email):
+    """Q matching a customer's NotificationLog rows (heavy29-D).
+
+    Matches the HMAC hash (current rows) OR the legacy raw recipient
+    (pre-heavy29 rows not yet migrated). Returns None when neither
+    identifier is present.
+    """
+    from django.db.models import Q
+
+    q = Q()
+    matched = False
+    for value in (phone, email):
+        if value:
+            q |= Q(recipient_hash=recipient_hash_for(value))
+            q |= Q(recipient=value)
+            matched = True
+    return q if matched else None
 
 
 def record_notification(
@@ -43,14 +144,16 @@ def record_notification(
             except Exception:
                 tenant_id = None
 
+        stored_recipient, stored_hash = mask_recipient(recipient)
         NotificationLog.objects.create(
             channel=str(channel)[:12],
             event=str(event)[:40],
             status=str(status)[:10],
-            recipient=str(recipient)[:120],
-            detail=str(detail)[:200],
+            recipient=stored_recipient[:120],
+            recipient_hash=stored_hash,
+            detail=scrub_pii_text(detail)[:200],
             reference=str(reference)[:40],
-            error=str(error)[:300],
+            error=scrub_pii_text(error)[:300],
             tenant_id=tenant_id,
         )
     except Exception:  # noqa: BLE001 — auditing must never break the caller
