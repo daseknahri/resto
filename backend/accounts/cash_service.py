@@ -232,26 +232,38 @@ def _handed_in_by_tenant(driver_id, status):
     return {r["tenant_id"]: _money(r["total"]) for r in rows}
 
 
-def _oldest_outstanding(driver_id, confirmed_by_tenant):
+def _cash_age_expr(now):
+    """Age timestamp for held COD cash.
+
+    Next22 C: NULL delivered_at ages from created_at. Next23 C
+    fresh: a FUTURE delivered_at (clock drift/legacy) is impossible
+    -- it aged negative, clamped to 0, and the overdue block never
+    fired. It ages from created_at too.
+    """
+    from django.db.models import DateTimeField
+    from django.db.models.functions import Coalesce
+
+    return Case(
+        When(delivered_at__gt=now, then=F("created_at")),
+        default=Coalesce("delivered_at", "created_at"),
+        output_field=DateTimeField(),
+    )
+
+
+def _oldest_outstanding(driver_id, confirmed_by_tenant, now=None):
     """FIFO age of the oldest still-held cash: confirmed hand-ins clear
     the oldest collections first (per tenant). Returns the delivered_at
     of the oldest job with cash still outstanding, or None."""
-    from django.db.models.functions import Coalesce
-
     from .models import DeliveryJob
 
     remaining = dict(confirmed_by_tenant)
-    # Next22 C fresh: a DELIVERED cash job with delivered_at NULL
-    # (drift/legacy) had no age, so the overdue hand-in block never
-    # fired. created_at is the age floor -- delivery cannot precede
-    # creation -- so ageing falls back to it.
     jobs = (
         DeliveryJob.objects.filter(
             driver_id=driver_id,
             status=DeliveryJob.Status.DELIVERED,
             cash_collected__gt=0,
         )
-        .annotate(_age_at=Coalesce("delivered_at", "created_at"))
+        .annotate(_age_at=_cash_age_expr(now or timezone.now()))
         .order_by("_age_at", "id")
         .values_list("tenant_id", "cash_collected", "_age_at")
     )
@@ -297,7 +309,7 @@ def driver_cash_summary(driver_id, *, now=None) -> dict:
             })
 
     cap = driver_cash_cap()
-    oldest = _oldest_outstanding(driver_id, confirmed) if held_total > 0 else None
+    oldest = _oldest_outstanding(driver_id, confirmed, now=now) if held_total > 0 else None
     overdue = False
     age_hours = None
     if oldest is not None:
@@ -357,7 +369,6 @@ def cod_blocked_map(driver_ids, *, now=None):
     summary. Prepaid callers must not apply this map.
     """
     from django.db.models import Min
-    from django.db.models.functions import Coalesce
 
     from .models import DeliveryJob
 
@@ -385,9 +396,9 @@ def cod_blocked_map(driver_ids, *, now=None):
                 status=DeliveryJob.Status.DELIVERED,
                 cash_collected__gt=0,
             ).values("driver_id").annotate(
-                # Next22 C fresh: NULL delivered_at ages from creation
-                # (see _oldest_outstanding), never invisible here.
-                oldest=Min(Coalesce("delivered_at", "created_at")))
+                # Null/future delivered_at ages from creation
+                # (see _cash_age_expr), never invisible here.
+                oldest=Min(_cash_age_expr(now)))
         }
         for driver_id in suspects:
             raw = oldest_raw.get(driver_id)
