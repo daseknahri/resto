@@ -224,6 +224,7 @@ export function buildEscPosReceipt(receipt, { widthMm = 80, drawerKick = false }
   line(receipt.legal_name || receipt.tenant_name || "");
   bold(false);
   if (receipt.address) line(receipt.address);
+  if (receipt.phone) line(`Tel: ${receipt.phone}`);
   if (receipt.ice) line(`ICE: ${receipt.ice}`);
   const ids = [
     receipt.rc_number ? `RC: ${receipt.rc_number}` : "",
@@ -236,11 +237,23 @@ export function buildEscPosReceipt(receipt, { widthMm = 80, drawerKick = false }
   line(`Facture N ${receipt.display_number || ""}`);
   bold(false);
   left();
-  line(`Commande: ${receipt.order_number || ""}`);
+  const issued = receipt.issued_at
+    ? new Date(receipt.issued_at).toLocaleString("fr-FR")
+    : "";
+  line(`Commande: ${receipt.order_number || ""}` +
+    (receipt.table_label ? `  Table: ${receipt.table_label}` : ""));
+  if (issued) line(issued);
+  if (receipt.customer_name) line(`Client: ${receipt.customer_name}`);
   line("-".repeat(chars));
   for (const item of receipt.lines || []) {
     row(`${item.qty}x ${item.name}`, money(item.paid_ttc));
   }
+  // Reconciling rows (harden23-B): without these the ESC/POS lines
+  // do not add up to TOTAL TTC whenever a discount, delivery fee or
+  // tip is present -- the HTML facture already prints them.
+  if (Number(receipt.discount) > 0) row("Remise", `-${money(receipt.discount)}`);
+  if (Number(receipt.delivery_fee) > 0) row("Livraison", money(receipt.delivery_fee));
+  if (Number(receipt.tip_amount) > 0) row("Pourboire", money(receipt.tip_amount));
   line("-".repeat(chars));
   const label = receipt.vat_label || "TVA";
   for (const b of receipt.tva_breakdown || []) {
@@ -251,6 +264,9 @@ export function buildEscPosReceipt(receipt, { widthMm = 80, drawerKick = false }
   bold(true);
   row("TOTAL TTC", `${money(receipt.total_ttc)} ${receipt.currency || "MAD"}`);
   bold(false);
+  for (const p of receipt.payments || []) {
+    row(`Paiement ${p.method}`, money(p.amount));
+  }
   if (receipt.receipt_message) { center(); line(receipt.receipt_message); left(); }
   push(0x0a, 0x0a, 0x0a);
   if (drawerKick) push(0x1b, 0x70, 0x00, 0x19, 0xfa); // ESC p drawer kick
