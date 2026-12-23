@@ -35,11 +35,12 @@ class QuantizedMoneyFieldTests(SimpleTestCase):
         self._valid(25.5, Decimal("25.50"))
         self._valid(Decimal("7.30"), Decimal("7.30"))
 
-    def test_over_precision_is_rounded_not_rejected(self):
-        # Matches legacy Decimal(str(x)).quantize(Decimal("0.01")) — ambient ROUND_HALF_EVEN.
-        self._valid("25.017", Decimal("25.02"))   # 3rd dp = 7 → up
-        self._valid("25.005", Decimal("25.00"))   # half-even → down (preceding digit even)
-        self._valid("0.009", Decimal("0.01"))     # rounds up, over the min_value floor
+    def test_over_precision_is_refused_not_rounded(self):
+        # Next33 B: sub-cent refuses (supersedes SER-1 legacy
+        # rounding parity) -- no lane silently rounds money.
+        self._invalid("25.017")
+        self._invalid("25.005")
+        self._invalid("0.009")
 
     def test_non_numeric_rejected(self):
         for bad in ("abc", "5,00", [1, 2], {"x": 1}):

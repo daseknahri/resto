@@ -55,12 +55,13 @@ class MoneyHelperTests(SimpleTestCase):
         with self.assertRaises(WalletError):
             _money("not-a-number")
 
-    def test_half_cent_rounds_up(self):
-        # R13-G4 (L-1): HALF_UP, not the Decimal default HALF_EVEN — a half
-        # cent rounds UP to the merchant's cent, never down to zero.
-        self.assertEqual(_money(Decimal("0.005")), Decimal("0.01"))
-        self.assertEqual(_money("1.005"), Decimal("1.01"))
-        self.assertEqual(_money("2.675"), Decimal("2.68"))
+    def test_half_cent_refused(self):
+        # Next33 B: sub-cent amounts refuse at the wallet boundary
+        # (supersedes R13-G4 HALF_UP rounding) -- every view lane
+        # already refuses sub-cent, the service must not round it.
+        for bad in (Decimal("0.005"), "1.005", "2.675"):
+            with self.assertRaises(WalletError):
+                _money(bad)
 
 
 class WalletIdCoercionTests(TransactionTestCase):
