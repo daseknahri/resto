@@ -23,6 +23,8 @@ export function galleryImages(dish) {
   const urls = [];
   for (const raw of [dish?.image_url, ...(dish?.gallery_urls || [])]) {
     const url = String(raw || "").trim();
+    // Heavy24 C: legacy rows may carry script/data URLs — never render.
+    if (/^(javascript|data|vbscript):/i.test(url)) continue;
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls.slice(0, 9);
@@ -39,9 +41,10 @@ const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 /** Estimated weight line + tolerance band (mirrors backend shop_pricing). */
 export function estimateWeightLine(pricePerKg, qtyKg, tolerancePct = 10) {
-  const price = Number(pricePerKg) || 0;
-  const qty = Number(qtyKg) || 0;
-  const pct = Math.max(0, Math.min(Number(tolerancePct ?? 10) || 0, 50));
+  const price = Math.max(0, Number(pricePerKg) || 0);
+  const qty = Math.max(0, Number(qtyKg) || 0);
+  const rawPct = Number(tolerancePct ?? 10);
+  const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(rawPct, 50)) : 10;
   const estimated = round2(price * qty);
   return {
     estimated,
@@ -55,7 +58,11 @@ export function estimateWeightLine(pricePerKg, qtyKg, tolerancePct = 10) {
 export function snapWeightQty(dish, qtyKg) {
   const step = Number(dish?.unit_step) > 0 ? Number(dish.unit_step) : 0.25;
   const minimum = Number(dish?.min_qty) > 0 ? Number(dish.min_qty) : step;
-  const qty = Number(qtyKg) || minimum;
+  // Heavy24 C: legacy min may not be a step multiple — first sellable
+  // qty is the minimum rounded UP to a step, never the raw minimum
+  // (backend refuses a non-multiple).
+  const effectiveMin = Math.ceil(minimum / step - 1e-9) * step;
+  const qty = Number(qtyKg) || effectiveMin;
   const snapped = Math.round(qty / step) * step;
-  return Math.round(Math.max(minimum, snapped) * 1000) / 1000;
+  return Math.round(Math.max(effectiveMin, snapped) * 1000) / 1000;
 }

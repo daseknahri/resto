@@ -220,11 +220,24 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             raise serializers.ValidationError("Max select must be at least 1.")
         return value
 
+    def _validate_code(self, value, label):
+        # Heavy24 C: refuse over-long/control codes instead of silently
+        # truncating at 64 chars (two variants differing after char 64
+        # used to collide into one SKU/barcode).
+        text = (value or "").strip()
+        if len(text) > 64:
+            raise serializers.ValidationError(
+                f"{label} must be 64 characters or fewer.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise serializers.ValidationError(
+                f"{label} must not contain control characters.")
+        return text
+
     def validate_sku(self, value):
-        return (value or "").strip()[:64]
+        return self._validate_code(value, "SKU")
 
     def validate_barcode(self, value):
-        return (value or "").strip()[:64]
+        return self._validate_code(value, "Barcode")
 
     def validate_stock_qty(self, value):
         if value is None:
@@ -634,6 +647,10 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             if not text:
                 # Drop empty/whitespace values.
                 continue
+            if key in ("sku", "barcode") and any(
+                    ord(ch) < 32 or ord(ch) == 127 for ch in text):
+                raise serializers.ValidationError(
+                    f"attributes['{key}'] must not contain control characters.")
             max_len = _ALLOWED[key]
             if len(text) > max_len:
                 raise serializers.ValidationError(
@@ -649,11 +666,30 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             raise serializers.ValidationError("gallery_urls must be a list of image URLs.")
         cleaned = []
         for item in value:
-            url = str(item or "").strip()
+            if item is not None and not isinstance(item, str):
+                raise serializers.ValidationError(
+                    "gallery_urls must be a list of image URLs.")
+            url = (item or "").strip()
             if not url or url in cleaned:
                 continue
+            # Heavy24 C: whitespace/control/quote/backslash inside a URL
+            # and /media/../ traversal are malformed, not photos.
+            if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127
+                   or ch in '"<>\\' for ch in url):
+                raise serializers.ValidationError(
+                    "Gallery image URL is malformed.")
             lowered = url.lower()
-            if not (lowered.startswith(("https://", "http://", "/media/"))):
+            if lowered.startswith(("https://", "http://")):
+                if not urlparse(url).netloc:
+                    raise serializers.ValidationError(
+                        "Gallery image URL is malformed.")
+            elif lowered.startswith("/media/"):
+                from urllib.parse import unquote
+                segments = unquote(urlparse(url).path).split("/")
+                if ".." in segments:
+                    raise serializers.ValidationError(
+                        "Gallery image URL is malformed.")
+            else:
                 raise serializers.ValidationError(
                     "Gallery images must be http(s) or /media/ URLs.")
             if len(url) > 500:
@@ -689,6 +725,11 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             if tolerance < 0 or tolerance > 50:
                 raise serializers.ValidationError(
                     {"weight_tolerance_pct": "Tolerance must be between 0 and 50%."})
+            # Heavy24 C: a minimum below / not a multiple of the step is
+            # unreachable — the FE snap returned it and checkout refused.
+            if minimum < step or (minimum % step) != 0:
+                raise serializers.ValidationError(
+                    {"min_qty": "Minimum quantity must be a multiple of the weight step."})
             attrs["unit_step"] = step
             attrs["min_qty"] = minimum
             attrs["weight_tolerance_pct"] = tolerance

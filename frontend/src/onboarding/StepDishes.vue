@@ -565,7 +565,7 @@
                       class="ui-input border-slate-700"
                       :aria-label="t('stepDishes.galleryUrls')"
                       :placeholder="t('stepDishes.galleryUrlsPlaceholder')"
-                      @input="editingDish.gallery_urls = $event.target.value.split('\n').map((u) => u.trim()).filter(Boolean).slice(0, 8)"
+                      @input="editingDish.gallery_urls = $event.target.value.split('\n').map((u) => u.trim()).filter(Boolean)"
                     ></textarea>
                   </div>
                   <div class="space-y-1">

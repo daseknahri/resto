@@ -34,7 +34,11 @@ def parse_qty_decimal(raw) -> Decimal:
         raise ValueError("qty_decimal must be a number.") from None
     if not qty.is_finite() or qty <= 0 or qty > _MAX_WEIGHT_QTY:
         raise ValueError("qty_decimal must be between 0 and 999.")
-    return qty.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    # Heavy24 C: never round a sub-gram qty into a valid step
+    # (0.2499 kg used to become a sellable 0.250 kg).
+    if qty != qty.quantize(Decimal("0.001")):
+        raise ValueError("qty_decimal supports at most 3 decimal places (grams).")
+    return qty.quantize(Decimal("0.001"))
 
 
 def validate_weight_qty(dish, raw) -> Decimal:

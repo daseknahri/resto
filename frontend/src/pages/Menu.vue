@@ -953,7 +953,12 @@ const menuSearchResults = computed(() => {
     const dishes = sectionDishes(cat.slug)
     const matched = dishes.filter(d =>
       (d.name || '').toLowerCase().includes(q) ||
-      (d.description || '').toLowerCase().includes(q)
+      (d.description || '').toLowerCase().includes(q) ||
+      (d.attributes?.sku || '').toLowerCase().includes(q) ||
+      (d.attributes?.barcode || '').toLowerCase().includes(q) ||
+      (d.attributes?.brand || '').toLowerCase().includes(q) ||
+      [...(d.options || []), ...(d.option_groups || []).flatMap(g => g.options || [])]
+        .some(o => (o.sku || '').toLowerCase().includes(q) || (o.barcode || '').toLowerCase().includes(q))
     )
     if (matched.length) groups.push({ category: cat, dishes: matched })
   }

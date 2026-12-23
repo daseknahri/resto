@@ -225,6 +225,11 @@
       <div class="space-y-1">
         <h3 class="text-base font-semibold leading-snug text-white" :title="dish.name">{{ dish.name }}</h3>
         <p v-if="dish.attributes?.brand || dish.attributes?.unit" class="text-[11px] text-slate-500">{{ [dish.attributes?.brand, dish.attributes?.unit].filter(Boolean).join(' · ') }}</p>
+        <div v-if="isWeight || isQuote || galleryCount > 1" class="flex flex-wrap gap-1.5">
+          <span v-if="isWeight" class="rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
+          <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.quoteRequest') }}</span>
+          <span v-if="galleryCount > 1" class="rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ galleryCount }} {{ t('menu.photos') }}</span>
+        </div>
         <p v-if="dish.description" class="line-clamp-2 text-[13px] text-slate-400" :title="dish.description">{{ dish.description }}</p>
         <p
           v-if="dish.allergens?.length"
@@ -296,6 +301,9 @@
         <span class="text-[10px] tabular-nums text-slate-500 line-through">{{ formatPrice(dish.price) }}</span>
       </template>
       <span v-else class="text-xs font-semibold" style="color:var(--color-secondary)">{{ formatPrice(dish.price) }}</span>
+      <span v-if="isWeight" class="ms-1 rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
+      <span v-if="isQuote" class="ms-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.quoteRequest') }}</span>
+      <span v-if="galleryCount > 1" class="ms-1 rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ galleryCount }} {{ t('menu.photos') }}</span>
       <p
         v-if="dish.allergens?.length"
         class="truncate text-[11px] font-medium text-amber-400"
