@@ -249,6 +249,7 @@
                 @toggle-item-ready="doToggleItemReady(order, $event)"
                 @comp-item="compItem(order, $event)"
                 @void-item="voidItem(order, $event)"
+                @refund-handed-back="markRefundHandedBack(order)"
               />
             </div>
           </section>
@@ -475,6 +476,7 @@
               @toggle-item-ready="doToggleItemReady(order, $event)"
               @comp-item="compItem(order, $event)"
               @void-item="voidItem(order, $event)"
+                @refund-handed-back="markRefundHandedBack(order)"
             />
           </div>
         </section>
@@ -524,6 +526,7 @@
             @toggle-item-ready="doToggleItemReady(order, $event)"
             @comp-item="compItem(order, $event)"
             @void-item="voidItem(order, $event)"
+                @refund-handed-back="markRefundHandedBack(order)"
           />
         </div>
       </template>
@@ -573,6 +576,7 @@
         @toggle-item-ready="doToggleItemReady(order, $event)"
         @comp-item="compItem(order, $event)"
         @void-item="voidItem(order, $event)"
+                @refund-handed-back="markRefundHandedBack(order)"
       />
       </template>
     </div>
@@ -1294,6 +1298,22 @@ const isItemHeld = (item, order) => {
   const c = item.course ?? 0;
   if (c === 0) return false;
   return c > (order.fired_course ?? 1);
+};
+
+// Next23 B carried: the waiter holding the cash records the cancel
+// refund handed back (next22 owner button, waiter parity); the
+// drawer line clears from the response payload.
+const markRefundHandedBack = async (order) => {
+  try {
+    const { data } = await api.post(
+      `/staff/orders/${order.id}/refund-handed-back/`, {});
+    const o = waiter.orders.find((x) => x.id === order.id) || order;
+    o.refund_due = data.refund_due;
+    o.refund_due_by_method = data.refund_due_by_method;
+    toast.show(t('ownerOrders.refundHandedBack'), 'success');
+  } catch {
+    toast.show(t('ownerOrders.markPaidFailed'), 'error');
+  }
 };
 
 const fireCourse = async (order) => {

@@ -12631,6 +12631,22 @@ def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
     order.save(update_fields=["wallet_amount_paid"])
 
 
+def _refund_ledger_key(prefix, schema_name, order_id, method=""):
+    """Next23 B fresh: idempotency key for cancel-refund ledger rows.
+
+    The raw f"{prefix}:{schema}:{order}:{method}" overflowed the
+    max_length=64 column on long tenant schema names (cancel 500'd;
+    the handed-back marker truncated and cash/card collided). Hash
+    the identity, keep the prefix so payload netting and rows written
+    in the old format still read.
+    """
+    import hashlib
+
+    digest = hashlib.sha1(
+        f"{schema_name}:{order_id}:{method}".encode()).hexdigest()[:40]
+    return f"{prefix}:{digest}"
+
+
 def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
                                             actor_user_id=None, actor_name=""):
     """Ledger/audit record for cash/card taken on a now-cancelled order.
@@ -12688,9 +12704,16 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
          if p.method == OrderPayment.Method.WALLET),
         _Dec("0"),
     )
-    if _wallet_net > _Dec("0"):
+    _existing_refund_methods = {
+        p.method for p in rows
+        if str(getattr(p, "idempotency_key", "") or "").startswith(
+            ("cancelcashrefund:", "cancelwalletrefund:"))
+    }
+    if _wallet_net > _Dec("0") and \
+            OrderPayment.Method.WALLET not in _existing_refund_methods:
         OrderPayment.objects.get_or_create(
-            idempotency_key=f"cancelwalletrefund:{_conn.schema_name}:{order.id}",
+            idempotency_key=_refund_ledger_key(
+                "cancelwalletrefund", _conn.schema_name, order.id),
             defaults={
                 "order_id": order.id,
                 "amount": -_wallet_net.quantize(_Dec("0.01")),
@@ -12702,7 +12725,10 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
         )
     recorded = {}
     for method, amount in held.items():
-        key = f"cancelcashrefund:{_conn.schema_name}:{order.id}:{method}"
+        if method in _existing_refund_methods:
+            continue  # old-format row already recorded this tender
+        key = _refund_ledger_key(
+            "cancelcashrefund", _conn.schema_name, order.id, method)
         _row, created = OrderPayment.objects.get_or_create(
             idempotency_key=key,
             defaults={
@@ -16368,9 +16394,9 @@ class StaffRefundHandedBackView(APIView):
             marked = {}
             for method, amount in sorted(due.items()):
                 OrderPayment.objects.get_or_create(
-                    idempotency_key=(
-                        f"refundhandedback:{_conn.schema_name}:"
-                        f"{order_id}:{method}")[:64],
+                    idempotency_key=_refund_ledger_key(
+                        "refundhandedback", _conn.schema_name,
+                        order_id, method),
                     defaults={
                         "order_id": order_id,
                         "amount": Decimal("0.00"),
