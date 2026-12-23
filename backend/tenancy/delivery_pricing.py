@@ -36,6 +36,10 @@ def haversine_km(lat1, lng1, lat2, lng2) -> float:
 
     Returns 0.0 if any coordinate is missing/unparseable.
     """
+    # Next15 C fresh: float(True) == 1.0 measured distances from
+    # a boolean "coordinate" at (1, 1). Booleans are unparseable.
+    if any(isinstance(v, bool) for v in (lat1, lng1, lat2, lng2)):
+        return 0.0
     try:
         rlat1, rlng1, rlat2, rlng2 = (
             math.radians(float(lat1)),
@@ -63,10 +67,17 @@ def valid_coord(lat, lng) -> bool:
     flat-fee pricing instead of computing a bogus thousands-of-km distance from
     (0, 0) that would trip the out-of-range guard and falsely reject the order.
     """
+    # Next15 C fresh: (True, True) was a valid point at (1, 1) --
+    # ride estimate/create and dispatch accepted a boolean as a
+    # coordinate. Booleans are not coordinates.
+    if isinstance(lat, bool) or isinstance(lng, bool):
+        return False
     try:
         lat = float(lat)
         lng = float(lng)
     except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(lat) and math.isfinite(lng)):
         return False
     if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lng <= 180.0):
         return False
