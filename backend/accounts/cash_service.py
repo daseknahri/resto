@@ -236,17 +236,24 @@ def _oldest_outstanding(driver_id, confirmed_by_tenant):
     """FIFO age of the oldest still-held cash: confirmed hand-ins clear
     the oldest collections first (per tenant). Returns the delivered_at
     of the oldest job with cash still outstanding, or None."""
+    from django.db.models.functions import Coalesce
+
     from .models import DeliveryJob
 
     remaining = dict(confirmed_by_tenant)
+    # Next22 C fresh: a DELIVERED cash job with delivered_at NULL
+    # (drift/legacy) had no age, so the overdue hand-in block never
+    # fired. created_at is the age floor -- delivery cannot precede
+    # creation -- so ageing falls back to it.
     jobs = (
         DeliveryJob.objects.filter(
             driver_id=driver_id,
             status=DeliveryJob.Status.DELIVERED,
             cash_collected__gt=0,
         )
-        .order_by("delivered_at", "id")
-        .values_list("tenant_id", "cash_collected", "delivered_at")
+        .annotate(_age_at=Coalesce("delivered_at", "created_at"))
+        .order_by("_age_at", "id")
+        .values_list("tenant_id", "cash_collected", "_age_at")
     )
     for tenant_id, amount, delivered_at in jobs:
         cleared = remaining.get(tenant_id, _ZERO)
@@ -350,6 +357,7 @@ def cod_blocked_map(driver_ids, *, now=None):
     summary. Prepaid callers must not apply this map.
     """
     from django.db.models import Min
+    from django.db.models.functions import Coalesce
 
     from .models import DeliveryJob
 
@@ -376,7 +384,10 @@ def cod_blocked_map(driver_ids, *, now=None):
                 driver_id__in=suspects,
                 status=DeliveryJob.Status.DELIVERED,
                 cash_collected__gt=0,
-            ).values("driver_id").annotate(oldest=Min("delivered_at"))
+            ).values("driver_id").annotate(
+                # Next22 C fresh: NULL delivered_at ages from creation
+                # (see _oldest_outstanding), never invisible here.
+                oldest=Min(Coalesce("delivered_at", "created_at")))
         }
         for driver_id in suspects:
             raw = oldest_raw.get(driver_id)
