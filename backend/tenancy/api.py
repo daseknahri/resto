@@ -325,6 +325,99 @@ def _refresh_meta_is_open_now(payload):
     return out
 
 
+# Harden24 C (P1 privacy): /api/meta/ is AllowAny, but the cached
+# payload is the FULL ProfileSerializer + billing state. Anonymous
+# callers received own_rider_phone, legal identifiers
+# (ice/rc/if/patente), daily_revenue_goal, delivery_commission_pct,
+# guest-COD caps/thresholds, winback copy, billing amount_due,
+# payment_overdue_since and deletion_requested_at -- the exact payload
+# ProfileView gates to same-tenant owner/staff. Redaction happens at
+# RESPONSE time on the deepcopied payload, so the shared cache (and a
+# force_locale owner build landing in a locale bucket) can never leak
+# the full payload to a lower tier. Tiers: owner/platform = full;
+# same-tenant staff = full profile, no owner-only billing/deletion;
+# everyone else = public profile allowlist + billing status only.
+_PUBLIC_PROFILE_FIELDS = frozenset({
+    "business_type", "capabilities", "menu_only_mode",
+    "tagline", "tagline_i18n", "description", "description_i18n",
+    "business_hours", "business_hours_i18n", "business_hours_schedule",
+    "phone", "whatsapp", "address", "address_i18n",
+    "google_maps_url", "reservation_url", "facebook_url",
+    "instagram_url", "tiktok_url", "primary_color", "secondary_color",
+    "language", "logo_url", "hero_url",
+    "delivery_enabled", "delivery_provider",
+    "account_required_pickup_delivery",
+    "delivery_fee", "delivery_base_fee", "delivery_per_km",
+    "delivery_free_over", "delivery_radius_km",
+    "delivery_minimum_order", "delivery_zone_description",
+    "platform_delivery_enabled", "cod_enabled", "guest_cod_enabled",
+    "timezone", "receipt_message", "vat_rate", "vat_label",
+    "menu_theme", "menu_card_layout",
+    "directory_opt_in", "cuisine_type", "city", "lat", "lng",
+    "price_tier", "tags",
+    "max_covers_per_slot", "slot_duration_minutes",
+    "is_open", "is_open_now", "is_menu_temporarily_disabled",
+    "menu_disabled_note", "is_menu_published", "published_at",
+    "auto_reset_availability", "referral_enabled",
+    "referral_reward_points", "default_prep_minutes",
+    "auto_accept_orders", "pending_sla_minutes",
+    "orders_paused_until", "busy_extra_minutes", "busy_extra_until",
+    "prep_eta_min", "prep_eta_max",
+})
+
+
+def _meta_privilege_tier(request) -> str:
+    """owner | staff | public for the meta payload (see above)."""
+    user = getattr(request, "user", None)
+    if user is None or not getattr(user, "is_authenticated", False):
+        return "public"
+    if getattr(user, "is_superuser", False) or getattr(
+        user, "is_platform_admin", False
+    ):
+        return "owner"
+    tenant = getattr(request, "tenant", None)
+    if tenant is None or getattr(user, "tenant_id", None) != tenant.id:
+        return "public"
+    if getattr(user, "role", None) == User.Roles.TENANT_OWNER:
+        return "owner"
+    if getattr(user, "role", None) == User.Roles.TENANT_STAFF:
+        return "staff"
+    return "public"
+
+
+def _redact_meta_payload(payload, tier: str):
+    """Strip owner/staff-only fields from a meta response COPY."""
+    if tier == "owner" or not isinstance(payload, dict):
+        return payload
+    # Owner-only billing/deletion state (OwnerBillingView rule: staff
+    # must not read amounts due; anonymous must not read any of it).
+    payload["payment_overdue_since"] = None
+    payload["deletion_requested_at"] = None
+    billing = payload.get("billing")
+    if isinstance(billing, dict):
+        payload["billing"] = {
+            k: billing.get(k)
+            for k in ("status", "is_suspended", "in_trial")
+            if k in billing
+        }
+    flags = payload.get("feature_flags")
+    if isinstance(flags, list):
+        payload["feature_flags"] = [
+            {k: v for k, v in flag.items() if k != "config"}
+            if isinstance(flag, dict) else flag
+            for flag in flags
+        ]
+    if tier == "staff":
+        return payload
+    profile = payload.get("profile")
+    if isinstance(profile, dict):
+        payload["profile"] = {
+            k: v for k, v in profile.items()
+            if k in _PUBLIC_PROFILE_FIELDS
+        }
+    return payload
+
+
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class TenantMetaView(APIView):
     permission_classes = [AllowAny]
@@ -405,7 +498,12 @@ class TenantMetaView(APIView):
         # request time off the cached raw inputs (no DB), strip the internal key, and
         # return the fresh copy. This runs on EVERY request — cache hit, fresh build, and
         # lock-wait follower alike — so the open/closed state is never frozen for a TTL.
-        return Response(_refresh_meta_is_open_now(payload))
+        # Harden24 C: redact owner/staff-only fields for this caller's
+        # tier on the copy (the cached payload stays whole).
+        return Response(_redact_meta_payload(
+            _refresh_meta_is_open_now(payload),
+            _meta_privilege_tier(request),
+        ))
 
 
 # Profile fields the PUBLIC marketplace + directory listings depend on. Editing any

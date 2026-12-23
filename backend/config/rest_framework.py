@@ -129,6 +129,10 @@ REST_FRAMEWORK = {
         # OPS-5c item 7: driver doc uploads — 8 MB per submit + admin email each time
         "driver_doc_upload": "10/hour",
         "private_media": "120/min",
+        # Harden24 C: heavy/irreversible privacy surfaces.
+        "owner_data_export": "10/hour",
+        "customer_data_export": "10/hour",
+        "customer_erasure": "5/hour",
         # OPS-5c item 7: analytics ingestion keyed per (tenant, ip) — see AnalyticsEventThrottle
         "analytics_events_tenant": "600/hour",
         # R7b: TOTP MFA endpoints

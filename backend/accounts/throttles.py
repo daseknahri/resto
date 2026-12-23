@@ -584,6 +584,40 @@ class MenuPhotoImportThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
+class OwnerDataExportThrottle(SimpleRateThrottle):
+    """Harden24 C: owner data-export serialises up to 10k orders --
+    unthrottled it was a heavy-read amplifier for any owner session
+    (incl. billing-suspended, where export deliberately stays open).
+    Per-user, generous for a backup/portability action."""
+
+    scope = "owner_data_export"
+
+    def get_cache_key(self, request, view):
+        from sales.audit import get_request_ip
+
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            pk = getattr(user, "pk", None) or getattr(user, "id", None)
+            if pk is not None:
+                return self.cache_format % {
+                    "scope": self.scope, "ident": f"owner:{pk}"}
+        ident = get_request_ip(request) or self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class CustomerDataExportThrottle(_CustomerThrottle):
+    """Harden24 C: customer my-data export had no throttle."""
+
+    scope = "customer_data_export"
+
+
+class CustomerErasureThrottle(_CustomerThrottle):
+    """Harden24 C: irreversible erasure had no throttle; cap repeat
+    attempts per customer (the confirm UX + guard rails stay)."""
+
+    scope = "customer_erasure"
+
+
 class PrivateMediaThrottle(_IPThrottle):
     """Next3-C: signed private-media serve is a bearer credential --
     cap per-IP guessing/scraping (valid URLs are 300s, single file)."""

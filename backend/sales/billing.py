@@ -2025,6 +2025,13 @@ _BLOCKED_SHARED_EXACT = {
     "/api/order-handoff/",
     "/api/reorder-resolve/",
     "/api/orders/by-phone/",
+    # Harden24 C: paid-AI surfaces classify ``shared`` (menu builder),
+    # so a billing-suspended tenant kept burning platform AI credits
+    # (OpenRouter translate / vision photo-extract) while not paying.
+    # Builder writes (photo-import confirm, profile, export) stay
+    # open; only the paid model calls block.
+    "/api/translate/",
+    "/api/owner/menu/photo-import/extract/",
 }
 _BLOCKED_SHARED_PREFIXES = (
     "/api/marketplace/menu/",
