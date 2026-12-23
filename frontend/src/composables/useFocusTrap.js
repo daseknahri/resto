@@ -34,19 +34,36 @@ const visibleFocusable = (container) =>
  *   const dialogRef = ref(null);
  *   useFocusTrap(dialogRef, showModal);
  *
+ * Heavy28-A: stack-aware — only the topmost trap handles Tab/Escape
+ * (options.onEscape), options.initialFocus picks the first control.
  * Heavy27-A: arms when mounted already-open, pulls Tab back in when
  * focus is outside the dialog (backdrop click, programmatic move),
  * skips hidden endpoints, and returns focus to the trigger on close
  * AND on unmount-while-open (route change dropped it to <body>).
  */
-export function useFocusTrap(dialogRef, openSignal) {
+// Heavy28-A: module-level trap stack. Nested dialogs (Confirm over
+// WaiterNewOrder, customize sheet inside it) each registered a document
+// Tab handler and ALL of them ran — the outer trap could pull focus out
+// of the inner dialog, and Escape could close both layers. Only the
+// topmost (most recently activated) trap now handles Tab/Escape.
+const trapStack = [];
+
+export function useFocusTrap(dialogRef, openSignal, options = {}) {
+  const { onEscape = null, initialFocus = null } = options;
   let returnFocus = null;
   let active = false;
+  const entry = {};
   // Captured at activation: Vue may null the template ref before
   // onBeforeUnmount runs, which would hide that focus was inside.
   let container = null;
 
   const trap = (e) => {
+    if (trapStack[trapStack.length - 1] !== entry) return;
+    if (e.key === 'Escape' && onEscape) {
+      e.preventDefault();
+      onEscape();
+      return;
+    }
     const box = dialogRef.value || container;
     if (!box || e.key !== 'Tab') return;
     const focusable = visibleFocusable(box);
@@ -76,18 +93,30 @@ export function useFocusTrap(dialogRef, openSignal) {
     if (active) return;
     active = true;
     returnFocus = document.activeElement;
+    trapStack.push(entry);
     document.addEventListener('keydown', trap);
     await nextTick();
     if (!active) return;
     container = dialogRef.value;
-    if (!dialogRef.value?.contains(document.activeElement)) {
+    // initialFocus (ref or element) preserves deliberate safe defaults —
+    // Confirm focuses Cancel, Prompt its input — over first-focusable.
+    const preferred = initialFocus?.value ?? initialFocus;
+    if (preferred && dialogRef.value?.contains(preferred)) {
+      preferred.focus();
+    } else if (!dialogRef.value?.contains(document.activeElement)) {
       visibleFocusable(dialogRef.value || document.createElement("div"))[0]?.focus();
     }
+  };
+
+  const leaveStack = () => {
+    const i = trapStack.indexOf(entry);
+    if (i >= 0) trapStack.splice(i, 1);
   };
 
   const deactivate = () => {
     if (!active) return;
     active = false;
+    leaveStack();
     document.removeEventListener('keydown', trap);
     restoreFocus();
   };
@@ -98,6 +127,7 @@ export function useFocusTrap(dialogRef, openSignal) {
     const wasActive = active;
     const focusInside = (dialogRef.value || container)?.contains(document.activeElement);
     active = false;
+    leaveStack();
     document.removeEventListener('keydown', trap);
     // Only reclaim focus if it was inside the dying dialog (or already
     // dropped to <body> by the DOM removal); never steal it back from

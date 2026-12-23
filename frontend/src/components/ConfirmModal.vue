@@ -56,9 +56,10 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, onBeforeUnmount } from "vue";
+import { ref } from "vue";
 import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const { t } = useI18n();
 const modal = useConfirmModal();
@@ -69,51 +70,15 @@ const dialogBodyId  = "confirm-modal-body";
 const cancelBtnRef = ref(null);
 const dialogRef    = ref(null);
 
-// ── Focus trap ──────────────────────────────────────────────────────────────
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-const trapFocus = (e) => {
-  if (!dialogRef.value) return;
-  if (e.key === 'Escape') { e.preventDefault(); cancel(); return; }
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-// Focus the cancel button when the modal opens; install / remove focus trap.
-// Restore focus to the previously-focused element when the modal closes (WCAG 2.4.3).
-let previouslyFocused = null;
-watch(
-  () => modal.visible.value,
-  async (open) => {
-    if (open) {
-      previouslyFocused = document.activeElement;
-      await nextTick();
-      cancelBtnRef.value?.focus();
-      document.addEventListener('keydown', trapFocus);
-    } else {
-      document.removeEventListener('keydown', trapFocus);
-      previouslyFocused?.focus();
-      previouslyFocused = null;
-    }
-  }
-);
-
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFocus));
-
+// Heavy28-A: shared stack-aware trap; Cancel is the safe initial focus
+// for a destructive confirm, Escape cancels only this layer.
 const ok     = () => modal._settle(true);
 const cancel = () => modal._settle(false);
+
+useFocusTrap(dialogRef, () => modal.visible.value, {
+  onEscape: cancel,
+  initialFocus: cancelBtnRef,
+});
 </script>
 
 <style scoped>

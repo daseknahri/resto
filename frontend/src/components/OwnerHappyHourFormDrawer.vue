@@ -1,8 +1,8 @@
 <template>
   <!-- Happy Hour create/edit drawer -->
   <Teleport to="body">
-    <div v-if="open" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm px-3 pb-3 sm:pb-0" @keydown.esc="emit('close')" @click.self="emit('close')">
-      <div ref="dialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-hh-form-dialog-title" class="ui-panel-soft w-full max-w-md max-h-[92dvh] overflow-y-auto">
+    <div v-if="open" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm px-3 pb-3 sm:pb-0" @click.self="emit('close')">
+      <div ref="dialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-hh-form-dialog-title" :aria-describedby="error ? 'owner-hh-form-error' : undefined" class="ui-panel-soft w-full max-w-md max-h-[92dvh] overflow-y-auto">
 
         <!-- Dialog header -->
         <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-700/50 bg-[var(--color-elevated)] px-5 py-4">
@@ -99,7 +99,7 @@
           </label>
 
           <!-- Error -->
-          <div v-if="error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+          <div v-if="error" id="owner-hh-form-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
             <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
             <p class="flex-1 text-sm text-red-300">{{ error }}</p>
           </div>
@@ -140,8 +140,9 @@
 // extracted modals. `dayOptions` (the i18n-labelled weekday list, also used by
 // the parent's rule cards) and `categories` are passed down as props so they
 // stay single-sourced in the parent.
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
@@ -178,37 +179,8 @@ const toggleCategory = (id) => {
   else form.value.category_ids.push(id);
 };
 
-// Focus trap (mirrors the parent's original happy-hour trap).
+// Heavy28-A: shared stack-aware trap; Escape closes only this layer
+// (was backdrop @keydown.esc + wrap-at-ends Tab, no focus return).
 const dialogRef = ref(null);
-
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-const trapFocus = (e) => {
-  if (!dialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-watch(() => props.open, async (open) => {
-  if (open) {
-    await nextTick();
-    dialogRef.value?.querySelector(FOCUSABLE)?.focus();
-    document.addEventListener('keydown', trapFocus);
-  } else {
-    document.removeEventListener('keydown', trapFocus);
-  }
-});
-
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFocus));
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 </script>

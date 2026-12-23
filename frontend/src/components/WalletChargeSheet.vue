@@ -185,11 +185,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue';
+import { ref, onBeforeUnmount } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
 import { usePayCodeScanner } from '../composables/usePayCodeScanner';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { boundIdempotencyKey } from '../lib/idempotency';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
@@ -219,42 +220,11 @@ let chargeKey = null;
 let pollTimer = null;
 const POLL_MS = 2500;
 
-// ─── Focus trap & restoration ──────────────────────────────────────────────
+// Heavy28-A: shared stack-aware trap (mounted-open sheet). Escape now
+// closes too — it previously had no Escape path at all, unlike the
+// backdrop click. Same close emit, so polling cleanup is unchanged.
 const panelEl = ref(null);
-let triggerEl = null;
-
-const FOCUSABLE = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-const trapFocus = (e) => {
-  if (!panelEl.value) return;
-  const nodes = Array.from(panelEl.value.querySelectorAll(FOCUSABLE));
-  if (!nodes.length) return;
-  const first = nodes[0];
-  const last = nodes[nodes.length - 1];
-  if (e.key === 'Tab') {
-    if (e.shiftKey) {
-      if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-    } else {
-      if (document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
-  }
-};
-
-onMounted(() => {
-  triggerEl = document.activeElement;
-  if (panelEl.value) {
-    const first = panelEl.value.querySelector(FOCUSABLE);
-    if (first) first.focus();
-  }
-  document.addEventListener('keydown', trapFocus);
-});
+useFocusTrap(panelEl, () => true, { onEscape: () => emit('close') });
 
 const stopPolling = () => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -262,8 +232,6 @@ const stopPolling = () => {
 
 onBeforeUnmount(() => {
   stopPolling();
-  document.removeEventListener('keydown', trapFocus);
-  if (triggerEl && typeof triggerEl.focus === 'function') triggerEl.focus();
 });
 
 const startPolling = (requestId) => {

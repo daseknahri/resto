@@ -78,9 +78,10 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, onBeforeUnmount } from "vue";
+import { ref, watch } from "vue";
 import { useI18n } from "../composables/useI18n";
 import { usePromptModal } from "../composables/usePromptModal";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const { t } = useI18n();
 const modal = usePromptModal();
@@ -95,48 +96,22 @@ const dialogRef    = ref(null);
 const inputValue   = ref("");
 const validationMsg = ref("");
 
-// ── Focus trap ──────────────────────────────────────────────────────────────
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-const trapFocus = (e) => {
-  if (!dialogRef.value) return;
-  if (e.key === 'Escape') { e.preventDefault(); cancel(); return; }
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-let previouslyFocused = null;
+// Heavy28-A: shared stack-aware trap; input is the initial focus,
+// Escape cancels only this layer. Value reset stays a plain watch.
 watch(
   () => modal.visible.value,
-  async (open) => {
+  (open) => {
     if (open) {
-      previouslyFocused = document.activeElement;
       inputValue.value = modal.options.value.initialValue || "";
       validationMsg.value = "";
-      await nextTick();
-      inputRef.value?.focus();
-      document.addEventListener('keydown', trapFocus);
-    } else {
-      document.removeEventListener('keydown', trapFocus);
-      previouslyFocused?.focus();
-      previouslyFocused = null;
     }
   }
 );
 
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFocus));
+useFocusTrap(dialogRef, () => modal.visible.value, {
+  onEscape: () => cancel(),
+  initialFocus: inputRef,
+});
 
 const ok = () => {
   const val = inputValue.value.trim();

@@ -153,7 +153,9 @@ describe("OwnerPromotionFormDrawer", () => {
     await closeBtn.trigger("click");
     const backdrop = w.find(".fixed.inset-0");
     await backdrop.trigger("click");
-    await backdrop.trigger("keydown.esc");
+    // Heavy28-A: Escape is handled by the shared stack-aware focus trap
+    // at document level (topmost layer only), not the backdrop element.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(w.emitted("close").length).toBe(3);
   });
 

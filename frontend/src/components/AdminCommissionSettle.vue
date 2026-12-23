@@ -42,7 +42,7 @@
       </label>
       <label class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">{{ t('dailyReady.adminSettleAmount') }}</span>
-        <input v-model.trim="amount" type="number" step="0.01" min="0" inputmode="decimal" class="ui-input w-full text-sm" />
+        <input v-model.trim="amount" type="number" step="0.01" min="0" inputmode="decimal" class="ui-input w-full text-sm" :aria-invalid="errorField === 'amount' ? 'true' : undefined" :aria-describedby="errorField === 'amount' ? 'admin-settle-error' : undefined" @input="clearFieldError('amount')" />
         <span v-if="mode === 'settle'" class="block text-[11px] text-slate-500">{{ t('dailyReady.adminSettleAmountHint') }}</span>
       </label>
       <label class="block space-y-1">
@@ -53,11 +53,11 @@
       </label>
       <label v-if="mode === 'topup'" class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">{{ t('dailyReady.adminTopupReceivedAt') }}</span>
-        <input v-model="receivedAt" type="datetime-local" class="ui-input w-full text-sm" />
+        <input v-model="receivedAt" type="datetime-local" class="ui-input w-full text-sm" :aria-invalid="errorField === 'receivedAt' ? 'true' : undefined" :aria-describedby="errorField === 'receivedAt' ? 'admin-settle-error' : undefined" @input="clearFieldError('receivedAt')" />
       </label>
     </div>
 
-    <div v-if="error" class="rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+    <div v-if="error" id="admin-settle-error" class="rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
       <p class="text-xs text-red-300">{{ error }}</p>
     </div>
 
@@ -94,6 +94,13 @@ const reference = ref('');
 const receivedAt = ref('');
 const busy = ref(false);
 const error = ref('');
+// Heavy28-A: which field the current error belongs to ('amount' |
+// 'receivedAt' | null for server/generic), so aria-invalid/describedby
+// point at the real field instead of a banner-only announcement.
+const errorField = ref(null);
+const clearFieldError = (field) => {
+  if (errorField.value === field) { error.value = ''; errorField.value = null; }
+};
 let idemKey = null;
 let idemFingerprint = null; // payload the key was minted for
 
@@ -102,16 +109,19 @@ const fmtMoney = (v) => formatCurrencyString(currentLocale.value, v ?? 0, 'MAD',
 const submit = async () => {
   if (busy.value) return;
   error.value = '';
+  errorField.value = null;
   // Strict 2dp: Number()+toFixed silently rounded 10.999 to 11.00.
   const amountRaw = String(amount.value ?? '').trim();
   const amountNum = amountRaw === '' ? null
     : (/^\d+(\.\d{1,2})?$/.test(amountRaw) ? Number(amountRaw) : NaN);
   if (amountNum !== null && (!Number.isFinite(amountNum) || amountNum <= 0)) {
     error.value = t('dailyReady.adminSettleFailed');
+    errorField.value = 'amount';
     return;
   }
   if (mode.value === 'topup' && receivedAt.value && new Date(receivedAt.value) > new Date()) {
     error.value = t('dailyReady.adminTopupFuture');
+    errorField.value = 'receivedAt';
     return;
   }
   const tenantName = props.tenants.find((tn) => String(tn.id) === tenantId.value)?.name

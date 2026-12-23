@@ -163,10 +163,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed } from 'vue';
 import AppIcon from './AppIcon.vue';
 import QtyStepperButton from './QtyStepperButton.vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { useCartStore } from '../stores/cart';
 import { useToastStore } from '../stores/toast';
 import {
@@ -198,45 +199,10 @@ const { t, formatPrice } = useI18n();
 const cart = useCartStore();
 const toast = useToastStore();
 
-// ── Focus trap — keeps keyboard focus inside the sheet, restores it on close ─
+// Heavy28-A: shared stack-aware trap (mounted-open sheet); Escape
+// closes only this layer, focus returns to the card button on close.
 const sheetRef = ref(null);
-
-const TRAP_SELECTORS = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-let _returnFocus = null;
-
-const _trapKeydown = (e) => {
-  if (!sheetRef.value) return;
-  if (e.key === 'Escape') { e.preventDefault(); emit('close'); return; }
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(sheetRef.value.querySelectorAll(TRAP_SELECTORS));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-onMounted(async () => {
-  _returnFocus = document.activeElement;
-  document.addEventListener('keydown', _trapKeydown);
-  await nextTick();
-  if (!sheetRef.value?.contains(document.activeElement)) {
-    sheetRef.value?.querySelector(TRAP_SELECTORS)?.focus();
-  }
-});
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', _trapKeydown);
-  _returnFocus?.focus();
-  _returnFocus = null;
-});
+useFocusTrap(sheetRef, () => true, { onEscape: () => emit('close') });
 
 // Selection state — mirrors DishPage exactly so the cart payload is identical.
 const groupSelections = ref({});   // { [groupId]: optionId | optionId[] }

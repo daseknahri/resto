@@ -7,7 +7,6 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="waiter-new-order-title"
-      @keydown.esc="requestClose"
     >
       <!-- Header bar -->
       <div class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
@@ -365,11 +364,11 @@
         @click.self="closeCustomize"
       >
         <div
+          ref="customizeRef"
           class="flex max-h-[90%] w-full flex-col overflow-hidden rounded-t-2xl border border-slate-700 bg-slate-950 sm:max-h-[85%] sm:w-[26rem] sm:rounded-2xl"
           role="dialog"
           aria-modal="true"
           aria-labelledby="customize-dialog-title"
-          @keydown.esc.stop="closeCustomize"
         >
           <!-- Header -->
           <div class="flex items-start justify-between gap-3 border-b border-slate-800 px-4 py-3">
@@ -478,10 +477,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { useMenuStore } from '../stores/menu';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
@@ -1087,34 +1087,22 @@ const submit = async () => {
   }
 };
 
-// ── Focus trap ────────────────────────────────────────────────────────────────
+// Heavy28-A: shared stack-aware traps. Outer sheet (mounted-open) and
+// the nested customize sheet are separate stack layers: Tab/Escape act
+// on the customize sheet while it is open (previously the outer trap
+// included its controls and Escape relied on .stop bubbling order, and
+// a Confirm over this sheet fought the outer document Tab handler).
+// Customize initial focus + return to the dish tile come from the trap.
 const dialogRef = ref(null);
+const customizeRef = ref(null);
 const submitBtnRef = ref(null);
-const FOCUSABLE_SEL = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-const trapFocus = (e) => {
-  if (!dialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE_SEL));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-onUnmounted(() => document.removeEventListener('keydown', trapFocus));
+useFocusTrap(dialogRef, () => true, { onEscape: () => requestClose() });
+useFocusTrap(customizeRef, () => customizingDish.value, {
+  onEscape: () => closeCustomize(),
+});
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 onMounted(async () => {
-  document.addEventListener('keydown', trapFocus);
-  dialogRef.value?.querySelector(FOCUSABLE_SEL)?.focus();
   // Seed table from prop (floor tile tap) before the dropdown loads
   if (props.defaultTableSlug && !props.appendToOrderId) {
     tableSlug.value = props.defaultTableSlug;

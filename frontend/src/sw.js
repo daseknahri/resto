@@ -1,6 +1,7 @@
 /* global clients */
 import { precacheAndRoute, cleanupOutdatedCaches, createHandlerBoundToURL } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
+import { NAVIGATION_DENYLIST } from './lib/swNavigationDenylist.js';
 
 // Workbox injects the precache manifest here at build time.
 // Includes all Vite-generated JS/CSS chunks, index.html, and icons.
@@ -29,10 +30,17 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// SPA shell: serve cached index.html for all navigation requests so the
+// SPA shell: serve cached index.html for SPA navigation requests so the
 // app opens instantly on repeat visits even when the network is slow.
 // API fetch() calls are not "navigation" requests — they bypass this.
-registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html')));
+// Heavy28-A: denylist backend/file navigations (/api/, /media/ PDFs,
+// Django /admin/, robots/sitemap, assets) so a full-page navigation to
+// them reaches the server instead of receiving the SPA shell.
+registerRoute(
+  new NavigationRoute(createHandlerBoundToURL('/index.html'), {
+    denylist: NAVIGATION_DENYLIST,
+  }),
+);
 
 // ── Push event ───────────────────────────────────────────────────────────────
 self.addEventListener('push', (event) => {
