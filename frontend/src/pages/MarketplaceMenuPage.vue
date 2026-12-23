@@ -508,8 +508,8 @@
     <Transition name="ui-fade">
       <div
         v-if="cart.length && !checkoutOpen && form.fulfillment_type === 'delivery' && deliveryMinGap > 0"
-        class="fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
-        style="bottom: calc(var(--safe-bottom) + 8.75rem)"
+        ref="mktStripRef"
+        class="ui-mkt-strip fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
       >
         <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>{{ t('mktMenu.deliveryMinProgress') }}</span>
@@ -528,8 +528,8 @@
     <Transition name="ui-fade">
       <div
         v-if="cart.length && !checkoutOpen && form.fulfillment_type === 'delivery' && deliveryMinGap === 0 && deliveryFreeGap > 0"
-        class="fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
-        style="bottom: calc(var(--safe-bottom) + 8.75rem)"
+        ref="mktStripRef"
+        class="ui-mkt-strip fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
       >
         <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>{{ t('mktMenu.freeDelivery') }}</span>
@@ -551,8 +551,7 @@
     <button
       v-if="cart.length && restaurant && !checkoutOpen"
       ref="checkoutTriggerRef"
-      class="ui-cart-bar ui-btn-outline ui-press fixed bottom-0 inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md justify-between rounded-2xl px-6 py-3.5 text-sm font-bold text-white"
-      style="margin-bottom: calc(var(--safe-bottom) + 5.15rem)"
+      class="ui-cart-bar ui-mkt-cart ui-btn-outline ui-press fixed bottom-0 inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md justify-between rounded-2xl px-6 py-3.5 text-sm font-bold text-white"
       :aria-label="`${t('mktMenu.checkout')} · ${fmtPrice(cartTotal)}`"
       @click="checkoutOpen = true"
     >
@@ -844,9 +843,11 @@
     <!-- Floating back-to-top button -->
     <Transition name="ui-fade">
       <button
-        v-if="showBackToTop"
+        v-if="showBackToTop && !checkoutOpen"
+        ref="mktBackTopRef"
         type="button"
-        class="ui-press fixed bottom-[calc(6rem+var(--safe-bottom))] end-4 z-[1200] flex h-10 w-10 items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 shadow-lg backdrop-blur-sm text-slate-300 transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
+        :class="{ 'ui-mkt-backtop--stack': cart.length && !checkoutOpen }"
+        class="ui-mkt-backtop ui-press fixed end-4 z-[1200] flex h-10 w-10 print:hidden items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 shadow-lg backdrop-blur-sm text-slate-300 transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
         :aria-label="t('mktMenu.backToTop')"
         @click="() => window.scrollTo({ top: 0, behavior: 'smooth' })"
       >
@@ -889,6 +890,7 @@ import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useToastClearance } from '../composables/useToastClearance';
 
 const { t, formatCurrency, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
@@ -947,6 +949,11 @@ const checkoutOpen = ref(false);
 const checkoutDialogRef = ref(null);
 // Ref to the element that opened the checkout drawer — used to restore focus on close.
 const checkoutTriggerRef = ref(null);
+const mktStripRef = ref(null);
+const mktBackTopRef = ref(null);
+useToastClearance(checkoutTriggerRef);
+useToastClearance(mktStripRef);
+useToastClearance(mktBackTopRef);
 
 const FOCUSABLE_CO = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled])',

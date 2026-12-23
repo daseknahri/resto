@@ -603,6 +603,7 @@
     <Transition name="cart-bar">
       <RouterLink
         v-if="cart.count"
+        ref="menuCartBarRef"
         :to="{ name: 'cart' }"
         class="ui-cart-bar fixed z-20 flex items-center justify-between gap-4 rounded-2xl px-4 py-3 backdrop-blur-xl bottom-[calc(5.15rem+var(--safe-bottom))] left-3 right-3 sm:left-auto sm:right-6 sm:rtl:left-6 sm:rtl:right-auto sm:bottom-6 sm:w-auto sm:min-w-[15rem] sm:shadow-2xl"
         :aria-label="t('common.cart')"
@@ -641,12 +642,15 @@ import { useMenuStore }     from '../stores/menu'
 import { useTenantStore }   from '../stores/tenant'
 import { useToastStore }    from '../stores/toast'
 import { useBranchStore }   from '../stores/branch'
+import { useToastClearance } from '../composables/useToastClearance'
 
 const menu           = useMenuStore()
 const tenant         = useTenantStore()
 const cart           = useCartStore()
 const toast          = useToastStore()
 const branchStore    = useBranchStore()
+const menuCartBarRef = ref(null)
+useToastClearance(menuCartBarRef)
 const customerStore  = useCustomerStore()
 const route  = useRoute()
 const { currentLocale, formatPrice, t } = useI18n()

@@ -1165,7 +1165,8 @@
     <Transition name="ui-fade">
       <div
         v-if="lastCollectedCash"
-        class="fixed bottom-[calc(4.5rem+var(--safe-bottom))] inset-x-0 z-[1499] mx-4 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 backdrop-blur-sm"
+        ref="driverCashBannerRef"
+        class="fixed bottom-[calc(4.5rem+var(--safe-bottom))] inset-x-0 z-[1499] mx-4 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 backdrop-blur-sm print:hidden"
         role="status"
         aria-live="polite"
       >
@@ -1191,7 +1192,8 @@
   <Teleport to="body">
     <div
       v-if="showGoOnlineCta"
-      class="fixed bottom-0 inset-x-0 z-[1500] flex items-center gap-3 border-t border-emerald-500/30 bg-slate-950/95 px-4 py-3 backdrop-blur-sm safe-b"
+      ref="driverGoOnlineBarRef"
+      class="fixed bottom-0 inset-x-0 z-[1500] flex items-center gap-3 border-t border-emerald-500/30 bg-slate-950/95 px-4 py-3 backdrop-blur-sm safe-b print:hidden"
       role="status"
       aria-live="polite"
     >
@@ -1305,6 +1307,7 @@ import { useDriverCashStore } from '../stores/driverCash';
 import { useFocusTrap } from '../composables/useFocusTrap';
 import { usePromptModal } from '../composables/usePromptModal';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useToastClearance } from '../composables/useToastClearance';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { boundIdempotencyKey } from '../lib/idempotency';
 import { formatCurrencyString } from '../lib/intlFormatters';
@@ -1340,6 +1343,10 @@ const approved = ref(false);
 const driverRejected = ref(false);
 const driverRejectionReason = ref('');
 const offerModalRef = ref(null); // template ref to DriverOfferModal (exposes enableSound)
+const driverCashBannerRef = ref(null);
+const driverGoOnlineBarRef = ref(null);
+useToastClearance(driverCashBannerRef);
+useToastClearance(driverGoOnlineBarRef);
 
 // ── Dashboard accordion state ──────────────────────────────────────────────────
 // Wallet + settings are collapsed by default so the home screen fits one view.

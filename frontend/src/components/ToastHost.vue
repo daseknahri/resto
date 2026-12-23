@@ -5,7 +5,7 @@
     role="status"
     aria-live="polite"
     aria-atomic="true"
-    class="ui-toast-host pointer-events-none fixed end-4 z-40 sm:end-6"
+    class="ui-toast-host pointer-events-none fixed end-4 z-[10000] sm:end-6"
   >
     <Transition name="ui-fade">
       <div
@@ -56,7 +56,7 @@
     role="alert"
     aria-live="assertive"
     aria-atomic="true"
-    class="ui-toast-host pointer-events-none fixed end-4 z-40 sm:end-6"
+    class="ui-toast-host pointer-events-none fixed end-4 z-[10000] sm:end-6"
   >
     <Transition name="ui-fade">
       <div

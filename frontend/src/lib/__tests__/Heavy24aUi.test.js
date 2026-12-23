@@ -28,10 +28,14 @@ describe("heavy24a-ui safe-area bottom bars", () => {
   it("marketplace cart/strips/scroll-top clear the landing dock", () => {
     const page = read("pages/MarketplaceMenuPage.vue");
     // Cart was margin-bottom safe+1rem: parked ON the lg:hidden dock.
-    expect(page).toContain("margin-bottom: calc(var(--safe-bottom) + 5.15rem)");
+    // Heavy26-A moved the geometry into .ui-mkt-cart/.ui-mkt-strip CSS
+    // classes (lg drops the stack to the corner; back-to-top lifted
+    // above the stack instead of sitting on the cart bar).
+    expect(page).toContain("ui-mkt-cart");
+    expect(css).toMatch(/\.ui-mkt-cart\s*\{[^}]*margin-bottom:\s*calc\(var\(--safe-bottom\) \+ 5\.15rem\)/);
     expect(page).not.toContain("bottom: calc(var(--safe-bottom) + 4.5rem)");
-    expect(page).toContain("bottom: calc(var(--safe-bottom) + 8.75rem)");
-    expect(page).toContain("bottom-[calc(6rem+var(--safe-bottom))]");
+    expect(css).toMatch(/\.ui-mkt-strip\s*\{[^}]*bottom:\s*calc\(var\(--safe-bottom\) \+ 8\.75rem\)/);
+    expect(page).toContain("ui-mkt-backtop--stack");
     // Root clearance: pb-32 utility silently beat ui-safe-bottom.
     expect(page).toContain("ui-dock-cart-clearance");
     expect(css).toMatch(/\.ui-dock-cart-clearance\s*\{[^}]*padding-bottom:\s*calc\(12\.5rem \+ var\(--safe-bottom\)\)/);
@@ -52,8 +56,8 @@ describe("heavy24a-ui safe-area bottom bars", () => {
 
 describe("heavy24a-ui toast clears the mobile dock", () => {
   it("toast host sits above the dock until lg (landing dock is lg:hidden)", () => {
-    expect(css).toMatch(/\.ui-toast-host\s*\{[^}]*bottom:\s*calc\(var\(--safe-bottom\) \+ 5\.5rem\)/);
-    expect(css).toMatch(/@media \(min-width: 1024px\)\s*\{\s*\.ui-toast-host\s*\{[^}]*bottom:\s*calc\(var\(--safe-bottom\) \+ 1rem\)/);
+    expect(css).toMatch(/\.ui-toast-host\s*\{[^}]*bottom:\s*max\(calc\(var\(--safe-bottom\) \+ 5\.5rem\), var\(--ui-toast-offset-px, 0px\)\)/);
+    expect(css).toMatch(/@media \(min-width: 1024px\)\s*\{\s*\.ui-toast-host\s*\{[^}]*bottom:\s*max\(calc\(var\(--safe-bottom\) \+ 1rem\), var\(--ui-toast-offset-px, 0px\)\)/);
     const toast = read("components/ToastHost.vue");
     expect(toast.match(/ui-toast-host/g)).toHaveLength(2);
     expect(toast).not.toContain('style="bottom: calc(var(--safe-bottom) + 1rem)"');

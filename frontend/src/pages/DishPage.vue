@@ -326,6 +326,7 @@
     <!-- ══ Mobile sticky bottom bar ══ -->
     <div
       v-if="dish"
+      ref="dishBarRef"
       class="ui-dish-bar fixed bottom-[calc(5.15rem+var(--safe-bottom))] start-3 end-3 z-20 overflow-hidden rounded-2xl px-4 py-3.5 backdrop-blur-xl sm:hidden"
       :class="hasRequiredMissing ? 'ring-1 ring-amber-500/50' : ''"
     >
@@ -406,6 +407,7 @@ import { useCartStore } from '../stores/cart';
 import { useToastStore } from '../stores/toast';
 import { useTenantStore } from '../stores/tenant';
 import { useVisibility } from '../composables/useVisibility';
+import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
 import { galleryImages, isQuoteMode, isWeightMode, variantAvailable } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
@@ -423,6 +425,8 @@ const tagLabel = (tag) => { const k = `dishPage.tag_${tag}`; const v = t(k); ret
 const similarVis = useVisibility();
 
 const qty               = ref(1);
+const dishBarRef        = ref(null);
+useToastClearance(dishBarRef);
 const selectedOptionIds = ref([]);
 const groupSelections   = ref({});
 const lightboxOpen      = ref(false);
