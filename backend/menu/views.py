@@ -2922,6 +2922,8 @@ class OrderHandoffView(APIView):
             active_happy_hours = []
         total = Decimal("0")
         currency = None
+        priced_lines = 0
+        quote_lines = 0
         for item in requested_items:
             dish = dishes_by_slug[item["slug"]]
             qty = int(item["qty"])
@@ -2943,6 +2945,9 @@ class OrderHandoffView(APIView):
                 validate_weight_qty as _val_wq,
             )
             if _is_quote(dish):
+                quote_lines += 1
+                if currency is None:
+                    currency = dish.currency or "USD"
                 line = f"- {qty} x {dish.name} (quote request)"
                 if option_snapshots:
                     line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
@@ -2952,7 +2957,7 @@ class OrderHandoffView(APIView):
                 continue
             if _is_weight(dish):
                 try:
-                    _qty_dec = _val_wq(dish, item.get("qty_decimal") or qty)
+                    _qty_dec = _val_wq(dish, item.get("qty_decimal") if item.get("qty_decimal") is not None else qty)
                 except ValueError as _wq_err:
                     return Response(
                         {"detail": str(_wq_err), "code": "invalid_weight_qty",
@@ -2961,6 +2966,7 @@ class OrderHandoffView(APIView):
                 _est = _est_wl(unit_price, _qty_dec,
                                getattr(dish, "weight_tolerance_pct", None))
                 line_total = _est["estimated"]
+                priced_lines += 1
                 total += line_total
                 if currency is None:
                     currency = dish.currency or "USD"
@@ -2979,6 +2985,7 @@ class OrderHandoffView(APIView):
                 lines.append(line)
                 continue
             line_total = unit_price * qty
+            priced_lines += 1
             total += line_total
             if currency is None:
                 currency = dish.currency or "USD"
@@ -2998,12 +3005,14 @@ class OrderHandoffView(APIView):
         # quoted (see _quote_delivery_fee). Then the message says the restaurant will confirm
         # it and prints no Total, rather than a misleading number.
         _wa_delivery_fee = Decimal("0")
-        if payload.get("fulfillment_type") == "delivery":
+        # Heavy24 C: a quote/service-only request has no priced total —
+        # no delivery fee quote and no delivery-minimum block on a devis.
+        if payload.get("fulfillment_type") == "delivery" and priced_lines:
             _wa_delivery_fee = self._quote_delivery_fee(
                 profile, total, payload.get("delivery_lat"), payload.get("delivery_lng"),
             )
 
-        if payload.get("fulfillment_type") == "delivery":
+        if payload.get("fulfillment_type") == "delivery" and priced_lines:
             _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
             if _min_order > 0 and total < _min_order:
                 return Response(
@@ -3016,7 +3025,9 @@ class OrderHandoffView(APIView):
                 )
 
         _cur = currency or "USD"
-        if _wa_delivery_fee is None:
+        if not priced_lines:
+            pass  # quote-only: lines already say "quote request", no Total: 0
+        elif _wa_delivery_fee is None:
             lines.append(f"{L['subtotal']}: {total} {_cur}")
             lines.append(L["fee_pending"])
         elif _wa_delivery_fee > 0:
@@ -3050,11 +3061,13 @@ class OrderHandoffView(APIView):
                 "delivery_location_url": payload.get("delivery_location_url", ""),
                 "delivery_lat": payload.get("delivery_lat", None),
                 "delivery_lng": payload.get("delivery_lng", None),
-                "subtotal": str(total),
+                "subtotal": str(total) if priced_lines else None,
                 # None (with delivery_fee_pending) when the restaurant will confirm the fee.
-                "delivery_fee": None if _wa_delivery_fee is None else str(_wa_delivery_fee),
-                "total": None if _wa_delivery_fee is None else str(total + _wa_delivery_fee),
-                "delivery_fee_pending": _wa_delivery_fee is None,
+                "delivery_fee": None if (not priced_lines or _wa_delivery_fee is None) else str(_wa_delivery_fee),
+                "total": None if (not priced_lines or _wa_delivery_fee is None) else str(total + _wa_delivery_fee),
+                "delivery_fee_pending": bool(priced_lines) and _wa_delivery_fee is None,
+                "quote_request_only": not priced_lines,
+                "has_quote_lines": bool(quote_lines),
                 "currency": _cur,
             },
             status=status.HTTP_200_OK,
@@ -3182,7 +3195,7 @@ class CheckoutIntentView(OrderHandoffView):
                     status=status.HTTP_400_BAD_REQUEST)
             if _is_weight2(dish):
                 try:
-                    _qty_dec2 = _val_wq2(dish, item.get("qty_decimal") or qty)
+                    _qty_dec2 = _val_wq2(dish, item.get("qty_decimal") if item.get("qty_decimal") is not None else qty)
                 except ValueError as _wq_err2:
                     return Response(
                         {"detail": str(_wq_err2), "code": "invalid_weight_qty",
@@ -4067,7 +4080,7 @@ class PlaceOrderView(APIView):
             if _is_weight3(dish):
                 try:
                     _qty_decimal = _val_wq3(
-                        dish, item_input.get("qty_decimal") or qty)
+                        dish, item_input.get("qty_decimal") if item_input.get("qty_decimal") is not None else qty)
                 except ValueError as _wq_err3:
                     return Response(
                         {"detail": str(_wq_err3), "code": "invalid_weight_qty",

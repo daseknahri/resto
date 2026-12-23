@@ -95,6 +95,9 @@
           <span v-if="dish.is_available === false" class="ui-chip border-red-500/40 bg-red-500/10 text-red-300 text-[11px]">{{ t('menu.soldOut') }}</span>
           <span v-if="dish.is_schedule_available === false" class="ui-chip border-slate-600/50 bg-slate-800/60 text-slate-400 text-[11px]">{{ t('menu.notAvailableNow') }}</span>
           <span v-if="dish.combo_unavailable" class="ui-chip border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]">{{ t('combos.unavailable') }}</span>
+          <span v-if="isWeightDish" class="ui-chip border-teal-500/40 bg-teal-500/10 text-teal-300 text-[11px] font-semibold">{{ t('menu.perKg') }}</span>
+          <span v-if="isQuoteDish" class="ui-chip border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-semibold">{{ t('menu.quoteRequest') }}</span>
+          <span v-if="galleryCount > 1" class="ui-chip border-slate-700/50 text-slate-400 text-[11px]">{{ galleryCount }} {{ t('menu.photos') }}</span>
         </div>
 
         <!-- Title + price -->
@@ -153,7 +156,8 @@
                     :name="`group-${group.id}`"
                     :value="opt.id"
                     :checked="groupIsSelected(group.id, opt.id)"
-                    class="h-4 w-4 shrink-0 accent-[var(--color-secondary)]"
+                    :disabled="!variantAvailable(opt)"
+                    class="h-4 w-4 shrink-0 accent-[var(--color-secondary)] disabled:opacity-40"
                     @change="toggleInGroup(group.id, opt.id, group.max_select, group.min_select, $event)"
                   />
                   <input
@@ -161,7 +165,8 @@
                     type="checkbox"
                     :value="opt.id"
                     :checked="groupIsSelected(group.id, opt.id)"
-                    class="h-4 w-4 shrink-0 rounded accent-[var(--color-secondary)]"
+                    :disabled="!variantAvailable(opt)"
+                    class="h-4 w-4 shrink-0 rounded accent-[var(--color-secondary)] disabled:opacity-40"
                     @change="toggleInGroup(group.id, opt.id, group.max_select, group.min_select, $event)"
                   />
                   <p class="min-w-0 flex-1 font-medium text-slate-100 leading-snug">{{ opt.name }}</p>
@@ -193,7 +198,8 @@
                   v-model="selectedOptionIds"
                   type="checkbox"
                   :value="opt.id"
-                  class="h-4 w-4 shrink-0 rounded accent-[var(--color-secondary)]"
+                  :disabled="!variantAvailable(opt)"
+                  class="h-4 w-4 shrink-0 rounded accent-[var(--color-secondary)] disabled:opacity-40"
                 />
                 <div class="min-w-0 flex-1">
                   <p class="font-medium text-slate-100 leading-snug">{{ opt.name }}</p>
@@ -239,7 +245,7 @@
               @click="addToCart"
             >
               <AppIcon v-if="!isBrowseOnlyPlan" name="plus" class="h-4 w-4" />
-              {{ isBrowseOnlyPlan ? t('dishPage.browseOnlyPlan') : cart.canCheckout || cart.canWhatsapp ? t('dishPage.addToCart') : t('dishPage.addContactToOrder') }}
+              {{ isQuoteDish ? t('menu.quoteRequest') : isBrowseOnlyPlan ? t('dishPage.browseOnlyPlan') : cart.canCheckout || cart.canWhatsapp ? t('dishPage.addToCart') : t('dishPage.addContactToOrder') }}
             </button>
             <button
               class="ui-share-btn shrink-0 rounded-xl border border-slate-700/60 bg-slate-800/50 p-2.5 text-slate-400 transition-colors hover:text-slate-200 hover:bg-slate-700/50"
@@ -379,7 +385,7 @@
           @click="addToCart"
         >
           <AppIcon name="plus" class="h-4 w-4" />
-          {{ isBrowseOnlyPlan ? t('dishPage.viewOnly') : t('dishPage.add') }}
+          {{ isQuoteDish ? t('menu.quoteRequest') : isBrowseOnlyPlan ? t('dishPage.viewOnly') : t('dishPage.add') }}
         </button>
       </div>
     </div>
@@ -401,6 +407,7 @@ import { useToastStore } from '../stores/toast';
 import { useTenantStore } from '../stores/tenant';
 import { useVisibility } from '../composables/useVisibility';
 import { canAddToCartNow } from '../lib/businessHours';
+import { galleryImages, isQuoteMode, isWeightMode, variantAvailable } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
 
 const props = defineProps({ category: String, dish: String });
@@ -558,9 +565,14 @@ const hasGroupMissing = computed(() =>
 );
 const hasRequiredMissing  = computed(() => hasUngroupedRequiredMissing.value || hasGroupMissing.value);
 const isDishSoldOut       = computed(() => dish.value?.is_available === false);
+// Heavy24 C: quote/service is request-only everywhere — the detail page
+// used to add it to the cart at a fixed price (checkout then refused).
+const isQuoteDish         = computed(() => isQuoteMode(dish.value));
+const isWeightDish        = computed(() => isWeightMode(dish.value));
+const galleryCount        = computed(() => galleryImages(dish.value).length);
 const isDishScheduleUnavailable = computed(() => dish.value?.is_schedule_available === false);
 const isComboUnavailable  = computed(() => dish.value?.combo_unavailable === true);
-const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value);
+const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value || isQuoteDish.value);
 const isOptionSelected    = (optionId) => selectedOptionIds.value.includes(optionId);
 
 // ── Qty ───────────────────────────────────────────────────────────────────────
@@ -574,6 +586,7 @@ const addToCart = () => {
   if (dineInClosed.value)             { toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error'); return; }
   if (isDishSoldOut.value)            { toast.show(t('menu.soldOutToast'), 'error'); return; }
   if (isDishScheduleUnavailable.value){ toast.show(t('menu.notAvailableNow'), 'error'); return; }
+  if (isQuoteDish.value)              { toast.show(t('menu.quoteRequest'), 'info'); return; }
   if (isBrowseOnlyPlan.value)         { toast.show(t('dishPage.orderingDisabledForPlan'), 'info'); return; }
   if (!dish.value) return;
   if (hasRequiredMissing.value)       { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
