@@ -588,10 +588,30 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         # Catch it and retry with a fresh code instead of 500ing.
         for _ in range(12):
             candidate = get_random_string(6, allowed_chars="0123456789")
+            _holder = None
             if DriverCashoutRequest.objects.filter(
                 code=candidate, status=DriverCashoutRequest.Status.PENDING
             ).exists():
-                continue
+                _holder = DriverCashoutRequest.objects.filter(
+                    code=candidate,
+                    status=DriverCashoutRequest.Status.PENDING
+                ).first()
+            if _holder is not None:
+                # Next27 C fresh: an expired pending holder (confirm/
+                # sweep not yet run) counted its code as taken, so a
+                # colliding draw was wasted. Expire the dead holder
+                # and reuse the code; a live holder still blocks.
+                _now = timezone.now()
+                if _holder.expires_at is not None and \
+                        _holder.expires_at <= _now:
+                    DriverCashoutRequest.objects.filter(
+                        pk=_holder.pk,
+                        status=DriverCashoutRequest.Status.PENDING,
+                    ).update(
+                        status=DriverCashoutRequest.Status.EXPIRED,
+                        resolved_at=_now)
+                else:
+                    continue
             try:
                 # Savepoint (gap round c): same poisoned-transaction trap as
                 # cash hand-in — the retry loop's next exists() query would

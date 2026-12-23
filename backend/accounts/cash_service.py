@@ -658,10 +658,31 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
 
         for _ in range(12):
             code = get_random_string(6, allowed_chars="0123456789")
+            _holder = None
             if DriverCashHandIn.objects.filter(
                 code=code, status=DriverCashHandIn.Status.PENDING
             ).exists():
-                continue
+                _holder = DriverCashHandIn.objects.filter(
+                    code=code, status=DriverCashHandIn.Status.PENDING
+                ).first()
+            if _holder is not None:
+                # Next27 C carried: a stale/future pending holder
+                # reserves nothing (sweep rule) but its code counted
+                # as taken forever. Expire the dead holder and reuse
+                # the code; a live holder still blocks the draw.
+                _now = timezone.now()
+                _created = getattr(_holder, "created_at", None)
+                if _created is not None and (
+                        _created <= _now - HANDIN_TTL
+                        or _created > _now + HANDIN_FUTURE_SKEW):
+                    DriverCashHandIn.objects.filter(
+                        pk=_holder.pk,
+                        status=DriverCashHandIn.Status.PENDING,
+                    ).update(
+                        status=DriverCashHandIn.Status.EXPIRED,
+                        resolved_at=_now)
+                else:
+                    continue
             try:
                 # Savepoint (gap round c): a caught IntegrityError inside the
                 # outer atomic poisons the Postgres transaction — without an
