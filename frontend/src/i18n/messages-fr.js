@@ -7434,6 +7434,10 @@ adminBilling: {
   reissuing: "Reemission...",
   reissuePrompt: "Motif de reemission de cette facture (audite) :",
   reissued: "Facture reemise.",
+  reversePayment: "Annuler le paiement",
+  reversing: "Annulation du paiement...",
+  reversePrompt: "Motif d'annulation du paiement de cette facture (audite) :",
+  reversed: "Paiement annule.",
 },
 
 thermal: {
