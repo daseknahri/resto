@@ -141,9 +141,9 @@
             <option v-for="c in filters.cities" :key="c" :value="c">{{ c }}</option>
           </select>
 
-          <!-- Cuisine -->
+          <!-- Cuisine (food lens only: shops have no cuisine) -->
           <select
-            v-if="filters.cuisines.length"
+            v-if="filters.cuisines.length && selectedBusinessType !== 'shop'"
             v-model="selectedCuisine"
             :aria-label="t('marketplace.filterCuisine')"
             class="ui-input ui-touch-target rounded-full"
@@ -506,7 +506,7 @@
                     role="img"
                     :aria-label="t('marketplace.priceTierLabel', { tier: r.price_tier })"
                   >{{ '●'.repeat(r.price_tier) }}</span>
-                  <span v-if="r.cuisine_type" class="text-slate-500">· {{ r.cuisine_type }}</span>
+                  <span v-if="r.cuisine_type && !isShopBusiness(r)" class="text-slate-500">· {{ r.cuisine_type }}</span>
                 </div>
               </div>
 
@@ -660,6 +660,7 @@ import api from '../lib/api';
 import { getNextOpenInfo } from '../lib/businessHours';
 import { deliveryCardPricing } from '../lib/deliveryPricing';
 import { SERVICES } from '../lib/services';
+import { SHOP_BUSINESS_TYPES, isShopBusinessType } from '../lib/verticals';
 
 const MKT_PAGE_SIZE = 20;
 
@@ -757,6 +758,7 @@ const SHOP_SUBTYPES = computed(() => [
   { key: 'bakery',    label: t('stepPublish.businessTypeBakery') },
   { key: 'retail',    label: t('stepPublish.businessTypeRetail') },
   { key: 'pharmacy',  label: t('stepPublish.businessTypePharmacy') },
+  { key: 'other',     label: t('stepPublish.businessTypeOther') },
 ]);
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -786,7 +788,7 @@ const selectedBusinessType = ref(_initialType);
 // ── Shop sub-type chips ───────────────────────────────────────────────────────
 // '' = all shops | 'grocery' | 'bakery' | 'retail' | 'pharmacy'
 // Seeded from ?sub= when ?type=shop so deep-links (e.g. ?type=shop&sub=pharmacy) work.
-const _SHOP_SUBTYPE_KEYS = ['grocery', 'bakery', 'retail', 'pharmacy'];
+const _SHOP_SUBTYPE_KEYS = ['grocery', 'bakery', 'retail', 'pharmacy', 'other'];
 const _initialSub = (_initialType === 'shop' && _SHOP_SUBTYPE_KEYS.includes(String(route.query.sub || '')))
   ? String(route.query.sub)
   : '';
@@ -841,8 +843,9 @@ const fmtFee = (val) => {
 };
 
 // Buckets the fine-grained business_type into the two marketplace lenses.
-const SHOP_BUSINESS_TYPES = ['retail', 'grocery', 'bakery', 'pharmacy'];
-const isShopBusiness = (r) => SHOP_BUSINESS_TYPES.includes(r?.business_type || 'restaurant');
+// Unknown non-blank types bucket as shops (fail closed, like the backend);
+// blank legacy rows stay food.
+const isShopBusiness = (r) => isShopBusinessType(r?.business_type);
 
 // Returns an emoji placeholder icon appropriate for the business type.
 // Used when a restaurant/shop has no logo image set.
@@ -851,7 +854,7 @@ const businessIcon = (r) => {
   if (t === 'cafe') return '☕';
   if (t === 'bakery') return '🥖';
   if (t === 'pharmacy') return '💊';
-  if (t === 'retail' || t === 'grocery') return '🛍️';
+  if (t === 'retail' || t === 'grocery' || t === 'other') return '🛍️';
   return '🍽️';
 };
 
@@ -1025,7 +1028,7 @@ const _buildParams = () => {
   const params = { page_size: MKT_PAGE_SIZE };
   if (searchQuery.value) params.q = searchQuery.value;
   if (selectedCity.value) params.city = selectedCity.value;
-  if (selectedCuisine.value) params.cuisine = selectedCuisine.value;
+  if (selectedCuisine.value && selectedBusinessType.value !== 'shop') params.cuisine = selectedCuisine.value;
   if (selectedFulfillment.value !== 'any') params.fulfillment = selectedFulfillment.value;
   if (selectedPriceTier.value) params.price_tier = selectedPriceTier.value;
   if (selectedMinRating.value) params.min_rating = selectedMinRating.value;

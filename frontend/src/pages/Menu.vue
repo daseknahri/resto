@@ -629,6 +629,7 @@ import BranchPicker from '../components/BranchPicker.vue'
 import GuestTableBill from '../components/GuestTableBill.vue'
 import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
+import { showsAllergens } from '../lib/verticals'
 import { useReorder } from '../composables/useReorder'
 import { withImageFallback } from '../lib/images'
 import { trackEvent } from '../lib/analytics'
@@ -905,6 +906,9 @@ const allLoadedDishes = computed(() => {
 })
 
 const availableAllergens = computed(() => {
+  // Retail/pharmacy/other shops: no allergen filter, even if legacy
+  // allergen data exists on a product.
+  if (!showsAllergens(tenant.businessType)) return []
   const allergens = new Set()
   allLoadedDishes.value.forEach(d => (d.allergens || []).forEach(a => allergens.add(a)))
   return [...allergens].sort()

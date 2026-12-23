@@ -25,6 +25,7 @@
           <option value="grocery">{{ t("stepPublish.businessTypeGrocery") }}</option>
           <option value="retail">{{ t("stepPublish.businessTypeRetail") }}</option>
           <option value="pharmacy">{{ t("stepPublish.businessTypePharmacy") }}</option>
+          <option value="other">{{ t("stepPublish.businessTypeOther") }}</option>
         </select>
         <p
           v-if="form.business_type === 'pharmacy'"

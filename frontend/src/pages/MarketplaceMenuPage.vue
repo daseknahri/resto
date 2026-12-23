@@ -862,6 +862,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useVocabulary } from '../composables/useVocabulary';
+import { showsAllergens } from '../lib/verticals';
 import { useCustomerStore } from '../stores/customer';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import MarketplaceOptionGroupSheet from '../components/MarketplaceOptionGroupSheet.vue';
@@ -915,7 +916,7 @@ const businessIcon = (r) => {
   if (type === 'cafe') return '☕';
   if (type === 'bakery') return '🥖';
   if (type === 'pharmacy') return '💊';
-  if (type === 'retail' || type === 'grocery') return '🛍️';
+  if (type === 'retail' || type === 'grocery' || type === 'other') return '🛍️';
   return '🍽️';
 };
 
@@ -1428,6 +1429,7 @@ const favoriteDishes = computed(() => {
 });
 
 const availableAllergens = computed(() => {
+  if (!showsAllergens(restaurant.value?.business_type)) return [];
   const seen = new Set();
   for (const sc of restaurant.value?.super_categories || []) {
     for (const cat of sc.categories || []) {

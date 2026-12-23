@@ -529,6 +529,9 @@ class Profile(models.Model):
         GROCERY = "grocery", "Grocery"
         RETAIL = "retail", "Retail / Shop"
         PHARMACY = "pharmacy", "Pharmacy / Parapharmacie"
+        # Generic catalogue business (clothing, cosmetics, electronics,
+        # hygiene B2B, ...): shop capabilities, catalogue wording.
+        OTHER = "other", "Other business / Shop"
 
     business_type = models.CharField(
         max_length=20,
@@ -555,17 +558,24 @@ class Profile(models.Model):
         BusinessType.GROCERY: _SHOP_CAPABILITIES,
         BusinessType.RETAIL: _SHOP_CAPABILITIES,
         BusinessType.PHARMACY: _SHOP_CAPABILITIES,
+        BusinessType.OTHER: _SHOP_CAPABILITIES,
     }
 
     @property
     def capabilities(self) -> dict:
         """Return the capability map for this tenant's business_type.
 
-        Always returns the full restaurant set for unknown/blank types so the
-        default behaviour can never silently disable an existing restaurant.
+        Blank keeps the legacy full restaurant set (pre-business_type rows
+        must never be silently downgraded). An unknown non-blank type fails
+        CLOSED to the shop set: a typo or future type must never silently
+        gain tables, dine-in, waiter, kitchen and reservations.
         """
-        base = dict(self._CAPABILITIES_BY_TYPE.get(
-            self.business_type, self._FULL_CAPABILITIES))
+        _bt = str(self.business_type or "").strip().lower()
+        if not _bt:
+            base = dict(self._FULL_CAPABILITIES)
+        else:
+            base = dict(self._CAPABILITIES_BY_TYPE.get(
+                _bt, self._SHOP_CAPABILITIES))
         if getattr(self, "menu_only_mode", False):
             # P1 (19 Dec): menu builder only; orders AND reservations go
             # to the owner's WhatsApp, no dashboard surfaces.

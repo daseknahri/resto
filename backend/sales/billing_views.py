@@ -349,8 +349,17 @@ class PublicSignupView(APIView):
         plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
         raw_slug = _txt("slug").strip()
         requested_slug = slugify(raw_slug)[:50].strip("-")
-        business_type = (_txt("business_type") or "restaurant").strip().lower()
+        # A shop must never start life as a restaurant (tables/reservations/
+        # kitchen live) because its type was silently coerced: missing/blank
+        # keeps the restaurant default for old clients, an unknown non-blank
+        # type is a clean field error the signup picker can surface.
+        _raw_business_type = _txt("business_type").strip().lower()
+        business_type = _raw_business_type or "restaurant"
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
+            errors["business_type"] = (
+                "Choose a business type: restaurant, cafe, bakery, grocery, "
+                "retail, pharmacy or other."
+            )
             business_type = "restaurant"
 
         if len(restaurant_name) < 2:

@@ -479,8 +479,9 @@
                 </div>
               </div>
 
-              <!-- Allergen declarations -->
-              <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+              <!-- Allergen declarations (food-ish types only: a retail /
+                   pharmacy / other shop never sees allergen wording) -->
+              <div v-if="showsAllergens(tenant.businessType)" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
                 <div class="flex items-center justify-between gap-2">
                   <p class="text-sm font-semibold text-slate-100">{{ t("stepDishes.allergensTitle") }}</p>
                   <p class="text-[10px] text-slate-500">{{ t("stepDishes.allergensHint") }}</p>
@@ -1501,6 +1502,7 @@ import { useI18n } from "../composables/useI18n";
 import { useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
+import { showsAllergens } from "../lib/verticals";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";

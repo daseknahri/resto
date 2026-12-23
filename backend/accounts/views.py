@@ -5840,7 +5840,7 @@ def _parse_public_list_pagination(request):
 # Known business types for the public-listing ?business_type= filter. A blank/NULL
 # Profile.business_type historically renders as "restaurant", so the food lens must
 # include those legacy rows.
-_KNOWN_BUSINESS_TYPES = frozenset({"restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy"})
+_KNOWN_BUSINESS_TYPES = frozenset({"restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy", "other"})
 
 
 def _apply_business_type_filter(qs, request):
@@ -13741,7 +13741,7 @@ class DriverJobStatusUpdateView(APIView):
                     # told the driver is "at your restaurant".
                     _place = {
                         "pharmacy": "pharmacy", "retail": "store",
-                        "grocery": "store", "bakery": "store",
+                        "grocery": "store", "bakery": "store", "other": "store",
                     }.get((job.business_type or "").lower(), "restaurant")
                     # R14b: dispatch through the bounded enqueue pool (Celery when a
                     # broker is set) instead of a raw daemon thread. Same notification.

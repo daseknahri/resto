@@ -20,7 +20,7 @@
         :aria-pressed="activeFilter === type"
         @click="activeFilter = type"
       >
-        {{ { restaurant: t("stepPublish.businessTypeRestaurant"), cafe: t("stepPublish.businessTypeCafe"), bakery: t("stepPublish.businessTypeBakery"), grocery: t("stepPublish.businessTypeGrocery"), retail: t("stepPublish.businessTypeRetail"), pharmacy: t("stepPublish.businessTypePharmacy") }[type] ?? type }}
+        {{ { restaurant: t("stepPublish.businessTypeRestaurant"), cafe: t("stepPublish.businessTypeCafe"), bakery: t("stepPublish.businessTypeBakery"), grocery: t("stepPublish.businessTypeGrocery"), retail: t("stepPublish.businessTypeRetail"), pharmacy: t("stepPublish.businessTypePharmacy"), other: t("stepPublish.businessTypeOther") }[type] ?? type }}
       </button>
     </div>
 
@@ -56,7 +56,7 @@
         type="button"
         class="group/card flex items-center gap-3 rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3 text-start transition hover:border-[var(--color-secondary)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40 disabled:opacity-50"
         :disabled="!!applyingKey"
-        @click="applyTemplate(tpl.key)"
+        @click="applyTemplate(tpl)"
       >
         <span class="flex h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-slate-700/60" aria-hidden="true">
           <span class="h-full w-1/2" :style="{ background: tpl.theme.primary_color }" />
@@ -117,7 +117,7 @@ const withSampleContent = ref(props.initialWithSample);
 const activeFilter = ref(null);
 
 // Canonical order for business-type chips
-const CHIP_ORDER = ["restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy"];
+const CHIP_ORDER = ["restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy", "other"];
 
 /** Distinct business_type values present in fetched templates, in canonical order. */
 const visibleChipTypes = computed(() => {
@@ -148,13 +148,37 @@ const loadTemplates = async () => {
 
 onMounted(loadTemplates);
 
-const applyTemplate = async (key) => {
+const TYPE_LABEL_KEYS = {
+  restaurant: "stepPublish.businessTypeRestaurant",
+  cafe: "stepPublish.businessTypeCafe",
+  bakery: "stepPublish.businessTypeBakery",
+  grocery: "stepPublish.businessTypeGrocery",
+  retail: "stepPublish.businessTypeRetail",
+  pharmacy: "stepPublish.businessTypePharmacy",
+  other: "stepPublish.businessTypeOther",
+};
+const typeLabel = (bt) => (TYPE_LABEL_KEYS[bt] ? t(TYPE_LABEL_KEYS[bt]) : bt);
+
+const applyTemplate = async (tpl) => {
+  const key = tpl.key;
   if (applyingKey.value) return;
-  // A3-36: applying overwrites theme + business_type and seeds a sample menu —
-  // confirm before the POST, not after.
+  // A3-36 + newwork23a: applying overwrites theme + business_type and seeds
+  // a sample menu — confirm before the POST, naming the type change when
+  // the template reclassifies the business (the backend refuses an
+  // unconfirmed type change with 409).
+  const currentType = tenant.businessType;
+  const typeChange = Boolean(
+    tpl.business_type && currentType && tpl.business_type !== currentType,
+  );
   const ok = await confirm({
     title: t("ownerTemplates.applyConfirmTitle"),
-    body: t("ownerTemplates.applyConfirmBody", { name: t("ownerTemplates.kinds." + key) }),
+    body: typeChange
+      ? t("ownerTemplates.applyConfirmTypeChange", {
+          name: t("ownerTemplates.kinds." + key),
+          from: typeLabel(currentType),
+          to: typeLabel(tpl.business_type),
+        })
+      : t("ownerTemplates.applyConfirmBody", { name: t("ownerTemplates.kinds." + key) }),
     confirmLabel: t("ownerTemplates.applyConfirmCta"),
     danger: true,
   });
@@ -165,6 +189,7 @@ const applyTemplate = async (key) => {
     const { data } = await api.post("/owner/apply-template/", {
       template: key,
       with_sample_content: withSampleContent.value,
+      ...(typeChange ? { confirm_business_type_change: true } : {}),
     });
     // force: the template just rewrote the theme + business_type, so a still-"fresh"
     // cached meta is stale — bypass the SWR freshness short-circuit.

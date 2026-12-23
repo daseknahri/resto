@@ -14,8 +14,8 @@
  *     reads in the viewed shop's vocabulary — e.g.
  *       useVocabulary(() => menu.value?.business_type)
  *
- * Falls back to the restaurant noun set whenever the type is unknown/missing, so
- * nothing breaks.
+ * Blank/missing keeps the restaurant noun set (legacy tenants); an
+ * unknown non-blank type fails closed to the shop set, like the backend.
  *
  * Usage:
  *   const voc = useVocabulary();
@@ -25,8 +25,7 @@
 import { computed, unref } from "vue";
 import { useI18n } from "./useI18n";
 import { useTenantStore } from "../stores/tenant";
-
-const SHOP_TYPES = ["retail", "grocery", "bakery", "pharmacy"];
+import { isShopBusinessType } from "../lib/verticals";
 
 export function useVocabulary(businessTypeOverride = null) {
   const { t } = useI18n();
@@ -39,7 +38,7 @@ export function useVocabulary(businessTypeOverride = null) {
       : unref(businessTypeOverride);
     return override || tenant.businessType;
   });
-  const set = computed(() => (SHOP_TYPES.includes(resolvedType.value) ? "shop" : "restaurant"));
+  const set = computed(() => (isShopBusinessType(resolvedType.value) ? "shop" : "restaurant"));
   const noun = (key) => t(`vocabulary.${set.value}.${key}`);
   return {
     isShop: computed(() => set.value === "shop"),
