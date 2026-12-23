@@ -140,6 +140,27 @@ def _strict_text_value(data, key, limit):
     return raw.strip()[:limit], None
 
 
+def _strict_money_value(raw):
+    """Next35 B carried: admin money views quantize()d the raw
+    amount before the wallet boundary, so a sub-cent amount rounded
+    into a credit the admin never typed (10.015 -> 10.02) and the
+    wallet service's sub-cent refusal (next33) never saw the
+    original value. Returns the 2dp Decimal, or None for
+    bool/list/dict/non-finite/sub-cent/unparseable input."""
+    from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        value = _Dec(str(raw).strip())
+        if not value.is_finite():
+            return None
+        quantized = value.quantize(_Dec("0.01"))
+    except (_InvOp, TypeError, ValueError):
+        return None
+    return quantized if value == quantized else None
+
+
 def _strict_bool_value(raw, default=False):
     if raw is None:
         return default, False
@@ -3656,7 +3677,7 @@ class AdminWalletBonusView(APIView):
     throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from accounts.wallet_service import (
             MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletTransaction
@@ -3668,12 +3689,8 @@ class AdminWalletBonusView(APIView):
                 {"detail": "Wallet real money is disabled until the licence is obtained.",
                  "code": "wallet_real_money_disabled"},
                 status=status.HTTP_403_FORBIDDEN)
-        raw_amount = request.data.get("amount")
-        try:
-            amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
@@ -3906,14 +3923,11 @@ class AdminFundTenantView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         # H-2: cap at the same 100,000 as the three sibling money views (S2).
-        # Quantize first so the fingerprint below is on the quantized value.
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        # Next35 B: strict 2dp amount; fingerprint is on that value.
+        from decimal import Decimal as _Dec
         from accounts.wallet_service import MAX_SINGLE_MONEY_CREDIT
-        try:
-            _fund_amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not _fund_amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (_InvOp, TypeError, ValueError):
+        _fund_amount = _strict_money_value(request.data.get("amount"))
+        if _fund_amount is None:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if _fund_amount <= _Dec("0") or _fund_amount > MAX_SINGLE_MONEY_CREDIT:
             return Response(
@@ -4027,7 +4041,7 @@ class AdminCashTopupView(APIView):
     throttle_classes = [AdminSettlementThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from decimal import Decimal as _Dec
 
         from django.db import IntegrityError as _IntegrityError
         from django.utils import timezone as _tz
@@ -4060,11 +4074,8 @@ class AdminCashTopupView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        try:
-            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (_InvOp, TypeError, ValueError):
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4090,11 +4101,9 @@ class AdminCashTopupView(APIView):
         note = str(request.data.get("note") or "").strip()[:200]
         settle_up_to = None
         if request.data.get("settle_up_to") is not None:
-            try:
-                settle_up_to = _Dec(str(request.data.get("settle_up_to"))).quantize(_Dec("0.01"))
-                if not settle_up_to.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (_InvOp, TypeError, ValueError):
+            settle_up_to = _strict_money_value(
+                request.data.get("settle_up_to"))
+            if settle_up_to is None:
                 return Response({"detail": "Invalid settle_up_to."}, status=status.HTTP_400_BAD_REQUEST)
             if settle_up_to < _Dec("0"):
                 return Response({"detail": "settle_up_to must not be negative."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4190,7 +4199,7 @@ class AdminSettleCommissionView(APIView):
     throttle_classes = [AdminSettlementThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        from decimal import Decimal as _Dec
 
         from accounts.models import Customer as _Customer
         from accounts.wallet_service import (
@@ -4218,11 +4227,8 @@ class AdminSettleCommissionView(APIView):
 
         amount = None
         if request.data.get("amount") is not None:
-            try:
-                amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-                if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (_InvOp, TypeError, ValueError):
+            amount = _strict_money_value(request.data.get("amount"))
+            if amount is None:
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
                 return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4495,7 +4501,6 @@ class AdminPlatformSettingsView(APIView):
 
     def patch(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
-        from decimal import Decimal as _Dec, InvalidOperation
         from .models import PlatformConfig
 
         cfg = PlatformConfig.get_solo()
@@ -4505,11 +4510,10 @@ class AdminPlatformSettingsView(APIView):
             raw = request.data.get(field)
             if raw is None:
                 continue
-            try:
-                val = _Dec(str(raw)).quantize(_Dec("0.01"))
-                if not val.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (InvalidOperation, TypeError, ValueError):
+            # Next35 B fresh: a sub-cent config value was stored
+            # rounded (10.015 -> 10.02); 2dp fields refuse it.
+            val = _strict_money_value(raw)
+            if val is None:
                 return Response(
                     {"detail": f"Invalid value for {field}."},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -4892,18 +4896,15 @@ class AdminCustomerCreditView(APIView):
     throttle_classes = [AdminMoneyThrottle]
 
     def post(self, request, customer_id, *args, **kwargs):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
 
         from accounts.wallet_service import (
             credit_wallet, WalletError, UnverifiedWallet, MAX_SINGLE_MONEY_CREDIT,
         )
         from accounts.models import WalletTransaction
 
-        try:
-            amount = _Dec(str(request.data.get("amount"))).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
@@ -5071,7 +5072,7 @@ class AdminWalletVoucherView(APIView):
 
     def post(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from django.utils import timezone as _tz
         import datetime
         from accounts.wallet_service import (
@@ -5086,12 +5087,8 @@ class AdminWalletVoucherView(APIView):
                  "code": "wallet_real_money_disabled"},
                 status=status.HTTP_403_FORBIDDEN)
 
-        raw_amount = request.data.get("amount")
-        try:
-            amount = _Dec(str(raw_amount)).quantize(_Dec("0.01"))
-            if not amount.is_finite():  # NaN quantizes clean; comparisons would 500
-                raise ValueError('non-finite amount')
-        except (InvalidOperation, TypeError, ValueError):
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
