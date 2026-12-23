@@ -30,14 +30,21 @@ from tenancy.serializers import ProfileSerializer, TenantMetaSerializer
 
 try:
     from PIL import Image, ImageOps, UnidentifiedImageError
+    from PIL.Image import DecompressionBombError
 except Exception:  # pragma: no cover - optional dependency
     Image = None
     ImageOps = None
     UnidentifiedImageError = Exception
+    DecompressionBombError = Exception
 
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+# Newwork23-D: byte cap alone does not bound decode memory - an 8MB PNG can
+# declare >100MP and force a huge allocation before thumbnail. Reject by
+# header-declared pixels (64MP still admits 48MP phone photos) BEFORE load.
+# Keep in sync with menu.photo_import.MAX_IMAGE_PIXELS.
+MAX_IMAGE_PIXELS = 64_000_000
 DEFAULT_MAX_SIZE = (1800, 1800)
 
 # Content-types that are image/* but can contain active script content and must
@@ -154,6 +161,10 @@ def _optimize_image(uploaded_file, variant: str = ""):
 
     try:
         image = Image.open(io.BytesIO(raw))
+        # Newwork23-D: header-declared pixel cap before any load (bomb guard).
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Image dimensions too large.")
+        image.draft("RGB", (3600, 3600))  # JPEG: shrink during decode
         if ImageOps is not None:
             image = ImageOps.exif_transpose(image)
 
@@ -174,13 +185,15 @@ def _optimize_image(uploaded_file, variant: str = ""):
         out = io.BytesIO()
         image.save(out, format="WEBP", quality=84, method=6)
         return out.getvalue(), "webp", "image/webp", normalized_variant
-    except (UnidentifiedImageError, OSError, ValueError):
-        # OPS-5c item 1: Pillow could not decode the bytes — the file is not a
-        # valid image (could be a JPEG/SVG polyglot or corrupt upload).  Do NOT
-        # echo the client-supplied content_type; instead raise so the caller can
-        # reject the upload.  Trusting the client type on a transcode failure
-        # would let a polyglot be stored and served with a trusted MIME type.
+    except ValueError:
         raise
+    except (UnidentifiedImageError, DecompressionBombError, OSError) as exc:
+        # OPS-5c item 1 + Newwork23-D: Pillow could not decode the bytes (or
+        # declared a decompression bomb) - the file is not a valid image.
+        # Normalise to ValueError so every caller answers its generic 400;
+        # never echo the client-supplied content_type (polyglot guard).
+        raise ValueError("Could not decode image.") from exc
+
 
 
 def _tenant_upload_prefix(tenant_slug: str) -> str:
@@ -626,7 +639,7 @@ class ImageUploadView(APIView):
 
         try:
             data, ext, content_type, normalized_variant = _optimize_image(upload, variant=variant)
-        except (UnidentifiedImageError, OSError, ValueError):
+        except (UnidentifiedImageError, DecompressionBombError, OSError, ValueError):
             # OPS-5c item 1: Pillow could not decode the image — reject instead of
             # echoing the client-supplied content_type (polyglot-upload guard).
             return Response({"image": ["Could not decode image. Upload a valid JPEG, PNG, WEBP, or GIF."]}, status=400)

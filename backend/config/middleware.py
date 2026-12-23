@@ -212,9 +212,14 @@ class RequestLoggingMiddleware:
     # Sentry breadcrumbs. The driver cash-out ?code= is a 6-digit bearer credential
     # (menu/views.py OwnerDriverCashoutLookupView) and the order-lookup ?phone= is
     # customer PII (menu/views.py). Matched case-insensitively.
+    # Newwork23-D: ?t= is the signed guest tracking token (driver-position
+    # reads), ?session_id= the Stripe checkout session, ?lat=&lng= precise
+    # customer location — all were logged plaintext. Denylist, case-insensitive.
     SENSITIVE_QUERY_PARAMS = frozenset({
         "code", "phone", "token", "credential", "delivery_code",
         "password", "secret", "otp",
+        "t", "session_id", "refresh_token", "access_token", "api_key",
+        "pin", "signature", "sig", "email", "lat", "lng",
     })
     _REDACTED = "***"
 
@@ -280,7 +285,15 @@ class RequestLoggingMiddleware:
         return request.META.get("REMOTE_ADDR", "")
 
     def __call__(self, request):
-        request_id = (request.META.get("HTTP_X_REQUEST_ID", "") or "").strip() or uuid.uuid4().hex
+        # Newwork23-D: X-Request-ID is client-controlled and reflected into
+        # the response header + structured log — accept only a short
+        # correlation-id shape, else mint our own (log-flood / spoof guard).
+        _incoming_id = (request.META.get("HTTP_X_REQUEST_ID", "") or "").strip()
+        request_id = (
+            _incoming_id
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", _incoming_id)
+            else uuid.uuid4().hex
+        )
         request.request_id = request_id
         # R15: stamp the per-request request_id onto the Sentry scope so a Sentry 5xx can
         # be pivoted straight to its structured "http_request" log line (same request_id),

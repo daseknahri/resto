@@ -24,6 +24,9 @@ import urllib.request
 from decimal import Decimal, InvalidOperation
 
 MAX_CATEGORIES = 30
+# Newwork23-D: header-declared pixel cap before decode (bomb guard);
+# keep in sync with tenancy.api.MAX_IMAGE_PIXELS.
+MAX_IMAGE_PIXELS = 64_000_000
 MAX_DISHES = 200
 MAX_PRICE = Decimal("999999.99")
 
@@ -137,16 +140,26 @@ def prepare_image(upload):
     provider payload stays sane).
     """
     from PIL import Image, UnidentifiedImageError
+    from PIL.Image import DecompressionBombError
 
     try:
         img = Image.open(upload)
+        if img.width * img.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Image dimensions too large.")
         img.verify()
         upload.seek(0)
         img = Image.open(upload)
+        if img.width * img.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Image dimensions too large.")
+        img.draft("RGB", (3200, 3200))  # JPEG: shrink during decode
+        # Thumbnail BEFORE convert: converting first allocates a full-size
+        # RGB copy of a phone photo only to shrink it right after.
+        img.thumbnail((1600, 1600))
         img = img.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, DecompressionBombError, OSError) as exc:
         raise ValueError("Could not decode image. Upload a valid JPEG, PNG, or WEBP photo.") from exc
-    img.thumbnail((1600, 1600))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     encoded = base64.b64encode(buf.getvalue()).decode("ascii")

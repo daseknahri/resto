@@ -357,6 +357,16 @@ class CustomerOrderRateThrottle(_CustomerThrottle):
     scope = "customer_order_rate"
 
 
+class CustomerOrderActionThrottle(_CustomerThrottle):
+    """Newwork23-D: cap customer cancel / pay-wallet attempts.
+
+    Both views are AllowAny with ownership checked after existence
+    (404 vs 403), so an unthrottled session holder could bulk-probe
+    order numbers; pay-wallet also moves money. Keyed per customer
+    (falls back to trusted IP), mirroring CustomerOrderRateThrottle."""
+    scope = "customer_order_action"
+
+
 class TranslateThrottle(SimpleRateThrottle):
     """Rate-limit the AI translate endpoint by authenticated user to prevent
     runaway credit consumption against the OpenRouter API."""
