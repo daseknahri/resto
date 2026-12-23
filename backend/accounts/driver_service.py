@@ -416,6 +416,24 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout amount or currency")
+        # Next29 C carried: method/reference are settlement
+        # identity too -- a transfer re-recorded as cash (or under
+        # another transfer reference) reconciles wrong. An omitted
+        # reference on retry still replays; a different supplied
+        # one refuses. Unknown methods normalize to cash, as on
+        # create.
+        from .models import DriverPayout as _DP
+
+        _method = (
+            method if method in dict(_DP.Method.choices)
+            else _DP.Method.CASH)
+        _reference = str(reference or "").strip()
+        if str(existing.method or _DP.Method.CASH) != str(_method) \
+                or (_reference and _reference != str(
+                    existing.reference or "").strip()):
+            raise WalletError(
+                "idempotency key mismatch: already used for a "
+                "different payout method or reference")
         return existing
 
     if idempotency_key:
@@ -484,6 +502,25 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
 
 CASHOUT_MIN = Decimal("100")          # driver must hold at least this to cash out
 CASHOUT_TTL_SECONDS = 900             # a request code is valid for 15 min
+# Next29 C fresh: hand-in parity -- a pending cash-out created in
+# the future (clock drift) or far older than the TTL with a
+# drifted far-future expires_at is dead: it must not confirm
+# (wallet debit for a dead code) nor block new requests forever.
+CASHOUT_FUTURE_SKEW_SECONDS = 300
+
+
+def _cashout_request_dead(req, now) -> bool:
+    from datetime import datetime, timedelta
+
+    created = getattr(req, "created_at", None)
+    if not isinstance(created, datetime):
+        return False  # unit-test doubles: expires_at still judges
+    return (
+        created > now + timedelta(
+            seconds=CASHOUT_FUTURE_SKEW_SECONDS)
+        or created <= now - timedelta(
+            seconds=CASHOUT_TTL_SECONDS
+            + CASHOUT_FUTURE_SKEW_SECONDS))
 
 # Brute-force lockout for confirm_cashout: the 6-digit code lives in a ~1e6 space, so
 # without a per-actor failed-attempt cap a scanner could iterate it. A legitimate
@@ -583,6 +620,19 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
                 f"Cash-out amount must be at least {CASHOUT_MIN}",
                 code="below_min")
         _raise_if_cashout_exceeds_net(driver_id, amount, balance)
+        # Next29 C fresh: dead pendings (future/stale, drifted
+        # expires_at) expire here instead of blocking forever.
+        _now_dead = timezone.now()
+        for _dead in DriverCashoutRequest.objects.filter(
+                driver_id=driver_id,
+                status=DriverCashoutRequest.Status.PENDING):
+            if _cashout_request_dead(_dead, _now_dead):
+                DriverCashoutRequest.objects.filter(
+                    pk=_dead.pk,
+                    status=DriverCashoutRequest.Status.PENDING,
+                ).update(
+                    status=DriverCashoutRequest.Status.EXPIRED,
+                    resolved_at=_now_dead)
         # One live request at a time, so a driver can't hand out several codes against one balance.
         if DriverCashoutRequest.objects.filter(
             driver_id=driver_id,
@@ -612,8 +662,9 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
                 # colliding draw was wasted. Expire the dead holder
                 # and reuse the code; a live holder still blocks.
                 _now = timezone.now()
-                if _holder.expires_at is not None and \
-                        _holder.expires_at <= _now:
+                if (_holder.expires_at is not None and
+                        _holder.expires_at <= _now) \
+                        or _cashout_request_dead(_holder, _now):
                     DriverCashoutRequest.objects.filter(
                         pk=_holder.pk,
                         status=DriverCashoutRequest.Status.PENDING,
@@ -700,7 +751,7 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
         if req is None:
             _record_failure()
             raise CashoutError("No pending cash-out for that code", code="not_found")
-        if req.expires_at <= now:
+        if req.expires_at <= now or _cashout_request_dead(req, now):
             # A well-formed but EXPIRED code is NOT a wrong-code guess — do NOT count it
             # against the per-actor brute-force lockout (that could lock out an honest
             # driver/restaurant whose valid code simply lapsed). Persist the EXPIRED
