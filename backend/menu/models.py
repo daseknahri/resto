@@ -1135,6 +1135,13 @@ class OrderPayment(models.Model):
         blank=True,
         help_text="Client-minted key; uniqueness enforced by DB constraint when non-null.",
     )
+    # Heavy26 B: hash of the tender intent the key was minted for
+    # (method + explicit amount vs omitted/full-outstanding). An
+    # omitted-amount replay of an explicit partial used to silently
+    # return the partial as success, stranding the remainder.
+    # Blank = legacy row (stored-field checks only).
+    idempotency_fingerprint = models.CharField(
+        max_length=64, blank=True, default="")
 
     # ── Payment-method correction audit trail (OPS-2 contract D) ──────────────
     # A staff member may have recorded the wrong tender type (cash vs wallet).

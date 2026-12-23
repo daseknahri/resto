@@ -255,7 +255,7 @@ class WaveAPgTests(TransactionTestCase):
         resp = self._call(
             OwnerOrderMarkPaidView, "post",
             f"/api/owner/orders/{order.id}/mark-paid/",
-            {"cash_amount": "60.00"}, self.owner, order_id=order.id)
+            {"cash_amount": "60.00", "idempotency_key": "r11pg-mp-60"}, self.owner, order_id=order.id)
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(resp.data["payment_status"], "paid")
         self.assertEqual(resp.data["cash_recorded"], "60.00")
@@ -279,7 +279,7 @@ class WaveAPgTests(TransactionTestCase):
         resp = self._call(
             OwnerOrderMarkPaidView, "post",
             f"/api/owner/orders/{order.id}/mark-paid/",
-            {"cash_amount": "100.00"}, self.owner, order_id=order.id)
+            {"cash_amount": "100.00", "idempotency_key": "r11pg-mp-100"}, self.owner, order_id=order.id)
         self.assertEqual(resp.status_code, 409, resp.data)
         self.assertEqual(resp.data["code"], "overpay_cash")
         self.assertEqual(resp.data["overpay_cash"], "40.00")

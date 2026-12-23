@@ -212,6 +212,84 @@
           />
           <p v-if="recommendedFloat !== null" class="text-[11px] text-slate-500 tabular-nums">{{ t('cashDrawer.recommendedFloatHint', { amount: fmtDrawerMoney(recommendedFloat) }) }}</p>
         </div>
+        <!-- Heavy26 B: pay-in / pay-out against the open session (was
+             API-only). Bound idempotency key: an exact retry replays
+             server-side, editing the movement mints a fresh key. -->
+        <div v-if="drawerOpen" class="space-y-2 border-t border-slate-800/70 pt-3">
+          <div class="flex flex-wrap items-end gap-2">
+            <div class="flex overflow-hidden rounded-full border border-slate-700" role="group" :aria-label="t('cashDrawer.transactions')">
+              <button
+                type="button"
+                class="ui-touch-target px-3 py-1 text-[11px] font-semibold transition-colors"
+                :class="movementKind === 'pay_in' ? 'bg-emerald-500/20 text-emerald-200' : 'text-slate-400'"
+                :aria-pressed="movementKind === 'pay_in'"
+                :disabled="recordingMovement"
+                @click="movementKind = 'pay_in'"
+              >{{ t('cashDrawer.payIn') }}</button>
+              <button
+                type="button"
+                class="ui-touch-target px-3 py-1 text-[11px] font-semibold transition-colors"
+                :class="movementKind === 'pay_out' ? 'bg-rose-500/20 text-rose-200' : 'text-slate-400'"
+                :aria-pressed="movementKind === 'pay_out'"
+                :disabled="recordingMovement"
+                @click="movementKind = 'pay_out'"
+              >{{ t('cashDrawer.payOut') }}</button>
+            </div>
+            <div class="space-y-1">
+              <label for="drawer-movement-amount" class="block text-xs font-semibold text-slate-400">{{ t('cashDrawer.amount') }}</label>
+              <input
+                id="drawer-movement-amount"
+                v-model="movementAmount"
+                type="number"
+                min="0"
+                step="0.01"
+                inputmode="decimal"
+                :aria-label="t('cashDrawer.amount')"
+                :disabled="recordingMovement"
+                class="ui-input w-28 text-sm tabular-nums"
+                @keyup.enter="handleRecordMovement"
+              />
+            </div>
+            <div class="min-w-40 flex-1 space-y-1">
+              <label for="drawer-movement-reason" class="block text-xs font-semibold text-slate-400">{{ t('cashDrawer.reason') }}</label>
+              <input
+                id="drawer-movement-reason"
+                v-model="movementReason"
+                type="text"
+                maxlength="200"
+                :placeholder="t('cashDrawer.reasonPlaceholder')"
+                :aria-label="t('cashDrawer.reason')"
+                :disabled="recordingMovement"
+                class="ui-input w-full text-sm"
+                @keyup.enter="handleRecordMovement"
+              />
+            </div>
+            <button
+              type="button"
+              class="ui-touch-target inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/50 px-3 py-1 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
+              :disabled="recordingMovement"
+              @click="handleRecordMovement"
+            >
+              <svg v-if="recordingMovement" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3 w-3 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
+              {{ recordingMovement ? t('common.loading') : t('cashDrawer.recordMovement') }}
+            </button>
+          </div>
+          <ul v-if="drawerTransactions.length" class="space-y-1" :aria-label="t('cashDrawer.transactions')">
+            <li
+              v-for="tx in drawerTransactions.slice(-5).reverse()"
+              :key="tx.id"
+              class="flex items-center justify-between gap-3 text-[11px] text-slate-500"
+            >
+              <span class="min-w-0 truncate">
+                {{ tx.kind === 'pay_in' ? t('cashDrawer.payIn') : t('cashDrawer.payOut') }}
+                <span v-if="tx.reason">- {{ tx.reason }}</span>
+              </span>
+              <span class="shrink-0 tabular-nums" :class="tx.kind === 'pay_in' ? 'text-emerald-300' : 'text-rose-300'">
+                {{ tx.kind === 'pay_in' ? '+' : '-' }}{{ fmtDrawerMoney(tx.amount) }}
+              </span>
+            </li>
+          </ul>
+        </div>
       </div>
 
       <!-- Today's snapshot — realized figures from the /owner/dashboard/ aggregate ─ -->
@@ -709,6 +787,7 @@ import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled } from "../lib/ownerLiveFocus";
 import { openState } from '../lib/dailyReadiness';
 import api from "../lib/api";
+import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { bustCache } from "../lib/staleCache";
 import { useOrderStore } from "../stores/order";
@@ -1264,6 +1343,13 @@ const drawerLoaded = ref(false);
 const drawerOpen = ref(false);
 const drawerSession = ref(null);
 const openingDrawer = ref(false);
+// Heavy26 B: drawer pay-in/out form state.
+const drawerTransactions = ref([]);
+const movementKind = ref("pay_out");
+const movementAmount = ref("");
+const movementReason = ref("");
+const recordingMovement = ref(false);
+let movementKey = null;
 // B-02: the opening float the owner types (was hardcoded "0.00" in the POST).
 const openingFloatInput = ref("0.00");
 // Most recent session's opening float, from /owner/drawer/history/ (today's
@@ -1288,6 +1374,8 @@ const fetchDrawerState = async () => {
     const { data } = await api.get("/owner/drawer/current/", { timeout: 5000 });
     drawerOpen.value = data.open === true;
     drawerSession.value = data.session || null;
+    drawerTransactions.value = Array.isArray(data.transactions)
+      ? data.transactions : [];
     // Only show the card if the drawer has ever been used OR is currently open.
     // A fresh tenant (no session) gets open:false + session:null → card stays hidden.
     if (drawerOpen.value || drawerSession.value) {
@@ -1341,6 +1429,47 @@ const handleOpenDrawer = async () => {
     }
   } finally {
     openingDrawer.value = false;
+  }
+};
+
+// Heavy26 B: record a pay-in/pay-out. The bound key makes a
+// lost-response retry replay the same movement server-side instead
+// of recording the cash twice; editing kind/amount/reason after a
+// failure mints a fresh key (a new movement).
+const handleRecordMovement = async () => {
+  if (recordingMovement.value) return;
+  const amountVal = Number(movementAmount.value);
+  if (!Number.isFinite(amountVal) || amountVal <= 0) {
+    toast.show(t("cashDrawer.movementError"), "error");
+    return;
+  }
+  const reason = movementReason.value.trim();
+  movementKey = boundIdempotencyKey(movementKey, [
+    drawerSession.value?.id ?? null, movementKind.value,
+    amountVal.toFixed(2), reason,
+  ]);
+  recordingMovement.value = true;
+  try {
+    const { data } = await api.post("/owner/drawer/transaction/", {
+      kind: movementKind.value,
+      amount: amountVal.toFixed(2),
+      reason,
+      idempotency_key: movementKey.key,
+    });
+    if (data && data.id != null
+        && !drawerTransactions.value.some((tx) => tx.id === data.id)) {
+      drawerTransactions.value = [...drawerTransactions.value, data];
+    }
+    movementKey = null;
+    movementAmount.value = "";
+    movementReason.value = "";
+    toast.show(t("cashDrawer.movementSuccess"), "success");
+  } catch (err) {
+    toast.show(
+      err?.response?.data?.detail || t("cashDrawer.movementError"),
+      "error");
+  } finally {
+    recordingMovement.value = false;
   }
 };
 

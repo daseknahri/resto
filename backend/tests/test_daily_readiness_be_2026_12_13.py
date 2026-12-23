@@ -677,7 +677,7 @@ class DailyReadinessPgTests(TransactionTestCase):
         resp = self._call(
             OwnerOrderMarkPaidView, "post",
             f"/api/owner/orders/{o2.id}/mark-paid/",
-            {"card_amount": "60.00"}, self.owner, order_id=o2.id)
+            {"card_amount": "60.00", "idempotency_key": "dr-mp-card60"}, self.owner, order_id=o2.id)
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(resp.data["card_recorded"], "60.00")
         o3 = self._order(

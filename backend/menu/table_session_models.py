@@ -160,6 +160,10 @@ class SessionPayment(models.Model):
     recorded_by_name = models.CharField(max_length=80, blank=True, default="")
     note = models.CharField(max_length=120, blank=True, default="")
     idempotency_key = models.CharField(max_length=96, null=True, blank=True)
+    # Heavy26 B: tender-intent hash (see OrderPayment) -- binds the
+    # omitted-amount (full balance) intent vs an explicit partial.
+    idempotency_fingerprint = models.CharField(
+        max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
