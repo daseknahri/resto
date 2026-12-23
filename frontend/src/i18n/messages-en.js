@@ -5716,6 +5716,7 @@ ownerOrders: {
   promoDiscount: "Promo",
   tip: "Tip",
   walletPaid: "Wallet",
+  refundDue: "Refund due {amount}",
   deliveryJobTitle: "Delivery",
   djStatus_searching: "Searching",
   djStatus_assigned: "Assigned",

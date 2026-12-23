@@ -717,6 +717,10 @@
             <p v-if="Number(o.amount_paid) > 0 && o.payment_status !== 'paid'" class="text-[10px] tabular-nums text-amber-400">
               {{ t('waiterPage.paidSoFar', { paid: formatCurrency(o.amount_paid, o.currency), left: formatCurrency(o.outstanding, o.currency) }) }}
             </p>
+            <!-- Next21 B carried: refund-due drawer (see WaiterOrderCard). -->
+            <p v-if="Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
+              {{ t('ownerOrders.refundDue', { amount: formatCurrency(o.refund_due, o.currency) }) }}<span v-if="refundDueSplit(o)"> ({{ refundDueSplit(o) }})</span>
+            </p>
           </div>
         </div>
 
@@ -2083,11 +2087,22 @@ const fulfillmentLabel = (o) => {
 };
 
 const formatCurrency = (amount, currency = "MAD") => {
+
   try {
     return formatNumber(Number(amount) || 0, { style: "currency", currency });
   } catch {
     return `${currency} ${Number(amount).toFixed(2)}`;
   }
+};
+
+// Next21 B carried: per-method split for the refund-due line.
+const refundDueSplit = (o) => {
+  const by = o?.refund_due_by_method;
+  if (!by || typeof by !== 'object') return '';
+  return Object.entries(by)
+    .filter(([, v]) => Number(v) > 0)
+    .map(([method, v]) => `${method} ${formatCurrency(v, o.currency)}`)
+    .join(' \u00b7 ');
 };
 
 const formatTime = (iso) => {

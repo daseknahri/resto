@@ -3044,6 +3044,7 @@ const arabicMessages = {
     "latestCapNote": "عرض أحدث {count} نتيجة."
   },
   "ownerOrders": {
+    "refundDue": "\u0645\u0628\u0644\u063a \u0645\u0633\u062a\u0631\u062f \u0645\u0633\u062a\u062d\u0642 {amount}",
     "guestCodBadge": "ضيف نقدي",
     "confirmationCodBadge": "نقدي — اتصل للتأكيد",
     "awaitingCallTitle": "بانتظار مكالمة التأكيد",
