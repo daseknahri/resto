@@ -156,6 +156,17 @@ def open_session(table, *, covers=0, opened_by_user_id=None, opened_via="waiter"
         return existing, False
     if not locked.is_active:
         raise SessionError("table_unavailable", "Table is not active.", 404)
+    if locked.status == TableLink.Status.DIRTY:
+        # Merge/move vacate a table DIRTY with no live session, and a
+        # completed legacy order auto-dirties the same way: the live-
+        # session check above cannot see it, so the next seating (or
+        # a guest QR round) silently re-seated a dirty table
+        # (harden24-B). The waiter marks it cleaned/open through the
+        # table-status door first, exactly like a dirty session.
+        raise SessionError(
+            "table_not_clean",
+            "Table is dirty and not cleaned yet; waiter must clean it first.",
+        )
     covers_n = _valid_int(covers if covers not in (None, "") else 0, 0, MAX_COVERS)
     if covers_n is None:
         raise SessionError("bad_covers", f"covers must be 0..{MAX_COVERS}.", 400)
@@ -889,9 +900,22 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
                 split_key.encode()).hexdigest()[:40]
     elif split_mode == "equal":
         preview = split_preview(session, "equal", shares=shares)
-        row = next((s for s in preview["shares"]
-                    if s["split_key"] == split_key and not s["paid"]), None)
-        if row is None:
+        if split_key:
+            # An explicit share tap must charge THAT share or refuse
+            # (harden24-B): falling back to the next unpaid share
+            # collected share 2/2 from the guest double-tapping the
+            # already-paid share 1/2, and a stale key from another
+            # share count charged a share nobody picked. Seat mode
+            # already refuses this way (seat_already_paid).
+            row = next((s for s in preview["shares"]
+                        if s["split_key"] == split_key), None)
+            if row is None:
+                raise SessionError(
+                    "share_not_found", "Share is not on this split.", 400)
+            if row["paid"]:
+                raise SessionError(
+                    "share_already_paid", "That share already paid.")
+        else:
             # No key given: take the next unpaid share.
             row = next((s for s in preview["shares"] if not s["paid"]), None)
         if row is None:
@@ -1123,6 +1147,26 @@ def force_close(session, *, manager_user_id, reason, note="",
                 tenant_id=tenant_id)
         except SessionError:
             pass  # raced confirm/reject: no longer pending, leave it
+    if session.status == TableSession.Status.DIRTY:
+        # Already dirty (harden24-B): _transition same-status drops
+        # its fields, so force-close was a silent no-op -- a paid
+        # sitting whose balance re-opened after leave could not be
+        # recorded as walkout, clean refused the paid-reason
+        # balance and DIRTY is not payable: money stranded. Record
+        # the manager reason unless this is a settled paid sitting
+        # (never rewrite that as shrinkage in the Z-report).
+        if not (session.close_reason == TableSession.CloseReason.PAID
+                and bill(session)["balance"] <= 0):
+            session.close_reason = reason
+            session.close_note = note[:300]
+            if session.dirty_at is None:
+                session.dirty_at = now
+            session.version += 1
+            session.save(update_fields=[
+                "close_reason", "close_note", "dirty_at",
+                "version", "updated_at"])
+            _sync_table_status(session)
+        return session
     if (session.status == TableSession.Status.PAID
             and bill(session)["balance"] <= 0):
         # Settled bill: leaving is not shrinkage; keep close_reason=paid
@@ -1243,6 +1287,12 @@ def merge_sessions(source, target):
     dst.covers = (dst.covers or 0) + (src.covers or 0)
     if dst.status == TableSession.Status.OPEN:
         dst.status = TableSession.Status.DINING
+    elif dst.status == TableSession.Status.BILLING:
+        # Merged rounds land on a presented bill (harden24-B):
+        # reopen the check like a new round after ask-bill does,
+        # never silently grow a bill already handed to the guests.
+        dst.status = TableSession.Status.DINING
+        dst.bill_requested_at = None
     dst.version += 1
     dst.save()
     src.status = TableSession.Status.MERGED
