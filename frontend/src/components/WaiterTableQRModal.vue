@@ -19,12 +19,13 @@
           aria-modal="true"
           :aria-label="t('waiterPage.showQR')"
         >
-          <p class="text-sm font-semibold text-slate-700">{{ qrTableLabel }}</p>
+          <p class="max-w-[calc(100vw-6rem)] break-words text-center text-sm font-semibold text-slate-700">{{ qrTableLabel }}</p>
           <img :src="qrDataUrl" :alt="t('waiterPage.qrCodeAlt', { label: qrTableLabel })" class="h-56 w-56 rounded-lg" />
-          <p class="text-[11px] text-slate-400">{{ t('waiterPage.qrScanHint') }}</p>
+          <p class="text-xs text-slate-600">{{ t('waiterPage.qrScanHint') }}</p>
           <button
+            ref="closeBtn"
             type="button"
-            class="rounded-lg bg-slate-200 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-300 focus-visible:outline-none"
+            class="ui-touch-target rounded-lg bg-slate-200 px-5 text-sm font-semibold text-slate-700 hover:bg-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
             @click="emit('close')"
           >{{ t('common.close') }}</button>
         </div>
@@ -40,11 +41,12 @@
 // owned by the parent — this component only renders the already-generated
 // data URL + label and asks the parent to clear them via the `close` emit.
 // No order-entry, cart, payment, or live-order fetch/poll logic here.
+import { nextTick, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** Generated QR-code image data URL. Empty string hides the modal. */
   qrDataUrl: { type: String, default: '' },
   /** Table label shown above the code and in the image's alt text. */
@@ -52,4 +54,12 @@ defineProps({
 });
 
 const emit = defineEmits(['close']);
+
+// Uiux23C: move focus into the dialog on open so Escape/Tab work for
+// keyboard and switch users (backdrop keydown alone never fired
+// without focus inside).
+const closeBtn = ref(null);
+watch(() => props.qrDataUrl, async (url) => {
+  if (url) { await nextTick(); closeBtn.value?.focus(); }
+});
 </script>

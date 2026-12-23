@@ -39,9 +39,9 @@ describe("WaiterOfflineIndicator", () => {
     expect(w.text()).not.toContain("waiterPage.offline");
   });
 
-  it("prefers the offline message when both offline and queued", () => {
+  it("shows both offline and queued count (Uiux23C: queue was hidden)", () => {
     const w = mountIt({ online: false, queueLength: 2 });
     expect(w.text()).toContain("waiterPage.offline");
-    expect(w.text()).not.toContain("waiterPage.syncingQueue");
+    expect(w.text()).toContain('waiterPage.syncingQueue:{"n":2}');
   });
 });

@@ -66,13 +66,13 @@ describe("WaiterFloorTileGrid", () => {
     expect(readyPulse(mountGrid({ tiles: [tile({ orders: [{ status: "preparing", currency: "MAD" }] })] }))).toBe(false);
   });
 
-  it("reflects the expanded tile via aria-pressed and the rotated indicator", () => {
+  it("reflects the expanded tile via aria-expanded (Uiux23C) and the rotated indicator", () => {
     const w = mountGrid({ expandedKey: "t1" });
     const btn = w.find("button");
-    expect(btn.attributes("aria-pressed")).toBe("true");
+    expect(btn.attributes("aria-expanded")).toBe("true");
     expect(w.find(".rotate-180").exists()).toBe(true);
     // not expanded
-    expect(mountGrid({ expandedKey: null }).find("button").attributes("aria-pressed")).toBe("false");
+    expect(mountGrid({ expandedKey: null }).find("button").attributes("aria-expanded")).toBe("false");
   });
 
   it("emits toggle with the tile when a tile is clicked", async () => {
