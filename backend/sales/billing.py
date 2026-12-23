@@ -164,6 +164,16 @@ def _invoice_period_valid(invoice) -> bool:
         and end > start
 
 
+def _invoice_period_invalid(invoice) -> bool:
+    """Next22 A: period present but ends on/before it starts. A row
+    without period fields (unit-test doubles) is not judged here;
+    real ledger rows always carry both dates."""
+    start = getattr(invoice, "period_start", None)
+    end = getattr(invoice, "period_end", None)
+    return isinstance(start, date) and isinstance(end, date) \
+        and end <= start
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -969,6 +979,8 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
         .order_by("-period_start", "-id")
     )
     for invoice in invoices:
+        if _invoice_period_invalid(invoice):
+            continue  # Next22 A: unpayable drift never escalates.
         effective = invoice_effective_status(invoice, today)
         if invoice.status != effective and invoice.status not in (
             SubscriptionInvoice.Status.PAID,
@@ -988,7 +1000,7 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             else:
                 invoice.refresh_from_db(fields=["status"])
 
-    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
+    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i)]
     # Oldest unpaid first: cash collection settles the earliest debt, and
     # a newer due invoice must never mask an older suspended one.
     current = unpaid[-1] if unpaid else (invoices[0] if invoices else None)
@@ -1071,9 +1083,14 @@ REMINDER_DUE_SOON_DAYS = 3
 
 def arrears_state(invoices, today: date | None = None) -> dict:
     today = today or timezone.localdate()
+    # Next22 A fresh: an invalid-period invoice cannot be paid or
+    # reissued (next21) -- counting it here suspended/reminded the
+    # tenant for money they can never pay. It stays in the ledger
+    # list for the admin to heal/void, out of arrears entirely.
     unpaid = sorted(
         (i for i in invoices
-         if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)),
+         if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
+         and not _invoice_period_invalid(i)),
         key=lambda i: (i.due_date, i.id),
     )
     arrears = [i for i in unpaid if i.due_date <= today]
@@ -1221,7 +1238,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             .select_related("plan", "recorded_by")
             .order_by("-period_start", "-id")
         )
-    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)]
+    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i)]
     if current is None and invoices:
         current = unpaid[-1] if unpaid else invoices[0]
 
@@ -1272,7 +1289,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
     _current_is_payable = current is not None and current.status not in (
         SubscriptionInvoice.Status.PAID,
         SubscriptionInvoice.Status.VOID,
-    )
+    ) and not _invoice_period_invalid(current)
     current_payload = next(
         (p for p in invoice_payloads if _current_is_payable and p["id"] == current.id),
         None,
@@ -1308,8 +1325,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         "invoices": invoice_payloads,
         "amount_due": (
             str(invoice_amount_value(current.amount))
-            if current is not None
-            and current.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
+            if _current_is_payable
             else None
         ),
         "currency": current.currency if current is not None else "MAD",
@@ -1817,16 +1833,20 @@ def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
             # whose amount is collectable -- a drifted paid row
             # (0/negative/NaN, money that never arrived) kept
             # end_date extended and blocked the trial restore.
+            # Next22 A carried: the period must be valid too -- an
+            # invalid-period paid row (end <= start, end still in
+            # the future) is bogus cover the same way.
             remaining = None
-            for _amt, _end in (
+            for _amt, _start, _end in (
                 SubscriptionInvoice.objects.filter(
                     tenant_id=invoice.tenant_id,
                     status=SubscriptionInvoice.Status.PAID)
                 .order_by("-period_end")
-                .values_list("amount", "period_end")
+                .values_list("amount", "period_start", "period_end")
             ):
                 if invoice_amount_value(_amt) > 0 \
-                        and isinstance(_end, date):
+                        and isinstance(_start, date) \
+                        and isinstance(_end, date) and _end > _start:
                     remaining = _end
                     break
             if sub.end_date is not None:
