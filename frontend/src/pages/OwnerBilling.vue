@@ -343,7 +343,7 @@
         <p id="billing-targets-error" class="flex-1 text-sm text-red-300">{{ t('ownerBilling.loadFailed') }}</p>
         <button
           type="button"
-          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          class="ui-press ui-touch-target shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
           aria-describedby="billing-targets-error"
           @click="fetchAll(true)"
         >{{ t('common.retry') }}</button>
@@ -449,7 +449,7 @@
         <p id="billing-requests-error" class="flex-1 text-sm text-red-300">{{ t('ownerBilling.loadFailed') }}</p>
         <button
           type="button"
-          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          class="ui-press ui-touch-target shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
           aria-describedby="billing-requests-error"
           @click="fetchAll(true)"
         >{{ t('common.retry') }}</button>
@@ -516,7 +516,7 @@
             <button
               v-if="req.invoice_amount"
               type="button"
-              class="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:opacity-60"
+              class="ui-touch-target flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:opacity-60"
               :disabled="downloadingInvoice === req.id"
               @click="downloadInvoice(req.id)"
             >
@@ -615,7 +615,7 @@
         <p class="flex-1 text-sm text-red-300">{{ statementError }}</p>
         <button
           type="button"
-          class="ui-press shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
+          class="ui-press ui-touch-target shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/10"
           @click="fetchStatementPreview"
         >{{ t('common.retry') }}</button>
       </div>
@@ -819,7 +819,7 @@
             <div class="flex flex-wrap gap-2">
               <button
                 type="button"
-                class="rounded-full border border-red-500/50 bg-red-500/15 px-4 py-2 text-sm text-red-200 transition-colors hover:bg-red-500/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 disabled:opacity-60"
+                class="ui-touch-target rounded-full border border-red-500/50 bg-red-500/15 px-4 py-2 text-sm text-red-200 transition-colors hover:bg-red-500/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 disabled:opacity-60"
                 :disabled="requestingDeletion"
                 @click="submitDeletionRequest"
               >
@@ -840,7 +840,7 @@
         <button
           v-if="!showDeletionConfirm"
           type="button"
-          class="rounded-full border border-red-500/40 px-4 py-2 text-sm text-red-300 transition-colors hover:border-red-400/70 hover:text-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
+          class="ui-touch-target rounded-full border border-red-500/40 px-4 py-2 text-sm text-red-300 transition-colors hover:border-red-400/70 hover:text-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
           @click="showDeletionConfirm = true"
         >
           {{ t('ownerBilling.deletionButton') }}

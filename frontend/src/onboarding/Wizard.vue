@@ -17,7 +17,7 @@
               {{ t("onboardingWizard.title", { catalog }) }}
             </h1>
           </div>
-          <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <span class="ui-data-strip tabular-nums">
               {{ t("onboardingWizard.stepProgress", { current, total: steps.length, pct: progressPct }) }}
             </span>

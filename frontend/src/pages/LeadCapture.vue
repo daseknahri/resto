@@ -39,8 +39,8 @@
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.restaurantName") }}
-            <input v-model.trim="form.restaurant_name" type="text" class="ui-input mt-1" required autocomplete="organization" @input="clearError('restaurant_name')" />
-            <p v-if="errors.restaurant_name" class="text-xs text-red-300" role="alert">{{ errors.restaurant_name }}</p>
+            <input v-model.trim="form.restaurant_name" type="text" class="ui-input mt-1" required autocomplete="organization" :aria-invalid="errors.restaurant_name ? 'true' : undefined" :aria-describedby="errors.restaurant_name ? 'signup-restaurant-error' : undefined" @input="clearError('restaurant_name')" />
+            <p v-if="errors.restaurant_name" id="signup-restaurant-error" class="text-xs text-red-300" role="alert">{{ errors.restaurant_name }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.ownerName") }}
@@ -48,25 +48,25 @@
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("common.email") }}
-            <input v-model.trim="form.email" type="email" class="ui-input mt-1" autocomplete="email" inputmode="email" spellcheck="false" @input="clearError('email')" />
-            <p v-if="errors.email" class="text-xs text-red-300" role="alert">{{ errors.email }}</p>
+            <input v-model.trim="form.email" type="email" class="ui-input mt-1" autocomplete="email" inputmode="email" spellcheck="false" :aria-invalid="errors.email ? 'true' : undefined" :aria-describedby="errors.email ? 'signup-email-error' : undefined" @input="clearError('email')" />
+            <p v-if="errors.email" id="signup-email-error" class="text-xs text-red-300" role="alert">{{ errors.email }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("leadCapture.phoneWhatsapp") }}
-            <input v-model.trim="form.phone" type="tel" class="ui-input mt-1" placeholder="+212..." autocomplete="tel" inputmode="tel" @input="clearError('phone')" />
-            <p v-if="errors.phone" class="text-xs text-red-300" role="alert">{{ errors.phone }}</p>
+            <input v-model.trim="form.phone" type="tel" class="ui-input mt-1" placeholder="+212..." autocomplete="tel" inputmode="tel" :aria-invalid="errors.phone ? 'true' : undefined" :aria-describedby="errors.phone ? 'signup-phone-error' : undefined" @input="clearError('phone')" />
+            <p v-if="errors.phone" id="signup-phone-error" class="text-xs text-red-300" role="alert">{{ errors.phone }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.password") }}
-            <input v-model="form.password" type="password" class="ui-input mt-1" autocomplete="new-password" @input="clearError('password')" />
-            <span class="text-xs text-slate-500">{{ t("signup.passwordHint") }}</span>
-            <p v-if="errors.password" class="text-xs text-red-300" role="alert">{{ errors.password }}</p>
+            <input v-model="form.password" type="password" class="ui-input mt-1" autocomplete="new-password" :aria-invalid="errors.password ? 'true' : undefined" :aria-describedby="errors.password ? 'signup-password-error signup-password-hint' : 'signup-password-hint'" @input="clearError('password')" />
+            <span id="signup-password-hint" class="text-xs text-slate-500">{{ t("signup.passwordHint") }}</span>
+            <p v-if="errors.password" id="signup-password-error" class="text-xs text-red-300" role="alert">{{ errors.password }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.slug") }}
-            <input v-model.trim="form.slug" type="text" class="ui-input mt-1" autocomplete="off" spellcheck="false" @input="clearError('slug')" />
-            <span class="text-xs text-slate-500">{{ t("signup.slugHint") }}</span>
-            <p v-if="errors.slug" class="text-xs text-red-300" role="alert">{{ errors.slug }}</p>
+            <input v-model.trim="form.slug" type="text" class="ui-input mt-1" autocomplete="off" spellcheck="false" :aria-invalid="errors.slug ? 'true' : undefined" :aria-describedby="errors.slug ? 'signup-slug-error signup-slug-hint' : 'signup-slug-hint'" @input="clearError('slug')" />
+            <span id="signup-slug-hint" class="text-xs text-slate-500">{{ t("signup.slugHint") }}</span>
+            <p v-if="errors.slug" id="signup-slug-error" class="text-xs text-red-300" role="alert">{{ errors.slug }}</p>
           </label>
         </div>
 
