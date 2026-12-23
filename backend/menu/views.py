@@ -7928,6 +7928,14 @@ class StaffAppendOrderItemsView(APIView):
                 {"detail": f"'{exc.name}' is out of stock.", "code": "out_of_stock", "dish": exc.name},
                 status=status.HTTP_409_CONFLICT,
             )
+        except Exception:
+            # Next31 B carried: a generic failure inside the atomic
+            # block rolled the append back but left the pending
+            # claim, refusing the same-key retry as in-progress
+            # for 5 minutes. Release the claim, then re-raise.
+            if _append_claimed:
+                cache.delete(_append_idem_key)
+            raise
 
         # Mark this append committed so a same-key retry short-circuits above (5-min TTL
         # covers any realistic network-retry window). Set AFTER commit so a rolled-back
@@ -10006,7 +10014,17 @@ class StaffOrderPaymentView(APIView):
         requested_amount = None  # None means "full outstanding"
         if raw_amount is not None:
             try:
-                requested_amount = Decimal(str(raw_amount)).quantize(self._CENT)
+                # Next31 B fresh: quantizing first silently rounded
+                # a sub-cent tender (10.015 recorded 10.02); cash/
+                # card tenders elsewhere refuse sub-cent (next8).
+                if isinstance(raw_amount, bool):
+                    raise ValueError("bool amount")
+                _parsed_amount = Decimal(str(raw_amount))
+                if not _parsed_amount.is_finite() or \
+                        _parsed_amount != _parsed_amount.quantize(
+                            self._CENT):
+                    raise ValueError("sub-cent amount")
+                requested_amount = _parsed_amount.quantize(self._CENT)
                 if requested_amount <= Decimal("0"):
                     raise ValueError("non-positive")
             except (Exception,):
