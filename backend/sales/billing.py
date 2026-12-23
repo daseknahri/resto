@@ -303,11 +303,12 @@ def _get_or_create_invoice_for_period(
             "payment_method": "cash",
         },
     )
+    _amount_invalid = _invoice_amount_invalid(invoice)
+    _period_invalid = _invoice_period_invalid(invoice)
     if not _created and invoice.status not in (
             SubscriptionInvoice.Status.PAID,
             SubscriptionInvoice.Status.VOID) \
-            and _invoice_amount_invalid(invoice) \
-            and _invoice_period_valid(invoice):
+            and (_amount_invalid or _period_invalid):
         # Next34 A carried: an amount-invalid row at the EXACT
         # anchored period_start blocked its own period forever --
         # get_or_create returns the drift row (unique tenant+
@@ -317,20 +318,46 @@ def _get_or_create_invoice_for_period(
         # in place to the current plan price (the heal cap), with a
         # conditional update so concurrent syncs audit once. A VOID
         # write-off and PAID history are never rewritten.
-        _currency = getattr(plan, "currency", "") or "MAD"
-        _note = "Amount healed by catch-up: exact-start drift"
+        # Next35 A carried: a period-INVALID exact-start row
+        # (period_end <= period_start) blocked its period the same
+        # way and was unpayable. It heals in place too: period_end
+        # becomes one anchored month (the mint rule), a due_date
+        # outside the healed period normalises to period_start
+        # (the heal-period door rule), and an also-invalid amount
+        # heals to the plan price in the same conditional update.
+        _new_period_end = (
+            add_one_month(period_start, anchor_day)
+            if _period_invalid else invoice.period_end)
+        _new_due = invoice.due_date
+        if _period_invalid and not (
+                isinstance(_new_due, date)
+                and period_start <= _new_due <= _new_period_end):
+            _new_due = period_start
+        _new_amount = amount if _amount_invalid else invoice.amount
+        _currency = (
+            (getattr(plan, "currency", "") or "MAD")
+            if _amount_invalid else invoice.currency)
+        _new_plan = plan if _amount_invalid else invoice.plan
+        _note = (
+            "Period healed by catch-up: exact-start drift"
+            if _period_invalid else
+            "Amount healed by catch-up: exact-start drift")
         _payment_note = (
             f"{invoice.payment_note} | {_note}"
             if invoice.payment_note else _note)[:500]
         _flipped = SubscriptionInvoice.objects.filter(
             pk=invoice.pk, status=invoice.status,
-            amount=invoice.amount,
+            amount=invoice.amount, period_end=invoice.period_end,
         ).update(
-            amount=amount, currency=_currency, plan=plan,
+            amount=_new_amount, currency=_currency, plan=_new_plan,
+            period_end=_new_period_end, due_date=_new_due,
             payment_note=_payment_note)
         if _flipped:
             AdminAuditLog.objects.create(
-                action="subscription_invoice_amount_healed",
+                action=(
+                    "subscription_invoice_period_healed"
+                    if _period_invalid else
+                    "subscription_invoice_amount_healed"),
                 actor=None,
                 tenant_id=tenant.id,
                 target_repr=(
@@ -338,17 +365,27 @@ def _get_or_create_invoice_for_period(
                     f"{getattr(tenant, 'slug', '')}"),
                 metadata={
                     "old_amount": str(invoice.amount),
-                    "amount": str(amount),
+                    "amount": str(_new_amount),
                     "currency": _currency,
                     "period_start": period_start.isoformat(),
-                    "period_end": invoice.period_end.isoformat(),
+                    "old_period_end": invoice.period_end.isoformat(),
+                    "period_end": _new_period_end.isoformat(),
+                    "old_due_date": (
+                        invoice.due_date.isoformat()
+                        if isinstance(invoice.due_date, date)
+                        else None),
+                    "due_date": (
+                        _new_due.isoformat()
+                        if isinstance(_new_due, date) else None),
                     "status": invoice.status,
                     "reason": "catch-up exact-start drift heal",
                 },
             )
-            invoice.amount = amount
+            invoice.amount = _new_amount
             invoice.currency = _currency
-            invoice.plan = plan
+            invoice.plan = _new_plan
+            invoice.period_end = _new_period_end
+            invoice.due_date = _new_due
             invoice.payment_note = _payment_note
         else:
             invoice.refresh_from_db()
