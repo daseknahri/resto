@@ -225,6 +225,7 @@ class SendRenewalReminderHelperTests(SimpleTestCase):
             tenant_name="Pastries",
             grace_days=7,
             subscription_end_date=None,
+            locale="en",
         )
 
     def test_skips_when_owner_missing(self):

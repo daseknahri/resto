@@ -36,6 +36,7 @@ from .messaging import (
     build_workspace_url,
     send_activation_email,
     send_activation_whatsapp,
+    tenant_mail_locale,
 )
 from .models import (
     ActivationToken,
@@ -193,6 +194,7 @@ def issue_activation(tenant, user, phone: str = ""):
     tenant_url = build_tenant_frontend_url(tenant)
     public_menu_url = build_public_menu_url(tenant)
     activation_url = build_activation_url(tenant, activation.token)
+    _locale = tenant_mail_locale(tenant)
     whatsapp_message_template = build_activation_message(
         workspace_url,
         signin_url,
@@ -200,6 +202,7 @@ def issue_activation(tenant, user, phone: str = ""):
         onboarding_url,
         public_menu_url,
         activation.token,
+        locale=_locale,
     )
     whatsapp_link = send_activation_whatsapp(
         phone,
@@ -209,6 +212,7 @@ def issue_activation(tenant, user, phone: str = ""):
         onboarding_url,
         public_menu_url,
         activation.token,
+        locale=_locale,
     )
     if getattr(user, "email", ""):
         try:
@@ -220,6 +224,7 @@ def issue_activation(tenant, user, phone: str = ""):
                 onboarding_url,
                 public_menu_url,
                 activation.token,
+                locale=_locale,
             )
         except Exception as exc:
             # Provisioning/onboarding must remain available even when SMTP is down.
@@ -966,6 +971,7 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
                     onboarding_url,
                     public_menu_url,
                     token_obj.token,
+                    locale=tenant_mail_locale(tenant),
                 )
                 whatsapp_link = send_activation_whatsapp(
                     lead.phone,
@@ -975,6 +981,7 @@ def onboarding_package_for_lead(lead: Lead, refresh_token: bool = False) -> Onbo
                     onboarding_url,
                     public_menu_url,
                     token_obj.token,
+                    locale=tenant_mail_locale(tenant),
                 )
 
             latest_job.append_log("Onboarding package prepared")

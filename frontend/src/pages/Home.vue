@@ -278,7 +278,7 @@
         </li>
       </ol>
       <div class="mt-6 flex flex-wrap items-center gap-3">
-        <RouterLink to="/get-started" class="ui-btn-primary ui-touch-target">{{ t("home.journeyCta") }}</RouterLink>
+        <RouterLink to="/get-started" class="ui-btn-primary ui-touch-target">{{ t("home.journeyCta", { days: trialDays }) }}</RouterLink>
         <p class="text-sm text-slate-300">{{ t("home.journeyPayNote") }}</p>
       </div>
     </section>
@@ -449,9 +449,17 @@ const planCard = (code, recommended) => {
 };
 
 const plans = computed(() => [planCard("basic", true), planCard("growth", false), planCard("pro", false)]);
+
+// Heavy24-F: trial length is server truth (public plans payload),
+// never hardcoded copy -- TRIAL_DAYS is env-configurable. Same
+// fallback shape as LeadCapture until the payload lands.
+const trialDays = computed(() => {
+  const row = Object.values(livePricing.value || {})[0];
+  return Number(row?.trial_days) > 0 ? Number(row.trial_days) : 14;
+});
 const journeySteps = computed(() => [
   { title: t("home.journeyStep1Title"), text: t("home.journeyStep1Text") },
-  { title: t("home.journeyStep2Title"), text: t("home.journeyStep2Text") },
+  { title: t("home.journeyStep2Title", { days: trialDays.value }), text: t("home.journeyStep2Text") },
   { title: t("home.journeyStep3Title"), text: t("home.journeyStep3Text") },
   { title: t("home.journeyStep4Title"), text: t("home.journeyStep4Text") },
 ]);

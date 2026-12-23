@@ -1268,7 +1268,7 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         return False
     from accounts.messaging import send_renewal_reminder_email
 
-    from sales.messaging import build_billing_url
+    from sales.messaging import build_billing_url, tenant_mail_locale
 
     try:
         _billing_url = build_billing_url(tenant)
@@ -1285,6 +1285,7 @@ def maybe_send_billing_reminder(tenant, state: dict, today: date | None = None) 
         currency=arrears.get("currency") or "MAD",
         due_date=arrears.get("oldest_due_date") or arrears.get("next_due_date"),
         grace_ends_at=arrears.get("grace_ends_at"),
+        locale=tenant_mail_locale(tenant),
     )
     if not sent:
         return False

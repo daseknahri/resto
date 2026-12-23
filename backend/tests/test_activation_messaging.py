@@ -43,7 +43,7 @@ class ActivationMessagingTests(SimpleTestCase):
         )
         self.assertIn("Onboarding: https://demo.ibnbatoutaweb.com/owner/onboarding", message)
         self.assertIn("Sign in: https://demo.ibnbatoutaweb.com/signin", message)
-        self.assertIn("Live menu: https://demo.ibnbatoutaweb.com/browse", message)
+        self.assertIn("Public page: https://demo.ibnbatoutaweb.com/browse", message)
         self.assertNotIn("/admin/", message)
 
     def test_owner_checklist_returns_expected_sequence(self):

@@ -151,6 +151,18 @@ const form = reactive({
   hp: "",
 });
 const errors = reactive({ restaurant_name: "", email: "", phone: "", password: "", slug: "", business_type: "", captcha: "" });
+
+// Backend signup refusal codes (sales/billing_views.py) -> i18n keys.
+const SIGNUP_ERROR_KEYS = {
+  plan_unavailable: "signup.errorPlanUnavailable",
+  email_exists: "signup.errorEmailExists",
+  phone_exists: "signup.errorPhoneExists",
+  slug_taken: "signup.errorSlugTaken",
+  rate_limited: "signup.errorRateLimited",
+  captcha_failed: "signup.errorCaptchaFailed",
+  tenant_canceled: "signup.errorTenantCanceled",
+  provisioning_failed: "signup.errorProvisioningFailed",
+};
 const captchaSiteKey = turnstileSiteKey();
 const captchaEl = ref(null);
 const captchaToken = ref("");
@@ -280,7 +292,10 @@ const submit = async () => {
   } catch (err) {
     const data = err?.response?.data || {};
     if (data.errors) Object.assign(errors, data.errors);
-    submitError.value = data.detail || t("signup.failed");
+    // Heavy24-F: backend detail is English-only; map its stable
+    // code to localised copy instead of showing it raw.
+    const mapped = SIGNUP_ERROR_KEYS[data.code];
+    submitError.value = mapped ? t(mapped) : t("signup.failed");
     captchaToken.value = "";
     resetTurnstile(captchaWidgetId);
   } finally {

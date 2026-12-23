@@ -6,6 +6,22 @@ from django.core.mail import EmailMessage, send_mail
 logger = logging.getLogger("app.email")
 
 
+def mail_locale(locale: str | None) -> str:
+    """Normalise a mail locale to a shipped template (en/fr/ar).
+
+    Heavy24-F: owner/customer mail was English-only. Darija (ary)
+    mail copy is native-check gated and NOT invented here -- ary
+    falls back to French, mirroring the ary UI catalog merging over
+    FR. Unknown/blank stays English (no surprise language switch
+    for legacy rows); callers pass profile.language (tenant mail)
+    or the FE Accept-Language header (reset/OTP).
+    """
+    raw = (locale or "").strip().lower().split("-")[0].split("_")[0]
+    if raw == "ary":
+        return "fr"
+    return raw if raw in ("en", "fr", "ar") else "en"
+
+
 def _brand_https_base() -> str:
     """Server-authoritative ``https://host`` for links in CRON-sent mail.
 
@@ -32,15 +48,35 @@ def _brand_https_base() -> str:
     return f"https://{host}"
 
 
-def send_password_reset_email(email: str, reset_url: str, token: str):
-    subject = "Reset your Kepoli account password"
-    body = (
-        "Hello,\n\n"
-        "We received a request to reset your password.\n"
-        f"Reset URL: {reset_url}\n"
-        f"Reset token: {token}\n\n"
-        "If you did not request this, you can ignore this message.\n"
-    )
+def send_password_reset_email(email: str, reset_url: str, token: str, locale: str | None = None):
+    loc = mail_locale(locale)
+    if loc == "fr":
+        subject = "Réinitialisez le mot de passe de votre compte Kepoli"
+        body = (
+            "Bonjour,\n\n"
+            "Nous avons reçu une demande de réinitialisation de votre mot de passe.\n"
+            f"Lien de réinitialisation : {reset_url}\n"
+            f"Code de réinitialisation : {token}\n\n"
+            "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n"
+        )
+    elif loc == "ar":
+        subject = "إعادة تعيين كلمة مرور حساب Kepoli"
+        body = (
+            "مرحبا،\n\n"
+            "توصلنا بطلب لإعادة تعيين كلمة المرور الخاصة بك.\n"
+            f"رابط إعادة التعيين: {reset_url}\n"
+            f"رمز إعادة التعيين: {token}\n\n"
+            "إذا لم تطلب هذا، يمكنك تجاهل هذه الرسالة.\n"
+        )
+    else:
+        subject = "Reset your Kepoli account password"
+        body = (
+            "Hello,\n\n"
+            "We received a request to reset your password.\n"
+            f"Reset URL: {reset_url}\n"
+            f"Reset token: {token}\n\n"
+            "If you did not request this, you can ignore this message.\n"
+        )
     sent = send_mail(
         subject,
         body,
@@ -53,14 +89,32 @@ def send_password_reset_email(email: str, reset_url: str, token: str):
     return sent
 
 
-def send_otp_email(email: str, code: str):
-    subject = "Your verification code"
-    body = (
-        "Hello,\n\n"
-        f"Your one-time verification code is: {code}\n\n"
-        "This code expires in 5 minutes.\n\n"
-        "If you did not request this, you can ignore this message.\n"
-    )
+def send_otp_email(email: str, code: str, locale: str | None = None):
+    loc = mail_locale(locale)
+    if loc == "fr":
+        subject = "Votre code de vérification"
+        body = (
+            "Bonjour,\n\n"
+            f"Votre code de vérification à usage unique est : {code}\n\n"
+            "Ce code expire dans 5 minutes.\n\n"
+            "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n"
+        )
+    elif loc == "ar":
+        subject = "رمز التحقق الخاص بك"
+        body = (
+            "مرحبا،\n\n"
+            f"رمز التحقق لمرة واحدة هو: {code}\n\n"
+            "ينتهي هذا الرمز بعد 5 دقائق.\n\n"
+            "إذا لم تطلب هذا، يمكنك تجاهل هذه الرسالة.\n"
+        )
+    else:
+        subject = "Your verification code"
+        body = (
+            "Hello,\n\n"
+            f"Your one-time verification code is: {code}\n\n"
+            "This code expires in 5 minutes.\n\n"
+            "If you did not request this, you can ignore this message.\n"
+        )
     sent = send_mail(
         subject,
         body,
@@ -100,7 +154,7 @@ def send_marketing_email(
     keeps the "manage in your Kepoli account" opt-out line); callers should
     always pass it.
     """
-    who = tenant_name or "this restaurant"
+    who = tenant_name or "this business"
 
     unsubscribe_url = ""
     if customer_id is not None:
@@ -159,8 +213,9 @@ def send_renewal_reminder_email(
     due_date: str | None = None,
     grace_ends_at: str | None = None,
     billing_url: str | None = None,
+    locale: str | None = None,
 ) -> int:
-    """Billing reminder to the restaurant owner (21 Dec cadence).
+    """Billing reminder to the business owner (21 Dec cadence).
 
     Stages: trial_ending (3d/1d before trial end), due_soon (invoice
     due within 3 days), grace (overdue,
@@ -168,64 +223,15 @@ def send_renewal_reminder_email(
     Legacy callers pass only grace_days/subscription_end_date and get
     the original lapsed wording. Amount is the arrears total when
     stacked invoices exist -- never just the oldest month.
+
+    Heavy24-F: en/fr/ar templates (locale from the tenant profile
+    language via sales.messaging.tenant_mail_locale; ary -> fr,
+    Darija mail copy stays native-check gated) and business-neutral
+    wording -- a shop owner no longer reads "your menu".
     """
+    loc = mail_locale(locale)
     brand_base = _brand_https_base()
-    end_note = (
-        f"\nYour subscription ended on: {subscription_end_date}\n"
-        if subscription_end_date else ""
-    )
-    amount_note = (
-        f"\nAmount due: {amount_due} {currency}"
-        + (f" (due {due_date})" if due_date else "")
-        + "\n"
-        if amount_due else ""
-    )
-    if stage == "trial_ending":
-        subject = f"Your {tenant_name} free trial ends soon"
-        lead = (
-            f"Your free Kepoli trial for {tenant_name} ends"
-            f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
-            "Pay in cash or by bank transfer from your billing page before "
-            "it ends so your menu and ordering keep running without "
-            "interruption.\n\n"
-        )
-    elif stage == "due_soon":
-        subject = f"Reminder: your {tenant_name} subscription payment is due soon"
-        lead = (
-            f"Your Kepoli subscription payment for {tenant_name} is due"
-            f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
-            "Pay in cash or by bank transfer from your billing page so "
-            "your menu and ordering keep running without interruption.\n\n"
-        )
-    elif stage == "suspended":
-        subject = f"Action required: {tenant_name} subscription suspended - payment overdue"
-        lead = (
-            f"Your Kepoli subscription for {tenant_name} is suspended "
-            f"because payment is overdue.{amount_note}"
-            "Your public menu and ordering are blocked until payment is "
-            "recorded. You can still sign in, open billing and export "
-            "your data.\n\n"
-        )
-    elif stage == "grace":
-        subject = f"Action required: renew your {tenant_name} subscription"
-        lead = (
-            f"Your Kepoli subscription payment for {tenant_name} is overdue.{amount_note}"
-            f"You have {grace_days} day(s) remaining"
-            f"{f' (grace ends {grace_ends_at})' if grace_ends_at else ''} "
-            "before your account is suspended.\n\n"
-        )
-    else:
-        subject = f"Action required: renew your {tenant_name} subscription"
-        lead = (
-            f"Your Kepoli subscription for {tenant_name} has lapsed.{end_note}\n"
-            f"You have {grace_days} day(s) remaining before your account is suspended.\n\n"
-        )
-    # Newwork23 B: the old body sent owners to {brand}/admin -- the
-    # Django admin, where an owner cannot pay -- exactly when the
-    # trial/grace/suspension pay journey bites. Link the tenant's own
-    # billing tab (caller builds it from the tenant domain) and the
-    # support/cash WhatsApp when configured; the fallback is sign-in
-    # with a billing next, never /admin.
+    # Newwork23 B: link the tenant's own billing tab, never /admin.
     pay_url = (billing_url or "").strip() or (
         f"{brand_base}/signin?next=/owner/profile?tab=billing"
     )
@@ -233,19 +239,205 @@ def send_renewal_reminder_email(
         ch for ch in (getattr(settings, "KEPOLI_CASH_WHATSAPP", "") or "")
         if ch.isdigit()
     )
-    support_note = (
-        f"Questions, or paying in cash? Message Kepoli support on "
-        f"WhatsApp: https://wa.me/{_wa_digits}\n\n"
-        if _wa_digits else ""
-    )
-    body = (
-        f"Hello,\n\n"
-        f"{lead}"
-        f"Open your billing page to pay in cash or by bank transfer:\n"
-        f"{pay_url}\n\n"
-        f"{support_note}"
-        "If you have already renewed, please disregard this message.\n"
-    )
+    if loc == "fr":
+        end_note = (
+            f"\nVotre abonnement s'est terminé le : {subscription_end_date}\n"
+            if subscription_end_date else ""
+        )
+        amount_note = (
+            f"\nMontant dû : {amount_due} {currency}"
+            + (f" (échéance {due_date})" if due_date else "")
+            + "\n"
+            if amount_due else ""
+        )
+        if stage == "trial_ending":
+            subject = f"Votre essai gratuit {tenant_name} se termine bientôt"
+            lead = (
+                f"Votre essai gratuit Kepoli pour {tenant_name} se termine"
+                f"{f' le {due_date}' if due_date else ' bientôt'}.{amount_note}"
+                "Payez en espèces ou par virement depuis votre page de "
+                "facturation avant la fin pour que votre page et vos "
+                "commandes continuent sans interruption.\n\n"
+            )
+        elif stage == "due_soon":
+            subject = f"Rappel : le paiement de votre abonnement {tenant_name} arrive bientôt"
+            lead = (
+                f"Le paiement de votre abonnement Kepoli pour {tenant_name} "
+                f"est dû{f' le {due_date}' if due_date else ' bientôt'}.{amount_note}"
+                "Payez en espèces ou par virement depuis votre page de "
+                "facturation pour que votre page et vos commandes "
+                "continuent sans interruption.\n\n"
+            )
+        elif stage == "suspended":
+            subject = f"Action requise : abonnement {tenant_name} suspendu - paiement en retard"
+            lead = (
+                f"Votre abonnement Kepoli pour {tenant_name} est suspendu "
+                f"car le paiement est en retard.{amount_note}"
+                "Votre page publique et les commandes sont bloquées "
+                "jusqu'à l'enregistrement du paiement. Vous pouvez "
+                "toujours vous connecter, ouvrir la facturation et "
+                "exporter vos données.\n\n"
+            )
+        elif stage == "grace":
+            subject = f"Action requise : renouvelez votre abonnement {tenant_name}"
+            lead = (
+                f"Le paiement de votre abonnement Kepoli pour {tenant_name} "
+                f"est en retard.{amount_note}"
+                f"Il vous reste {grace_days} jour(s)"
+                f"{f' (fin du délai de grâce le {grace_ends_at})' if grace_ends_at else ''} "
+                "avant la suspension de votre compte.\n\n"
+            )
+        else:
+            subject = f"Action requise : renouvelez votre abonnement {tenant_name}"
+            lead = (
+                f"Votre abonnement Kepoli pour {tenant_name} a expiré.{end_note}\n"
+                f"Il vous reste {grace_days} jour(s) avant la suspension "
+                "de votre compte.\n\n"
+            )
+        support_note = (
+            f"Une question, ou un paiement en espèces ? Écrivez au support "
+            f"Kepoli sur WhatsApp : https://wa.me/{_wa_digits}\n\n"
+            if _wa_digits else ""
+        )
+        body = (
+            "Bonjour,\n\n"
+            f"{lead}"
+            "Ouvrez votre page de facturation pour payer en espèces ou "
+            f"par virement :\n{pay_url}\n\n"
+            f"{support_note}"
+            "Si vous avez déjà renouvelé, ignorez ce message.\n"
+        )
+    elif loc == "ar":
+        end_note = (
+            f"\nانتهى اشتراكك بتاريخ: {subscription_end_date}\n"
+            if subscription_end_date else ""
+        )
+        amount_note = (
+            f"\nالمبلغ المستحق: {amount_due} {currency}"
+            + (f" (الاستحقاق {due_date})" if due_date else "")
+            + "\n"
+            if amount_due else ""
+        )
+        if stage == "trial_ending":
+            subject = f"تجربتك المجانية {tenant_name} تنتهي قريبا"
+            lead = (
+                f"تنتهي تجربتك المجانية في Kepoli لـ {tenant_name}"
+                f"{f' بتاريخ {due_date}' if due_date else ' قريبا'}.{amount_note}"
+                "ادفع نقدا أو بتحويل بنكي من صفحة الفوترة قبل انتهائها "
+                "حتى تستمر صفحتك وطلباتك دون انقطاع.\n\n"
+            )
+        elif stage == "due_soon":
+            subject = f"تذكير: دفع اشتراك {tenant_name} يقترب"
+            lead = (
+                f"دفع اشتراك Kepoli لـ {tenant_name} مستحق"
+                f"{f' بتاريخ {due_date}' if due_date else ' قريبا'}.{amount_note}"
+                "ادفع نقدا أو بتحويل بنكي من صفحة الفوترة حتى تستمر "
+                "صفحتك وطلباتك دون انقطاع.\n\n"
+            )
+        elif stage == "suspended":
+            subject = f"إجراء مطلوب: اشتراك {tenant_name} موقوف - الدفع متأخر"
+            lead = (
+                f"اشتراك Kepoli لـ {tenant_name} موقوف لأن الدفع "
+                f"متأخر.{amount_note}"
+                "صفحتك العامة والطلبات محجوبة حتى يتم تسجيل الدفع. "
+                "يمكنك دائما تسجيل الدخول وفتح الفوترة وتصدير "
+                "بياناتك.\n\n"
+            )
+        elif stage == "grace":
+            subject = f"إجراء مطلوب: جدد اشتراك {tenant_name}"
+            lead = (
+                f"دفع اشتراك Kepoli لـ {tenant_name} متأخر.{amount_note}"
+                f"تبقى لك {grace_days} يوم/أيام"
+                f"{f' (تنتهي مهلة السماح بتاريخ {grace_ends_at})' if grace_ends_at else ''} "
+                "قبل إيقاف حسابك.\n\n"
+            )
+        else:
+            subject = f"إجراء مطلوب: جدد اشتراك {tenant_name}"
+            lead = (
+                f"انتهى اشتراك Kepoli لـ {tenant_name}.{end_note}\n"
+                f"تبقى لك {grace_days} يوم/أيام قبل إيقاف حسابك.\n\n"
+            )
+        support_note = (
+            f"عندك سؤال أو تريد الدفع نقدا؟ راسل دعم Kepoli على "
+            f"واتساب: https://wa.me/{_wa_digits}\n\n"
+            if _wa_digits else ""
+        )
+        body = (
+            "مرحبا،\n\n"
+            f"{lead}"
+            "افتح صفحة الفوترة للدفع نقدا أو بتحويل بنكي:\n"
+            f"{pay_url}\n\n"
+            f"{support_note}"
+            "إذا كنت قد جددت بالفعل، تجاهل هذه الرسالة.\n"
+        )
+    else:
+        end_note = (
+            f"\nYour subscription ended on: {subscription_end_date}\n"
+            if subscription_end_date else ""
+        )
+        amount_note = (
+            f"\nAmount due: {amount_due} {currency}"
+            + (f" (due {due_date})" if due_date else "")
+            + "\n"
+            if amount_due else ""
+        )
+        if stage == "trial_ending":
+            subject = f"Your {tenant_name} free trial ends soon"
+            lead = (
+                f"Your free Kepoli trial for {tenant_name} ends"
+                f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
+                "Pay in cash or by bank transfer from your billing page "
+                "before it ends so your page and ordering keep running "
+                "without interruption.\n\n"
+            )
+        elif stage == "due_soon":
+            subject = f"Reminder: your {tenant_name} subscription payment is due soon"
+            lead = (
+                f"Your Kepoli subscription payment for {tenant_name} is due"
+                f"{f' on {due_date}' if due_date else ' soon'}.{amount_note}"
+                "Pay in cash or by bank transfer from your billing page "
+                "so your page and ordering keep running without "
+                "interruption.\n\n"
+            )
+        elif stage == "suspended":
+            subject = f"Action required: {tenant_name} subscription suspended - payment overdue"
+            lead = (
+                f"Your Kepoli subscription for {tenant_name} is suspended "
+                f"because payment is overdue.{amount_note}"
+                "Your public page and ordering are blocked until payment "
+                "is recorded. You can still sign in, open billing and "
+                "export your data.\n\n"
+            )
+        elif stage == "grace":
+            subject = f"Action required: renew your {tenant_name} subscription"
+            lead = (
+                f"Your Kepoli subscription payment for {tenant_name} is "
+                f"overdue.{amount_note}"
+                f"You have {grace_days} day(s) remaining"
+                f"{f' (grace ends {grace_ends_at})' if grace_ends_at else ''} "
+                "before your account is suspended.\n\n"
+            )
+        else:
+            subject = f"Action required: renew your {tenant_name} subscription"
+            lead = (
+                f"Your Kepoli subscription for {tenant_name} has "
+                f"lapsed.{end_note}\n"
+                f"You have {grace_days} day(s) remaining before your "
+                "account is suspended.\n\n"
+            )
+        support_note = (
+            f"Questions, or paying in cash? Message Kepoli support on "
+            f"WhatsApp: https://wa.me/{_wa_digits}\n\n"
+            if _wa_digits else ""
+        )
+        body = (
+            "Hello,\n\n"
+            f"{lead}"
+            "Open your billing page to pay in cash or by bank "
+            f"transfer:\n{pay_url}\n\n"
+            f"{support_note}"
+            "If you have already renewed, please disregard this message.\n"
+        )
     sent = send_mail(
         subject,
         body,
