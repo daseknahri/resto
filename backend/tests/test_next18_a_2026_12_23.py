@@ -40,7 +40,9 @@ class DriftedInvoiceAmountTests(SimpleTestCase):
         state = arrears_state(invoices, today=today)
         self.assertEqual(state["total_unpaid"], "99.00")
         self.assertEqual(state["arrears_total"], "99.00")
-        self.assertEqual(state["unpaid_count"], len(invoices))
+        # Next28 A: uncollectable rows are out of arrears entirely
+        # (like invalid periods, next22) -- count is collectable only.
+        self.assertEqual(state["unpaid_count"], 1)
 
     def test_valid_amounts_still_total(self):
         from sales.billing import arrears_state

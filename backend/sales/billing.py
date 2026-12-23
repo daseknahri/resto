@@ -174,6 +174,25 @@ def _invoice_period_invalid(invoice) -> bool:
         and end <= start
 
 
+def _invoice_amount_invalid(invoice) -> bool:
+    """Next28 A fresh: an uncollectable amount (0/negative/NaN drift)
+    is unpayable (record-payment refuses, next19) -- like an invalid
+    period (next22) it must never escalate, suspend or remind."""
+    return invoice_amount_value(getattr(invoice, "amount", None)) <= 0
+
+
+def _invoice_due_date_invalid(invoice) -> bool:
+    """Next28 A carried: a valid period whose due_date drifted
+    outside [period_start, period_end] -- not-due for a year, or
+    overdue before the period starts. Heal-period is the door."""
+    start = getattr(invoice, "period_start", None)
+    end = getattr(invoice, "period_end", None)
+    due = getattr(invoice, "due_date", None)
+    return isinstance(start, date) and isinstance(end, date) \
+        and end > start and not (
+            isinstance(due, date) and start <= due <= end)
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -296,6 +315,7 @@ def _unpaid_due_invoices(tenant_id, today):
         .exclude(status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID))
         .order_by("due_date", "id")
         if not _invoice_period_invalid(i)
+        and not _invoice_amount_invalid(i)
     ]
 
 
@@ -987,8 +1007,9 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
         .order_by("-period_start", "-id")
     )
     for invoice in invoices:
-        if _invoice_period_invalid(invoice):
-            continue  # Next22 A: unpayable drift never escalates.
+        if _invoice_period_invalid(invoice) \
+                or _invoice_amount_invalid(invoice):
+            continue  # Next22/28 A: unpayable drift never escalates.
         effective = invoice_effective_status(invoice, today)
         if invoice.status != effective and invoice.status not in (
             SubscriptionInvoice.Status.PAID,
@@ -1008,7 +1029,7 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
             else:
                 invoice.refresh_from_db(fields=["status"])
 
-    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i)]
+    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i) and not _invoice_amount_invalid(i)]
     # Oldest unpaid first: cash collection settles the earliest debt, and
     # a newer due invoice must never mask an older suspended one.
     current = unpaid[-1] if unpaid else (invoices[0] if invoices else None)
@@ -1098,7 +1119,8 @@ def arrears_state(invoices, today: date | None = None) -> dict:
     unpaid = sorted(
         (i for i in invoices
          if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
-         and not _invoice_period_invalid(i)),
+         and not _invoice_period_invalid(i)
+         and not _invoice_amount_invalid(i)),
         key=lambda i: (i.due_date, i.id),
     )
     arrears = [i for i in unpaid if i.due_date <= today]
@@ -1246,7 +1268,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             .select_related("plan", "recorded_by")
             .order_by("-period_start", "-id")
         )
-    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i)]
+    unpaid = [i for i in invoices if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID) and not _invoice_period_invalid(i) and not _invoice_amount_invalid(i)]
     if current is None and invoices:
         current = unpaid[-1] if unpaid else invoices[0]
 
@@ -1297,7 +1319,8 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
     _current_is_payable = current is not None and current.status not in (
         SubscriptionInvoice.Status.PAID,
         SubscriptionInvoice.Status.VOID,
-    ) and not _invoice_period_invalid(current)
+    ) and not _invoice_period_invalid(current) \
+        and not _invoice_amount_invalid(current)
     current_payload = next(
         (p for p in invoice_payloads if _current_is_payable and p["id"] == current.id),
         None,
@@ -1377,10 +1400,14 @@ def serialize_invoice(invoice) -> dict:
         # Next27 A fresh: an uncollectable amount (0/negative/NaN
         # drift) is refused by record/reissue ("heal the amount
         # first") -- flag it so admin can find heal candidates.
-        "amount_invalid": invoice_amount_value(invoice.amount) <= 0,
+        "amount_invalid": _invoice_amount_invalid(invoice),
+        # Next28 A carried: valid period, drifted due_date -- flag
+        # it so admin can find due-only heal candidates.
+        "due_date_invalid": _invoice_due_date_invalid(invoice),
         "is_overdue": invoice.status
         in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED)
-        and not _invoice_period_invalid(invoice),
+        and not _invoice_period_invalid(invoice)
+        and not _invoice_amount_invalid(invoice),
         "payment_method": invoice.payment_method,
         "paid_at": invoice.paid_at.isoformat() if invoice.paid_at else None,
         "recorded_by": (
@@ -1473,7 +1500,10 @@ def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | No
     if invoice is None or invoice.status in (
         SubscriptionInvoice.Status.PAID,
         SubscriptionInvoice.Status.VOID,
-    ):
+    ) or _invoice_period_invalid(invoice) \
+            or _invoice_amount_invalid(invoice):
+        # Next28 A fresh: never ask the owner to pay an unpayable
+        # drift row (0/negative amount, bogus period).
         return None
     arrears_note = ""
     if arrears and arrears.get("arrears_count", 0) > 1:
@@ -1839,10 +1869,19 @@ def heal_invoice_period(invoice_id: int, actor, period_end,
             raise ValueError(
                 "This invoice is already paid; reverse the payment "
                 "before healing its period.")
-        if _invoice_period_valid(invoice):
+        _period_valid = _invoice_period_valid(invoice)
+        if _period_valid and not _invoice_due_date_invalid(invoice):
             raise ValueError("This invoice period is already valid.")
+        if _period_valid and period_end != invoice.period_end:
+            # Next28 A carried: due-date-only drift heals through
+            # this door too, but the period itself is not rewritten
+            # here -- submit the current period_end to normalize
+            # the due_date to period_start (the mint rule).
+            raise ValueError(
+                "This invoice period is valid; heal the due date by "
+                "submitting the current period_end.")
         span_days = (period_end - invoice.period_start).days
-        if not 1 <= span_days <= 62:
+        if not _period_valid and not 1 <= span_days <= 62:
             raise ValueError(
                 "Healed period must span 1 to 62 days after period_start.")
         old_end = invoice.period_end

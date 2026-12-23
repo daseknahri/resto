@@ -7447,6 +7447,7 @@ adminBilling: {
   reissuePrompt: "Reason for reissuing this invoice (audited):",
   reissued: "Invoice reissued.",
   amountInvalid: "Amount invalid",
+  dueDateInvalid: "Due date invalid",
   healAmount: "Heal amount",
   healingAmount: "Healing amount...",
   healAmountPrompt: "Corrected invoice amount for",
