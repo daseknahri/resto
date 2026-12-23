@@ -79,6 +79,12 @@ def _row_money(value) -> Decimal:
 # enough that a forgotten code never reserves cash indefinitely.
 HANDIN_TTL = timedelta(hours=2)
 
+# Next24 C fresh: a pending hand-in created_at in the future (clock
+# drift/legacy) reserved cash until real time passed created_at+TTL
+# and the sweep never matched it. Beyond a small clock skew it is
+# drift: it reserves nothing and the sweep expires it.
+HANDIN_FUTURE_SKEW = timedelta(minutes=5)
+
 # Next6-C: owner hand-in confirm code lockout (cash-out parity).
 # The 6-digit code is the physical-presence proof; the owner view
 # was a throttle-only oracle for it. Per-actor failed attempts,
@@ -226,7 +232,9 @@ def _handed_in_by_tenant(driver_id, status):
         # Gap round 14 Dec 2026: a pending hand-in past HANDIN_TTL no
         # longer reserves cash, even before the sweep expires the row
         # (sweep down must not reserve a driver's cash forever).
-        qs = qs.filter(created_at__gt=timezone.now() - HANDIN_TTL)
+        _now = timezone.now()
+        qs = qs.filter(created_at__gt=_now - HANDIN_TTL,
+                       created_at__lte=_now + HANDIN_FUTURE_SKEW)
     rows = qs.values("tenant_id").annotate(
         total=Sum(_finite_positive_expr("amount")))
     return {r["tenant_id"]: _money(r["total"]) for r in rows}
@@ -523,9 +531,13 @@ def expire_stale_handins(*, now=None) -> int:
 
     now = now or timezone.now()
     cutoff = now - HANDIN_TTL
+    from django.db.models import Q
+
     stale = list(
         DriverCashHandIn.objects.filter(
-            status=DriverCashHandIn.Status.PENDING, created_at__lte=cutoff,
+            Q(created_at__lte=cutoff)
+            | Q(created_at__gt=now + HANDIN_FUTURE_SKEW),
+            status=DriverCashHandIn.Status.PENDING,
         ).values_list("id", "driver_id", "tenant_id", "amount")[:500]
     )
     if not stale:

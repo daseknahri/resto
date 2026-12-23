@@ -63,32 +63,59 @@ class Command(BaseCommand):
                 driver_insurance_expiry__isnull=False,
                 driver_insurance_expiry__lt=today,
             )
+            def _deapproval_notice(driver):
+                # Next24 C carried: the de-approval push fired once
+                # and a failure was swallowed -- the driver left the
+                # filter set and was never told. Claim-backed like
+                # the warning sweep: sent once per (driver, doc,
+                # expiry), retried on later runs until delivered.
+                from django.core.cache import cache
+
+                for _kind, _expiry in (
+                    ("licence", driver.driver_licence_expiry),
+                    ("insurance", driver.driver_insurance_expiry),
+                ):
+                    if not (_expiry and _expiry < today):
+                        continue
+                    _claim = (
+                        f"doc-expiry-deapproved:{driver.id}:{_kind}:"
+                        f"{_expiry.isoformat()}")
+                    try:
+                        _claimed = cache.add(_claim, "1", 30 * 86400)
+                    except Exception:
+                        _claimed = True  # cache down: notify anyway
+                    if not _claimed:
+                        continue
+                    try:
+                        _sent = send_driver_doc_expiry_push_sync(
+                            driver.id, _kind, -1)
+                    except Exception:
+                        _sent = 0
+                    if not _sent:
+                        try:
+                            cache.delete(_claim)
+                        except Exception:
+                            pass
+
             for driver in Customer.objects.filter(
                 is_driver=True, driver_car_approved=True,
             ).filter(expired_q):
                 if not dry_run:
                     driver.driver_car_approved = False
                     driver.save(update_fields=["driver_car_approved", "updated_at"])
-                    if (
-                        driver.driver_licence_expiry
-                        and driver.driver_licence_expiry < today
-                    ):
-                        try:
-                            send_driver_doc_expiry_push_sync(driver.id, "licence", -1)
-                        except Exception:
-                            pass
-                    if (
-                        driver.driver_insurance_expiry
-                        and driver.driver_insurance_expiry < today
-                    ):
-                        try:
-                            send_driver_doc_expiry_push_sync(driver.id, "insurance", -1)
-                        except Exception:
-                            pass
+                    _deapproval_notice(driver)
                 de_approved += 1
                 self.stdout.write(
                     f"[check_car_doc_expiry] {'(dry) ' if dry_run else ''}de-approved driver {driver.id}"
                 )
+
+            # Retry sweep: already de-approved drivers whose notice
+            # was never delivered (claim not held) get it now.
+            if not dry_run:
+                for driver in Customer.objects.filter(
+                    is_driver=True, driver_car_approved=False,
+                ).filter(expired_q):
+                    _deapproval_notice(driver)
 
             # ── Warning sweep ─────────────────────────────────────────────────
             warn_q = Q(
