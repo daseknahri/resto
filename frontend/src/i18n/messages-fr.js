@@ -3537,7 +3537,7 @@ stepDishes: {
   translatedDescriptionPlaceholder: "Description ({locale})",
   variantsTitle: "Variantes / Extras",
   addVariant: "+ Ajouter une variante",
-  variantsHint: "Exemples: Extra fromage, Double viande, Sans oignons.",
+  variantsHint: "Exemples : Grand, 500 ml, Pack de 6, Extra fromage.",
   variantNamePlaceholder: "Nom de variante (exemple: Extra fromage)",
   translatedVariantPlaceholder: "Variante ({locale})",
   extraPricePlaceholder: "Prix supplementaire",
@@ -3683,6 +3683,10 @@ stepDishes: {
   weightTolerance: "Tolerance de poids (+/- %)",
   galleryUrls: "Photos galerie (une URL par ligne, max 8)",
   movePhotoEarlier: "Avancer la photo",
+  duplicateCodesTitle: "Codes SKU / code-barres en double",
+  duplicateCodesHint: "Ces codes sont partages par plusieurs produits ou variantes. Rien n est bloque — corrigez-les s ils doivent etre uniques.",
+  variantStockInvalid: "Le stock de la variante doit etre un nombre entier, zero ou plus.",
+  sellingModeQuoteHint: "Sur demande uniquement : les clients demandent un devis, jamais ajoute au panier ni facture au paiement.",
   movePhotoLater: "Reculer la photo",
   variantImageUrl: "URL image de la variante",
   galleryUrlsPlaceholder: "https://.../photo-2.jpg",
@@ -3831,11 +3835,11 @@ onboardingWizard: {
     },
     categories: {
       title: "{group}",
-      description: "Creer et ordonner les categories"
+      description: "Creer et ordonner {group}"
     },
     dishes: {
       title: "{item}",
-      description: "Ajouter plats et options"
+      description: "Ajouter {item} et options"
     },
     theme: {
       title: "Theme",
@@ -3849,7 +3853,7 @@ onboardingWizard: {
 },
 cartPage: {
   menuOnlyTitle: "Commander sur WhatsApp",
-  menuOnlyBody: "Aucun compte requis. Votre commande s'ouvre dans WhatsApp - le restaurant y confirme la disponibilite, la livraison et le paiement.",
+  menuOnlyBody: "Aucun compte requis. Votre commande s'ouvre dans WhatsApp - le commerce y confirme la disponibilite, la livraison et le paiement.",
   menuOnlyNote: "Les commandes sont confirmees par le restaurant sur WhatsApp. Le paiement se regle avec le restaurant.",
   menuOnlyContactRequired: "Ajoutez votre nom (et votre telephone pour la livraison) pour que le restaurant confirme sur WhatsApp.",
   menuOnlyAddressRequired: "Ajoutez votre adresse de livraison.",
@@ -5819,6 +5823,13 @@ ownerOrders: {
   cancelReason_no_response: "Non confirme a temps (annulation auto)",
   cancelReason_other: "Autre",
   voidedBadge: "Annule",
+  weightReprice: "Pesee finale",
+  weightActualKg: "Poids reel (kg)",
+  weightBand: "Estimation convenue : {low} – {high}",
+  weightOutsideBand: "Le total pese est hors de l estimation convenue.",
+  weightConfirmCustomer: "Le client a confirme le nouveau total",
+  weightRepriceSuccess: "Total pese mis a jour.",
+  weightRepriceFailed: "Impossible de mettre a jour le total pese.",
   voidReason: "Motif d'annulation",
   paymentsLedger: "Paiements",
   loadPayments: "Voir les paiements",

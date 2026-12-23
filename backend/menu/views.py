@@ -29,6 +29,42 @@ def _csv_safe(value) -> str:
         return "\t" + s
     return s
 
+
+def _order_item_payload(i) -> dict:
+    """One order line for staff/owner payloads (Heavy28 C).
+
+    Carries the by-weight truth the reprice endpoint needs (item id,
+    qty_decimal kg, agreed estimated band) plus is_comped/void_reason,
+    which the per-surface dicts used to drop inconsistently.
+    """
+    qty_decimal = getattr(i, "qty_decimal", None)
+    low = getattr(i, "estimated_low", None)
+    high = getattr(i, "estimated_high", None)
+    return {
+        "id": i.id,
+        "dish_name": i.dish_name,
+        "dish_slug": getattr(i, "dish_slug", ""),
+        "qty": i.qty,
+        "qty_decimal": str(qty_decimal) if qty_decimal is not None else None,
+        "unit_label": "kg" if qty_decimal is not None else "",
+        "unit_price": str(i.unit_price),
+        "subtotal": str(i.subtotal),
+        "options": i.options,
+        "note": i.note,
+        "is_ready": getattr(i, "is_ready", False),
+        "is_voided": i.is_voided,
+        "void_reason": i.void_reason if i.is_voided else None,
+        "voided_at": (i.voided_at.isoformat()
+                      if i.is_voided and getattr(i, "voided_at", None) else None),
+        "is_comped": bool(getattr(i, "is_comped", False)),
+        "estimated_low": str(low) if low is not None else None,
+        "estimated_high": str(high) if high is not None else None,
+        "combo_components": i.combo_components,
+        "course": getattr(i, "course", 0),
+        "station": getattr(i, "station", ""),
+    }
+
+
 from django.conf import settings
 from django.core.cache import cache
 from django.core.mail import send_mail
@@ -6930,23 +6966,7 @@ class StaffOrderListView(APIView):
                 "currency": order.currency,
                 "items_count": sum(i.qty for i in order.items.all() if not i.is_voided),
                 "fired_course": getattr(order, "fired_course", 1),
-                "items": [
-                    {
-                        "id": i.id,
-                        "dish_name": i.dish_name,
-                        "qty": i.qty,
-                        "unit_price": str(i.unit_price),
-                        "subtotal": str(i.subtotal),
-                        "options": i.options,
-                        "note": i.note,
-                        "is_ready": i.is_ready,
-                        "is_voided": i.is_voided,
-                        "combo_components": i.combo_components,
-                        "course": getattr(i, "course", 0),
-                        "station": getattr(i, "station", ""),
-                    }
-                    for i in order.items.all()
-                ],
+                "items": [_order_item_payload(i) for i in order.items.all()],
                 "created_at": order.created_at.isoformat(),
                 "updated_at": order.updated_at.isoformat(),
                 # Scheduled advance orders — drives the violet badge in the
@@ -12279,21 +12299,7 @@ class OwnerOrderListView(APIView):
                 "scheduled_for": order.scheduled_for.isoformat() if order.scheduled_for else None,
                 "items_count": sum(i.qty for i in order.items.all() if not i.is_voided),
                 "fired_course": getattr(order, "fired_course", 1),
-                "items": [
-                    {
-                        "dish_name": i.dish_name,
-                        "dish_slug": i.dish_slug,
-                        "qty": i.qty,
-                        "unit_price": str(i.unit_price),
-                        "subtotal": str(i.subtotal),
-                        "options": i.options,
-                        "note": i.note,
-                        "is_voided": i.is_voided,
-                        "combo_components": i.combo_components,
-                        "course": getattr(i, "course", 0),
-                    }
-                    for i in order.items.all()
-                ],
+                "items": [_order_item_payload(i) for i in order.items.all()],
                 "created_at": order.created_at.isoformat(),
                 "status_updated_at": order.status_updated_at.isoformat() if order.status_updated_at else None,
                 # Platform-level customer trust data (public schema, cross-tenant)
@@ -12457,25 +12463,7 @@ class OwnerOrderDetailView(APIView):
             "cancel_note": order.cancel_note,
             "estimated_ready_minutes": order.estimated_ready_minutes,
             "fired_course": getattr(order, "fired_course", 1),
-            "items": [
-                {
-                    "id": i.id,
-                    "dish_name": i.dish_name,
-                    "dish_slug": i.dish_slug,
-                    "qty": i.qty,
-                    "unit_price": str(i.unit_price),
-                    "subtotal": str(i.subtotal),
-                    "options": i.options,
-                    "note": i.note,
-                    "is_voided": i.is_voided,
-                    # Contract F: void_reason surfaced in owner order-detail payload
-                    "void_reason": i.void_reason if i.is_voided else None,
-                    "voided_at": i.voided_at.isoformat() if i.is_voided and i.voided_at else None,
-                    "combo_components": i.combo_components,
-                    "course": getattr(i, "course", 0),
-                }
-                for i in order.items.all()
-            ],
+            "items": [_order_item_payload(i) for i in order.items.all()],
             "created_at": order.created_at.isoformat(),
             "updated_at": order.updated_at.isoformat(),
             "status_updated_at": order.status_updated_at.isoformat() if order.status_updated_at else None,
