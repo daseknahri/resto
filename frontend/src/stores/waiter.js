@@ -341,7 +341,13 @@ export const useWaiterStore = defineStore("waiter", {
         // other failure keeps the old behaviour (revert + queue for retry).
         this.lastAdvanceError = err?.response?.data ?? null;
         order.status = prev;
-        if (err?.response?.data?.code !== "not_clocked_in") {
+        // Permanent 4xx verdicts (403/404/409/422...) will only
+        // replay the same refusal on flush and drop with a delayed
+        // toast (harden24-D) -- surface now, do not queue. Network
+        // and 5xx/429 stay queued for retry.
+        const _st = err?.response?.status;
+        if (err?.response?.data?.code !== "not_clocked_in"
+            && !(_st && PERMANENT_4XX.has(_st))) {
           this._enqueue(orderId, next);
         }
       } finally {
@@ -436,7 +442,9 @@ export const useWaiterStore = defineStore("waiter", {
         this.shiftSummary = res.data;
         return res.data;
       } catch {
-        this.shiftSummaryError = "Failed to load shift summary.";
+        // Code, not prose (harden24-D): panel localizes it; English
+        // prose here showed untranslated on FR/AR tablets.
+        this.shiftSummaryError = "shift_summary_failed";
       } finally {
         this.shiftSummaryLoading = false;
       }
@@ -653,17 +661,20 @@ export const useWaiterStore = defineStore("waiter", {
       const toFlush = this.offlineQueue.filter((e) => _isOwnEntry(e, staffId));
       if (!toFlush.length) return;
       this.isSyncing = true;
-
-      this.offlineQueue = this.offlineQueue.filter((e) => !_isOwnEntry(e, staffId));
-      this._persistQueue();
+      // Crash-safe (harden24-D): entries stay in the persisted queue
+      // until the server confirms (or permanently refuses) each one.
+      // The old code removed+persisted the whole batch up front, so
+      // a crash/reload mid-flush silently lost queued cash pays.
+      const _dropEntry = (entry) => {
+        this.offlineQueue = this.offlineQueue.filter((e) => e !== entry);
+        this._persistQueue();
+      };
 
       let hadTransient = false;
       let hadClockOut = false;
-      const keptClockOut = [];
 
       try {
-        for (let idx = 0; idx < toFlush.length; idx++) {
-          const entry = toFlush[idx];
+        for (const entry of toFlush) {
           try {
             if (entry.kind === "session") {
               const url =
@@ -682,6 +693,7 @@ export const useWaiterStore = defineStore("waiter", {
                 idempotency_key: entry.idempotency_key,
               });
             }
+            _dropEntry(entry);
             // Success — update in-memory order
             if (entry.newStatus === "completed") {
               this.orders = this.orders.filter((o) => o.id !== entry.orderId);
@@ -694,11 +706,9 @@ export const useWaiterStore = defineStore("waiter", {
             const code = err?.response?.data?.code;
 
             if (status === 409 && code === "not_clocked_in") {
-              // Clocked out mid-queue: keep this op AND every op not yet
-              // attempted (they would all 409 the same way while off-shift),
-              // in original order after any transient re-queues. No refetch
-              // (nothing changed on the server), no drop, no backoff retry.
-              keptClockOut.push(entry, ...toFlush.slice(idx + 1));
+              // Clocked out mid-queue: this op and every later op stay
+              // queued untouched (they would all 409 while off-shift).
+              // No refetch, no drop, no backoff retry.
               hadClockOut = true;
               if (onClockInRequired) onClockInRequired(entry, err);
               break;
@@ -718,18 +728,19 @@ export const useWaiterStore = defineStore("waiter", {
                 this.fetchOrders({ silent: true }).catch(() => {});
               }
               if (onPermError) onPermError(entry, err);
-              // Do NOT re-queue
+              _dropEntry(entry);
             } else {
-              // Transient error — re-queue with original idempotency key preserved
-              this.offlineQueue.push(entry);
+              // Transient: entry stays queued in place (order and
+              // idempotency key preserved); stop here so later ops
+              // cannot overtake it (pay must not replay before the
+              // confirm-round queued ahead of it).
               hadTransient = true;
+              break;
             }
           }
         }
       } finally {
-        // Kept clock-out ops go back after any transient re-queues, preserving
-        // the original relative order (transients were earlier in toFlush).
-        if (keptClockOut.length) this.offlineQueue.push(...keptClockOut);
+        this.queueFull = this.offlineQueue.length >= QUEUE_MAX_SIZE;
         this._persistQueue();
         this.isSyncing = false;
 

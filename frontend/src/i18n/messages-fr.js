@@ -2846,6 +2846,7 @@ waiterPage: {
   shiftAvgPrep: "Prep moy.",
   shiftPeriod: "Dernieres {hours} heures",
   shiftHint: "Choisissez une heure de debut et appuyez sur Charger.",
+  shiftSummaryFailed: "Echec du chargement du resume. Verifiez la connexion et reessayez.",
   mustClockInFirst: "Veuillez pointer dabord - le bouton Pointer l'arrivee est en haut de cette page.",
   orderSentToKitchen: "Commande envoyee en cuisine.",
   newOrderBtn: "Nouvelle commande",

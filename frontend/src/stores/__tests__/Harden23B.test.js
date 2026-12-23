@@ -84,7 +84,10 @@ describe("ESC/POS facture reconciliation (harden23-b)", () => {
       customer_name: "Sara",
       currency: "MAD",
       vat_label: "TVA",
-      lines: [{ qty: 1, name: "Tajine", paid_ttc: "90.00", comped: false }],
+      // Harden24-D: real snapshots carry gross_ttc (100) alongside
+      // paid_ttc (90, discount-netted); rows print gross so the
+      // Remise row subtracts the discount exactly once.
+      lines: [{ qty: 1, name: "Tajine", gross_ttc: "100.00", paid_ttc: "90.00", comped: false }],
       discount: "10.00",
       delivery_fee: "15.00",
       tip_amount: "5.00",
