@@ -286,11 +286,17 @@ def prorated_upgrade_amount(current_amount, target_amount, period_start, period_
 def _unpaid_due_invoices(tenant_id, today):
     """Every already-due unpaid invoice, oldest first (the arrears an
     upgrade approval must settle -- never just the covering period)."""
-    return list(
-        SubscriptionInvoice.objects.filter(tenant_id=tenant_id, due_date__lte=today)
+    # Next23 A fresh: an invalid-period invoice is unpayable (next21)
+    # and out of arrears (next22) -- collecting it in the upgrade
+    # quote charged the owner for a period that never existed (and a
+    # drifted-currency row refused the quote outright).
+    return [
+        i for i in SubscriptionInvoice.objects.filter(
+            tenant_id=tenant_id, due_date__lte=today)
         .exclude(status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID))
         .order_by("due_date", "id")
-    )
+        if not _invoice_period_invalid(i)
+    ]
 
 
 def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | None = None) -> dict:
@@ -462,6 +468,8 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
         status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
     )
     for invoice in unpaid:
+        if _invoice_period_invalid(invoice):
+            continue  # Next23 A carried: never rewrite drift ledger.
         if plan_from is not None and invoice.period_start < plan_from:
             continue
         fields = []
