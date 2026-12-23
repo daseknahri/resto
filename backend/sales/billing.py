@@ -1371,8 +1371,12 @@ def serialize_invoice(invoice) -> dict:
         "due_date": invoice.due_date.isoformat(),
         "status": invoice.status,
         "phase": "grace" if invoice.status == SubscriptionInvoice.Status.OVERDUE else invoice.status,
+        # Next24 A fresh: an invalid-period row is unpayable drift --
+        # flag it for the admin heal surface and never read overdue.
+        "period_invalid": _invoice_period_invalid(invoice),
         "is_overdue": invoice.status
-        in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED),
+        in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED)
+        and not _invoice_period_invalid(invoice),
         "payment_method": invoice.payment_method,
         "paid_at": invoice.paid_at.isoformat() if invoice.paid_at else None,
         "recorded_by": (
@@ -1786,6 +1790,76 @@ def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
                 "currency": invoice.currency,
                 "period_start": invoice.period_start.isoformat(),
                 "period_end": invoice.period_end.isoformat(),
+                "reason": reason[:500],
+            },
+        )
+        sync_tenant_billing(invoice.tenant)
+        invoice.refresh_from_db()
+        return invoice
+
+
+def heal_invoice_period(invoice_id: int, actor, period_end,
+                        reason: str = "", request=None):
+    """Admin heals an invalid-period invoice (next24 A carried).
+
+    Next21-23 excluded the invalid-period row everywhere and reissue
+    refuses it ("heal the period before reissuing"), but no heal API
+    existed -- the only door was void (write-off). Heal sets a valid
+    period_end with a required reason, audits old/new period, and
+    sync re-judges immediately; a void row can then be reissued and
+    a due row paid. A PAID row refuses (reverse the payment first --
+    collected ledger history is never rewritten), a valid period
+    refuses (nothing to heal), and the new span is bounded to a
+    monthly period (1-62 days) so a typo cannot mint a free year.
+    """
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to heal an invoice period.")
+    if isinstance(period_end, str):
+        try:
+            period_end = date.fromisoformat(period_end.strip())
+        except ValueError:
+            raise ValueError("period_end must be an ISO date (YYYY-MM-DD).")
+    if not isinstance(period_end, date):
+        raise ValueError("period_end must be an ISO date (YYYY-MM-DD).")
+    with schema_context(get_public_schema_name()), transaction.atomic():
+        invoice = (
+            SubscriptionInvoice.objects.select_for_update()
+            .select_related("tenant", "plan")
+            .filter(pk=invoice_id)
+            .first()
+        )
+        if invoice is None:
+            raise ValueError("Invoice not found.")
+        if invoice.status == SubscriptionInvoice.Status.PAID:
+            raise ValueError(
+                "This invoice is already paid; reverse the payment "
+                "before healing its period.")
+        if _invoice_period_valid(invoice):
+            raise ValueError("This invoice period is already valid.")
+        span_days = (period_end - invoice.period_start).days
+        if not 1 <= span_days <= 62:
+            raise ValueError(
+                "Healed period must span 1 to 62 days after period_start.")
+        old_end = invoice.period_end
+        invoice.period_end = period_end
+        note = f"Period healed: {reason}"
+        invoice.payment_note = (
+            f"{invoice.payment_note} | {note}" if invoice.payment_note else note
+        )[:500]
+        invoice.save(update_fields=["period_end", "payment_note", "updated_at"])
+        AdminAuditLog.objects.create(
+            action="subscription_invoice_period_healed",
+            actor=actor if getattr(actor, "pk", None) else None,
+            tenant_id=invoice.tenant_id,
+            target_repr=f"invoice:{invoice.id} {invoice.tenant.slug}",
+            metadata={
+                "amount": str(invoice_amount_value(invoice.amount)),
+                "currency": invoice.currency,
+                "period_start": invoice.period_start.isoformat(),
+                "old_period_end": old_end.isoformat(),
+                "period_end": period_end.isoformat(),
+                "status": invoice.status,
                 "reason": reason[:500],
             },
         )
