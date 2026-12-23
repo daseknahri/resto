@@ -10415,7 +10415,8 @@ class OwnerDriverCashoutConfirmView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Restaurant context required.", "code": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
-        code = (request.data.get("code") or "").strip()
+        _raw_code = request.data.get("code")
+        code = _raw_code.strip() if isinstance(_raw_code, str) else ""
         if not code:
             return Response({"detail": "code is required.", "code": "missing_code"}, status=status.HTTP_400_BAD_REQUEST)
 
