@@ -164,6 +164,38 @@ class Dish(models.Model):
             "Empty for restaurant dishes. Kepoli Phase 1 seam — see KEPOLI_ARCHITECTURE.md."
         ),
     )
+    # Heavy24 A Phase2 shop depth: gallery + selling mode. piece = legacy
+    # fixed-price unit; weight = price per kg, fractional qty, estimated
+    # total with tolerance band; quote/service = request-only (never
+    # fixed-price checkout, WhatsApp/structured request instead).
+    gallery_urls = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Extra product photos (max 8 URLs). image_url stays the cover.",
+    )
+    selling_mode = models.CharField(
+        max_length=12,
+        choices=[
+            ("piece", "Piece / fixed unit"),
+            ("weight", "By weight (per kg)"),
+            ("quote", "Quote / devis"),
+            ("service", "Service request"),
+        ],
+        default="piece",
+        help_text="How this product is sold. quote/service are request-only.",
+    )
+    unit_step = models.DecimalField(
+        max_digits=6, decimal_places=3, null=True, blank=True, default=None,
+        help_text="Weight mode: qty step in kg (e.g. 0.250). Null outside weight mode.",
+    )
+    min_qty = models.DecimalField(
+        max_digits=8, decimal_places=3, null=True, blank=True, default=None,
+        help_text="Weight mode: minimum qty in kg. Null outside weight mode.",
+    )
+    weight_tolerance_pct = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True, default=None,
+        help_text="Weight mode: +/- % band around the estimated total (final weighed price).",
+    )
     stock_auto_zeroed = models.BooleanField(
         default=False,
         help_text=(
@@ -255,6 +287,18 @@ class DishOption(models.Model):
     is_required = models.BooleanField(default=False)
     max_select = models.PositiveIntegerField(default=1)
     position = models.PositiveIntegerField(default=0)
+    # Heavy24 A: variant depth (size/colour/pack as a real stocked variant).
+    sku = models.CharField(max_length=64, blank=True, default="")
+    barcode = models.CharField(max_length=64, blank=True, default="")
+    stock_qty = models.PositiveIntegerField(
+        null=True, blank=True, default=None,
+        help_text="Variant stock. null = unlimited. 0 = variant sold out at checkout.",
+    )
+    image_url = models.URLField(blank=True, default="")
+    is_available = models.BooleanField(
+        default=True,
+        help_text="False = variant hidden/blocked at checkout even if stock remains.",
+    )
 
     class Meta:
         ordering = ("position", "name")
@@ -1006,6 +1050,22 @@ class OrderItem(models.Model):
             "Each entry: {dish_id, name, qty} where qty is per-unit (×item.qty to get total). "
             "Empty for non-combo dishes."
         ),
+    )
+
+    # Heavy24 A weight-line snapshot: qty stays the legacy integer line
+    # count (1 for a weight line); qty_decimal is the real kg amount and
+    # subtotal is the ESTIMATED total, bounded by estimated_low/high
+    # (tolerance band) until the final weighing. Null/blank = piece line.
+    qty_decimal = models.DecimalField(
+        max_digits=10, decimal_places=3, null=True, blank=True, default=None,
+    )
+    unit_label = models.CharField(max_length=40, blank=True, default="")
+    selling_mode = models.CharField(max_length=12, blank=True, default="")
+    estimated_low = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, default=None,
+    )
+    estimated_high = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, default=None,
     )
 
     class Meta:

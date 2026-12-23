@@ -196,7 +196,8 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
 
     class Meta:
         model = DishOption
-        fields = ["id", "dish", "group", "name", "name_i18n", "price_delta", "is_required", "max_select", "position"]
+        fields = ["id", "dish", "group", "name", "name_i18n", "price_delta", "is_required", "max_select", "position",
+                  "sku", "barcode", "stock_qty", "image_url", "is_available"]
 
     def validate_name(self, value):
         cleaned = (value or "").strip()
@@ -219,6 +220,19 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             raise serializers.ValidationError("Max select must be at least 1.")
         return value
 
+    def validate_sku(self, value):
+        return (value or "").strip()[:64]
+
+    def validate_barcode(self, value):
+        return (value or "").strip()[:64]
+
+    def validate_stock_qty(self, value):
+        if value is None:
+            return None
+        if value < 0:
+            raise serializers.ValidationError("Variant stock must be zero or greater.")
+        return value
+
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
@@ -228,7 +242,8 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
 class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     class Meta:
         model = DishOption
-        fields = ["id", "name", "name_i18n", "price_delta", "position"]
+        fields = ["id", "name", "name_i18n", "price_delta", "position",
+                  "sku", "barcode", "stock_qty", "image_url", "is_available"]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -271,6 +286,7 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     tags = serializers.JSONField(default=list, required=False)
     allergens = serializers.JSONField(default=list, required=False)
     attributes = serializers.JSONField(default=dict, required=False)
+    gallery_urls = serializers.JSONField(default=list, required=False)
     is_schedule_available = serializers.SerializerMethodField()
     # Combo fields.
     # Read: combo_components -> [{component_id, name, qty, position}] via SerializerMethodField.
@@ -306,6 +322,11 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             "happy_hour",
             "currency",
             "image_url",
+            "gallery_urls",
+            "selling_mode",
+            "unit_step",
+            "min_qty",
+            "weight_tolerance_pct",
             "tags",
             "allergens",
             "attributes",
@@ -620,6 +641,64 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
                 )
             cleaned[key] = text
         return cleaned
+
+    def validate_gallery_urls(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError("gallery_urls must be a list of image URLs.")
+        cleaned = []
+        for item in value:
+            url = str(item or "").strip()
+            if not url or url in cleaned:
+                continue
+            lowered = url.lower()
+            if not (lowered.startswith(("https://", "http://", "/media/"))):
+                raise serializers.ValidationError(
+                    "Gallery images must be http(s) or /media/ URLs.")
+            if len(url) > 500:
+                raise serializers.ValidationError("Gallery image URL is too long.")
+            cleaned.append(url)
+        if len(cleaned) > 8:
+            raise serializers.ValidationError("Gallery holds at most 8 images.")
+        return cleaned
+
+    def validate(self, attrs):
+        # Heavy24 A selling-mode cross rules. Partial updates inherit the
+        # stored mode/knobs so a price-only PATCH never resets weight setup.
+        instance = self.instance
+        mode = attrs.get("selling_mode") or getattr(instance, "selling_mode", "piece") or "piece"
+        if mode == "weight":
+            step = attrs.get("unit_step", getattr(instance, "unit_step", None))
+            minimum = attrs.get("min_qty", getattr(instance, "min_qty", None))
+            tolerance = attrs.get(
+                "weight_tolerance_pct",
+                getattr(instance, "weight_tolerance_pct", None))
+            if step is None:
+                step = Decimal("0.250")
+            if minimum is None:
+                minimum = step
+            if tolerance is None:
+                tolerance = Decimal("10.00")
+            if step <= 0 or step > 100:
+                raise serializers.ValidationError(
+                    {"unit_step": "Unit step must be between 0 and 100 kg."})
+            if minimum <= 0 or minimum > 999:
+                raise serializers.ValidationError(
+                    {"min_qty": "Minimum quantity must be between 0 and 999 kg."})
+            if tolerance < 0 or tolerance > 50:
+                raise serializers.ValidationError(
+                    {"weight_tolerance_pct": "Tolerance must be between 0 and 50%."})
+            attrs["unit_step"] = step
+            attrs["min_qty"] = minimum
+            attrs["weight_tolerance_pct"] = tolerance
+        elif "selling_mode" in attrs:
+            # Leaving weight mode clears the knobs so stale step/min can
+            # never leak into a piece/quote product.
+            attrs["unit_step"] = None
+            attrs["min_qty"] = None
+            attrs["weight_tolerance_pct"] = None
+        return attrs
 
     def validate_currency(self, value):
         cleaned = (value or "").strip().upper()

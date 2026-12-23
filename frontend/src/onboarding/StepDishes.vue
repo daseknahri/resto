@@ -537,6 +537,38 @@
                     />
                   </div>
                   <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.sellingMode") }}</p>
+                    <select v-model="editingDish.selling_mode" class="ui-input border-slate-700" :aria-label="t('stepDishes.sellingMode')">
+                      <option value="piece">{{ t("stepDishes.sellingModePiece") }}</option>
+                      <option value="weight">{{ t("stepDishes.sellingModeWeight") }}</option>
+                      <option value="quote">{{ t("stepDishes.sellingModeQuote") }}</option>
+                      <option value="service">{{ t("stepDishes.sellingModeService") }}</option>
+                    </select>
+                  </div>
+                  <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.unitStep") }}</p>
+                    <input v-model.number="editingDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.unitStep')" placeholder="0.250" />
+                  </div>
+                  <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.minQty") }}</p>
+                    <input v-model.number="editingDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.minQty')" placeholder="0.250" />
+                  </div>
+                  <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.weightTolerance") }}</p>
+                    <input v-model.number="editingDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.weightTolerance')" placeholder="10" />
+                  </div>
+                  <div class="space-y-1 sm:col-span-2">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.galleryUrls") }}</p>
+                    <textarea
+                      :value="(editingDish.gallery_urls || []).join('\n')"
+                      rows="3"
+                      class="ui-input border-slate-700"
+                      :aria-label="t('stepDishes.galleryUrls')"
+                      :placeholder="t('stepDishes.galleryUrlsPlaceholder')"
+                      @input="editingDish.gallery_urls = $event.target.value.split('\n').map((u) => u.trim()).filter(Boolean).slice(0, 8)"
+                    ></textarea>
+                  </div>
+                  <div class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.attrUnit") }}</p>
                     <input
                       v-model.trim="editingDish.attributes.unit"
@@ -704,6 +736,12 @@
                   <label class="inline-flex items-center gap-2 text-xs text-slate-300">
                     <input v-model="option.is_required" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
                     {{ t("stepDishes.requiredBeforeAddToCart") }}
+                  </label>
+                  <input v-model.trim="option.sku" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
+                  <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24 border-slate-700" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
+                  <label class="inline-flex items-center gap-2 text-xs text-slate-300">
+                    <input v-model="option.is_available" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+                    {{ t("stepDishes.variantAvailable") }}
                   </label>
                   <div class="ms-auto flex items-center gap-1">
                     <button type="button" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-slate-500 disabled:opacity-30" :disabled="!canMoveOptionUp(editingDish, optIdx)" :aria-label="t('common.moveUp')" @click="moveOption(editingDish, optIdx, -1)">↑</button>
@@ -2033,6 +2071,12 @@ const normalizeOption = (option = {}) => ({
   is_required: option.is_required === true,
   max_select: Math.max(1, Number(option.max_select) || 1),
   position: Number(option.position || 0),
+  // Heavy24 A variant depth
+  sku: option.sku || "",
+  barcode: option.barcode || "",
+  stock_qty: option.stock_qty != null && option.stock_qty !== "" ? parseInt(option.stock_qty, 10) : null,
+  image_url: option.image_url || "",
+  is_available: option.is_available ?? true,
 });
 
 const normalizeGroupOption = (opt = {}) => ({
@@ -2042,6 +2086,11 @@ const normalizeGroupOption = (opt = {}) => ({
   name_i18n: opt.name_i18n && typeof opt.name_i18n === "object" ? { ...opt.name_i18n } : {},
   price_delta: Number(opt.price_delta || 0),
   position: Number(opt.position || 0),
+  sku: opt.sku || "",
+  barcode: opt.barcode || "",
+  stock_qty: opt.stock_qty != null && opt.stock_qty !== "" ? parseInt(opt.stock_qty, 10) : null,
+  image_url: opt.image_url || "",
+  is_available: opt.is_available ?? true,
 });
 
 const normalizeOptionGroup = (group = {}) => ({
@@ -2098,6 +2147,12 @@ const normalize = (dish = {}) => ({
   tags: Array.isArray(dish.tags) ? [...dish.tags] : [],
   allergens: Array.isArray(dish.allergens) ? [...dish.allergens] : [],
   attributes: dish.attributes && typeof dish.attributes === "object" ? { ...dish.attributes } : {},
+  // Heavy24 A Phase2 shop depth
+  gallery_urls: Array.isArray(dish.gallery_urls) ? [...dish.gallery_urls] : [],
+  selling_mode: dish.selling_mode || "piece",
+  unit_step: dish.unit_step != null ? Number(dish.unit_step) : null,
+  min_qty: dish.min_qty != null ? Number(dish.min_qty) : null,
+  weight_tolerance_pct: dish.weight_tolerance_pct != null ? Number(dish.weight_tolerance_pct) : null,
   combo_components: normalizeComboComponents(dish.combo_components),
 });
 

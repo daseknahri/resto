@@ -2244,6 +2244,11 @@ def _collapse_message_text(value):
 class OrderItemInputSerializer(serializers.Serializer):
     slug = serializers.SlugField(max_length=210)
     qty = serializers.IntegerField(min_value=1, max_value=99)
+    # Heavy24 A weight lines: fractional kg amount (qty stays 1 line).
+    # Validated against the dish step/min in the order paths; sending it
+    # for a piece product is a 400 there, never silently ignored.
+    qty_decimal = serializers.DecimalField(
+        max_digits=10, decimal_places=3, required=False, allow_null=True)
     note = serializers.CharField(max_length=120, required=False, allow_blank=True)
 
     def validate_note(self, value):
@@ -2928,6 +2933,51 @@ class OrderHandoffView(APIView):
             if line_err:
                 return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
 
+            # Heavy24 A: quote/service = structured request line, no price
+            # and no contribution to the quoted total. Weight = estimated
+            # total with the tolerance band named in the message.
+            from menu.shop_pricing import (
+                estimate_weight_line as _est_wl,
+                is_quote_mode as _is_quote,
+                is_weight_mode as _is_weight,
+                validate_weight_qty as _val_wq,
+            )
+            if _is_quote(dish):
+                line = f"- {qty} x {dish.name} (quote request)"
+                if option_snapshots:
+                    line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
+                if item.get("note"):
+                    line += f" | {L['note']}: {item['note']}"
+                lines.append(line)
+                continue
+            if _is_weight(dish):
+                try:
+                    _qty_dec = _val_wq(dish, item.get("qty_decimal") or qty)
+                except ValueError as _wq_err:
+                    return Response(
+                        {"detail": str(_wq_err), "code": "invalid_weight_qty",
+                         "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
+                _est = _est_wl(unit_price, _qty_dec,
+                               getattr(dish, "weight_tolerance_pct", None))
+                line_total = _est["estimated"]
+                total += line_total
+                if currency is None:
+                    currency = dish.currency or "USD"
+                elif dish.currency != currency:
+                    return Response(
+                        {"detail": "Cart cannot mix multiple currencies.", "code": "mixed_currency"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                line = (f"- {_qty_dec} kg x {dish.name} "
+                        f"(~{line_total} {dish.currency}, "
+                        f"{_est['low']}-{_est['high']} by final weight)")
+                if option_snapshots:
+                    line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
+                if item.get("note"):
+                    line += f" | {L['note']}: {item['note']}"
+                lines.append(line)
+                continue
             line_total = unit_price * qty
             total += line_total
             if currency is None:
@@ -3119,7 +3169,30 @@ class CheckoutIntentView(OrderHandoffView):
             )
             if line_err:
                 return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
-            line_total = unit_price * qty
+            from menu.shop_pricing import (
+                estimate_weight_line as _est_wl2,
+                is_quote_mode as _is_quote2,
+                is_weight_mode as _is_weight2,
+                validate_weight_qty as _val_wq2,
+            )
+            if _is_quote2(dish):
+                return Response(
+                    {"detail": "Quote/service products are request-only.",
+                     "code": "quote_request_only", "dish_slug": dish.slug},
+                    status=status.HTTP_400_BAD_REQUEST)
+            if _is_weight2(dish):
+                try:
+                    _qty_dec2 = _val_wq2(dish, item.get("qty_decimal") or qty)
+                except ValueError as _wq_err2:
+                    return Response(
+                        {"detail": str(_wq_err2), "code": "invalid_weight_qty",
+                         "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
+                line_total = _est_wl2(
+                    unit_price, _qty_dec2,
+                    getattr(dish, "weight_tolerance_pct", None))["estimated"]
+            else:
+                line_total = unit_price * qty
             total += line_total
             if currency is None:
                 currency = dish.currency or "USD"
@@ -3979,7 +4052,39 @@ class PlaceOrderView(APIView):
                 return Response(_line_err, status=status.HTTP_400_BAD_REQUEST)
 
             qty = item_input["qty"]
-            subtotal = unit_price * qty
+            # Heavy24 A weight line: fractional kg, ESTIMATED subtotal with
+            # tolerance band snapshot; qty stays 1 (legacy line count) and
+            # qty_decimal carries the real amount. Quote/service never
+            # reach here (resolve_available_dishes drops them).
+            from menu.shop_pricing import (
+                estimate_weight_line as _est_wl3,
+                is_weight_mode as _is_weight3,
+                validate_weight_qty as _val_wq3,
+            )
+            _qty_decimal = None
+            _est_low = _est_high = None
+            _selling_mode = getattr(dish, "selling_mode", "") or "piece"
+            if _is_weight3(dish):
+                try:
+                    _qty_decimal = _val_wq3(
+                        dish, item_input.get("qty_decimal") or qty)
+                except ValueError as _wq_err3:
+                    return Response(
+                        {"detail": str(_wq_err3), "code": "invalid_weight_qty",
+                         "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
+                _est3 = _est_wl3(unit_price, _qty_decimal,
+                                 getattr(dish, "weight_tolerance_pct", None))
+                subtotal = _est3["estimated"]
+                _est_low, _est_high = _est3["low"], _est3["high"]
+                qty = 1
+            elif item_input.get("qty_decimal") is not None:
+                return Response(
+                    {"detail": "qty_decimal is only for by-weight products.",
+                     "code": "qty_decimal_not_weight", "dish_slug": dish.slug},
+                    status=status.HTTP_400_BAD_REQUEST)
+            else:
+                subtotal = unit_price * qty
             _food_subtotal += subtotal
             # Build combo snapshot (per-unit qty, not pre-multiplied)
             _combo_snapshot = [
@@ -4025,6 +4130,11 @@ class PlaceOrderView(APIView):
                 "station": _station_snap,
                 "tva_rate": getattr(_cat, "tva_rate", None),
                 "seat": _seat_snap,
+                "qty_decimal": _qty_decimal,
+                "unit_label": "kg" if _qty_decimal is not None else "",
+                "selling_mode": _selling_mode,
+                "estimated_low": _est_low,
+                "estimated_high": _est_high,
             })
 
         # Collect dishes that track stock so we can decrement inside the transaction.
@@ -4036,7 +4146,7 @@ class PlaceOrderView(APIView):
         for _item_d in order_items_data:
             _d = dishes_map[_item_d["dish_slug"]]
             _pk_to_slug[_d.pk] = _d.slug
-            if _d.stock_qty is not None:
+            if _d.stock_qty is not None and _item_d.get("qty_decimal") is None:
                 _stock_updates.append((_d.pk, _item_d["qty"]))
             # Component stock: decrement each component by (component.qty × ordered_qty)
             for _cc_snap in _item_d["combo_components"]:
@@ -4641,8 +4751,10 @@ class PlaceOrderView(APIView):
                 # select_for_update lock (above) and the _OutOfStock raise stay here with the
                 # transaction; deplete_stock returns the first sold-out slug/name instead of raising, so
                 # this view keeps its own exception + rollback semantics.
+                from menu.order_service import variant_stock_updates_from_items as _vsu
                 _sold_out = deplete_stock(
                     _locked_dishes, _stock_updates, _pk_to_slug, _comp_stock_agg, _comp_pk_to_name,
+                    variant_stock_updates=_vsu(order_items_data),
                 )
                 if _sold_out is not None:
                     raise _OutOfStock(_sold_out)
@@ -7758,10 +7870,12 @@ class StaffAppendOrderItemsView(APIView):
                 # oversold exactly like checkout did). Name map
                 # preserves the _OutOfStock name contract.
                 from menu.order_service import deplete_stock as _append_deplete
+                from menu.order_service import variant_stock_updates_from_items as _append_vsu
                 _sold_out = _append_deplete(
                     _locked, _stock_updates,
                     {pk: d.name for pk, d in _locked.items()},
                     _comp_stock_agg, _comp_pk_to_name,
+                    variant_stock_updates=_append_vsu(new_items_data),
                 )
                 if _sold_out is not None:
                     raise _OutOfStock(_sold_out)
@@ -8043,6 +8157,9 @@ class StaffVoidOrderItemView(APIView):
                     _void_ing_qty[_d.pk] = _void_ing_qty.get(_d.pk, 0) + _vq
             if _void_ing_qty:
                 _restock_ingredients(_void_ing_qty)
+            # Heavy24 A: return this line's variant stock too.
+            from menu.order_service import restock_variant_stock as _restock_variants
+            _restock_variants([(item.options, item.qty)])
 
             # Recompute order totals from non-voided items.
             # select_for_update() locks the order row so concurrent void calls on
@@ -13494,7 +13611,15 @@ def _restock_cancelled_order(order) -> None:
                     _item_qty = int(it.qty or 0)
                     if _c_pk is not None and _c_per_unit > 0 and _item_qty > 0:
                         by_component_pk[_c_pk] = by_component_pk.get(_c_pk, 0) + _c_per_unit * _item_qty
+        _variant_lines = [
+            (it.options, it.qty)
+            for it in order.items.filter(is_voided=False)
+        ]
         if not by_slug and not by_component_pk:
+            # Variant-only restock: never enter the dish-lock block below
+            # with an empty Q (that would lock every dish row).
+            from menu.order_service import restock_variant_stock as _rv0
+            _rv0(_variant_lines)
             return
         # Merged single select_for_update across combo dishes (by slug) AND
         # components (by pk) so lock acquisition order is identical to
@@ -13532,6 +13657,9 @@ def _restock_cancelled_order(order) -> None:
                     _ing_qty[d.pk] = _ing_qty.get(d.pk, 0) + _q
             if _ing_qty:
                 _restock_ingredients(_ing_qty)
+            # Heavy24 A: return variant stock for cancelled lines.
+            from menu.order_service import restock_variant_stock as _restock_variants2
+            _restock_variants2(_variant_lines)
     except Exception:
         # Best-effort — never block a cancellation — but log so a swallowed inventory
         # desync (e.g. a malformed combo_components snapshot raising in the loop) is

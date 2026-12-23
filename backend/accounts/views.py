@@ -7579,6 +7579,7 @@ class MarketplacePlaceOrderView(APIView):
                         # the first sold-out slug/name instead of raising.
                         _sold_out = _order_service.deplete_stock(
                             _locked, _stock_updates, _pk_to_slug, _mkt_comp_stock_agg, _mkt_comp_pk_to_name,
+                            variant_stock_updates=_order_service.variant_stock_updates_from_items(order_items_data),
                         )
                         if _sold_out is not None:
                             raise _OutOfStock(_sold_out)
