@@ -140,6 +140,7 @@ from accounts.views import (
 from config.api import health_view
 from sales.billing_views import (
     AdminBillingInvoicesView,
+    AdminHealInvoiceAmountView,
     AdminHealInvoicePeriodView,
     AdminRecordCashView,
     AdminReissueInvoiceView,
@@ -215,6 +216,11 @@ shared_api_urlpatterns = [
         "api/admin/billing/invoices/<int:invoice_id>/heal-period/",
         AdminHealInvoicePeriodView.as_view(),
         name="admin-billing-heal-period",
+    ),
+    path(
+        "api/admin/billing/invoices/<int:invoice_id>/heal-amount/",
+        AdminHealInvoiceAmountView.as_view(),
+        name="admin-billing-heal-amount",
     ),
     path(
         "api/admin/billing/invoices/<int:invoice_id>/void/",

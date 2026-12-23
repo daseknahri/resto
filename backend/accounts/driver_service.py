@@ -406,6 +406,16 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
                 _schema(), driver_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another driver")
+        # Next28 C fresh: same driver + same key but a DIFFERENT
+        # amount/currency replayed silently -- the caller was told
+        # that amount settled while no money moved for it. Hand-in
+        # idempotency refuses mismatch; payout replay does too.
+        if _money(existing.amount) != amount or (
+                str(existing.currency or "MAD").strip().upper()
+                != str(currency or "MAD").strip().upper()):
+            raise WalletError(
+                "idempotency key mismatch: already used for a "
+                "different payout amount or currency")
         return existing
 
     if idempotency_key:
@@ -588,10 +598,30 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         # Catch it and retry with a fresh code instead of 500ing.
         for _ in range(12):
             candidate = get_random_string(6, allowed_chars="0123456789")
+            _holder = None
             if DriverCashoutRequest.objects.filter(
                 code=candidate, status=DriverCashoutRequest.Status.PENDING
             ).exists():
-                continue
+                _holder = DriverCashoutRequest.objects.filter(
+                    code=candidate,
+                    status=DriverCashoutRequest.Status.PENDING
+                ).first()
+            if _holder is not None:
+                # Next27 C fresh: an expired pending holder (confirm/
+                # sweep not yet run) counted its code as taken, so a
+                # colliding draw was wasted. Expire the dead holder
+                # and reuse the code; a live holder still blocks.
+                _now = timezone.now()
+                if _holder.expires_at is not None and \
+                        _holder.expires_at <= _now:
+                    DriverCashoutRequest.objects.filter(
+                        pk=_holder.pk,
+                        status=DriverCashoutRequest.Status.PENDING,
+                    ).update(
+                        status=DriverCashoutRequest.Status.EXPIRED,
+                        resolved_at=_now)
+                else:
+                    continue
             try:
                 # Savepoint (gap round c): same poisoned-transaction trap as
                 # cash hand-in — the retry loop's next exists() query would

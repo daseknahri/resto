@@ -3847,6 +3847,22 @@ class PlaceOrderView(APIView):
                                    "your cart and try again.",
                          "code": "idempotency_mismatch"},
                         status=status.HTTP_409_CONFLICT)
+                if _existing is None and _idem_key.strip().lower(
+                ).startswith((
+                        "cancelcashrefund:", "cancelwalletrefund:",
+                        "refundhandedback:", "voiditem:",
+                        "compitem:")):
+                    # Next28 B carried: reserved ledger prefixes are
+                    # server-minted only -- staff-pay (next26) and
+                    # session-pay (next27) refuse them at write, but
+                    # checkout still stored one raw on Order. A
+                    # legacy already-placed order above still
+                    # replays; no new reserved key is written.
+                    return Response(
+                        {"detail": "This idempotency key prefix is "
+                                   "reserved.",
+                         "code": "reserved_idempotency_key"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 if _existing is not None:
                     _existing.refresh_from_db(fields=["points_earned"])
                     return Response({
@@ -12791,6 +12807,36 @@ def _refund_ledger_key(prefix, schema_name, order_id, method=""):
     return f"{prefix}:{digest}"
 
 
+def _create_refund_row(key, defaults, *, expect_negative=True):
+    """Create a server refund/marker row, exact-key collision safe.
+
+    Next27 B fresh: next26 stopped a positive reserved-prefix row
+    counting as a recorded refund, but a positive row carrying the
+    EXACT server-minted key (predictable hash) still won the
+    get_or_create -- created=False, no refund/marker row landed and
+    the refund due never surfaced / never cleared. When the exact
+    key is held by a row that is not this record (wrong sign for a
+    refund, non-zero for a marker), write under a derived key; the
+    prefix reads still see it. Returns (row, created)."""
+    # Next28 B fresh: the derived fallback was one level deep -- a
+    # plant on BOTH the exact key and the :n27 key still blocked the
+    # record, and a negative row of the WRONG tender under the exact
+    # key counted as the refund. Walk bounded derived levels; a row
+    # is this record only when sign, order AND method all match.
+    for _suffix in ("", ":n27", ":n28", ":n28b", ":n28c", ":n28d",
+                    ":n28e", ":n28f"):
+        row, created = OrderPayment.objects.get_or_create(
+            idempotency_key=f"{key}{_suffix}"[:64], defaults=defaults)
+        if created:
+            return row, True
+        _amt = _finite_money(row.amount)
+        _is_record = _amt < 0 if expect_negative else _amt == 0
+        if _is_record and row.order_id == defaults.get("order_id") \
+                and row.method == defaults.get("method"):
+            return row, False
+    return row, False
+
+
 def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
                                             actor_user_id=None, actor_name=""):
     """Ledger/audit record for cash/card taken on a now-cancelled order.
@@ -12860,10 +12906,10 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
     }
     if _wallet_net > _Dec("0") and \
             OrderPayment.Method.WALLET not in _existing_refund_methods:
-        OrderPayment.objects.get_or_create(
-            idempotency_key=_refund_ledger_key(
+        _create_refund_row(
+            _refund_ledger_key(
                 "cancelwalletrefund", _conn.schema_name, order.id),
-            defaults={
+            {
                 "order_id": order.id,
                 "amount": -_wallet_net.quantize(_Dec("0.01")),
                 "method": OrderPayment.Method.WALLET,
@@ -12878,9 +12924,9 @@ def _record_cash_refund_for_cancelled_order(order, *, was_paid=None,
             continue  # old-format row already recorded this tender
         key = _refund_ledger_key(
             "cancelcashrefund", _conn.schema_name, order.id, method)
-        _row, created = OrderPayment.objects.get_or_create(
-            idempotency_key=key,
-            defaults={
+        _row, created = _create_refund_row(
+            key,
+            {
                 "order_id": order.id,
                 "amount": -amount,
                 "method": method,
@@ -16536,11 +16582,11 @@ class StaffRefundHandedBackView(APIView):
                 # total so replay stays a no-op but a second
                 # hand-back for the same tender records.
                 _cumulative = handed.get(method, Decimal("0")) + amount
-                OrderPayment.objects.get_or_create(
-                    idempotency_key=_refund_ledger_key(
+                _create_refund_row(
+                    _refund_ledger_key(
                         "refundhandedback", _conn.schema_name,
                         order_id, f"{method}:{_cumulative}"),
-                    defaults={
+                    {
                         "order_id": order_id,
                         "amount": Decimal("0.00"),
                         "method": method,
@@ -16548,6 +16594,7 @@ class StaffRefundHandedBackView(APIView):
                         "recorded_by_name": actor_name[:80],
                         "note": f"{method} refund handed back: {amount}"[:120],
                     },
+                    expect_negative=False,
                 )
                 marked[method] = str(amount.quantize(Decimal("0.01")))
             payload = _staff_order_payload(

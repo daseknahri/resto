@@ -658,10 +658,31 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
 
         for _ in range(12):
             code = get_random_string(6, allowed_chars="0123456789")
+            _holder = None
             if DriverCashHandIn.objects.filter(
                 code=code, status=DriverCashHandIn.Status.PENDING
             ).exists():
-                continue
+                _holder = DriverCashHandIn.objects.filter(
+                    code=code, status=DriverCashHandIn.Status.PENDING
+                ).first()
+            if _holder is not None:
+                # Next27 C carried: a stale/future pending holder
+                # reserves nothing (sweep rule) but its code counted
+                # as taken forever. Expire the dead holder and reuse
+                # the code; a live holder still blocks the draw.
+                _now = timezone.now()
+                _created = getattr(_holder, "created_at", None)
+                if _created is not None and (
+                        _created <= _now - HANDIN_TTL
+                        or _created > _now + HANDIN_FUTURE_SKEW):
+                    DriverCashHandIn.objects.filter(
+                        pk=_holder.pk,
+                        status=DriverCashHandIn.Status.PENDING,
+                    ).update(
+                        status=DriverCashHandIn.Status.EXPIRED,
+                        resolved_at=_now)
+                else:
+                    continue
             try:
                 # Savepoint (gap round c): a caught IntegrityError inside the
                 # outer atomic poisons the Postgres transaction — without an
@@ -888,6 +909,32 @@ def resolve_handin(handin_id, *, action, driver_id=None, tenant_id=None):
 
     if action not in ("reject", "cancel"):
         raise CashHandInError("Unknown action.", code="bad_action")
+    # Next28 C carried: a stale/future pending row reserves nothing
+    # and confirm expires+refuses it (next24/25), but reject/cancel
+    # still stamped it rejected/cancelled. Expire it in its own
+    # update first (raising inside the atomic would roll it back),
+    # scoped exactly like the resolve below so a foreign row still
+    # reads not_found, never expired.
+    _resolve_now = timezone.now()
+    _stale_qs = DriverCashHandIn.objects.filter(
+        pk=handin_id,
+        status=DriverCashHandIn.Status.PENDING,
+    ).filter(
+        Q(created_at__lte=_resolve_now - HANDIN_TTL)
+        | Q(created_at__gt=_resolve_now + HANDIN_FUTURE_SKEW))
+    if tenant_id is not None:
+        _stale_qs = _stale_qs.filter(tenant_id=tenant_id)
+    if action == "cancel":
+        _stale_qs = _stale_qs.filter(driver_id=driver_id)
+    if _stale_qs.exists():
+        _stale_qs.update(
+            status=DriverCashHandIn.Status.EXPIRED,
+            resolved_at=_resolve_now)
+        raise CashHandInError(
+            "This hand-in code has expired. Ask the driver to "
+            "start a new hand-in.",
+            code="handin_expired",
+        )
     with transaction.atomic():
         _qs = DriverCashHandIn.objects.select_for_update().filter(pk=handin_id)
         if tenant_id is not None:

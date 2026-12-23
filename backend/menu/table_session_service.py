@@ -800,6 +800,15 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
 
     if method not in ("cash", "card", "wallet"):
         raise SessionError("bad_method", "method must be cash, card or wallet.", 400)
+    # Next27 B carried: reserved ledger prefixes are server-minted
+    # only. Staff pay refuses them at write (next26); session pay
+    # still stored the client key raw on SessionPayment.
+    if idempotency_key and str(idempotency_key).strip().lower().startswith((
+            "cancelcashrefund:", "cancelwalletrefund:",
+            "refundhandedback:", "voiditem:", "compitem:")):
+        raise SessionError(
+            "reserved_idempotency_key",
+            "This idempotency key prefix is reserved.", 400)
     if split_mode not in ("full", "seat", "item", "equal"):
         raise SessionError("bad_split_mode", "Unknown split mode.", 400)
     if amount is not None and _finite_money(amount) is None:
