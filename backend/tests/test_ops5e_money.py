@@ -480,7 +480,9 @@ class WalletReplayAssertionTests(SimpleTestCase):
         from accounts import wallet_service
         from accounts.wallet_service import credit_wallet
         # harden24 integrator: replay identity includes movement type.
-        existing = SimpleNamespace(id=1, customer_id=5, type="topup")
+        existing = SimpleNamespace(id=1, customer_id=5, type="topup",
+                                   amount=Decimal("10.00"),
+                                   idempotency_fingerprint="")
         with patch.object(wallet_service, "_find_idempotent", return_value=existing):
             out = credit_wallet(5, "10", idempotency_key="legit-key")
         self.assertIs(out, existing)
@@ -515,7 +517,9 @@ class WalletReplayAssertionTests(SimpleTestCase):
     def test_float_allows_same_tenant_retry(self):
         from accounts import wallet_service
         from accounts.wallet_service import credit_tenant_float
-        existing = SimpleNamespace(id=4, tenant_id=3, type="fund")
+        existing = SimpleNamespace(id=4, tenant_id=3, type="fund",
+                                   amount=Decimal("10.00"),
+                                   idempotency_fingerprint="")
         with patch.object(wallet_service, "_find_idempotent_float", return_value=existing):
             out = credit_tenant_float(3, "10", idempotency_key="legit-key")
         self.assertIs(out, existing)

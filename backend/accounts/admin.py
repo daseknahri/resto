@@ -121,6 +121,7 @@ class WalletTransactionAdmin(admin.ModelAdmin):
         "tenant_id",
         "note",
         "idempotency_key",
+        "idempotency_fingerprint",
         "balance_after",
         "currency",
         "vertical",
@@ -171,6 +172,7 @@ class PlatformBalanceTransactionAdmin(admin.ModelAdmin):
         "order_number",
         "actor_user_id",
         "idempotency_key",
+        "idempotency_fingerprint",
         "reference",
         "note",
         "currency",
@@ -203,6 +205,7 @@ class PartnerCashReceiptAdmin(admin.ModelAdmin):
         "received_at",
         "wallet_transaction_id",
         "idempotency_key",
+        "idempotency_fingerprint",
         "note",
         "created_at",
     )

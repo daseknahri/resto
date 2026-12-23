@@ -530,7 +530,10 @@ class AdminWalletBonusSelfDefendingIdempotencyTests(SimpleTestCase):
                 return [(1, "10.00"), (2, "10.00")]
             mock_cust_objs.filter.return_value.values_list.side_effect = _vl_se
             mock_cust_objs.filter.return_value.update.return_value = 2
-            mock_tx_objs.filter.return_value.exists.return_value = False
+            from types import SimpleNamespace as _NS
+            _prior = [_NS(customer_id=c, amount=Decimal("10.00"), type="bonus",
+                          idempotency_fingerprint="") for c in (1, 2)]
+            mock_tx_objs.filter.side_effect = [[], _prior]
             mock_tx_objs.bulk_create.return_value = []
 
             user = _admin(uid=42)  # SAME principal for both calls (stable fingerprint)
@@ -575,7 +578,10 @@ class AdminWalletBonusSelfDefendingIdempotencyTests(SimpleTestCase):
             body = {"amount": "10.00", "customer_ids": [1, 2]}
 
             # First credit succeeds — no prior ledger rows for this fingerprint.
-            mock_tx_objs.filter.return_value.exists.return_value = False
+            from types import SimpleNamespace as _NS
+            _prior = [_NS(customer_id=c, amount=Decimal("10.00"), type="bonus",
+                          idempotency_fingerprint="") for c in (1, 2)]
+            mock_tx_objs.filter.side_effect = [[], _prior]
             with patch("django.db.transaction.atomic"):
                 first = self._post(body, user=user)
             self.assertEqual(first.data["issued_to"], 2)
@@ -583,7 +589,6 @@ class AdminWalletBonusSelfDefendingIdempotencyTests(SimpleTestCase):
             # Simulate the cache mutex expiring; the ledger now has rows for this
             # fingerprint → the durable dedup blocks the re-credit.
             cache.clear()
-            mock_tx_objs.filter.return_value.exists.return_value = True
             with patch("django.db.transaction.atomic"):
                 second = self._post(body, user=user)
 

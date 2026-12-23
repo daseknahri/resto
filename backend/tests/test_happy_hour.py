@@ -421,6 +421,12 @@ class DishSerializerHappyHourTests(SimpleTestCase):
         d.is_published = True
         d.is_available = True
         d.stock_qty = None
+        # Heavy24 A shop fields (serializer reads them).
+        d.gallery_urls = []
+        d.selling_mode = "piece"
+        d.unit_step = None
+        d.min_qty = None
+        d.weight_tolerance_pct = None
         d.low_stock_threshold = 3
         d.availability_schedule = None
         d.cost_price = None

@@ -339,20 +339,22 @@ class P2PTransferReplayAssertionTests(SimpleTestCase):
         self.assertIs(ret_in, in_tx)
 
     def test_replay_asserts_identity_only_not_amount(self):
-        """A same-sender replay whose stored amount differs from the requested one is
-        still accepted — the assertion is IDENTITY only, never amount."""
+        """Heavy24 B supersedes identity-only: payload-bound replay
+        REFUSES a same-sender replay whose amount differs (key reuse
+        for a different transfer), instead of honouring it."""
         from accounts import wallet_service
-        from accounts.wallet_service import transfer_between_customers
-        # requested 20, but the stored out-tx is 7 (e.g. a different earlier call shape) —
-        # same sender, so the replay is honoured without an amount check.
-        out = SimpleNamespace(id=3, customer_id=5, amount=Decimal("7.00"), type="transfer_out")
+        from accounts.wallet_service import transfer_between_customers, WalletError
+        # requested 20, but the stored out-tx is 7 — same sender, yet
+        # the payload differs, so the replay is refused.
+        out = SimpleNamespace(id=3, customer_id=5, amount=Decimal("7.00"), type="transfer_out",
+                              idempotency_fingerprint="")
         wt = MagicMock()
         wt.Type.TRANSFER_OUT = "transfer_out"  # harden24 integrator: unmock the enum
         wt.objects.filter.return_value.first.return_value = None
         with patch.object(wallet_service, "_find_idempotent", return_value=out), \
                 patch.object(wallet_service, "WalletTransaction", wt):
-            ret_out, _ = transfer_between_customers(5, 8, "20", idempotency_key="legit-key")
-        self.assertIs(ret_out, out)
+            with self.assertRaises(WalletError):
+                transfer_between_customers(5, 8, "20", idempotency_key="legit-key")
 
 
 # ═════════════════════════════════════════════════════════════════════════════

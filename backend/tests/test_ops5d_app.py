@@ -202,10 +202,13 @@ class TestWalletBonusMutex(SimpleTestCase):
         # First call credits.
         self.assertEqual(resp1.status_code, status.HTTP_200_OK)
         self.assertEqual(resp1.data["issued_to"], 1)
-        # Second call is rejected as a duplicate WITHOUT crediting again.
-        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
-        self.assertTrue(resp2.data.get("duplicate"))
-        self.assertEqual(resp2.data["issued_to"], 0)
+        # Second call is rejected WITHOUT crediting again. Heavy24 B:
+        # mutex-miss with no committed prior rows = first submit still
+        # in flight, so 409 idempotency_in_progress (a duplicate 200
+        # would lie about an unverified payload); committed-payload
+        # replay still answers duplicate (heavy24-b proof).
+        self.assertEqual(resp2.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(resp2.data.get("code"), "idempotency_in_progress")
         # R13 M-5 (gate fixup): the bulk F() update is gone - the balance is
         # now written by a per-customer save under the row lock. The write
         # must still have run exactly once (only the first caller); the
