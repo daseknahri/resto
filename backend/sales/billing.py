@@ -1516,6 +1516,7 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         invoice.save(
             update_fields=["status", "payment_method", "paid_at", "recorded_by", "payment_note", "updated_at"]
         )
+        _cleared_trial_ends_at = None
         sub = latest_subscription(invoice.tenant)
         if sub is not None:
             sub = Subscription.objects.select_for_update().get(pk=sub.pk)
@@ -1548,6 +1549,11 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
             ):
                 sub.end_date = invoice.period_end
             if not _keep_trial:
+                # Next20 A carried: stamp the trial end this payment
+                # clears into the audit metadata below, so reversing
+                # the payment can give the remaining trial days back
+                # instead of dropping the owner into grace.
+                _cleared_trial_ends_at = sub.trial_ends_at
                 sub.trial_ends_at = None
             sub.save(update_fields=["status", "end_date", "trial_ends_at"])
         AdminAuditLog.objects.create(
@@ -1562,6 +1568,9 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
                 "period_end": invoice.period_end.isoformat(),
                 "method": method,
                 "note": invoice.payment_note,
+                "trial_ends_at_cleared": (
+                    _cleared_trial_ends_at.isoformat()
+                    if _cleared_trial_ends_at is not None else None),
             },
         )
         sync_tenant_billing(invoice.tenant)
@@ -1707,6 +1716,15 @@ def reissue_invoice(invoice_id: int, actor, reason: str = "", request=None):
         if invoice.status != SubscriptionInvoice.Status.VOID:
             raise ValueError(
                 "Only a void invoice can be reissued.")
+        # Next20 A fresh: reissuing an uncollectable amount (0 /
+        # negative / non-finite drift) trapped the tenant -- the row
+        # went due and suspended after grace, yet record_payment
+        # refuses uncollectable amounts forever (next19). Heal the
+        # amount first, then reissue.
+        if invoice_amount_value(invoice.amount) <= 0:
+            raise ValueError(
+                "This invoice amount is not collectable; heal the "
+                "amount before reissuing it.")
         invoice.status = SubscriptionInvoice.Status.DUE
         invoice.status = invoice_effective_status(invoice)
         note = f"Reissued: {reason}"
@@ -1792,13 +1810,50 @@ def reverse_payment(invoice_id: int, actor, reason: str = "", request=None):
                 timezone.localtime(sub.trial_ends_at).date()
                 if sub.trial_ends_at is not None else None
             )
+            # Next20 A carried: if recording this payment cleared a
+            # still-running trial (stamped in its audit metadata),
+            # reversing gives the remaining trial days back -- the
+            # money never arrived, so the free days were never spent.
+            # Legacy payments without the stamp restore nothing, and
+            # other paid cover reaching the trial end wins.
+            _update_fields = ["status", "end_date"]
+            if sub.trial_ends_at is None:
+                _pay_audit = (
+                    AdminAuditLog.objects.filter(
+                        tenant_id=invoice.tenant_id,
+                        action=AdminAuditLog.Actions
+                        .SUBSCRIPTION_CASH_RECORDED,
+                        target_repr=(
+                            f"invoice:{invoice.id} "
+                            f"{invoice.tenant.slug}"))
+                    .order_by("-id").first())
+                _cleared_raw = (
+                    (_pay_audit.metadata or {}).get(
+                        "trial_ends_at_cleared")
+                    if _pay_audit is not None else None)
+                if _cleared_raw:
+                    from datetime import datetime as _dt_trial
+
+                    try:
+                        _cleared = _dt_trial.fromisoformat(
+                            str(_cleared_raw))
+                    except ValueError:
+                        _cleared = None
+                    if (_cleared is not None
+                            and timezone.is_aware(_cleared)
+                            and _cleared > timezone.now()
+                            and (remaining is None or remaining
+                                 < timezone.localtime(_cleared).date())):
+                        sub.trial_ends_at = _cleared
+                        _trial_end = timezone.localtime(_cleared).date()
+                        _update_fields.append("trial_ends_at")
             sub.status = (
                 "trialing"
                 if _trial_end is not None
                 and _trial_end > timezone.localdate()
                 else "active"
             )
-            sub.save(update_fields=["status", "end_date"])
+            sub.save(update_fields=_update_fields)
         AdminAuditLog.objects.create(
             action="subscription_payment_reversed",
             actor=actor if getattr(actor, "pk", None) else None,
