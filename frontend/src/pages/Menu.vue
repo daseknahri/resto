@@ -604,7 +604,7 @@
       <RouterLink
         v-if="cart.count"
         :to="{ name: 'cart' }"
-        class="ui-cart-bar fixed z-20 flex items-center justify-between gap-4 rounded-2xl px-4 py-3 backdrop-blur-xl bottom-[5.15rem] left-3 right-3 sm:left-auto sm:right-6 sm:rtl:left-6 sm:rtl:right-auto sm:bottom-6 sm:w-auto sm:min-w-[15rem] sm:shadow-2xl"
+        class="ui-cart-bar fixed z-20 flex items-center justify-between gap-4 rounded-2xl px-4 py-3 backdrop-blur-xl bottom-[calc(5.15rem+var(--safe-bottom))] left-3 right-3 sm:left-auto sm:right-6 sm:rtl:left-6 sm:rtl:right-auto sm:bottom-6 sm:w-auto sm:min-w-[15rem] sm:shadow-2xl"
         :aria-label="t('common.cart')"
       >
         <div class="flex items-center gap-2.5">

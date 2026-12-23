@@ -1414,7 +1414,7 @@
         <button
           v-if="!orders86BoardOpen && !filterSheetOpen && !trackModal.open"
           type="button"
-          class="ui-press fixed bottom-6 end-4 z-[2000] inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-bold shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+          class="ui-press fixed bottom-[calc(5.5rem+var(--safe-bottom))] end-4 md:bottom-6 z-[2000] inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-bold shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
           :class="orders86SoldOutCount > 0
             ? 'border-red-500/50 bg-red-950 text-red-300 shadow-red-900/40'
             : 'border-slate-700 bg-slate-900 text-slate-300 shadow-slate-900/60'"

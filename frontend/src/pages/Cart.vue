@@ -958,7 +958,7 @@
             </p>
             <div
               ref="mapContainerRef"
-              class="h-[52vh] min-h-[280px] w-full overflow-hidden rounded-xl border border-slate-700/80"
+              class="h-[52dvh] min-h-[280px] w-full overflow-hidden rounded-xl border border-slate-700/80"
             ></div>
             <div class="flex flex-wrap items-center justify-end gap-2">
               <button class="ui-btn-outline px-3 py-1.5 text-xs" @click="closeMapModal">

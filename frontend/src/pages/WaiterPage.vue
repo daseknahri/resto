@@ -795,7 +795,7 @@
             <h2 class="text-sm font-bold text-white">{{ t('waiterPage.transferTitle') }}</h2>
             <button class="text-slate-400 hover:text-slate-200 transition-colors focus-visible:outline-none" :aria-label="t('common.close')" @click="closeTransfer">✕</button>
           </div>
-          <div class="px-4 py-3 space-y-3 max-h-[60vh] overflow-y-auto">
+          <div class="px-4 py-3 space-y-3 max-h-[60dvh] overflow-y-auto">
             <p class="text-[11px] text-slate-400 uppercase tracking-wide font-semibold">{{ t('waiterPage.transferSelectItems') }}</p>
             <div class="space-y-1">
               <label

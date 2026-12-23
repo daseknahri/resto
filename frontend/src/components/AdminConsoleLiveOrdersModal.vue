@@ -19,7 +19,7 @@
           role="dialog"
           aria-modal="true"
           aria-labelledby="admin-live-orders-dialog-title"
-          class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl"
+          class="flex max-h-[85dvh] w-full max-w-2xl flex-col rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl"
         >
           <div class="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
             <div class="min-w-0">

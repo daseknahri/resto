@@ -11,7 +11,7 @@
           role="dialog"
           aria-modal="true"
           aria-labelledby="menu-photo-import-title"
-          class="ui-panel max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto p-5 sm:p-6"
+          class="ui-panel max-h-[92dvh] w-full max-w-2xl space-y-4 overflow-y-auto p-5 sm:p-6"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">

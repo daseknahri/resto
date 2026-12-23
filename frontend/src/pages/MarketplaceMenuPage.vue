@@ -1,5 +1,5 @@
 ﻿<template>
-  <div class="min-h-dvh bg-slate-950 pb-32 ui-safe-bottom">
+  <div class="min-h-dvh bg-slate-950 ui-dock-cart-clearance">
     <!-- Single max-width shell — all content lives inside this wrapper -->
     <div class="mx-auto max-w-3xl px-4">
 
@@ -509,7 +509,7 @@
       <div
         v-if="cart.length && !checkoutOpen && form.fulfillment_type === 'delivery' && deliveryMinGap > 0"
         class="fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
-        style="bottom: calc(var(--safe-bottom) + 4.5rem)"
+        style="bottom: calc(var(--safe-bottom) + 8.75rem)"
       >
         <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>{{ t('mktMenu.deliveryMinProgress') }}</span>
@@ -529,7 +529,7 @@
       <div
         v-if="cart.length && !checkoutOpen && form.fulfillment_type === 'delivery' && deliveryMinGap === 0 && deliveryFreeGap > 0"
         class="fixed inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-t-xl border border-slate-700/60 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm"
-        style="bottom: calc(var(--safe-bottom) + 4.5rem)"
+        style="bottom: calc(var(--safe-bottom) + 8.75rem)"
       >
         <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>{{ t('mktMenu.freeDelivery') }}</span>
@@ -552,7 +552,7 @@
       v-if="cart.length && restaurant && !checkoutOpen"
       ref="checkoutTriggerRef"
       class="ui-cart-bar ui-btn-outline ui-press fixed bottom-0 inset-x-3 z-30 mx-auto w-[calc(100%-1.5rem)] max-w-md justify-between rounded-2xl px-6 py-3.5 text-sm font-bold text-white"
-      style="margin-bottom: calc(var(--safe-bottom) + 1rem)"
+      style="margin-bottom: calc(var(--safe-bottom) + 5.15rem)"
       :aria-label="`${t('mktMenu.checkout')} · ${fmtPrice(cartTotal)}`"
       @click="checkoutOpen = true"
     >
@@ -846,7 +846,7 @@
       <button
         v-if="showBackToTop"
         type="button"
-        class="ui-press fixed bottom-24 end-4 z-[1200] flex h-10 w-10 items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 shadow-lg backdrop-blur-sm text-slate-300 transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
+        class="ui-press fixed bottom-[calc(6rem+var(--safe-bottom))] end-4 z-[1200] flex h-10 w-10 items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 shadow-lg backdrop-blur-sm text-slate-300 transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
         :aria-label="t('mktMenu.backToTop')"
         @click="() => window.scrollTo({ top: 0, behavior: 'smooth' })"
       >

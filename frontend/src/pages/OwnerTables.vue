@@ -349,7 +349,7 @@
         @click.self="closeSetup"
         @keydown.esc="closeSetup"
       >
-        <div ref="setupDialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-tables-setup-dialog-title" class="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl sm:p-5">
+        <div ref="setupDialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-tables-setup-dialog-title" class="w-full max-w-5xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl sm:p-5">
           <!-- Dialog header -->
           <div class="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
             <div class="min-w-0 space-y-0.5">

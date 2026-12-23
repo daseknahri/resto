@@ -302,7 +302,7 @@
             :alt="dish.name"
             loading="lazy"
             decoding="async"
-            class="max-h-[95vh] max-w-[95vw] rounded-xl object-contain shadow-2xl shadow-black/60"
+            class="max-h-[95dvh] max-w-[95vw] rounded-xl object-contain shadow-2xl shadow-black/60"
             @click.stop
           />
           <button
@@ -320,7 +320,7 @@
     <!-- ══ Mobile sticky bottom bar ══ -->
     <div
       v-if="dish"
-      class="ui-dish-bar fixed bottom-[5.15rem] start-3 end-3 z-20 overflow-hidden rounded-2xl px-4 py-3.5 backdrop-blur-xl sm:hidden"
+      class="ui-dish-bar fixed bottom-[calc(5.15rem+var(--safe-bottom))] start-3 end-3 z-20 overflow-hidden rounded-2xl px-4 py-3.5 backdrop-blur-xl sm:hidden"
       :class="hasRequiredMissing ? 'ring-1 ring-amber-500/50' : ''"
     >
       <!-- top shimmer line — amber when options missing, secondary otherwise -->

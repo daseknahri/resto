@@ -4,7 +4,7 @@
     <button
       ref="toggleBtnEl"
       type="button"
-      class="ui-press fixed bottom-20 end-3 z-[2100] flex h-12 w-12 items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 text-slate-200 shadow-lg backdrop-blur transition hover:border-amber-500/50 hover:text-amber-300 md:bottom-6"
+      class="ui-press fixed bottom-[calc(5rem+var(--safe-bottom))] end-3 z-[2100] flex h-12 w-12 items-center justify-center rounded-full border border-slate-700/60 bg-slate-900/90 text-slate-200 shadow-lg backdrop-blur transition hover:border-amber-500/50 hover:text-amber-300 md:bottom-6"
       :aria-label="unread > 0 ? t('staffChat.titleWithUnread', { count: unread }) : t('staffChat.title')"
       :aria-expanded="isOpen"
       aria-haspopup="dialog"
@@ -22,7 +22,7 @@
     <Transition name="ui-fade">
       <div
         v-if="isOpen"
-        class="fixed bottom-20 end-3 z-[2100] flex h-[28rem] max-h-[70vh] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-slate-700/60 bg-slate-900/95 shadow-2xl backdrop-blur md:bottom-6"
+        class="fixed bottom-[calc(5rem+var(--safe-bottom))] end-3 z-[2100] flex h-[28rem] max-h-[70dvh] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-slate-700/60 bg-slate-900/95 shadow-2xl backdrop-blur md:bottom-6"
         role="dialog"
         aria-modal="true"
         aria-labelledby="staff-chat-title"

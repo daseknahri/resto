@@ -3027,3 +3027,60 @@ html:not([data-menu-theme="light"]):not([data-menu-theme="warm"]):not([data-owne
 html:not([data-menu-theme="light"]):not([data-menu-theme="warm"]):not([data-owner-theme="light"]) .text-slate-600 {
   color: #8494ab;
 }
+
+/* ==========================================================================
+   Heavy24-A UI (23 Dec 2026) — safe-area bottom bars, toast/dock clearance,
+   platform visual defaults. Unlayered on purpose (beats utilities layer).
+   ========================================================================== */
+
+/* .safe-b was used by the DriverPage bottom bar and DriverOfferModal but
+   never defined, so both sat under the iPhone home indicator in the PWA
+   (viewport-fit=cover). --safe-b-pad preserves each site's own bottom
+   padding (bar py-3 = 0.75rem default; offer modal sets 2rem); the safe
+   inset adds on top. Desktop env() is 0, so nothing moves there. */
+.safe-b {
+  padding-bottom: calc(var(--safe-b-pad, 0.75rem) + var(--safe-bottom));
+}
+
+/* MarketplaceMenu root clearance: pb-32 utility silently beat the
+   components-layer ui-safe-bottom (same trap documented on Menu.vue),
+   and 8rem never cleared dock (64px) + cart bar + progress strip.
+   12.5rem + safe inset clears dock + cart (5.15rem offset + ~52px)
+   + strip (~44px) with margin. */
+.ui-dock-cart-clearance {
+  padding-bottom: calc(12.5rem + var(--safe-bottom));
+}
+
+/* Toasts sat at safe+1rem, covering the mobile bottom dock (64px + safe,
+   md:hidden owner/customer, lg:hidden landing) and its tap targets.
+   Clear the dock until lg, then return to the corner. */
+.ui-toast-host {
+  bottom: calc(var(--safe-bottom) + 5.5rem);
+}
+@media (min-width: 1024px) {
+  .ui-toast-host {
+    bottom: calc(var(--safe-bottom) + 1rem);
+  }
+}
+
+/* iOS landscape text inflation + grey tap flash on every tap target. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Windows forced-colors (High Contrast): shadows/ring utilities vanish,
+   so keyboard focus and control boundaries need system-colour outlines. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    border: 1px solid ButtonText;
+  }
+}

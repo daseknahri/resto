@@ -64,7 +64,7 @@
         <aside class="min-w-0">
           <nav class="ui-journey-rail" :aria-label="t('onboardingWizard.kicker')">
             <!-- Mobile: horizontal scroll; desktop: vertical flex -->
-            <div class="ui-scroll-row max-w-full lg:flex lg:flex-col lg:gap-2.5 lg:overflow-visible lg:pb-0">
+            <div ref="stepRailRef" class="ui-scroll-row max-w-full lg:flex lg:flex-col lg:gap-2.5 lg:overflow-visible lg:pb-0">
               <button
                 v-for="(step, index) in steps"
                 :key="step.id"
@@ -367,6 +367,22 @@ watch(current, () => {
 watch(current, () => {
   nextTick(() => stepPanelRef.value?.focus());
 });
+// Mobile step rail is a horizontal scroll row of 200px steps: on resume or
+// Next, the active step can sit off-screen with no visual cue which step is
+// current. Scroll it into view (instant under reduced motion; jsdom-safe).
+const stepRailRef = ref(null);
+const scrollActiveStepIntoView = () => {
+  const rail = stepRailRef.value;
+  const active = rail?.querySelector?.('[aria-current="step"]');
+  if (!active || typeof active.scrollIntoView !== "function") return;
+  const reduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  active.scrollIntoView({ block: "nearest", inline: "center", behavior: reduced ? "auto" : "smooth" });
+};
+watch(current, () => nextTick(scrollActiveStepIntoView));
+onMounted(() => nextTick(scrollActiveStepIntoView));
 watch(stepStorageKey, () => {
   restoreStep();
   persistStep();

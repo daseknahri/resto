@@ -9,7 +9,7 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="customer-auth-dialog-title"
-        class="ui-auth-card ui-reveal max-h-[92vh] w-full overflow-y-auto"
+        class="ui-auth-card ui-reveal max-h-[92dvh] w-full overflow-y-auto"
       >
         <!-- Header — negative margins bleed to card edge since ui-auth-card provides p-6 -->
         <div class="-mx-6 -mt-6 mb-2 flex items-center justify-between gap-3 border-b border-slate-800 px-6 py-3">

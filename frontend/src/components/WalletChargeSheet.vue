@@ -6,7 +6,7 @@
     :aria-labelledby="'wallet-charge-title'"
     @click.self="$emit('close')"
   >
-    <div ref="panelEl" class="ui-panel-soft ui-reveal w-full max-w-md space-y-4 rounded-t-3xl p-5 sm:rounded-3xl">
+    <div ref="panelEl" class="ui-panel-soft ui-reveal w-full max-w-md space-y-4 rounded-t-3xl p-5 pb-[calc(1.25rem+var(--safe-bottom))] sm:rounded-3xl sm:pb-5">
       <!-- Header -->
       <div class="flex items-center justify-between gap-3">
         <div>
