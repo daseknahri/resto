@@ -169,11 +169,13 @@ def send_reservation_confirmed_email_by_ids(lead_id, tenant_id) -> int:
         from tenancy.models import Tenant
         with schema_context(get_public_schema_name()):
             lead = Lead.objects.filter(pk=lead_id).first()
-            if lead is None or not (getattr(lead, "email", "") or "").strip() or not lead.cancel_token:
+            if lead is None or not (getattr(lead, "email", "") or "").strip() or not lead.cancel_token_hash:
                 return 0
             tenant = Tenant.objects.filter(pk=tenant_id).first()
             if tenant is None:
                 return 0
+            # Heavy27-D rotation-on-resend (see OwnerReservationDetailView).
+            lead.issue_cancel_token(save=True)
             return send_reservation_confirmed_email(
                 tenant, lead, build_reservation_manage_url(tenant, lead.cancel_token)
             )

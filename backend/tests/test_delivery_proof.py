@@ -13,10 +13,10 @@ from accounts.views import _credit_driver_earnings
 
 
 class GenerateDeliveryCodeTests(SimpleTestCase):
-    def test_is_four_digit_string(self):
+    def test_is_six_digit_string(self):
         for _ in range(50):
             code = _generate_delivery_code()
-            self.assertEqual(len(code), 4)
+            self.assertEqual(len(code), 6)  # heavy27-D
             self.assertTrue(code.isdigit())
 
 

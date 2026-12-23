@@ -42,7 +42,7 @@
         type="text"
         inputmode="numeric"
         pattern="[0-9]*"
-        maxlength="4"
+        maxlength="6"
         autocomplete="one-time-code"
         class="ui-input text-center text-lg font-bold tracking-[0.3em]"
         :placeholder="t('driver.handoverCodePlaceholder')"
@@ -61,7 +61,7 @@
       <button
         class="ui-btn-primary ui-touch-target w-full text-sm font-bold disabled:opacity-50"
         style="min-height: 48px"
-        :disabled="busy || handoverCode.trim().length !== 4"
+        :disabled="busy || ![4, 6].includes(handoverCode.trim().length)"
         @click="submitHandover"
       >{{ t('driver.handoverCodeCta') }}</button>
     </div>
@@ -287,7 +287,7 @@ const submitReturn = () => {
 const handoverCode = ref('');
 const handoverOverride = ref('');
 const submitHandover = () => {
-  if (handoverCode.value.trim().length !== 4) return;
+  if (![4, 6].includes(handoverCode.value.trim().length)) return;
   emit('handover', {
     code: handoverCode.value.trim(),
     overrideReason: handoverOverride.value.trim(),

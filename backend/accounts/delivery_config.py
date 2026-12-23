@@ -443,8 +443,9 @@ def return_payout(driver_payout, cfg=None) -> Decimal:
 
 
 def generate_pickup_handover_code() -> str:
-    """4-digit staff handover code (zero-padded, CSPRNG)."""
-    return f"{secrets.randbelow(10000):04d}"
+    """6-digit staff handover code (zero-padded, CSPRNG; heavy27-D,
+    delivery/package-code parity). In-flight 4-digit codes still verify."""
+    return f"{secrets.randbelow(1000000):06d}"
 
 
 # ── WhatsApp deep links (Morocco-first phone normalization) ─────────────

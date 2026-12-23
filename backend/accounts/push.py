@@ -1029,7 +1029,6 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
             else (RideRequest.Status.IN_PROGRESS,))
         if ride.status not in _allowed_statuses:
             return False
-        token = ride.recipient_track_token or ""
         phone = ride.recipient_phone or ""
         rider_locale = ""
         if ride.rider_id:
@@ -1039,11 +1038,10 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
                 .first()
                 or ""
             )
-    if not token or not phone:
+    if not phone:
         return False
 
     loc = rider_locale if rider_locale in pool else "en"
-    body = pool[loc].format(link=_recipient_track_link(token))
     # Duplicate enqueue/retry must not repeatedly SMS (and bill) the
     # recipient for the same milestone. A failed send releases the
     # claim so a genuine retry can still go out.
@@ -1057,6 +1055,20 @@ def send_recipient_track_sms_sync(ride_id, event) -> bool:
             return False
     except Exception:
         _claimed = False
+    # Heavy27-D rotation-on-resend: only the hash is stored, so each SMS
+    # mints a fresh track token (revoking the previous link). Rotate AFTER
+    # the dedupe claim so a duplicate enqueue cannot revoke a delivered
+    # link; the rider can always re-share (track-link endpoint) if this
+    # send then fails.
+    try:
+        with schema_context("public"):
+            fresh = RideRequest.objects.filter(pk=ride_id).first()
+            if fresh is None:
+                return False
+            token = fresh.rotate_recipient_track_token()
+    except Exception:
+        return False
+    body = pool[loc].format(link=_recipient_track_link(token))
     try:
         sent = send_sms(
             phone, body,

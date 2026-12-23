@@ -75,13 +75,13 @@ describe("DriverJobActionsPanel", () => {
     expect(returning.emitted("returnConfirm")).toBeTruthy();
   });
 
-  it("handover code entry only at restaurant when required, 4 digits", async () => {
+  it("handover code entry only at restaurant when required, 6 digits", async () => {
     expect(mountIt({ job: job({ status: "at_restaurant" }) })
       .find("#handover-code-input").exists()).toBe(false);
     const w = mountIt({ job: job({ status: "at_restaurant", pickup_code_required: true }) });
-    await w.find("#handover-code-input").setValue("1234");
+    await w.find("#handover-code-input").setValue("123456");
     await w.findAll("button").find((b) => b.text() === "driver.handoverCodeCta").trigger("click");
-    expect(w.emitted("handover")[0]).toEqual([{ code: "1234", overrideReason: "" }]);
+    expect(w.emitted("handover")[0]).toEqual([{ code: "123456", overrideReason: "" }]);
   });
 
   it("min-payout badge from BE payout_topup_amount/effective; BE whatsapp URLs", () => {
