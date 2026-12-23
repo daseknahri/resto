@@ -107,13 +107,13 @@ def _ensure_account_activatable(user) -> None:
 
 
 class ActivationSerializer(serializers.Serializer):
-    token = serializers.CharField()
+    token = serializers.CharField(max_length=128)
     password = serializers.CharField(min_length=8, write_only=True)
 
     def validate(self, attrs):
         token = attrs.get("token")
         try:
-            activation = ActivationToken.objects.select_related("user", "tenant").get(token=token)
+            activation = ActivationToken.objects.select_related("user", "tenant").get(token_hash=ActivationToken.hash_token(token))
         except ActivationToken.DoesNotExist:
             raise serializers.ValidationError("Invalid token")
         # Account state first: an already-activated owner re-clicking an old
@@ -292,13 +292,13 @@ class PasswordResetRequestSerializer(serializers.Serializer):
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
-    token = serializers.CharField()
+    token = serializers.CharField(max_length=128)
     password = serializers.CharField(min_length=8, write_only=True)
 
     def validate(self, attrs):
         token = attrs.get("token", "").strip()
         try:
-            reset = PasswordResetToken.objects.select_related("user").get(token=token)
+            reset = PasswordResetToken.objects.select_related("user").get(token_hash=PasswordResetToken.hash_token(token))
         except PasswordResetToken.DoesNotExist:
             raise serializers.ValidationError("Invalid token")
         if not reset.is_valid():

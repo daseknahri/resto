@@ -9,9 +9,6 @@ onboarding_package_for_lead which is always mocked away):
   _get_tenant_owner_user(tenant)
     Returns the TENANT_OWNER user; falls back to any user; raises ValueError.
 
-  _get_reusable_activation_token(user, tenant)
-    Returns a non-expired, unused ActivationToken or None.
-
 All tests are unit-level (SimpleTestCase + mocks — no real DB).
 """
 from types import SimpleNamespace
@@ -22,7 +19,6 @@ from django.test import SimpleTestCase
 from sales.services import (
     _get_latest_provisioning_job,
     _get_tenant_owner_user,
-    _get_reusable_activation_token,
 )
 
 
@@ -118,54 +114,3 @@ class GetTenantOwnerUserTests(SimpleTestCase):
         with self.assertRaises(ValueError) as cm:
             _get_tenant_owner_user(tenant)
         self.assertIn("user", str(cm.exception).lower())
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# _get_reusable_activation_token
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _token_queryset_returning(value):
-    qs = MagicMock()
-    qs.filter.return_value.order_by.return_value.first.return_value = value
-    return qs
-
-
-class GetReusableActivationTokenTests(SimpleTestCase):
-    """_get_reusable_activation_token: returns valid token or None."""
-
-    def test_returns_token_when_found(self):
-        token = SimpleNamespace(pk=5, used_at=None)
-        user = SimpleNamespace(pk=1)
-        tenant = SimpleNamespace(pk=1)
-        with patch("sales.services.ActivationToken") as mock_at:
-            mock_at.objects = _token_queryset_returning(token)
-            result = _get_reusable_activation_token(user, tenant)
-        self.assertIs(result, token)
-
-    def test_returns_none_when_no_token_found(self):
-        user = SimpleNamespace(pk=1)
-        tenant = SimpleNamespace(pk=1)
-        with patch("sales.services.ActivationToken") as mock_at:
-            mock_at.objects = _token_queryset_returning(None)
-            result = _get_reusable_activation_token(user, tenant)
-        self.assertIsNone(result)
-
-    def test_filter_includes_used_at_isnull(self):
-        """Filter kwargs must include used_at__isnull=True."""
-        user = SimpleNamespace(pk=1)
-        tenant = SimpleNamespace(pk=1)
-        with patch("sales.services.ActivationToken") as mock_at:
-            mock_at.objects = _token_queryset_returning(None)
-            _get_reusable_activation_token(user, tenant)
-        kw = mock_at.objects.filter.call_args[1]
-        self.assertTrue(kw.get("used_at__isnull"))
-
-    def test_filter_includes_user_and_tenant(self):
-        user = SimpleNamespace(pk=1)
-        tenant = SimpleNamespace(pk=2)
-        with patch("sales.services.ActivationToken") as mock_at:
-            mock_at.objects = _token_queryset_returning(None)
-            _get_reusable_activation_token(user, tenant)
-        kw = mock_at.objects.filter.call_args[1]
-        self.assertIs(kw.get("user"), user)
-        self.assertIs(kw.get("tenant"), tenant)

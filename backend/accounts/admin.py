@@ -80,7 +80,7 @@ class PasswordResetTokenAdmin(admin.ModelAdmin):
     list_display = ("user", "expires_at", "used_at", "created_at")
     search_fields = ("user__username", "user__email")
     list_filter = ("used_at",)
-    readonly_fields = ("token",)
+    readonly_fields = ("token_hash",)
 
 
 class WalletTransactionInline(admin.TabularInline):

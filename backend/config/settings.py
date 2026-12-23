@@ -565,6 +565,9 @@ TRUSTED_PROXY_COUNT = parse_int_env("TRUSTED_PROXY_COUNT", 1)
 SESSION_SAVE_EVERY_REQUEST = True
 
 SESSION_COOKIE_AGE = parse_int_env("DJANGO_SESSION_COOKIE_AGE", 60 * 60 * 24 * 90)
+if not DEBUG:
+    # Heavy26-D fail-safe: env may shorten, never extend past 90 days.
+    SESSION_COOKIE_AGE = max(60, min(SESSION_COOKIE_AGE, 60 * 60 * 24 * 90))
 # R13-G4 (L-8): absolute session lifetime — the sliding 90-day cookie above
 # never expires while used; AbsoluteSessionLifetimeMiddleware flushes a session
 # older than this, however active it has been. Default 30 days.
@@ -936,14 +939,38 @@ TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")  # E.164, e.g. +1201555
 SESSION_COOKIE_SECURE = parse_bool_env("DJANGO_SESSION_COOKIE_SECURE", not DEBUG)
 CSRF_COOKIE_SECURE = parse_bool_env("DJANGO_CSRF_COOKIE_SECURE", not DEBUG)
 SESSION_COOKIE_HTTPONLY = parse_bool_env("DJANGO_SESSION_COOKIE_HTTPONLY", True)
+if not DEBUG:
+    # Heavy26-D fail-safe: a weakening env override (typo, copied dev
+    # env, empty Coolify var) must not silently strip cookie flags in
+    # production. Stricter values still apply; weaker ones are coerced.
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SESSION_COOKIE_HTTPONLY = True
 # CSRF_COOKIE_HTTPONLY MUST stay False: the SPA uses Django's double-submit defence —
 # it reads the `csrftoken` cookie via JS (frontend/src/lib/api.js, adminApi.js) and echoes
 # it in the X-CSRFToken header on unsafe requests. Setting this True would hide the cookie
 # from JS and 403 every POST/PATCH/DELETE. The header echo is itself the CSRF protection,
 # so a JS-readable cookie is the intended design here — do not "harden" this to True.
 CSRF_COOKIE_HTTPONLY = parse_bool_env("DJANGO_CSRF_COOKIE_HTTPONLY", False)
-SESSION_COOKIE_SAMESITE = os.getenv("DJANGO_SESSION_COOKIE_SAMESITE", "Lax")
-CSRF_COOKIE_SAMESITE = os.getenv("DJANGO_CSRF_COOKIE_SAMESITE", "Lax")
+def _valid_samesite(value, *, prod: bool):
+    # Only Lax/Strict are accepted; "None" (cross-site sending) and
+    # garbage fall back to Lax in prod. Django also rejects unknown
+    # values at cookie-set time, which would break login silently.
+    raw = (value or "").strip()
+    for allowed in ("Lax", "Strict"):
+        if raw.lower() == allowed.lower():
+            return allowed
+    if not prod and raw.lower() == "none":
+        return "None"
+    return "Lax"
+
+
+SESSION_COOKIE_SAMESITE = _valid_samesite(
+    os.getenv("DJANGO_SESSION_COOKIE_SAMESITE", "Lax"), prod=not DEBUG
+)
+CSRF_COOKIE_SAMESITE = _valid_samesite(
+    os.getenv("DJANGO_CSRF_COOKIE_SAMESITE", "Lax"), prod=not DEBUG
+)
 def normalize_cookie_domain(value: str | None):
     raw = (value or "").strip().lower()
     if not raw:
@@ -982,6 +1009,8 @@ SECURE_CONTENT_TYPE_NOSNIFF = True
 # Redirect plain HTTP → HTTPS in production.  Disabled in dev so the Vite dev
 # server (http://localhost) keeps working.
 SECURE_SSL_REDIRECT = parse_bool_env("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
+if not DEBUG:
+    SECURE_SSL_REDIRECT = True  # Heavy26-D fail-safe (see cookie flags)
 
 # Never redirect the container health-check endpoint.  The Docker/Coolify
 # health check hits http://127.0.0.1:8000/api/health/ directly (plain HTTP,
@@ -996,10 +1025,18 @@ SECURE_REDIRECT_EXEMPT = [r"^api/health/?$"]
 # 0 in DEBUG so local dev over HTTP keeps working. Env-overridable.
 SECURE_HSTS_SECONDS = parse_int_env("DJANGO_SECURE_HSTS_SECONDS", 0 if DEBUG else 31536000)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = parse_bool_env("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG)
+if not DEBUG:
+    # Heavy26-D fail-safe: HSTS may be raised, never lowered/zeroed.
+    SECURE_HSTS_SECONDS = max(SECURE_HSTS_SECONDS, 31536000)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = parse_bool_env("DJANGO_SECURE_HSTS_PRELOAD", False)
 
 # X-Frame-Options: DENY prevents clickjacking (XFrameOptionsMiddleware uses this).
-X_FRAME_OPTIONS = os.getenv("DJANGO_X_FRAME_OPTIONS", "DENY")
+X_FRAME_OPTIONS = os.getenv("DJANGO_X_FRAME_OPTIONS", "DENY").strip().upper()
+if X_FRAME_OPTIONS not in {"DENY", "SAMEORIGIN"}:
+    # Heavy26-D fail-safe: ALLOWALL/garbage would disable clickjacking
+    # protection (or crash XFrameOptionsMiddleware); coerce to DENY.
+    X_FRAME_OPTIONS = "DENY"
 
 # Referrer-Policy: send origin only on same-origin requests to avoid leaking
 # URLs with tokens in query strings to third-party analytics.

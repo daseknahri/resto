@@ -1,4 +1,5 @@
-﻿import secrets
+﻿import hashlib
+import secrets
 from datetime import timedelta
 
 from django.conf import settings
@@ -390,7 +391,23 @@ class ProvisioningJob(models.Model):
 class ActivationToken(models.Model):
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="activation_tokens")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="activation_tokens")
-    token = models.CharField(max_length=64, unique=True, db_index=True)
+    token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+
+    # Heavy26-D: only the SHA-256 hash is stored; the raw bearer token
+    # exists transiently on the issuing instance (``.token``) and in the
+    # link sent to the user. A DB/backup leak no longer yields live links.
+    @staticmethod
+    def hash_token(raw: str) -> str:
+        return hashlib.sha256((raw or "").encode("utf-8")).hexdigest()
+
+    @property
+    def token(self) -> str:
+        return getattr(self, "_raw_token", "")
+
+    @token.setter
+    def token(self, raw: str) -> None:
+        self._raw_token = raw or ""
+        self.token_hash = self.hash_token(raw) if raw else ""
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -400,12 +417,15 @@ class ActivationToken(models.Model):
         # Only the newest link may work: revoke the user's outstanding tokens so a
         # resend kills the previous link (mirrors PasswordResetToken.issue).
         cls.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
-        return cls.objects.create(
+        raw_token = secrets.token_hex(24)
+        obj = cls.objects.create(
             tenant=tenant,
             user=user,
-            token=secrets.token_hex(24),
+            token_hash=cls.hash_token(raw_token),
             expires_at=timezone.now() + timedelta(hours=hours_valid),
         )
+        obj._raw_token = raw_token
+        return obj
 
     def consume(self) -> bool:
         """Atomically claim this token (compare-and-set on ``used_at``).

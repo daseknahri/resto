@@ -184,7 +184,7 @@ class ProvisioningJobAdmin(admin.ModelAdmin):
 class ActivationTokenAdmin(admin.ModelAdmin):
     list_display = ("tenant", "user", "expires_at", "used_at")
     list_filter = ("expires_at", "used_at")
-    readonly_fields = ("token",)
+    readonly_fields = ("token_hash",)
 
 
 @admin.register(AdminAuditLog)

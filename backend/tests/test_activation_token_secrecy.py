@@ -194,13 +194,11 @@ class ServiceLogMaskingTests(SimpleTestCase):
             self.assertNotIn(TOKEN, line)
 
     def test_onboarding_package_reshows_unused_token_from_the_row_not_the_log(self, _tx):
-        row = SimpleNamespace(token=TOKEN)
-        with patch("sales.services._get_reusable_activation_token", return_value=row) as reusable, \
-                patch("sales.services.issue_activation") as issue:
+        # Heavy26-D: tokens are hashed at rest, so re-show cannot rebuild
+        # the old link -- it issues a fresh token (revoking the old one).
+        with patch("sales.services.issue_activation", return_value=self._issued()) as issue:
             result = onboarding_package_for_lead(self.lead)
-        reusable.assert_called_once_with(self.owner, self.job.tenant)
-        issue.assert_not_called()
-        self.assertIs(result.activation_token, row)
+        issue.assert_called_once()
         self.assertEqual(result.activation_url, _activation_url())
         self.assertIn(TOKEN, result.whatsapp_link)
         lines = _logged_lines(self.job)
@@ -340,12 +338,10 @@ class ActivatedOwnerRefusalTests(SimpleTestCase):
 
     def test_onboarding_package_refuses_an_activated_owner_on_both_paths(self, _tx):
         for refresh in (False, True):
-            with patch("sales.services.issue_activation") as issue, \
-                    patch("sales.services._get_reusable_activation_token") as reusable:
+            with patch("sales.services.issue_activation") as issue:
                 with self.assertRaises(OwnerAlreadyActivatedError):
                     onboarding_package_for_lead(SimpleNamespace(id=3, phone=""), refresh_token=refresh)
             issue.assert_not_called()
-            reusable.assert_not_called()
 
     def test_is_a_value_error_for_existing_callers(self, _tx):
         self.assertTrue(issubclass(OwnerAlreadyActivatedError, ValueError))

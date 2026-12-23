@@ -1761,6 +1761,30 @@ ANALYTICS_EVENT_TYPES = (
 )
 
 
+def _analytics_slug(value, max_len):
+    raw = str(value or "").strip()[:max_len]
+    if not raw or not all(c.isalnum() or c in "_-" for c in raw):
+        return ""
+    digits = "".join(c for c in raw if c.isdigit())
+    if len(digits) >= 7 and len(digits) >= len(raw) - 2:
+        return ""  # phone-shaped
+    return raw
+
+
+def _analytics_value_has_pii(value) -> bool:
+    # Heavy26-D: benign metadata keys can still carry PII in the VALUE
+    # (note="call owner@example.com"). Drop email / long-digit values.
+    text = str(value or "")
+    if "@" in text and "." in text.split("@", 1)[-1]:
+        return True
+    digits = "".join(c for c in text if c.isdigit())
+    run = longest = 0
+    for c in text:
+        run = run + 1 if c.isdigit() or c in "+- " else 0
+        longest = max(longest, run)
+    return len(digits) >= 9 and longest >= 9
+
+
 class AnalyticsEventInputSerializer(serializers.Serializer):
     event_type = serializers.ChoiceField(choices=ANALYTICS_EVENT_TYPES)
     path = serializers.CharField(max_length=320, required=False, allow_blank=True)
@@ -1769,6 +1793,16 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
     source = serializers.CharField(max_length=48, required=False, allow_blank=True)
     session_id = serializers.CharField(max_length=64, required=False, allow_blank=True)
     metadata = serializers.DictField(required=False)
+
+    def validate_source(self, value):
+        # Heavy26-D: source is a code-level slug (web, cart_checkout...).
+        # Anything else (email/phone/markup typed by a public caller)
+        # is dropped, never stored owner-visible.
+        return _analytics_slug(value, 48)
+
+    def validate_session_id(self, value):
+        # FE ids are base36-base36; reject PII-shaped / free-text ids.
+        return _analytics_slug(value, 64)
 
     def validate_path(self, value):
         # Heavy24-D privacy: store the pathname only -- a query string
@@ -1801,14 +1835,19 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             elif isinstance(raw, int):
                 safe[safe_key] = raw if abs(raw) <= 10**15 else str(raw)[:32]
             elif isinstance(raw, str):
-                safe[safe_key] = raw[:120]
+                if not _analytics_value_has_pii(raw):
+                    safe[safe_key] = raw[:120]
             elif isinstance(raw, (list, tuple)):
-                safe[safe_key] = [str(x)[:80] for x in list(raw)[:10]]
+                safe[safe_key] = [
+                    str(x)[:80] for x in list(raw)[:10]
+                    if not _analytics_value_has_pii(x)
+                ]
             elif isinstance(raw, dict):
                 safe[safe_key] = {
                     str(k)[:32]: str(v)[:80]
                     for k, v in list(raw.items())[:10]
                     if not any(s in str(k).lower() for s in _sensitive)
+                    and not _analytics_value_has_pii(v)
                 }
             else:
                 safe[safe_key] = str(raw)[:120]
