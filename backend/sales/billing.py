@@ -193,6 +193,19 @@ def _invoice_due_date_invalid(invoice) -> bool:
             isinstance(due, date) and start <= due <= end)
 
 
+def _invoice_effective_due_date(invoice):
+    """Next29 A fresh: the due date escalation/arrears judge by.
+
+    Next28 flagged/healed due-date-only drift, but the raw due_date
+    still drove judgement: due before the period suspended the
+    tenant before it started, due a year out hid arrears. A
+    due-invalid row is judged from period_start (the mint/heal
+    rule); the stored due_date stays flagged for the heal door."""
+    if _invoice_due_date_invalid(invoice):
+        return invoice.period_start
+    return invoice.due_date
+
+
 def latest_subscription(tenant):
     return (
         Subscription.objects.filter(tenant_id=tenant.id)
@@ -309,14 +322,18 @@ def _unpaid_due_invoices(tenant_id, today):
     # and out of arrears (next22) -- collecting it in the upgrade
     # quote charged the owner for a period that never existed (and a
     # drifted-currency row refused the quote outright).
-    return [
-        i for i in SubscriptionInvoice.objects.filter(
-            tenant_id=tenant_id, due_date__lte=today)
+    # Next29 A fresh: due-invalid rows are judged from
+    # period_start, so the due filter/sort run in Python on the
+    # effective due date, not the drifted stored one.
+    return sorted(
+        (i for i in SubscriptionInvoice.objects.filter(
+            tenant_id=tenant_id)
         .exclude(status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID))
-        .order_by("due_date", "id")
         if not _invoice_period_invalid(i)
         and not _invoice_amount_invalid(i)
-    ]
+        and _invoice_effective_due_date(i) <= today),
+        key=lambda i: (_invoice_effective_due_date(i), i.id),
+    )
 
 
 def upgrade_proration_quote(tenant, current_plan, target_plan, today: date | None = None) -> dict:
@@ -488,8 +505,13 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
         status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
     )
     for invoice in unpaid:
-        if _invoice_period_invalid(invoice):
-            continue  # Next23 A carried: never rewrite drift ledger.
+        if _invoice_period_invalid(invoice) \
+                or _invoice_amount_invalid(invoice):
+            # Next23 A carried + next29 A carried: never rewrite
+            # drift ledger -- a silent reprice erased the
+            # amount-invalid heal candidate (plan/amount/currency)
+            # with no audit.
+            continue
         if plan_from is not None and invoice.period_start < plan_from:
             continue
         fields = []
@@ -782,9 +804,10 @@ def invoice_effective_status(invoice, today: date | None = None) -> str:
     today = today or timezone.localdate()
     if invoice.status in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID):
         return invoice.status
-    if today < invoice.due_date:
+    _due = _invoice_effective_due_date(invoice)
+    if today < _due:
         return SubscriptionInvoice.Status.DUE
-    if today <= invoice.due_date + timedelta(days=grace_days()):
+    if today <= _due + timedelta(days=grace_days()):
         return SubscriptionInvoice.Status.OVERDUE
     return SubscriptionInvoice.Status.SUSPENDED
 
@@ -1073,7 +1096,9 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
                 tenant.lifecycle_status = Tenant.LifecycleStatus.ACTIVE
             if updates:
                 Tenant.objects.filter(pk=tenant.id).update(**updates)
-        elif not any(i.due_date <= today for i in unpaid) and (
+        elif not any(
+            _invoice_effective_due_date(i) <= today for i in unpaid
+        ) and (
             tenant_row.payment_overdue_since is not None
             or (
                 tenant_row.lifecycle_status == Tenant.LifecycleStatus.SUSPENDED
@@ -1121,9 +1146,10 @@ def arrears_state(invoices, today: date | None = None) -> dict:
          if i.status not in (SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
          and not _invoice_period_invalid(i)
          and not _invoice_amount_invalid(i)),
-        key=lambda i: (i.due_date, i.id),
+        key=lambda i: (_invoice_effective_due_date(i), i.id),
     )
-    arrears = [i for i in unpaid if i.due_date <= today]
+    arrears = [
+        i for i in unpaid if _invoice_effective_due_date(i) <= today]
     total_unpaid = sum(
         (invoice_amount_value(i.amount) for i in unpaid), Decimal("0.00"))
     arrears_total = sum(
@@ -1134,23 +1160,31 @@ def arrears_state(invoices, today: date | None = None) -> dict:
         invoice_effective_status(i, today) == SubscriptionInvoice.Status.SUSPENDED
         for i in arrears
     )
-    grace_ends = oldest.due_date + timedelta(days=grace_days()) if oldest else None
+    grace_ends = (
+        _invoice_effective_due_date(oldest)
+        + timedelta(days=grace_days())) if oldest else None
     if suspended:
         stage = "suspended"
     elif arrears:
         stage = "grace"
-    elif next_unpaid is not None and (next_unpaid.due_date - today).days <= REMINDER_DUE_SOON_DAYS:
+    elif next_unpaid is not None and (
+            _invoice_effective_due_date(next_unpaid) - today
+    ).days <= REMINDER_DUE_SOON_DAYS:
         stage = "due_soon"
     elif next_unpaid is not None:
         stage = "due"
     else:
         stage = "none"
     anchor = oldest or next_unpaid
-    days_overdue = max(0, (today - oldest.due_date).days) if oldest else 0
+    days_overdue = max(
+        0, (today - _invoice_effective_due_date(oldest)).days
+    ) if oldest else 0
     reminder_key = None
     if stage in ("due_soon", "grace", "suspended") and anchor is not None:
         bucket = f":w{days_overdue // 7}" if stage == "suspended" else ""
-        reminder_key = f"{stage}:{anchor.id}:{anchor.due_date.isoformat()}{bucket}"
+        reminder_key = (
+            f"{stage}:{anchor.id}:"
+            f"{_invoice_effective_due_date(anchor).isoformat()}{bucket}")
     _currencies = sorted({(i.currency or "MAD").upper() for i in unpaid})
     return {
         "stage": stage,
@@ -1164,11 +1198,16 @@ def arrears_state(invoices, today: date | None = None) -> dict:
         "arrears_count": len(arrears),
         "total_unpaid": str(total_unpaid),
         "arrears_total": str(arrears_total),
-        "oldest_due_date": oldest.due_date.isoformat() if oldest else None,
-        "next_due_date": next_unpaid.due_date.isoformat() if next_unpaid else None,
+        "oldest_due_date": (
+            _invoice_effective_due_date(oldest).isoformat()
+            if oldest else None),
+        "next_due_date": (
+            _invoice_effective_due_date(next_unpaid).isoformat()
+            if next_unpaid else None),
         "days_overdue": days_overdue,
         "days_until_due": (
-            max(0, (next_unpaid.due_date - today).days)
+            max(0, (_invoice_effective_due_date(next_unpaid)
+                    - today).days)
             if next_unpaid is not None and not arrears else None
         ),
         "grace_ends_at": grace_ends.isoformat() if grace_ends else None,
@@ -1337,7 +1376,8 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         "trial_days_total": TRIAL_DAYS,
         "grace_days": grace_days(),
         "grace_ends_at": (
-            (current.due_date + timedelta(days=grace_days())).isoformat()
+            (_invoice_effective_due_date(current)
+             + timedelta(days=grace_days())).isoformat()
             if current is not None
             and current_effective == SubscriptionInvoice.Status.OVERDUE
             else None
@@ -1404,7 +1444,10 @@ def serialize_invoice(invoice) -> dict:
         # Next28 A carried: valid period, drifted due_date -- flag
         # it so admin can find due-only heal candidates.
         "due_date_invalid": _invoice_due_date_invalid(invoice),
-        "is_overdue": invoice.status
+        # Next29 A fresh: effective status, so a stored suspended
+        # label on a due-before-period row does not read overdue
+        # before its period starts.
+        "is_overdue": invoice_effective_status(invoice)
         in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED)
         and not _invoice_period_invalid(invoice)
         and not _invoice_amount_invalid(invoice),
