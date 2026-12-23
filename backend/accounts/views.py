@@ -6786,7 +6786,16 @@ class MarketplacePlaceOrderView(APIView):
             if _raw_loc_url.startswith(("http://", "https://"))
             else ""
         )
-        use_wallet = bool(request.data.get("use_wallet")) and _linked_customer is not None
+        # Next15 B carried (use_wallet): bool("false") debited the
+        # marketplace customer's wallet. Strict boolean only.
+        if ("use_wallet" in request.data
+                and request.data.get("use_wallet") is not None
+                and not isinstance(request.data.get("use_wallet"), bool)):
+            return Response(
+                {"detail": "use_wallet must be a boolean.",
+                 "code": "bad_use_wallet"},
+                status=status.HTTP_400_BAD_REQUEST)
+        use_wallet = request.data.get("use_wallet") is True and _linked_customer is not None
 
         delivery_lat = _parse_coord(request.data.get("delivery_lat"), -90, 90)
         delivery_lng = _parse_coord(request.data.get("delivery_lng"), -180, 180)

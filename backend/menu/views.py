@@ -18592,48 +18592,82 @@ class OwnerLoyaltyView(APIView):
 
     def patch(self, request, *args, **kwargs):
         from decimal import Decimal as _Dec, InvalidOperation
-        cfg = self._get_or_create_config()
+
+        # Next15 B fresh: bool("false") ENABLED loyalty/tiers,
+        # int(1.9/True) truncated points/thresholds, invalid values
+        # were silently ignored (pass) while the rest saved, and
+        # bool/list money was coerced. Validate the whole PATCH
+        # strict before any mutation; invalid is a hard 400 and
+        # nothing changes. Digit-string ints and decimal strings
+        # (form clients) still parse.
         data = request.data
-        if "enabled" in data:
-            cfg.enabled = bool(data["enabled"])
-        if "points_per_unit" in data:
+        if not isinstance(data, dict):
+            return Response({"detail": "Invalid request body."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        def _bad(field):
+            return Response(
+                {"detail": f"{field} is invalid.", "code": "invalid"},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        def _strict_int(raw, minimum):
+            if isinstance(raw, bool):
+                return None
+            if isinstance(raw, int):
+                value = raw
+            elif isinstance(raw, str) and raw.strip().isascii() \
+                    and raw.strip().lstrip("-").isdigit():
+                value = int(raw.strip())
+            else:
+                return None
+            return value if minimum <= value <= 2147483647 else None
+
+        def _strict_dec(raw, low, high, quantum):
+            if isinstance(raw, bool) or not isinstance(
+                    raw, (int, float, str)):
+                return None
             try:
-                val = max(1, int(data["points_per_unit"]))
-                cfg.points_per_unit = val
-            except (TypeError, ValueError):
-                pass
-        if "redeem_threshold" in data:
-            try:
-                val = max(1, int(data["redeem_threshold"]))
-                cfg.redeem_threshold = val
-            except (TypeError, ValueError):
-                pass
+                value = _Dec(str(raw).strip()).quantize(_Dec(quantum))
+            except (InvalidOperation, ValueError):
+                return None
+            if not value.is_finite() or not (_Dec(low) <= value
+                                             <= _Dec(high)):
+                return None
+            return value
+
+        updates = {}
+        for _field in ("enabled", "tier_enabled"):
+            if _field in data:
+                if not isinstance(data[_field], bool):
+                    return _bad(_field)
+                updates[_field] = data[_field]
+        for _field, _minimum in (("points_per_unit", 1),
+                                 ("redeem_threshold", 1),
+                                 ("tier_silver_threshold", 0),
+                                 ("tier_gold_threshold", 0),
+                                 ("first_order_bonus_points", 0),
+                                 ("birthday_bonus_points", 0)):
+            if _field in data:
+                _value = _strict_int(data[_field], _minimum)
+                if _value is None:
+                    return _bad(_field)
+                updates[_field] = _value
         if "points_value" in data:
-            try:
-                val = _Dec(str(data["points_value"])).quantize(_Dec("0.0001"))
-                if _Dec("0") < val <= _Dec("9999.9999"):
-                    cfg.points_value = val
-            except (InvalidOperation, TypeError, ValueError):
-                pass
-        # C3: tier settings
-        if "tier_enabled" in data:
-            cfg.tier_enabled = bool(data["tier_enabled"])
-        for _tier_int_field in ("tier_silver_threshold", "tier_gold_threshold",
-                                "first_order_bonus_points", "birthday_bonus_points"):
-            if _tier_int_field in data:
-                try:
-                    cfg.__dict__[_tier_int_field] = max(0, int(data[_tier_int_field]))
-                    setattr(cfg, _tier_int_field, max(0, int(data[_tier_int_field])))
-                except (TypeError, ValueError):
-                    pass
-        for _tier_dec_field in ("tier_silver_multiplier", "tier_gold_multiplier"):
-            if _tier_dec_field in data:
-                try:
-                    val = _Dec(str(data[_tier_dec_field])).quantize(_Dec("0.01"))
-                    if _Dec("1.00") <= val <= _Dec("99.99"):
-                        setattr(cfg, _tier_dec_field, val)
-                except (InvalidOperation, TypeError, ValueError):
-                    pass
+            _value = _strict_dec(data["points_value"], "0.0001",
+                                 "9999.9999", "0.0001")
+            if _value is None:
+                return _bad("points_value")
+            updates["points_value"] = _value
+        for _field in ("tier_silver_multiplier", "tier_gold_multiplier"):
+            if _field in data:
+                _value = _strict_dec(data[_field], "1.00", "99.99", "0.01")
+                if _value is None:
+                    return _bad(_field)
+                updates[_field] = _value
+
+        cfg = self._get_or_create_config()
+        for _field, _value in updates.items():
+            setattr(cfg, _field, _value)
         cfg.save()
         return Response(self._serialize(cfg))
 

@@ -176,6 +176,16 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
         and _fulfillment_value(fulfillment_type) in ("pickup", "delivery")
     )
 
+    # Next15 B carried (use_wallet): bool("false") debited the
+    # wallet -- the opposite of the client's intent. A present
+    # non-boolean flag is a 400 before any deduction.
+    if use_wallet_flag is not None and not isinstance(use_wallet_flag, bool):
+        return requires_prepay, False, False, Decimal("0"), (
+            {"detail": "use_wallet must be a boolean.",
+             "code": "bad_use_wallet"},
+            400,
+        )
+
     cod_order = False
     if requires_prepay and total > Decimal("0"):
         # Guest COD (hardening 12 Dec 2026): no account/OTP, cash on
@@ -224,7 +234,7 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
                     402,
                 )
 
-    use_wallet = ((requires_prepay and not cod_order) or bool(use_wallet_flag)) and linked_customer is not None
+    use_wallet = ((requires_prepay and not cod_order) or use_wallet_flag is True) and linked_customer is not None
     wallet_deduction = Decimal("0")
     if use_wallet:
         available = Decimal(str(linked_customer.wallet_balance or "0"))
@@ -727,7 +737,9 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
         "payment_method": _idem_norm_text(data.get("payment_method")),
         "guest_cod": data.get("guest_cod") in (True, "true", "1", 1),
-        "use_wallet": bool(data.get("use_wallet")),
+        # Next15 B: only a real True is wallet-on; "false"/1/list
+        # fingerprint as off (and are refused at checkout).
+        "use_wallet": data.get("use_wallet") is True,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         "promo_code": str(data.get("promo_code") or "").strip().upper(),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
