@@ -1229,6 +1229,12 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
     require_verified=False — do not conflate the two).
     """
     from .models import PlatformBalanceTransaction as _PBT
+    # Next51 C carried: settlement/payout lanes were not swept by
+    # next50 -- Decimal customer ids int()-truncated in replay
+    # checks, actor stored verbatim into an IntegerField.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
@@ -1433,6 +1439,11 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     """
     from .models import PartnerCashReceipt
 
+    # Next51 C carried: ids stored verbatim into the receipt's
+    # IntegerFields (customer_id included) after the wallet leg.
+    admin_user_id = _coerce_id(admin_user_id, "admin", _INT_ID_MAX)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer", _INT_ID_MAX)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("top-up amount must be positive")
@@ -1565,6 +1576,11 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     """
     from .models import PlatformBalanceTransaction as _PBT
 
+    # Next51 C carried: see payout_to_customer.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer")
     if not idempotency_key:
         raise WalletError("settle requires an idempotency_key")
     reference = (reference or "").strip()
@@ -1674,6 +1690,11 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     """
     from .models import PlatformBalanceTransaction as _PBT
 
+    # Next51 C carried: see payout_to_customer.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
