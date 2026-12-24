@@ -7588,7 +7588,18 @@ class MarketplacePlaceOrderView(APIView):
                 if missing:
                     return Response({"detail": "Some items are unavailable.", "code": "items_unavailable", "slugs": missing}, status=status.HTTP_400_BAD_REQUEST)
 
-                all_option_ids = [int(oid) for it in items_raw for oid in (it.get("option_ids") or []) if str(oid).isdigit()]
+                # Heavy35 B: int()-on-isdigit crashed on huge/
+                # superscript ids, unicode digits aliased a real
+                # option, and a non-list option_ids iterated chars/
+                # keys or crashed. Collect strict ids only; the
+                # original list still goes to price_line_options,
+                # which refuses garbage as stale_options.
+                all_option_ids = [
+                    oid for it in items_raw
+                    if isinstance(it.get("option_ids"), list)
+                    for oid in (_order_service.strict_option_id(o)
+                                for o in it["option_ids"])
+                    if oid is not None]
                 # resolve_option_map select_relates each option's dish so the loop below can reject
                 # foreign / cross-dish ids (OPS-5f price-smuggling guard).
                 options_map = _order_service.resolve_option_map(all_option_ids)

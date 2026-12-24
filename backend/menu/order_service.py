@@ -129,7 +129,8 @@ def strict_redeem_points(raw):
         return None
     if isinstance(raw, int):
         return raw if raw >= 0 else None
-    if isinstance(raw, str) and raw.strip().isdigit():
+    if isinstance(raw, str) and raw.strip().isascii() \
+            and raw.strip().isdigit():
         # Next52 B fresh: any digit string int()ed blindly -- a
         # >4300-digit redeem raised ValueError (int-conversion
         # cap) as a checkout 500 instead of invalid_redeem_points,
@@ -413,6 +414,29 @@ def _dish_schedule_closed(dish, now_local) -> bool:
         return False
 
 
+def strict_option_id(value):
+    """Strict DishOption id or None (heavy35 B).
+
+    The inline ``int(oid) if str(oid).isdigit()`` lanes crashed on a
+    >4300-digit id (int-conversion cap) and on superscript digits
+    (isdigit() True, int() raises), and an Arabic-Indic digit string
+    parsed onto a real option never typed in ASCII -- its price_delta
+    charged. Clean ints and ASCII digit strings (leading zeros kept,
+    the established spelling) in bigint range parse; bool/float/
+    signed/spaced/garbage/huge refuse (None) so the caller answers
+    stale_options / drops the stale id, never a 500 or an alias.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 1 <= value <= 9223372036854775807 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit() \
+            and len(value) <= 19:
+        parsed = int(value)
+        return parsed if 1 <= parsed <= 9223372036854775807 else None
+    return None
+
+
 def resolve_option_map(option_ids):
     """Return ``{id: DishOption}`` for ``option_ids`` with each option's ``dish`` select_related
     (RISK STRUCT-1, slice 2).
@@ -423,9 +447,15 @@ def resolve_option_map(option_ids):
     verbatim by both order paths.
     """
     from menu.models import DishOption  # function-local (see resolve_available_dishes)
-    if not option_ids:
+    # Heavy35 B: serializer lanes can hand a >bigint int straight to
+    # id__in (Postgres overflow 500). Only strict ids reach the ORM;
+    # price_line_options still judges the original list and refuses
+    # the garbage spelling as stale_options.
+    clean_ids = [strict_option_id(oid) for oid in (option_ids or [])]
+    clean_ids = [oid for oid in clean_ids if oid is not None]
+    if not clean_ids:
         return {}
-    return {o.id: o for o in DishOption.objects.filter(id__in=option_ids).select_related("dish")}
+    return {o.id: o for o in DishOption.objects.filter(id__in=clean_ids).select_related("dish")}
 
 
 def price_line_options(dish, option_ids, options_map, base_unit_price):
@@ -460,10 +490,21 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
 
     invalid_option_ids = []
     bound_options = []
+    # Heavy35 B: a non-list container iterated char-by-char ("1" priced
+    # option 1, a dict priced its keys) or crashed (int). Refuse as
+    # stale, like any other invalid selection.
+    if not isinstance(option_ids, (list, tuple)):
+        return None, None, {
+            "detail": f"Some selected options are no longer valid for '{dish.name}'.",
+            "code": "stale_options",
+            "dish_slug": dish.slug,
+            "invalid_option_ids": [option_ids],
+        }
     # An option is selected or not — a repeated id ([5, 5]) must not charge its price_delta
     # twice, nor count twice against max_select. Dedupe, keeping selection order.
     for oid in dict.fromkeys(option_ids):
-        opt = options_map.get(int(oid)) if str(oid).isdigit() else None
+        _strict_oid = strict_option_id(oid)
+        opt = options_map.get(_strict_oid) if _strict_oid is not None else None
         opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
         if opt is None or opt_dish_slug != dish.slug:
             invalid_option_ids.append(oid)
@@ -1188,15 +1229,17 @@ def _idem_mkt_option_ids(raw_options):
     # (str(oid).isdigit() in price_line_options) or the lane refuses
     # stale_options -- yet -1 filtered out, 5.0/"+5"/" 5" collapsed
     # onto [5]/[], so a refused replay returned the clean order.
-    # Digit ints / digit strings canonicalise; anything else is
-    # garbage-distinct.
+    # Digit ints / ASCII digit strings canonicalise; anything else
+    # (incl. unicode digits, heavy35 B -- execution now refuses
+    # them stale, so the fingerprint must not alias the clean
+    # order) is garbage-distinct.
     option_ids = set()
     for oid in raw_options:
         if isinstance(oid, bool):
             option_ids.add(-1_000_000 - _idem_bad_lane_hash(oid))
         elif isinstance(oid, int) and oid >= 0 and oid <= 10 ** 15:
             option_ids.add(oid)
-        elif isinstance(oid, str) and oid.isdigit() \
+        elif isinstance(oid, str) and oid.isascii() and oid.isdigit() \
                 and len(oid) <= 15:
             option_ids.add(int(oid))
         else:
