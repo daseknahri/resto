@@ -18,6 +18,7 @@
       class="fixed inset-0 z-[3000] flex items-end justify-center bg-slate-950/70 p-3 sm:items-center"
       role="dialog"
       aria-modal="true"
+      :aria-busy="submitting"
       :aria-label="t('pinSwitch.title')"
       @click.self="close"
     >
@@ -31,6 +32,7 @@
             type="button"
             class="ui-touch-target shrink-0 rounded-lg px-2 text-sm text-slate-400 hover:text-slate-100"
             :aria-label="t('common.close')"
+            :disabled="submitting"
             @click="close"
           >✕</button>
         </div>
@@ -57,7 +59,7 @@
 
         <template v-else>
           <p class="mt-3 text-sm text-slate-200">{{ t("pinSwitch.enterPin", { name: selected.name }) }}</p>
-          <div class="mt-2 flex items-center justify-center gap-2" aria-hidden="true">
+          <div class="mt-2 flex items-center justify-center gap-2" role="group" :aria-label="t('pinSwitch.enterPin', { name: selected.name })" :aria-invalid="error ? 'true' : undefined" :aria-describedby="error ? 'staff-pin-switch-error' : undefined">
             <span
               v-for="i in 6"
               :key="i"
@@ -65,7 +67,7 @@
               :class="pin.length >= i ? 'bg-amber-400 border-amber-400' : ''"
             />
           </div>
-          <p v-if="error" class="mt-2 text-center text-sm text-red-300" role="alert">{{ error }}</p>
+          <p v-if="error" id="staff-pin-switch-error" class="mt-2 text-center text-sm text-red-300" role="alert">{{ error }}</p>
           <div class="mt-3 grid grid-cols-3 gap-2">
             <button
               v-for="d in ['1','2','3','4','5','6','7','8','9']"

@@ -348,7 +348,7 @@
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
         @click.self="closeSetup"
       >
-        <div ref="setupDialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-tables-setup-dialog-title" class="w-full max-w-5xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl sm:p-5">
+        <div ref="setupDialogRef" role="dialog" aria-modal="true" :aria-busy="setupBusy" aria-labelledby="owner-tables-setup-dialog-title" class="w-full max-w-5xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl sm:p-5">
           <!-- Dialog header -->
           <div class="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
             <div class="min-w-0 space-y-0.5">
@@ -357,7 +357,7 @@
                 {{ formMode === "create" ? t("ownerTables.createTable") : formMode === "bulk" ? t("ownerTables.bulkGenerate") : t("ownerTables.renameTable") }}
               </h2>
             </div>
-            <button class="ui-btn-outline shrink-0 px-3 py-1.5 text-xs" @click="closeSetup">
+            <button class="ui-btn-outline shrink-0 px-3 py-1.5 text-xs" :disabled="setupBusy" @click="closeSetup">
               <AppIcon name="close" class="owner-table-icon" aria-hidden="true" />
               {{ t("common.close") }}
             </button>
@@ -374,6 +374,7 @@
                     class="w-full rounded-lg border px-3 py-2.5 text-start text-sm font-semibold transition"
                     :class="formMode === 'create' ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary' : 'border-slate-700/60 text-slate-300 hover:border-brand-secondary/60 hover:text-slate-100'"
                     :aria-selected="formMode === 'create'"
+                    :disabled="setupBusy"
                     @click="formMode = 'create'"
                   >
                     {{ t("ownerTables.createTable") }}
@@ -385,6 +386,7 @@
                     class="w-full rounded-lg border px-3 py-2.5 text-start text-sm font-semibold transition"
                     :class="formMode === 'bulk' ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary' : 'border-slate-700/60 text-slate-300 hover:border-brand-secondary/60 hover:text-slate-100'"
                     :aria-selected="formMode === 'bulk'"
+                    :disabled="setupBusy"
                     @click="formMode = 'bulk'"
                   >
                     {{ t("ownerTables.bulkGenerate") }}
@@ -411,7 +413,7 @@
                       class="ui-input"
                       :class="error ? 'border-red-400 focus:border-red-400 focus:ring-red-400/30' : ''"
                       :aria-invalid="error ? 'true' : 'false'"
-                      aria-describedby="ownerTables-label-error"
+                      :aria-describedby="error ? 'ownerTables-label-error' : undefined"
                       :placeholder="t('ownerTables.tableLabelPlaceholder')"
                       @input="error = ''"
                     />
@@ -448,11 +450,15 @@
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
                     <span>{{ t("ownerTables.prefix") }}</span>
                     <input
+                      ref="bulkPrefixRef"
                       v-model.trim="bulk.prefix"
                       type="text"
                       maxlength="20"
                       class="ui-input"
                       :placeholder="t('ownerTables.prefixPlaceholder')"
+                      :aria-invalid="errorField === 'prefix' ? 'true' : undefined"
+                      :aria-describedby="errorField === 'prefix' ? 'ownerTables-label-error' : undefined"
+                      @input="error = ''; errorField = ''"
                     />
                   </label>
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
@@ -461,7 +467,7 @@
                   </label>
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
                     <span>{{ t("ownerTables.count") }} <span class="font-normal text-slate-500">{{ t("ownerTables.countMax", { max: 120 }) }}</span></span>
-                    <input v-model.number="bulk.count" type="number" min="1" max="120" class="ui-input" />
+                    <input ref="bulkCountRef" v-model.number="bulk.count" type="number" min="1" max="120" class="ui-input" :aria-invalid="errorField === 'count' ? 'true' : undefined" :aria-describedby="errorField === 'count' ? 'ownerTables-label-error' : undefined" @input="error = ''; errorField = ''" />
                   </label>
                   <label class="space-y-1.5 text-sm font-medium text-slate-300">
                     <span>{{ t("ownerTables.positionFrom") }}</span>
@@ -496,8 +502,9 @@
                       class="ui-input"
                       :class="error ? 'border-red-400 focus:border-red-400 focus:ring-red-400/30' : ''"
                       :aria-invalid="error ? 'true' : 'false'"
+                      :aria-describedby="error ? 'ownerTables-label-error' : undefined"
                       :placeholder="t('ownerTables.tableLabelPlaceholder')"
-                      @input="error = ''"
+                      @input="error = ''; errorField = ''"
                       @keydown.enter="renameTable"
                     />
                   </label>
@@ -563,6 +570,13 @@ const renameTarget = ref(null);
 const renameLabel = ref("");
 const renaming = ref(false);
 const renameInputRef = ref(null);
+// Heavy35-A: setup dialog busy across create/bulk/rename; errorField names
+// the client-validated field (label/prefix/count), server errors stay
+// banner-only.
+const setupBusy = computed(() => creating.value || generating.value || renaming.value);
+const errorField = ref("");
+const bulkPrefixRef = ref(null);
+const bulkCountRef = ref(null);
 const newTable = reactive({
   label: "",
   position: 0,
@@ -728,13 +742,16 @@ const fetchTables = async () => {
 };
 
 const createTable = async () => {
+  if (creating.value) return;
   if (!newTable.label.trim()) {
     error.value = t("ownerTables.labelRequired");
+    errorField.value = "label";
     nextTick(() => labelInputRef.value?.focus());
     return;
   }
   creating.value = true;
   error.value = "";
+  errorField.value = "";
   try {
     const payload = {
       label: newTable.label.trim(),
@@ -748,7 +765,7 @@ const createTable = async () => {
     toast.show(t("ownerTables.created"), "success");
     bustCache(TABLES_CACHE_KEY);
     await fetchTables();
-    setupOpen.value = false;
+    closeSetup(true);
   } catch (err) {
     error.value = parseError(err, t("ownerTables.createFailed"));
     toast.show(error.value, "error");
@@ -758,8 +775,11 @@ const createTable = async () => {
 };
 
 const generateTables = async () => {
+  if (generating.value) return;
   if (!bulk.prefix.trim()) {
     error.value = t("ownerTables.prefixRequired");
+    errorField.value = "prefix";
+    nextTick(() => bulkPrefixRef.value?.focus());
     return;
   }
   const count = Number(bulk.count) || 1;
@@ -768,6 +788,8 @@ const generateTables = async () => {
   // instead of letting the request fail with a generic 400.
   if (count > 120) {
     error.value = t("ownerTables.bulkCountMaxExceeded", { max: 120 });
+    errorField.value = "count";
+    nextTick(() => bulkCountRef.value?.focus());
     toast.show(error.value, "error");
     return;
   }
@@ -778,6 +800,7 @@ const generateTables = async () => {
   if (!ok) return;
   generating.value = true;
   error.value = "";
+  errorField.value = "";
   try {
     const payload = {
       prefix: bulk.prefix.trim(),
@@ -795,7 +818,7 @@ const generateTables = async () => {
     bulk.count = 12;
     bulk.position_start = 0;
     bulk.is_active = true;
-    setupOpen.value = false;
+    closeSetup(true);
   } catch (err) {
     error.value = parseError(err, t("ownerTables.generateFailed"));
     toast.show(error.value, "error");
@@ -855,6 +878,7 @@ const removeTable = async (table) => {
 const openRename = (table) => {
   _setupTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   error.value = "";
+  errorField.value = "";
   formMode.value = "rename";
   renameTarget.value = table;
   renameLabel.value = table?.label || "";
@@ -863,10 +887,11 @@ const openRename = (table) => {
 };
 
 const renameTable = async () => {
-  if (!renameTarget.value) return;
+  if (!renameTarget.value || renaming.value) return;
   const label = renameLabel.value.trim();
   if (!label) {
     error.value = t("ownerTables.labelRequired");
+    errorField.value = "label";
     nextTick(() => renameInputRef.value?.focus());
     return;
   }
@@ -876,6 +901,7 @@ const renameTable = async () => {
   }
   renaming.value = true;
   error.value = "";
+  errorField.value = "";
   try {
     await api.put(`/tables/${renameTarget.value.id}/`, {
       ...renameTarget.value,
@@ -884,8 +910,7 @@ const renameTable = async () => {
     renameTarget.value.label = label;
     writeCache(TABLES_CACHE_KEY, tables.value);
     toast.show(t("ownerTables.renamed"), "success");
-    setupOpen.value = false;
-    renameTarget.value = null;
+    closeSetup(true);
   } catch (err) {
     error.value = parseError(err, t("ownerTables.renameFailed"));
     toast.show(error.value, "error");
@@ -1176,6 +1201,7 @@ let _setupTriggerEl = null;
 const openSetup = (mode = "create") => {
   _setupTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   error.value = "";
+  errorField.value = "";
   formMode.value = mode;
   newTable.label = "";
   newTable.position = 0;
@@ -1184,9 +1210,14 @@ const openSetup = (mode = "create") => {
   nextTick(() => labelInputRef.value?.focus());
 };
 
-const closeSetup = () => {
+// Heavy35-A: no close (backdrop/Escape/X) while create/bulk/rename is in
+// flight -- the error landed in a closed dialog and reopening reset it.
+// Success paths force the close (and restore focus).
+const closeSetup = (force = false) => {
+  if (setupBusy.value && !force) return;
   setupOpen.value = false;
   error.value = "";
+  errorField.value = "";
   renameTarget.value = null;
   // Restore focus to the element that triggered the dialog (keyboard a11y)
   nextTick(() => _setupTriggerEl?.focus());

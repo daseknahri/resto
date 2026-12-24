@@ -55,7 +55,8 @@ describe("heavy29a hand-rolled traps migrated", () => {
   it("each migrated dialog closes (or deliberately does not) via trap onEscape", () => {
     expect(read("components/CustomerAuthModal.vue")).toMatch(/onEscape: \(\) => emit\('close'\)/);
     expect(read("components/AdminConsoleLiveOrdersModal.vue")).toMatch(/onEscape: \(\) => emit\("close"\)/);
-    expect(read("components/AdminConsoleDryRunImportModal.vue")).toMatch(/onEscape: \(\) => emit\("cancel"\)/);
+    // Heavy35-A: dry-run Escape routes through requestCancel (applying guard).
+    expect(read("components/AdminConsoleDryRunImportModal.vue")).toMatch(/onEscape: \(\) => requestCancel\(\)/);
     expect(read("components/AdminConsoleDeliveryPricingDrawer.vue")).toMatch(/onEscape: \(\) => emit\('close'\)/);
     const waiter = read("pages/WaiterPage.vue");
     expect(waiter).toMatch(/useFocusTrap\(billDialogRef/);

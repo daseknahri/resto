@@ -297,37 +297,37 @@
         class="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/85 sm:items-center sm:p-5"
         @click.self="closeLeadModal"
       >
-        <div ref="leadDialogRef" role="dialog" aria-modal="true" aria-labelledby="customer-lead-contact-dialog-title" class="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-700/80 bg-slate-950 p-4 pb-[calc(1rem+var(--safe-bottom))] shadow-2xl shadow-black/50 sm:rounded-2xl sm:p-5">
+        <div ref="leadDialogRef" role="dialog" aria-modal="true" :aria-busy="lead.submitting" aria-labelledby="customer-lead-contact-dialog-title" class="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-700/80 bg-slate-950 p-4 pb-[calc(1rem+var(--safe-bottom))] shadow-2xl shadow-black/50 sm:rounded-2xl sm:p-5">
           <div class="mb-4 flex items-start justify-between gap-3">
             <div>
               <p class="ui-kicker">{{ t("customerLeadPage.message") }}</p>
               <h2 id="customer-lead-contact-dialog-title" class="text-xl font-semibold text-slate-100">{{ t("customerLeadPage.contactMe") }}</h2>
               <p class="mt-1 text-sm text-slate-400">{{ t("customerLeadPage.helpText") }}</p>
             </div>
-            <button type="button" class="ui-btn-outline ui-touch-target shrink-0 px-3 text-xs" @click="closeLeadModal">{{ t("common.close") }}</button>
+            <button type="button" class="ui-btn-outline ui-touch-target shrink-0 px-3 text-xs" :disabled="lead.submitting" @click="closeLeadModal">{{ t("common.close") }}</button>
           </div>
 
           <form class="space-y-3" novalidate @submit.prevent="submitLead">
             <div class="grid gap-3 sm:grid-cols-2">
               <label class="space-y-1 text-sm text-slate-200">
                 {{ t("common.name") }}
-                <input v-model.trim="form.name" type="text" class="ui-input" :class="fieldClass('name')" autocomplete="name" :aria-invalid="errors.name ? 'true' : undefined" :aria-describedby="errors.name ? 'lead-name-error' : undefined" aria-required="true" @input="clearError('name')" />
+                <input v-model.trim="form.name" type="text" class="ui-input" :class="fieldClass('name')" autocomplete="name" :aria-invalid="errors.name ? 'true' : undefined" :aria-describedby="errors.name ? 'lead-name-error' : undefined" aria-required="true" :disabled="lead.submitting" @input="clearError('name')" />
                 <p v-if="errors.name" id="lead-name-error" class="text-xs text-red-300">{{ errors.name }}</p>
               </label>
               <label class="space-y-1 text-sm text-slate-200">
                 {{ t("common.phone") }}
-                <input v-model.trim="form.phone" type="tel" class="ui-input" :class="fieldClass('phone')" placeholder="+212..." inputmode="tel" autocomplete="tel" :aria-invalid="errors.phone ? 'true' : undefined" :aria-describedby="errors.phone ? 'lead-phone-error' : undefined" aria-required="true" @input="clearError('phone')" />
+                <input v-model.trim="form.phone" type="tel" class="ui-input" :class="fieldClass('phone')" placeholder="+212..." inputmode="tel" autocomplete="tel" :aria-invalid="errors.phone ? 'true' : undefined" :aria-describedby="errors.phone ? 'lead-phone-error' : undefined" aria-required="true" :disabled="lead.submitting" @input="clearError('phone')" />
                 <p v-if="errors.phone" id="lead-phone-error" class="text-xs text-red-300">{{ errors.phone }}</p>
               </label>
             </div>
             <label class="space-y-1 text-sm text-slate-200">
               {{ t("common.email") }}
-              <input v-model.trim="form.email" type="email" class="ui-input" :class="fieldClass('email')" inputmode="email" autocomplete="email" spellcheck="false" :aria-invalid="errors.email ? 'true' : undefined" :aria-describedby="errors.email ? 'lead-email-error' : undefined" @input="clearError('email')" />
+              <input v-model.trim="form.email" type="email" class="ui-input" :class="fieldClass('email')" inputmode="email" autocomplete="email" spellcheck="false" :aria-invalid="errors.email ? 'true' : undefined" :aria-describedby="errors.email ? 'lead-email-error' : undefined" :disabled="lead.submitting" @input="clearError('email')" />
               <p v-if="errors.email" id="lead-email-error" class="text-xs text-red-300">{{ errors.email }}</p>
             </label>
             <label class="space-y-1 text-sm text-slate-200">
               {{ t("customerLeadPage.message") }}
-              <textarea v-model.trim="form.note" rows="3" class="ui-textarea" :placeholder="t('customerLeadPage.messagePlaceholder')"></textarea>
+              <textarea v-model.trim="form.note" rows="3" class="ui-textarea" :disabled="lead.submitting" :placeholder="t('customerLeadPage.messagePlaceholder')"></textarea>
             </label>
             <input v-model="form.hp" type="text" class="hidden" autocomplete="off" tabindex="-1" aria-hidden="true" />
             <div class="space-y-2">
@@ -483,7 +483,9 @@ const openLeadModal = () => {
   Object.assign(errors, { name: "", phone: "", email: "" });
   showLeadModal.value = true;
 };
-const closeLeadModal = () => { showLeadModal.value = false; };
+// Heavy35-A: no close while the lead POST is in flight -- success/error
+// landed in a closed modal and reopening reset the store under it.
+const closeLeadModal = () => { if (lead.submitting) return; showLeadModal.value = false; };
 const fieldClass = (field) => (errors[field] ? "border-red-400" : "border-slate-700");
 const clearError = (field) => { if (errors[field]) errors[field] = ""; };
 
@@ -506,7 +508,7 @@ const buildNotes = () => {
 };
 
 const submitLead = async () => {
-  if (lead.success) return;
+  if (lead.success || lead.submitting) return;
   lead.$patch({ error: null });
   if (!validate()) return;
   await lead.submitLead({ name: form.name, phone: form.phone, email: form.email, source: "customer_landing", notes: buildNotes(), hp: form.hp });

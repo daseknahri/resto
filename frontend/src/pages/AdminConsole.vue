@@ -1928,6 +1928,7 @@ const handleTenantImportFile = async (tenant, event) => {
 };
 
 const cancelDryRun = () => {
+  if (applyingImport.value) return;
   dryRunReview.value = null;
   toast.show(t("adminConsole.dryRunCanceled"), "success");
 };

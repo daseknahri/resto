@@ -34,6 +34,7 @@
         <label for="phone-input" class="sr-only">{{ t('orderStatus.findMyOrderPhone') }}</label>
         <input
           id="phone-input"
+          ref="phoneInputRef"
           v-model="phone"
           type="tel"
           inputmode="tel"
@@ -41,6 +42,8 @@
           :placeholder="t('orderStatus.findMyOrderPhonePlaceholder')"
           :disabled="loading"
           aria-required="true"
+          :aria-invalid="errorField === 'phone' ? 'true' : undefined"
+          :aria-describedby="errorField === 'phone' ? 'find-my-order-error' : undefined"
           class="ui-input flex-1 disabled:opacity-50"
           @keydown.enter.prevent="search"
         />
@@ -58,6 +61,7 @@
     <!-- Error -->
     <div
       v-if="errorMsg"
+      id="find-my-order-error"
       class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5"
       role="alert"
     >
@@ -147,14 +151,26 @@ const loading = ref(false);
 const searched = ref(false);
 const results = ref([]);
 const errorMsg = ref("");
+// Heavy35-A: phone-too-short (client or server) names the phone field;
+// rate-limit/generic stay banner-only.
+const errorField = ref("");
+const phoneInputRef = ref(null);
 
 const search = async () => {
   if (loading.value) return;
   const digits = phone.value.replace(/\D/g, "");
-  if (digits.length < 6) return;
+  if (digits.length < 6) {
+    // Enter in the order-number field reaches here with a short phone --
+    // say so and name the field instead of silently doing nothing.
+    errorMsg.value = t("orderStatus.findMyOrderPhoneTooShort");
+    errorField.value = "phone";
+    phoneInputRef.value?.focus();
+    return;
+  }
   loading.value = true;
   searched.value = false;
   errorMsg.value = "";
+  errorField.value = "";
   results.value = [];
   try {
     // Audit A1: phone alone returns a stripped status list (no order
@@ -171,6 +187,7 @@ const search = async () => {
       errorMsg.value = t("orderStatus.findMyOrderRateLimit");
     } else if (code === "phone_too_short") {
       errorMsg.value = t("orderStatus.findMyOrderPhoneTooShort");
+      errorField.value = "phone";
     } else {
       errorMsg.value = t("orderStatus.findMyOrderError");
     }

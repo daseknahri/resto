@@ -11,9 +11,9 @@
         v-if="review"
         tabindex="-1"
         class="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4"
-        @click.self="emit('cancel')"
+        @click.self="requestCancel"
       >
-        <div ref="dialogRef" role="dialog" aria-modal="true" aria-labelledby="admin-console-dry-run-dialog-title" class="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+        <div ref="dialogRef" role="dialog" aria-modal="true" :aria-busy="applying" aria-labelledby="admin-console-dry-run-dialog-title" class="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
           <div class="border-b border-slate-800 px-5 py-4">
             <p class="text-xs font-semibold uppercase tracking-wider text-amber-400">{{ t('adminConsole.dryRunSuccessful') }}</p>
             <h3 id="admin-console-dry-run-dialog-title" class="mt-1 text-base font-semibold text-white">{{ t('adminConsole.applyImportNow') }}</h3>
@@ -41,7 +41,7 @@
             <button
               class="ui-btn-outline ui-press px-4 py-2 text-sm disabled:opacity-50"
               :disabled="applying"
-              @click="emit('cancel')"
+              @click="requestCancel"
             >{{ t('common.cancel') }}</button>
             <button
               class="ui-btn-primary ui-press inline-flex items-center gap-1.5 px-4 py-2 text-sm disabled:opacity-50"
@@ -90,7 +90,11 @@ const { t } = useI18n();
 const dialogRef = ref(null);
 
 
+// Heavy35-A: backdrop/Escape cancel while applying cleared the review
+// under the in-flight settings-import POST (the cancel button was already
+// disabled) -- the result then landed with no review to land on.
+const requestCancel = () => { if (props.applying) return; emit("cancel"); };
 // Heavy29-A: shared stack-aware trap; Escape closes only this layer.
-useFocusTrap(dialogRef, () => props.review, { onEscape: () => emit("cancel") });
+useFocusTrap(dialogRef, () => props.review, { onEscape: () => requestCancel() });
 
 </script>

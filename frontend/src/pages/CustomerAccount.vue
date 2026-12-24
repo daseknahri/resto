@@ -2893,7 +2893,9 @@ const setLocale = async (code) => {
     selectedLocale.value = code;
     localeConfigured.value = true;
     if (customerStore.customer?.id) {
-      localStorage.setItem(`locale_set_${customerStore.customer.id}`, '1');
+      // Heavy35-A: a storage throw here used to report the locale save as
+      // failed after it had already succeeded server-side.
+      try { localStorage.setItem(`locale_set_${customerStore.customer.id}`, '1'); } catch { /* best-effort */ }
     }
     toast.show(t('customerAccount.localeSaved'), 'success');
   } catch (err) {
@@ -2996,7 +2998,7 @@ const onAuthenticated = (customer) => {
   }
   editableName.value = customer?.name || '';
   selectedLocale.value = customer?.locale || 'en';
-  localeConfigured.value = !!(customer?.id && localStorage.getItem(`locale_set_${customer.id}`));
+  localeConfigured.value = !!(customer?.id && (() => { try { return localStorage.getItem(`locale_set_${customer.id}`); } catch { return null; } })());
   fetchOrders();
   fetchMarketplaceOrders();
   fetchReservations();
@@ -3022,7 +3024,7 @@ watch(
   (val) => {
     editableName.value = val?.name || '';
     selectedLocale.value = val?.locale || 'en';
-    if (val?.id) localeConfigured.value = !!localStorage.getItem(`locale_set_${val.id}`);
+    if (val?.id) localeConfigured.value = !!(() => { try { return localStorage.getItem(`locale_set_${val.id}`); } catch { return null; } })();
     editableBirthday.value = val?.birthday || '';
   },
   { immediate: true }

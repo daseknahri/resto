@@ -25,9 +25,12 @@ const _supported =
 const _permission = ref(
   typeof Notification !== 'undefined' ? Notification.permission : 'denied',
 );
-const _subscribed = ref(
-  typeof localStorage !== 'undefined' && localStorage.getItem(_LS_KEY) === '1',
-);
+// Heavy35-A: blocked storage must not break module import, and a storage
+// throw after a successful subscribe must not report it as failed.
+const _readSubscribedFlag = () => {
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem(_LS_KEY) === '1'; } catch { return false; }
+};
+const _subscribed = ref(_readSubscribedFlag());
 const _loading = ref(false);
 const _enabled = ref(false); // true once VAPID public key confirmed present
 
@@ -92,7 +95,7 @@ export function usePushNotifications() {
       });
 
       _subscribed.value = true;
-      localStorage.setItem(_LS_KEY, '1');
+      try { localStorage.setItem(_LS_KEY, '1'); } catch { /* best-effort */ }
     } catch (err) {
       console.warn('[push] subscribe failed:', err);
     } finally {
@@ -117,7 +120,7 @@ export function usePushNotifications() {
         }
       }
       _subscribed.value = false;
-      localStorage.removeItem(_LS_KEY);
+      try { localStorage.removeItem(_LS_KEY); } catch { /* best-effort */ }
     } catch (err) {
       console.warn('[push] unsubscribe failed:', err);
     } finally {
@@ -132,7 +135,7 @@ export function usePushNotifications() {
   const autoRestore = async () => {
     if (!_supported) return;
     if (Notification.permission !== 'granted') return;
-    if (localStorage.getItem(_LS_KEY) !== '1') return;
+    if (!_readSubscribedFlag()) return;
     // Silently re-subscribe to keep the backend subscription fresh
     // (browser push subscriptions can expire after ~30 days)
     await subscribe();

@@ -267,7 +267,9 @@ const publish = async () => {
 
 const restoreStep = () => {
   if (typeof window === "undefined") return;
-  const raw = window.localStorage.getItem(stepStorageKey.value);
+  // Heavy35-A: blocked storage degrades to starting at step 1, never a crash.
+  let raw;
+  try { raw = window.localStorage.getItem(stepStorageKey.value); } catch { return; }
   const parsed = Number.parseInt(raw || "1", 10);
   if (!Number.isFinite(parsed)) return;
   if (parsed >= 1 && parsed <= steps.length) {
@@ -288,7 +290,7 @@ const startFromStepOne = () => {
 
 const persistStep = () => {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(stepStorageKey.value, String(current.value));
+  try { window.localStorage.setItem(stepStorageKey.value, String(current.value)); } catch { /* best-effort */ }
 };
 
 // Friendly exit to the owner dashboard. The active step's edits are saved FIRST

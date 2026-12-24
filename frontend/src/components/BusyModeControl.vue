@@ -98,8 +98,9 @@
         class="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
         role="dialog"
         aria-modal="true"
+        :aria-busy="saving"
         :aria-label="t('busyMode.title')"
-        @click.self="sheetOpen = false"
+        @click.self="requestCloseSheet"
       >
         <div class="w-full max-w-md space-y-4 rounded-t-3xl border border-slate-800 bg-slate-950 p-5 pb-[calc(1.25rem+var(--safe-bottom))] shadow-2xl sm:rounded-3xl sm:pb-5">
           <div class="flex items-center justify-between gap-2">
@@ -108,7 +109,8 @@
               type="button"
               class="ui-touch-target rounded-full p-1 text-slate-400 hover:text-slate-200"
               :aria-label="t('common.close')"
-              @click="sheetOpen = false"
+              :disabled="saving"
+              @click="requestCloseSheet"
             >
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-5 w-5"><path d="M5 5l10 10M15 5L5 15"/></svg>
             </button>
@@ -194,8 +196,11 @@ const sheetOpen = ref(false);
 // returns to the trigger on close, Escape closes via the trap (heavy30-A:
 // backdrop Escape was dead with focus outside the sheet).
 const sheetRef = ref(null);
-useFocusTrap(sheetRef, sheetOpen, { onEscape: () => { sheetOpen.value = false; } });
+useFocusTrap(sheetRef, sheetOpen, { onEscape: () => requestCloseSheet() });
 const saving = ref(false);
+// Heavy35-A: no close while the busy-mode PATCH is in flight; success
+// closes directly. The closure reads `saving` at call time.
+const requestCloseSheet = () => { if (saving.value) return; sheetOpen.value = false; };
 
 // How long a busy-extra bump lasts when the owner picks one. The pause has
 // explicit presets; the kitchen-slowdown auto-clears after this window so a

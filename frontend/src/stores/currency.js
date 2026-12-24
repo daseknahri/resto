@@ -23,8 +23,16 @@ const FALLBACK_RATES = [
 ];
 
 export const useCurrencyStore = defineStore("currency", () => {
+  // Heavy35-A: blocked storage (private mode/quota) must not break store
+  // creation or currency switching -- the choice just stays session-only.
+  const readStoredCode = () => {
+    try { return localStorage.getItem(STORAGE_KEY) || BASE_CODE; } catch { return BASE_CODE; }
+  };
+  const writeStoredCode = (code) => {
+    try { localStorage.setItem(STORAGE_KEY, code); } catch { /* best-effort */ }
+  };
   /** ISO 4217 code of the currently selected display currency */
-  const selected = ref(localStorage.getItem(STORAGE_KEY) || BASE_CODE);
+  const selected = ref(readStoredCode());
 
   /** Map of code → { code, name, symbol, mad_per_unit } */
   const rates = ref(
@@ -48,7 +56,7 @@ export const useCurrencyStore = defineStore("currency", () => {
   function setCode(code) {
     if (!rates.value[code]) return;
     selected.value = code;
-    localStorage.setItem(STORAGE_KEY, code);
+    writeStoredCode(code);
   }
 
   /**
@@ -112,7 +120,7 @@ export const useCurrencyStore = defineStore("currency", () => {
       // If (after merge) the stored currency is still unknown, reset to MAD
       if (!rates.value[selected.value]) {
         selected.value = BASE_CODE;
-        localStorage.setItem(STORAGE_KEY, BASE_CODE);
+        writeStoredCode(BASE_CODE);
       }
       hydrated.value = true;
     } catch (err) {
