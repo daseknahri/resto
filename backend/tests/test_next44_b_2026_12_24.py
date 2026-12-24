@@ -56,8 +56,9 @@ class Next44BTests(TransactionTestCase):
         self.assertEqual(
             fp({**base, "fulfillment_type": " Pickup "},
                source="marketplace"), clean)
-        # Locale stays exact; a different fulfillment still differs.
-        self.assertNotEqual(
+        # Next45 B: marketplace ignores locale entirely, so it
+        # canonicalises away; a different fulfillment still differs.
+        self.assertEqual(
             fp({**base, "locale": "EN"}, source="marketplace"), clean)
         self.assertNotEqual(
             fp({**base, "fulfillment_type": "delivery"},

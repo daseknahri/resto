@@ -994,14 +994,37 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
                   else f"bad:{_idem_bad_repr(entry.get('course'))}"),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
+    # Next45 B carried+fresh: canonicalise exactly what each lane
+    # does with fulfillment_type / locale. Marketplace falls back
+    # to pickup for an unknown/blank fulfillment and ignores locale
+    # entirely; direct ``ary`` writes the Arabic message like
+    # ``ar``; a direct table_slug forces fulfillment_type=table
+    # whatever the client sent. Garbage types stay distinct (the
+    # lanes refuse them, so they must never replay a clean order).
+    _fulfillment = _idem_norm_choice(
+        data.get("fulfillment_type"),
+        absorb_case=(source == "marketplace"))
+    _locale = _idem_norm_choice(data.get("locale"))
+    if source == "marketplace":
+        if isinstance(data.get("fulfillment_type"), str) or \
+                data.get("fulfillment_type") is None:
+            if _fulfillment not in ("pickup", "delivery"):
+                _fulfillment = "pickup"
+        _locale = ""
+    else:
+        if _locale == "ary":
+            _locale = "ar"
+        _table_slug_raw = data.get("table_slug")
+        if isinstance(_table_slug_raw, str) and re.fullmatch(
+                r"[-a-zA-Z0-9_]+", _table_slug_raw.strip()) and \
+                not _fulfillment.startswith("bad:"):
+            _fulfillment = "table"
     canonical = {
         "source": str(source or "direct"),
         "customer_id": customer_id or None,
         "restaurant": _idem_norm_text(data.get("restaurant")),
         "items": items,
-        "fulfillment_type": _idem_norm_choice(
-            data.get("fulfillment_type"),
-            absorb_case=(source == "marketplace")),
+        "fulfillment_type": _fulfillment,
         "table_slug": _idem_norm_text(data.get("table_slug")),
         "branch": _idem_norm_slug(data.get("branch")),
         "customer_name": _idem_norm_text(data.get("customer_name")),
@@ -1032,7 +1055,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             data.get("delivery_location_url")),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
-        "locale": _idem_norm_choice(data.get("locale")),
+        "locale": _locale,
         "promo_opt_out": _idem_norm_bool(data.get("promo_opt_out")),
         "fired_course": (
             _idem_norm_int(data.get("fired_course"), 0)
