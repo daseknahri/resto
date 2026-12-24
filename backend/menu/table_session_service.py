@@ -820,6 +820,9 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
             else "sesspay:" + hashlib.sha256(
                 _raw_key.encode()).hexdigest()[:48]
         ) or None
+    # Heavy32 B: bind the FULL tender note (stored column truncates
+    # at 120); a changed/tail-changed note replayed as the same
+    # tender before. Legacy fingerprints mismatch safe (refuse).
     _idem_fingerprint = hashlib.sha256("|".join([
         str(method), str(split_mode),
         "full" if amount is None else str(_money(amount))
@@ -827,6 +830,7 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
         str(split_key or ""),
         ",".join(str(i) for i in (item_ids or [])),
         str(shares or ""), str(customer_id or ""),
+        str(note or ""),
     ]).encode()).hexdigest()
     if split_mode not in ("full", "seat", "item", "equal"):
         raise SessionError("bad_split_mode", "Unknown split mode.", 400)

@@ -348,12 +348,21 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
         raise WalletError("payout amount must be positive")
     if not str(idempotency_key or "").strip():
         raise WalletError("payout requires an idempotency_key")
+    # Heavy32 B: garbage text lanes coerced at the service boundary
+    # (a list reference stored as its repr).
+    for _lane in (method, reference, idempotency_key):
+        if _lane is not None and not isinstance(_lane, str):
+            raise WalletError("payout method/reference/key must be text")
     # Heavy30 B: method is a 16-char choices column; an unknown /
     # overlong method overflowed or reconciled as a phantom rail.
     method = str(method or "cash").strip().lower()
     if method not in ("cash", "bank_transfer"):
         raise WalletError("payout method must be cash or bank_transfer")
-    reference = str(reference or "")
+    reference = str(reference or "").strip()
+    if len(reference) > 160:
+        # Heavy32 B: truncation aliased references differing only
+        # past the 160-char cut in the replay comparison.
+        raise WalletError("payout reference must be 160 characters or fewer")
     idempotency_key = bounded_idempotency_key(idempotency_key, 160)
     # Serialise concurrent payouts for one tenant on its row lock, so the
     # balance check below cannot be raced into an overdraft.
@@ -369,7 +378,7 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
                 or existing.amount != amount
                 or str(existing.method or "cash") != method
                 or (reference and str(existing.reference or "").strip()
-                    != reference.strip()[:160])):
+                    != reference.strip())):
             err = WalletError(
                 "idempotency key mismatch: already used for a different "
                 "owner payout payload")

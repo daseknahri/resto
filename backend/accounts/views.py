@@ -15802,6 +15802,11 @@ class DriverCashoutView(APIView):
             return err
         from .driver_service import cashout_error_payload, create_cashout_request, CashoutError
         from .wallet_service import WalletError
+        # Heavy32 B: garbage key text was str()-coerced (int 123
+        # aliased "123" as the dedup key).
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
         _raw_idem = str(request.data.get("idempotency_key") or "").strip()
         try:
             req = create_cashout_request(
