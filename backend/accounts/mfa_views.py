@@ -74,6 +74,17 @@ MFA_BACKUP_CODE_BYTES = 8
 MFA_PENDING_TTL_SECONDS = 600  # 10 minutes
 
 
+def _invalid_body(request):
+    """Heavy33-D: direct-call non-object bodies crashed
+    request.data.get on the MFA doors (parser is HTTP-only)."""
+    if isinstance(getattr(request, "data", None), dict):
+        return None
+    return Response(
+        {"detail": "Request body must be an object.",
+         "code": "invalid_body"},
+        status=status.HTTP_400_BAD_REQUEST)
+
+
 def _strict_text(raw) -> str:
     """Next33 C carried: raw-JSON .strip() crashed (500) on a
     non-string password/code/backup_code. A non-string is missing,
@@ -267,6 +278,9 @@ class MFASetupView(APIView):
         # path skips it: the fresh login proof from the 202 challenge IS the
         # re-auth, and the pending actor has no password to re-check here.
         if not via_pending:
+            _bad = _invalid_body(request)
+            if _bad is not None:
+                return _bad
             password = _strict_text(request.data.get("password"))
             if not password:
                 return Response(
@@ -378,6 +392,9 @@ class MFAConfirmView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        _bad = _invalid_body(request)
+        if _bad is not None:
+            return _bad
         code = _strict_text(request.data.get("code"))
         if not code:
             return Response({"detail": "code is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -388,7 +405,10 @@ class MFAConfirmView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         totp = pyotp.TOTP(device.secret)
-        if not totp.verify(code, valid_window=1):
+        # Heavy33-D: a code already accepted (e.g. at verify) must
+        # not confirm enrollment inside its window -- same replay
+        # guard as MFAVerifyView, judged like a wrong code.
+        if _is_totp_replay(user.pk, code) or not totp.verify(code, valid_window=1):
             # M-11: count the failure toward the per-account lockout.
             try:
                 _increment_mfa_failure(user.pk)
@@ -412,6 +432,11 @@ class MFAConfirmView(APIView):
         device.save(update_fields=["confirmed", "confirmed_at", "backup_codes"])
         device.reencrypt_legacy_secret()
 
+        # Heavy33-D: record the confirm code as used (it was
+        # replayable at verify within the window) and clear the
+        # failure lockout on success, like MFAVerifyView.
+        _record_totp_used(user.pk, code)
+        _clear_mfa_lockout(user.pk)
         logger.info("MFA confirmed for user %s", user.pk)
 
         # H-7: enrollment completion verified a live TOTP code in this
@@ -538,6 +563,9 @@ class MFAVerifyView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        _bad = _invalid_body(request)
+        if _bad is not None:
+            return _bad
         code = _strict_text(request.data.get("code"))
         backup_code = _strict_text(request.data.get("backup_code"))
 
@@ -670,6 +698,9 @@ class MFADisableView(APIView):
                 {"detail": "No MFA device found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        _bad = _invalid_body(request)
+        if _bad is not None:
+            return _bad
 
         password = _strict_text(request.data.get("password"))
         code = _strict_text(request.data.get("code"))
@@ -685,7 +716,12 @@ class MFADisableView(APIView):
             authed = user.check_password(password)
         if not authed and code and device.confirmed and device.secret:
             totp = pyotp.TOTP(device.secret)
-            authed = totp.verify(code, valid_window=1)
+            # Heavy33-D: replay guard, like verify/confirm -- a
+            # code already accepted must not disable MFA.
+            authed = (not _is_totp_replay(user.pk, code)
+                      and totp.verify(code, valid_window=1))
+            if authed:
+                _record_totp_used(user.pk, code)
 
         if not authed:
             # M-11: count the failed re-auth toward the per-account lockout.

@@ -35,6 +35,32 @@ export function clearTrackingTokens() {
   }
 }
 
+// Heavy33-D: explicit customer logout must also drop the cart
+// store's persisted PII -- customer name/phone and recent orders
+// (delivery address + lat/lng + item notes) -- across hosts, for
+// the next user of a shared browser. Cart items/table context
+// stay: they are the guest flow, not account PII.
+const CUSTOMER_PII_PREFIXES = [
+  "cart:customer-name:",
+  "cart:customer-phone:",
+  "cart:recent-orders:",
+];
+
+export function clearCustomerPiiStorage() {
+  try {
+    const doomed = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && CUSTOMER_PII_PREFIXES.some((p) => key.startsWith(p))) {
+        doomed.push(key);
+      }
+    }
+    doomed.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function readTrackingToken(orderNumber) {
   if (!orderNumber) return "";
   try {

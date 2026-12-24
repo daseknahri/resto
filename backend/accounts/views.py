@@ -135,6 +135,14 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
 # dict/list/bool where a string/bool/id belongs; coercing those with str() or
 # bool() stored reprs and turned the string "false" into True.
 def _strict_text_value(data, key, limit):
+    # Heavy33-D: direct-call non-object bodies crashed .get here
+    # (customer OTP / email OTP / Google doors); the parser is
+    # only the HTTP guarantee.
+    if not isinstance(data, dict):
+        return None, Response(
+            {"detail": "Request body must be an object.",
+             "code": "invalid_body"},
+            status=status.HTTP_400_BAD_REQUEST)
     raw = data.get(key)
     if raw is None:
         return "", None
