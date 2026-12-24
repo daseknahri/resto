@@ -908,12 +908,25 @@ class PublishAccessMixin:
         self._bust_current_tenant_menu_cache()
 
 
+def _reference_id(reference):
+    # Next55 B carried: bare isdigit() parsed Arabic-Indic
+    # references onto a real id and a huge digit string crashed
+    # int() / overflowed bigint. Only a clean ASCII bigint id
+    # reads as an id; anything else reads as a slug (no match).
+    if len(reference) <= 19 and reference.isascii() \
+            and reference.isdigit() \
+            and 1 <= int(reference) <= 2 ** 63 - 1:
+        return int(reference)
+    return None
+
+
 def _filter_by_reference(qs, raw_value, *, id_field, slug_field):
     reference = str(raw_value or "").strip()
     if not reference:
         return qs
-    if reference.isdigit():
-        return qs.filter(**{id_field: int(reference)})
+    ref_id = _reference_id(reference)
+    if ref_id is not None:
+        return qs.filter(**{id_field: ref_id})
     return qs.filter(**{slug_field: reference})
 
 
@@ -1325,8 +1338,9 @@ class OptionGroupViewSet(viewsets.ModelViewSet):
         qs = OptionGroup.objects.select_related("dish").prefetch_related("options").all()
         dish_ref = self.request.query_params.get("dish")
         if dish_ref:
-            if str(dish_ref).isdigit():
-                qs = qs.filter(dish_id=int(dish_ref))
+            _dish_id = _reference_id(str(dish_ref).strip())
+            if _dish_id is not None:
+                qs = qs.filter(dish_id=_dish_id)
             else:
                 qs = qs.filter(dish__slug=dish_ref)
         # Gap round 14 Dec 2026: public GET had no publish filter, so
@@ -2248,7 +2262,7 @@ class OrderItemInputSerializer(serializers.Serializer):
     def validate_note(self, value):
         return _collapse_message_text(value)
     option_ids = serializers.ListField(
-        child=serializers.IntegerField(min_value=1),
+        child=serializers.IntegerField(min_value=1, max_value=2 ** 63 - 1),
         required=False,
         allow_empty=True,
         max_length=25,
@@ -3079,7 +3093,7 @@ class ReorderResolveView(OrderHandoffView):
     class _LineSerializer(serializers.Serializer):
         slug = serializers.CharField(max_length=255)
         option_ids = serializers.ListField(
-            child=serializers.IntegerField(min_value=1),
+            child=serializers.IntegerField(min_value=1, max_value=2 ** 63 - 1),
             required=False,
             default=list,
             max_length=50,
