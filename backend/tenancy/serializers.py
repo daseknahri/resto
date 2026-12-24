@@ -613,8 +613,30 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             raise serializers.ValidationError("Tags must be a list.", code="tags_invalid")
         return [str(t).strip()[:50] for t in value if str(t).strip()]
 
+    def _validate_fiscal_text(self, value, max_length, label):
+        # Heavy37-D: fiscal text silently truncated at the column
+        # bound (two identifiers differing only past the cut
+        # aliased on the printed facture) and control characters
+        # (newline/NUL/tab) stored verbatim into the receipt /
+        # thermal / PDF lines. Refuse instead; the serializer
+        # max_length already refuses overlong over HTTP, this
+        # keeps the validator itself honest on every door.
+        text = str(value or "").strip()
+        if len(text) > max_length:
+            raise serializers.ValidationError(
+                f"{label} must be at most {max_length} characters.",
+                code="fiscal_text_too_long")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise serializers.ValidationError(
+                f"{label} must not contain control characters.",
+                code="fiscal_text_invalid")
+        return text
+
     def validate_receipt_message(self, value):
-        return str(value or "").strip()[:300]
+        return self._validate_fiscal_text(value, 300, "Receipt message")
+
+    def validate_vat_label(self, value):
+        return self._validate_fiscal_text(value, 20, "VAT label")
 
     def validate_ice(self, value):
         # Moroccan ICE is exactly 15 digits. Blank stays allowed (menu-only
@@ -630,16 +652,16 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         return v
 
     def validate_legal_name(self, value):
-        return str(value or "").strip()[:200]
+        return self._validate_fiscal_text(value, 200, "Legal name")
 
     def validate_rc_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_fiscal_text(value, 40, "RC number")
 
     def validate_if_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_fiscal_text(value, 40, "IF number")
 
     def validate_patente_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_fiscal_text(value, 40, "Patente number")
 
     def validate_winback_inactive_weeks(self, value):
         v = int(value) if value is not None else 4

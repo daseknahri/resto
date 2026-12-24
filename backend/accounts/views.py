@@ -4838,9 +4838,21 @@ class AdminPlatformSettingsView(APIView):
             raw = request.data.get(field)
             if raw is None:
                 continue
-            try:
-                val = int(raw)
-            except (TypeError, ValueError):
+            # Heavy37-D: int() truncated True/1.9 to 1 and parsed
+            # Arabic-Indic/underscore spellings onto a real wait /
+            # exclusion window the admin never typed. Strict int /
+            # ASCII digit string only (form clients still parse).
+            if isinstance(raw, bool):
+                val = None
+            elif isinstance(raw, int):
+                val = raw
+            elif isinstance(raw, str) and raw.strip().isascii() \
+                    and raw.strip().lstrip("-").isdigit() \
+                    and len(raw.strip().lstrip("-")) <= 10:
+                val = int(raw.strip())
+            else:
+                val = None
+            if val is None:
                 return Response(
                     {"detail": f"Invalid value for {field}."},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -9232,7 +9244,11 @@ def _parse_flash_sale_max_redemptions(raw):
         value = int(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError):
         return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+    # Heavy37-D: max_redemptions is PositiveIntegerField (int4) --
+    # a merely huge value passed here and overflowed at save (500)
+    # instead of the named refusal.
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and 1 <= value <= 2147483647:
         return value
     return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
 

@@ -1933,7 +1933,23 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                             and any(ch.isalpha() for ch in c)
                             for c in _chunks))
             )
+            # Heavy37-D: dotted tokens (JWT / signed a.b.c) dodged
+            # the token alphabet above (no dot) and were stored
+            # owner-visible verbatim. A long dotted segment with a
+            # long mixed chunk, or 2+ dots, is token-shaped;
+            # ordinary short dotted slugs stay.
+            _dot_chunks = decoded.split(".")
+            is_dotted_token = (
+                "." in decoded and len(decoded) >= 24
+                and bool(_re.fullmatch(r"[A-Za-z0-9_.\-~]+", decoded))
+                and any(c.isdigit() for c in decoded)
+                and any(c.isalpha() for c in decoded)
+                and (decoded.count(".") >= 2 or any(
+                    len(c) >= 12 and any(ch.isdigit() for ch in c)
+                    and any(ch.isalpha() for ch in c)
+                    for c in _dot_chunks)))
             segments.append("_" if (is_uuid or is_phone or is_token
+                                    or is_dotted_token
                                     or "@" in decoded) else seg)
         return "/".join(segments)[:320]
 
@@ -1985,6 +2001,18 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 if not _slug_re.match(text):
                     return False, None  # free text: names/notes/addresses
                 if _analytics_value_has_pii(text):
+                    return False, None
+                # Heavy37-D: a dotted token (JWT) is slug-shaped
+                # and digit runs break at the dots, so it stored
+                # verbatim under an innocent key. Same shape as
+                # the path lane; short dotted values (versions,
+                # domains without a long mixed chunk) stay.
+                if "." in text and len(text) >= 24 and (
+                        text.count(".") >= 2 or any(
+                            len(c) >= 12
+                            and any(ch.isdigit() for ch in c)
+                            and any(ch.isalpha() for ch in c)
+                            for c in text.split("."))):
                     return False, None
                 return True, text[:120]
             return False, None
@@ -13084,10 +13112,15 @@ def _strict_promo_max_uses(raw):
     if isinstance(raw, bool):
         return None, False
     if isinstance(raw, int):
-        return (raw, True) if raw >= 1 else (None, False)
+        # Heavy37-D: max_uses is PositiveIntegerField (int4) -- a
+        # huge int passed here and overflowed at save (500).
+        return (raw, True) if 1 <= raw <= 2147483647 else (None, False)
     if isinstance(raw, str):
         text = raw.strip()
-        if text.isascii() and text.isdigit() and int(text) >= 1:
+        # Heavy37-D: unbounded digit string crashed int() past the
+        # conversion cap; >10 digits cannot fit int4 either.
+        if text.isascii() and text.isdigit() and len(text) <= 10 \
+                and 1 <= int(text) <= 2147483647:
             return int(text), True
     return None, False
 
@@ -20440,7 +20473,10 @@ class OwnerLoyaltyView(APIView):
             if isinstance(raw, int):
                 value = raw
             elif isinstance(raw, str) and raw.strip().isascii() \
-                    and raw.strip().lstrip("-").isdigit():
+                    and raw.strip().lstrip("-").isdigit() \
+                    and len(raw.strip().lstrip("-")) <= 10:
+                # Heavy37-D: unbounded digit string crashed int()
+                # past the conversion cap instead of _bad(field).
                 value = int(raw.strip())
             else:
                 return None
