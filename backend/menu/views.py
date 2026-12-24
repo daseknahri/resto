@@ -3512,7 +3512,17 @@ class ReorderResolveView(OrderHandoffView):
             pool = request.data.get("option_ids") or []
             if not isinstance(slugs_in, list) or not slugs_in:
                 return Response({"detail": "Provide items or slugs.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-            pool_ids = [int(o) for o in pool if str(o).isdigit()]
+            # Heavy35 B (next53-b residual): the pool bypassed the items
+            # serializer -- a string pool iterated char-by-char ("12"
+            # priced options 1+2), a >4300-digit / superscript id
+            # crashed int(), and an Arabic-Indic digit priced a real
+            # option. Non-list refuses like the items lane; garbage
+            # entries keep stale-option drop semantics (never alias).
+            if not isinstance(pool, list):
+                return Response({"detail": "Invalid items.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
+            from menu.order_service import strict_option_id as _strict_pool_id
+            pool_ids = [oid for oid in (_strict_pool_id(o) for o in pool)
+                        if oid is not None]
             lines = [{"slug": str(s), "option_ids": list(pool_ids)} for s in slugs_in if str(s).strip()]
 
         if not lines:
@@ -3522,7 +3532,13 @@ class ReorderResolveView(OrderHandoffView):
 
         can_preview = self._can_preview_unpublished(tenant)
         slugs = [str(line["slug"]).strip() for line in lines]
-        all_option_ids = sorted({int(o) for line in lines for o in line.get("option_ids", [])})
+        # Heavy35 B: a >bigint serializer int overflowed id__in in
+        # _fetch_options; stale ids drop here and stay invalid below.
+        from menu.order_service import strict_option_id as _strict_line_id
+        all_option_ids = sorted({
+            oid for line in lines
+            for oid in (_strict_line_id(o) for o in line.get("option_ids", []))
+            if oid is not None})
 
         dishes_by_slug = self._fetch_dishes(slugs, can_preview=can_preview)
         options_by_id = self._fetch_options(all_option_ids, can_preview=can_preview)
@@ -7890,17 +7906,23 @@ class StaffAppendOrderItemsView(APIView):
                                 status=status.HTTP_400_BAD_REQUEST)
             note = str(entry.get("note") or "")[:120]
             option_ids = []
-            for oid in (entry.get("option_ids") or []):
-                # Next8 B: bool option id meant option 1 and float
-                # truncated -- a different dish configuration than
-                # the waiter tapped. Refuse, never guess.
-                if isinstance(oid, bool) or isinstance(oid, float):
+            _raw_option_ids = entry.get("option_ids") or []
+            # Heavy35 B: a string container iterated char-by-char and
+            # garbage entries were silently dropped (pass) -- the
+            # appended line lost the option the waiter tapped and
+            # priced lower; unicode digits aliased a real option and
+            # a huge int overflowed id__in. Strict ids only, refuse
+            # the append like the bool/float lane (next8 B).
+            if not isinstance(_raw_option_ids, list):
+                return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
+            from menu.order_service import strict_option_id as _strict_append_id
+            for oid in _raw_option_ids:
+                _parsed_oid = _strict_append_id(oid)
+                if _parsed_oid is None:
                     return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
                                     status=status.HTTP_400_BAD_REQUEST)
-                try:
-                    option_ids.append(int(oid))
-                except (TypeError, ValueError):
-                    pass
+                option_ids.append(_parsed_oid)
             # WAITER-COURSING: optional per-line course override (0..4). When absent
             # or out of range we fall back to the category snapshot below — today's
             # behavior, unchanged for every existing caller.
@@ -9678,14 +9700,18 @@ class StaffTransferItemsView(APIView):
             return Response({"detail": "item_ids must be a list.", "code": "no_items"}, status=status.HTTP_400_BAD_REQUEST)
 
         def _strict_id(value):
+            # Heavy35 B: unbounded digit strings crashed int() past
+            # the conversion cap and huge ints overflowed the pk
+            # lookup -- bound to bigint like the other id lanes.
             if isinstance(value, bool):
                 return None
             if isinstance(value, int):
-                return value if value >= 1 else None
+                return value if 1 <= value <= 9223372036854775807 else None
             if (isinstance(value, str) and value.strip().isascii()
-                    and value.strip().isdigit()):
+                    and value.strip().isdigit()
+                    and len(value.strip()) <= 19):
                 parsed = int(value.strip())
-                return parsed if parsed >= 1 else None
+                return parsed if 1 <= parsed <= 9223372036854775807 else None
             return None
 
         dest_order_id = _strict_id(dest_order_id)
@@ -10067,8 +10093,12 @@ class StaffMergeOrdersView(APIView):
         if isinstance(src_order_id, bool) or not isinstance(
                 src_order_id, (int, str)):
             return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy35 B: bound before int() -- a >4300-digit string crashed
+        # the conversion and a huge int overflowed the pk lookup.
+        if isinstance(src_order_id, str) and len(src_order_id.strip()) > 19:
+            return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
         src_order_id = int(src_order_id)
-        if src_order_id < 1:
+        if not 1 <= src_order_id <= 9223372036854775807:
             return Response({"detail": "Invalid src_order_id.", "code": "invalid_src"}, status=status.HTTP_400_BAD_REQUEST)
 
         from django.db import transaction as _tx
@@ -17755,12 +17785,18 @@ class DishBulkPriceUpdateView(APIView):
         # wrong category repriced, wrong page skipped), bool value
         # stringified, garbage round_to silently meant "no rounding".
         def _strict_int(raw):
+            # Heavy35 B: unicode digits aliased a real category_id
+            # (wrong category repriced) and a >4300-digit string
+            # crashed int(); ASCII + bigint bound, like sibling lanes.
             if isinstance(raw, bool):
                 return None
             if isinstance(raw, int):
-                return raw
-            if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
-                return int(raw.strip())
+                return raw if abs(raw) <= 9223372036854775807 else None
+            if isinstance(raw, str) and raw.strip().isascii() \
+                    and raw.strip().lstrip("-").isdigit() \
+                    and len(raw.strip().lstrip("-")) <= 19:
+                parsed = int(raw.strip())
+                return parsed if abs(parsed) <= 9223372036854775807 else None
             return None
 
         _raw_value = request.data.get("value", "0")
@@ -18101,12 +18137,50 @@ class OwnerSectionDetailView(APIView):
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
         # int/dict 500'd after the name/color save had already landed.
+        # Heavy35 B (next53-b residual): entries were filtered with
+        # str(i).isdigit() -- garbage/negative/bool/float entries were
+        # silently dropped, so a malformed full-set replace CLEARED
+        # membership; a >4300-digit / superscript entry crashed int()
+        # after the name save; an Arabic-Indic digit aliased a real
+        # table/server. Validate every entry (strict int / ASCII digit
+        # string, int4 range -- the established bound) before any
+        # mutation and refuse the whole replace. An explicit empty
+        # list still clears (full-set semantics); foreign server ids
+        # keep the OPS-5-C silent-drop whitelist below.
+        _parsed_id_lists = {}
         for _id_field in ("table_ids", "server_user_ids"):
-            if _id_field in request.data and not isinstance(request.data.get(_id_field), list):
+            if _id_field not in request.data:
+                continue
+            _raw_ids = request.data.get(_id_field)
+            if not isinstance(_raw_ids, list):
                 return Response(
                     {"detail": f"{_id_field} must be a list.", "code": "invalid_ids"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            _clean_ids = []
+            for _raw_id in _raw_ids:
+                if isinstance(_raw_id, bool):
+                    _clean_ids = None
+                    break
+                if isinstance(_raw_id, int):
+                    _parsed_id = _raw_id
+                elif isinstance(_raw_id, str) and _raw_id.isascii() \
+                        and _raw_id.isdigit() and len(_raw_id) <= 10:
+                    _parsed_id = int(_raw_id)
+                else:
+                    _clean_ids = None
+                    break
+                if not 1 <= _parsed_id <= 2147483647:
+                    _clean_ids = None
+                    break
+                _clean_ids.append(_parsed_id)
+            if _clean_ids is None:
+                return Response(
+                    {"detail": f"{_id_field} must be positive integer ids.",
+                     "code": "invalid_ids"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            _parsed_id_lists[_id_field] = _clean_ids[:500]
 
         fields = []
         if "name" in request.data:
@@ -18132,14 +18206,14 @@ class OwnerSectionDetailView(APIView):
 
         # Replace table membership when provided (full set).
         if "table_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("table_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
+            ids = _parsed_id_lists["table_ids"]
             TableLink.objects.filter(section_id=section.id).exclude(id__in=ids).update(section=None)
             if ids:
                 TableLink.objects.filter(id__in=ids).update(section=section)
 
         # Replace waiter assignments when provided (full set).
         if "server_user_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("server_user_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
+            ids = _parsed_id_lists["server_user_ids"]
             # SECURITY (OPS-5-C): whitelist — only accept user_ids that are members
             # of this tenant.  Foreign user_ids are silently dropped so an attacker
             # cannot inject a cross-tenant user into SectionServer (which feeds
@@ -19946,6 +20020,11 @@ class OwnerCustomerLoyaltyGrantView(APIView):
             # granted a different delta than the payload named.
             if isinstance(raw_delta, bool) or isinstance(raw_delta, float):
                 raise ValueError("non-integer delta")
+            # Heavy35 B: int() parses Arabic-Indic digits, so a
+            # unicode delta granted/deducted points never typed in
+            # ASCII (the isdigit() check below accepted them too).
+            if isinstance(raw_delta, str) and not raw_delta.isascii():
+                raise ValueError("non-integer delta")
             delta = int(raw_delta)
             if isinstance(raw_delta, str) and raw_delta.strip() not in (
                     str(delta), f"+{delta}"):
@@ -20364,6 +20443,10 @@ class CustomerLoyaltyRedeemView(APIView):
                 raise ValueError("non-integer points")
             # Heavy28 B: max(1, ...) clamped negative/zero points
             # to a real 1-point redemption. Refuse instead.
+            # Heavy35 B: unicode digits parsed onto a real redemption
+            # (see loyalty-grant delta); ASCII only.
+            if isinstance(_raw_pts, str) and not _raw_pts.isascii():
+                raise ValueError("non-integer points")
             _requested_pts = int(_raw_pts or 0)
             if _requested_pts <= 0:
                 raise ValueError("non-positive points")
