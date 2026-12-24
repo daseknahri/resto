@@ -9,6 +9,10 @@
       style="background: linear-gradient(to bottom, rgba(245,158,11,0.55), rgba(245,158,11,0.10))"
     />
     <div class="flex items-center gap-3">
+      <!-- Heavy36 C: product/variant thumbnail -->
+      <div v-if="item.image_url" class="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-slate-800">
+        <img :src="item.image_url" :alt="item.name" loading="lazy" decoding="async" class="h-full w-full object-cover" @error="$event.target.style.display='none'" />
+      </div>
       <!-- Name + meta -->
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-semibold leading-snug text-slate-100 tracking-tight" :title="item.name">{{ item.name }}</p>

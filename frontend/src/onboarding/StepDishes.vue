@@ -640,6 +640,33 @@
                       :placeholder="t('stepDishes.attrUnitPlaceholder')"
                     />
                   </div>
+                  <!-- Heavy36 C: pharmacy/parapharmacy traceability.
+                       Expiry/lot/age + medicine flags feed the
+                       order-time guardrails; medicines are in-store
+                       only, never sold or delivered online. -->
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.attrExpiryDate") }}</p>
+                    <input v-model="editingDish.attributes.expiry_date" type="date" class="ui-input border-slate-700" :aria-label="t('stepDishes.attrExpiryDate')" />
+                  </div>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.attrLotNumber") }}</p>
+                    <input v-model.trim="editingDish.attributes.lot_number" type="text" maxlength="64" class="ui-input border-slate-700" :aria-label="t('stepDishes.attrLotNumber')" :placeholder="t('stepDishes.attrLotNumber')" />
+                  </div>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.attrMinAge") }}</p>
+                    <input v-model.number="editingDish.attributes.min_age" type="number" min="0" max="99" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.attrMinAge')" placeholder="18" />
+                  </div>
+                  <div class="space-y-2 sm:col-span-2">
+                    <label class="flex items-center gap-2 text-xs text-slate-300 select-none">
+                      <input type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" :checked="editingDish.attributes.prescription_only === 'true'" @change="editingDish.attributes.prescription_only = $event.target.checked ? 'true' : ''" />
+                      {{ t("stepDishes.attrPrescriptionOnly") }}
+                    </label>
+                    <label class="flex items-center gap-2 text-xs text-slate-300 select-none">
+                      <input type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" :checked="editingDish.attributes.regulated_medicine === 'true'" @change="editingDish.attributes.regulated_medicine = $event.target.checked ? 'true' : ''" />
+                      {{ t("stepDishes.attrRegulatedMedicine") }}
+                    </label>
+                    <p class="text-[11px] text-amber-300">{{ t("stepDishes.attrMedicineHint") }}</p>
+                  </div>
                 </div>
               </div>
 

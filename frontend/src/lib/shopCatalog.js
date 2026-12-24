@@ -54,6 +54,43 @@ export function variantAvailable(option) {
   return true;
 }
 
+/**
+ * Heavy36 C: a cart-line thumbnail URL that is safe to render and
+ * persist (same refusal shape as galleryImages: script/data schemes,
+ * whitespace/quote/backslash/control are malformed, not photos).
+ * Returns "" for anything unsafe or over-long.
+ */
+export function safeImageUrl(raw) {
+  const url = String(raw || "").trim();
+  if (!url || url.length > 500) return "";
+  if (/^(javascript|data|vbscript):/i.test(url)) return "";
+  if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) return "";
+  return url;
+}
+
+/**
+ * Heavy36 C marketplace sold-out parity: a product whose own stock
+ * is exhausted, whose required variant group has no live variant, or
+ * with a dead required flat variant can never be ordered -- it must
+ * read sold out before the sheet/checkout refuses. Optional groups
+ * and optional variants never block. Untracked stock (null) is fine;
+ * garbage stock reads sold out like variantAvailable.
+ */
+export function dishSoldOutByStock(dish) {
+  if (!dish) return false;
+  if (dish.stock_qty != null
+      && (!Number.isFinite(Number(dish.stock_qty))
+        || Number(dish.stock_qty) <= 0)) return true;
+  for (const grp of dish.option_groups || []) {
+    if (Number(grp?.min_select) > 0
+        && !(grp.options || []).some((opt) => variantAvailable(opt))) {
+      return true;
+    }
+  }
+  return (dish.options || []).some(
+    (opt) => opt?.is_required && !variantAvailable(opt));
+}
+
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 /** Estimated weight line + tolerance band (mirrors backend shop_pricing). */

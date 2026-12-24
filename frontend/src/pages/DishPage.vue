@@ -645,6 +645,7 @@ const addToCart = () => {
     key:              `${dish.value.slug}::${optionSig}`,
     slug:             dish.value.slug,
     name:             dish.value.name,
+    image_url:        selectedOptionObjects.value.find((opt) => opt.image_url)?.image_url || dish.value.image_url || '',
     price:            Number(unitPriceWithOptions.value),
     currency:         dish.value.currency,
     qty:              quantity,

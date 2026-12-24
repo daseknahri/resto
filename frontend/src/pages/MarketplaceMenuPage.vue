@@ -892,7 +892,7 @@ import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
 import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { resolveMarketplaceReorderItems } from '../lib/reorder';
-import { formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, packLineFields, stepLineQty, variantAvailable, variantUnitPrice, weightLineFields, weightMinOf } from '../lib/shopCatalog';
+import { dishSoldOutByStock, formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, packLineFields, stepLineQty, variantAvailable, variantUnitPrice, weightLineFields, weightMinOf } from '../lib/shopCatalog';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
@@ -1323,6 +1323,7 @@ const addToCart = (dish) => {
       key: lineKey,
       slug: dish.slug,
       name: dish.name,
+      image_url: dish.image_url || '',
       price: dish.price,
       unitPrice: effectivePrice,
       qty: packLineFields(dish)?.qty || 1,
@@ -1517,7 +1518,10 @@ const panelShowErrors = ref(false);
 // (isSoldOut / isScheduleUnavailable) on the direct storefront. Missing flags (older
 // cached payloads, the recently-viewed snapshots) read as "no objection".
 const isDishOrderable = (dish) =>
-  Boolean(dish?.is_available) && dish.combo_unavailable !== true && dish.is_schedule_available !== false;
+  Boolean(dish?.is_available) && dish.combo_unavailable !== true && dish.is_schedule_available !== false
+  // Heavy36 C: stock truth parity -- exhausted dish stock or a dead
+  // required variant reads sold out here, not only at checkout.
+  && !dishSoldOutByStock(dish);
 // "Not available now" (outside its time window) is a different message from "Sold out".
 const isScheduleOnlyUnavailable = (dish) =>
   Boolean(dish?.is_available) && dish.combo_unavailable !== true && dish.is_schedule_available === false;
@@ -1628,7 +1632,7 @@ const confirmOptionSelection = () => {
   for (const grp of dish.option_groups || []) {
     for (const opt of grp.options || []) {
       if (isOptionSelected(grp.id, opt.id)) {
-        selectedOptions.push({ id: opt.id, name: opt.name, price_delta: opt.price_delta, price_absolute: opt.price_absolute ?? null });
+        selectedOptions.push({ id: opt.id, name: opt.name, price_delta: opt.price_delta, price_absolute: opt.price_absolute ?? null, image_url: opt.image_url || '' });
       }
     }
   }
@@ -1653,6 +1657,7 @@ const confirmOptionSelection = () => {
     }
     existing.unitPrice = unitPrice;
     existing.options = selectedOptions;
+    existing.image_url = selectedOptions.find((o) => o.image_url)?.image_url || dish.image_url || existing.image_url || '';
     existing.happy_hour_ends_at = dish.happy_hour?.ends_at ?? null;
     existing.happy_hour_starts_at = dish.happy_hour?.starts_at ?? null;
   } else {
@@ -1660,6 +1665,7 @@ const confirmOptionSelection = () => {
       key: lineKey,
       slug: dish.slug,
       name: dish.name,
+      image_url: selectedOptions.find((o) => o.image_url)?.image_url || dish.image_url || '',
       price: dish.price,
       unitPrice,
       qty: packLineFields(dish)?.qty || 1,

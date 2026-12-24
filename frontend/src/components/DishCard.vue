@@ -446,6 +446,7 @@ const handleAdd = () => {
     key:              lineKey.value,
     slug:             props.dish.slug,
     name:             props.dish.name,
+    image_url:        props.dish.image_url || '',
     price:            effectivePrice,
     currency:         props.dish.currency || props.currency,
     qty:              1,

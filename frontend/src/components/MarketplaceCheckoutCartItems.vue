@@ -11,6 +11,10 @@
         class="pointer-events-none absolute inset-y-0 start-0 w-[3px] rounded-s-xl"
         style="background: linear-gradient(to bottom, rgba(245,158,11,0.55), rgba(245,158,11,0.10))"
       />
+      <!-- Heavy36 C: product/variant thumbnail -->
+      <div v-if="safeImageUrl(item.image_url)" class="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-slate-800">
+        <img :src="safeImageUrl(item.image_url)" :alt="item.name" loading="lazy" decoding="async" class="h-full w-full object-cover" @error="$event.target.style.display='none'" />
+      </div>
       <!-- info -->
       <div class="flex-1 min-w-0 space-y-0.5">
         <p class="truncate text-sm font-semibold leading-snug" :class="unavailableSlugs.has(item.slug) ? 'text-slate-400 line-through' : 'text-slate-100'" :title="item.name">{{ item.name }}</p>
@@ -55,7 +59,7 @@
 // mutation handlers and all of placeOrder. `unavailableSlugs` + `fmtPrice` are
 // passed in.
 import { useI18n } from '../composables/useI18n';
-import { formatWeightQty, lineQtyAmount } from '../lib/shopCatalog';
+import { formatWeightQty, lineQtyAmount, safeImageUrl } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 
