@@ -20,6 +20,29 @@ from .redaction import redact_tokens, redact_tokens_in
 from .sla import reservation_sla_snapshot
 
 
+class _StrictIdField(serializers.IntegerField):
+    """Next56 B carried: bulk/reminder ids had no bigint bound, so
+    a >2**63-1 id reached id__in and overflowed Postgres as a
+    500, and DRF int() parsed an Arabic-Indic digit string onto a
+    real reservation/reminder. Positive bigint ids only; ASCII
+    digit strings canonicalise, everything else refuses."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("min_value", 1)
+        kwargs.setdefault("max_value", 2 ** 63 - 1)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or not isinstance(data, (int, str)):
+            self.fail("invalid")
+        if isinstance(data, str):
+            text = data.strip()
+            if not (text and len(text) <= 19 and text.isascii()
+                    and text.isdigit()):
+                self.fail("invalid")
+        return super().to_internal_value(data)
+
+
 def validate_reservation_booked_for(value):
     """Reservation time sanity (only runs when a booking time is supplied — plain
     acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
@@ -272,7 +295,7 @@ class OwnerReservationPatchSerializer(serializers.Serializer):
 
 
 class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
-    ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=200)
+    ids = serializers.ListField(child=_StrictIdField(), allow_empty=False, max_length=200)
     status = serializers.ChoiceField(
         choices=(
             Lead.Status.NEW,
@@ -297,7 +320,7 @@ class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
 
 
 class OwnerReservationBulkReminderSerializer(serializers.Serializer):
-    ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=200)
+    ids = serializers.ListField(child=_StrictIdField(), allow_empty=False, max_length=200)
     require_failed_last_reminder = serializers.BooleanField(required=False, default=False)
 
     def validate_ids(self, value):
@@ -352,7 +375,7 @@ class ReservationReminderSerializer(serializers.ModelSerializer):
 
 
 class ReservationReminderResultSerializer(serializers.Serializer):
-    reminder_id = serializers.IntegerField(min_value=1)
+    reminder_id = _StrictIdField()
     status = serializers.ChoiceField(
         choices=(
             ReservationReminder.Statuses.OPENED,
@@ -366,8 +389,8 @@ class ReservationReminderResultSerializer(serializers.Serializer):
 
 
 class OwnerReservationBulkReminderResultItemSerializer(serializers.Serializer):
-    lead_id = serializers.IntegerField(min_value=1)
-    reminder_id = serializers.IntegerField(min_value=1)
+    lead_id = _StrictIdField()
+    reminder_id = _StrictIdField()
     status = serializers.ChoiceField(
         choices=(
             ReservationReminder.Statuses.OPENED,
