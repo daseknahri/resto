@@ -41,7 +41,7 @@
     </header>
 
     <!-- Driver language C: ask once, remember on the account -->
-    <div v-if="showDriverLangAsk" class="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" role="dialog" aria-modal="true" :aria-label="t('driver.langAskTitle')" data-testid="driver-lang-ask">
+    <div v-if="showDriverLangAsk" ref="driverLangAskDialogRef" class="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" role="dialog" aria-modal="true" :aria-label="t('driver.langAskTitle')" data-testid="driver-lang-ask">
       <div class="w-full max-w-sm rounded-3xl border border-slate-700 bg-slate-900 p-5 space-y-4">
         <div>
           <h2 class="text-lg font-bold text-white">{{ t('driver.langAskTitle') }}</h2>
@@ -317,7 +317,7 @@
         v-model:note="custRatingNote"
         :job="ratingJob"
         :busy="submittingRating"
-        @close="ratingJob = null"
+        @close="requestCloseCustomerRating"
         @submit="submitCustomerRating"
       />
 
@@ -1366,6 +1366,11 @@ const toggleLowBandwidth = () => {
 };
 const localeStore = useLocaleStore();
 const showDriverLangAsk = ref(false);
+const driverLangAskDialogRef = ref(null);
+// Heavy37 A: the ask-once language dialog was aria-modal with no trap,
+// Escape or focus-in (the file's only trap was release-ride). Escape
+// dismisses without storing a choice, so it re-asks next visit.
+useFocusTrap(driverLangAskDialogRef, showDriverLangAsk, { onEscape: () => { showDriverLangAsk.value = false; } });
 const syncDriverLocaleToAccount = async (code) => {
   try {
     const { data } = await api.patch('/customer/profile/', { driver_locale: code });
@@ -2843,7 +2848,11 @@ const custRatingNote = ref('');
 const submittingRating = ref(false);
 // (The rating modal's focus trap now lives inside DriverRateCustomerModal.)
 
+// Heavy37 A: Later/open while the rating POST is in flight closed or
+// swapped the card; failure then landed with no retry surface.
+const requestCloseCustomerRating = () => { if (!submittingRating.value) ratingJob.value = null; };
 const openCustomerRating = (job) => {
+  if (submittingRating.value) return;
   ratingJob.value = job;
   custRatingScore.value = 0;
   custRatingNote.value = '';

@@ -879,13 +879,17 @@
                   <p class="text-sm font-semibold text-slate-100">{{ t("stepDishes.variantMatrixTitle") }}</p>
                   <p class="text-xs text-slate-500">{{ t("stepDishes.variantMatrixHint") }}</p>
                   <div class="flex flex-wrap items-center gap-2">
-                    <input v-model.trim="matrixForm.sizes" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixSizes')" :aria-label="t('stepDishes.variantMatrixSizes')" />
-                    <input v-model.trim="matrixForm.colors" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixColors')" :aria-label="t('stepDishes.variantMatrixColors')" />
+                    <input v-model.trim="matrixForm.sizes" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixSizes')" :aria-label="t('stepDishes.variantMatrixSizes')" :aria-invalid="matrixErrors.sizes ? 'true' : undefined" :aria-describedby="matrixErrors.sizes ? 'step-dishes-matrix-sizes-error' : undefined" @input="matrixErrors.sizes = ''" />
+                    <input v-model.trim="matrixForm.colors" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixColors')" :aria-label="t('stepDishes.variantMatrixColors')" :aria-invalid="matrixErrors.colors ? 'true' : undefined" :aria-describedby="matrixErrors.colors ? 'step-dishes-matrix-colors-error' : undefined" @input="matrixErrors.colors = ''" />
                     <input v-model.trim="matrixForm.skuPrefix" type="text" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixSkuPrefix')" :aria-label="t('stepDishes.variantMatrixSkuPrefix')" />
-                    <input v-model.number="matrixForm.stockQty" type="number" min="0" step="1" class="ui-input w-28" :placeholder="t('stepDishes.variantMatrixStock')" :aria-label="t('stepDishes.variantMatrixStock')" />
-                    <input v-model.number="matrixForm.priceAbsolute" type="number" min="0" step="0.01" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixPrice')" :aria-label="t('stepDishes.variantMatrixPrice')" />
+                    <input v-model.number="matrixForm.stockQty" type="number" min="0" step="1" class="ui-input w-28" :placeholder="t('stepDishes.variantMatrixStock')" :aria-label="t('stepDishes.variantMatrixStock')" :aria-invalid="matrixErrors.stockQty ? 'true' : undefined" :aria-describedby="matrixErrors.stockQty ? 'step-dishes-matrix-stock-error' : undefined" @input="matrixErrors.stockQty = ''" />
+                    <input v-model.number="matrixForm.priceAbsolute" type="number" min="0" step="0.01" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixPrice')" :aria-label="t('stepDishes.variantMatrixPrice')" :aria-invalid="matrixErrors.priceAbsolute ? 'true' : undefined" :aria-describedby="matrixErrors.priceAbsolute ? 'step-dishes-matrix-price-error' : undefined" @input="matrixErrors.priceAbsolute = ''" />
                     <button type="button" class="ui-btn-outline ui-press px-3 py-1.5 text-xs" @click="generateVariantMatrix(editingDish)">{{ t("stepDishes.variantMatrixGenerate") }}</button>
                   </div>
+                  <p v-if="matrixErrors.sizes" id="step-dishes-matrix-sizes-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.sizes }}</p>
+                  <p v-if="matrixErrors.colors" id="step-dishes-matrix-colors-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.colors }}</p>
+                  <p v-if="matrixErrors.stockQty" id="step-dishes-matrix-stock-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.stockQty }}</p>
+                  <p v-if="matrixErrors.priceAbsolute" id="step-dishes-matrix-price-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.priceAbsolute }}</p>
                 </div>
 
                 <div v-if="editingDish.option_groups?.length" class="space-y-3">
@@ -1183,7 +1187,7 @@
                     <option disabled value="">{{ t("stepDishes.selectCategory") }}</option>
                     <option v-for="cat in sortedCategoryOptions" :key="cat.id" :value="String(cat.id)">{{ categoryLabel(cat) }}</option>
                   </select>
-                  <p v-if="quickDishErrors.category" id="step-dishes-quick-category-error" class="text-xs text-red-300">{{ quickDishErrors.category }}</p>
+                  <p v-if="quickDishErrors.category" id="step-dishes-quick-category-error" class="text-xs text-red-300" role="alert">{{ quickDishErrors.category }}</p>
                 </div>
                 <div class="space-y-1">
                   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1222,9 +1226,12 @@
                     :aria-describedby="quickDishErrors.name ? 'step-dishes-quick-name-error' : undefined"
                     @input="setLocalizedQuickDishFieldValue('name', quickDishFieldLocales.name, $event.target.value); quickDishErrors.name = ''"
                   />
-                  <p v-if="quickDishErrors.name" id="step-dishes-quick-name-error" class="text-xs text-red-300 mt-1">{{ quickDishErrors.name }}</p>
+                  <p v-if="quickDishErrors.name" id="step-dishes-quick-name-error" class="text-xs text-red-300 mt-1" role="alert">{{ quickDishErrors.name }}</p>
                 </div>
-                <input v-model.number="quickDish.price" type="number" min="0" step="0.01" class="ui-input" :aria-label="t('stepDishes.pricePlaceholder')" :placeholder="t('stepDishes.pricePlaceholder')" />
+                <div class="space-y-1">
+                  <input v-model.number="quickDish.price" type="number" min="0" step="0.01" class="ui-input" :aria-label="t('stepDishes.pricePlaceholder')" :placeholder="t('stepDishes.pricePlaceholder')" :aria-invalid="rowError(quickDish, 'price') ? 'true' : undefined" :aria-describedby="rowError(quickDish, 'price') ? 'step-dishes-quick-price-error' : undefined" @input="clearRowError(quickDish.local_id, 'price')" />
+                  <p v-if="rowError(quickDish, 'price')" id="step-dishes-quick-price-error" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, "price") }}</p>
+                </div>
                 <div class="space-y-1">
                   <p class="text-[11px] text-slate-400">{{ t("stepDishes.sellingMode") }}</p>
                   <select v-model="quickDish.selling_mode" class="ui-input" :aria-label="t('stepDishes.sellingMode')">
@@ -1356,7 +1363,9 @@
                           class="ui-input"
                           :aria-label="t('stepDishes.variantNamePlaceholder')"
                           :placeholder="t('stepDishes.variantNamePlaceholder')"
-                          @input="setLocalizedQuickVariantNameValue(option, quickDishFieldLocales.variantName, $event.target.value)"
+                          :aria-invalid="rowError(quickDish, optionFieldKey(option, 'name')) ? 'true' : undefined"
+                          :aria-describedby="rowError(quickDish, optionFieldKey(option, 'name')) ? `step-dishes-quick-opt-name-error-${option.local_id}` : undefined"
+                          @input="setLocalizedQuickVariantNameValue(option, quickDishFieldLocales.variantName, $event.target.value); clearRowError(quickDish.local_id, optionFieldKey(option, 'name'))"
                         />
                       </div>
                       <input
@@ -1367,6 +1376,9 @@
                         class="ui-input"
                         :aria-label="t('stepDishes.extraPricePlaceholder')"
                         :placeholder="t('stepDishes.extraPricePlaceholder')"
+                        :aria-invalid="rowError(quickDish, optionFieldKey(option, 'price_delta')) ? 'true' : undefined"
+                        :aria-describedby="rowError(quickDish, optionFieldKey(option, 'price_delta')) ? `step-dishes-quick-opt-price-error-${option.local_id}` : undefined"
+                        @input="clearRowError(quickDish.local_id, optionFieldKey(option, 'price_delta'))"
                       />
                       <input
                         v-model.number="option.max_select"
@@ -1376,6 +1388,9 @@
                         class="ui-input"
                         :aria-label="t('stepDishes.maxSelectPlaceholder')"
                         :placeholder="t('stepDishes.maxSelectPlaceholder')"
+                        :aria-invalid="rowError(quickDish, optionFieldKey(option, 'max_select')) ? 'true' : undefined"
+                        :aria-describedby="rowError(quickDish, optionFieldKey(option, 'max_select')) ? `step-dishes-quick-opt-maxselect-error-${option.local_id}` : undefined"
+                        @input="clearRowError(quickDish.local_id, optionFieldKey(option, 'max_select'))"
                       />
                       <button
                         type="button"
@@ -1396,8 +1411,8 @@
                     <div class="mt-2 flex flex-wrap gap-2">
                       <input v-model.trim="option.sku" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
                       <input v-model.trim="option.barcode" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
-                      <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
-                      <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                      <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" :aria-invalid="rowError(quickDish, optionFieldKey(option, 'stock_qty')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, optionFieldKey(option, 'stock_qty')) ? `step-dishes-quick-opt-stock-error-${option.local_id}` : undefined" @input="clearRowError(quickDish.local_id, optionFieldKey(option, 'stock_qty'))" />
+                      <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" :aria-invalid="rowError(quickDish, optionFieldKey(option, 'price_absolute')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, optionFieldKey(option, 'price_absolute')) ? `step-dishes-quick-opt-absolute-error-${option.local_id}` : undefined" @input="clearRowError(quickDish.local_id, optionFieldKey(option, 'price_absolute'))" />
                       <input v-model.trim="option.brand" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
                       <input v-model.trim="option.unit_label" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                       <span class="inline-flex items-center gap-1.5">
@@ -1409,6 +1424,11 @@
                         {{ t("stepDishes.variantAvailable") }}
                       </label>
                     </div>
+                    <p v-if="rowError(quickDish, optionFieldKey(option, 'name'))" :id="`step-dishes-quick-opt-name-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(quickDish, optionFieldKey(option, "name")) }}</p>
+                    <p v-if="rowError(quickDish, optionFieldKey(option, 'price_delta'))" :id="`step-dishes-quick-opt-price-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(quickDish, optionFieldKey(option, "price_delta")) }}</p>
+                    <p v-if="rowError(quickDish, optionFieldKey(option, 'max_select'))" :id="`step-dishes-quick-opt-maxselect-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(quickDish, optionFieldKey(option, "max_select")) }}</p>
+                    <p v-if="rowError(quickDish, optionFieldKey(option, 'price_absolute'))" :id="`step-dishes-quick-opt-absolute-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(quickDish, optionFieldKey(option, "price_absolute")) }}</p>
+                    <p v-if="rowError(quickDish, optionFieldKey(option, 'stock_qty'))" :id="`step-dishes-quick-opt-stock-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(quickDish, optionFieldKey(option, "stock_qty")) }}</p>
                   </div>
                 </div>
                 <p v-else class="text-xs text-slate-500">{{ t("stepDishes.noVariants") }}</p>
@@ -1424,7 +1444,7 @@
                 <div v-if="quickDish.option_groups.length" class="space-y-3">
                   <div v-for="(group, groupIdx) in quickDish.option_groups" :key="group.local_id" class="rounded-lg border border-slate-700/60 bg-slate-900/60 p-3 space-y-2">
                     <div class="flex flex-wrap items-center gap-2">
-                      <input v-model="group.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.groupNamePlaceholder')" :placeholder="t('stepDishes.groupNamePlaceholder')" />
+                      <input v-model="group.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.groupNamePlaceholder')" :placeholder="t('stepDishes.groupNamePlaceholder')" :aria-invalid="rowError(quickDish, groupFieldKey(group, 'name')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, groupFieldKey(group, 'name')) ? `step-dishes-quick-group-name-error-${group.local_id}` : undefined" @input="clearRowError(quickDish.local_id, groupFieldKey(group, 'name'))" />
                       <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer shrink-0">
                         <input type="checkbox" :checked="group.min_select > 0" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" @change="group.min_select = $event.target.checked ? 1 : 0" />
                         {{ t("stepDishes.groupRequired") }}
@@ -1433,11 +1453,12 @@
                         {{ t("stepDishes.remove") }}
                       </button>
                     </div>
+                    <p v-if="rowError(quickDish, groupFieldKey(group, 'name'))" :id="`step-dishes-quick-group-name-error-${group.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, groupFieldKey(group, "name")) }}</p>
                     <div v-if="group.options?.length" class="space-y-1.5 ps-1">
                       <div v-for="(opt, optIdx) in group.options" :key="opt.local_id" class="space-y-1.5">
                         <div class="flex items-center gap-2">
-                          <input v-model="opt.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.variantNamePlaceholder')" :placeholder="t('stepDishes.variantNamePlaceholder')" />
-                          <input v-model.number="opt.price_delta" type="number" min="0" step="0.01" class="ui-input w-24 shrink-0" :aria-label="t('stepDishes.extraPricePlaceholder')" :placeholder="t('stepDishes.extraPricePlaceholder')" />
+                          <input v-model="opt.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.variantNamePlaceholder')" :placeholder="t('stepDishes.variantNamePlaceholder')" :aria-invalid="rowError(quickDish, groupOptionFieldKey(group, opt, 'name')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, groupOptionFieldKey(group, opt, 'name')) ? `step-dishes-quick-group-opt-name-error-${opt.local_id}` : undefined" @input="clearRowError(quickDish.local_id, groupOptionFieldKey(group, opt, 'name'))" />
+                          <input v-model.number="opt.price_delta" type="number" min="0" step="0.01" class="ui-input w-24 shrink-0" :aria-label="t('stepDishes.extraPricePlaceholder')" :placeholder="t('stepDishes.extraPricePlaceholder')" :aria-invalid="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_delta')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_delta')) ? `step-dishes-quick-group-opt-price-error-${opt.local_id}` : undefined" @input="clearRowError(quickDish.local_id, groupOptionFieldKey(group, opt, 'price_delta'))" />
                           <button type="button" class="rounded-full border border-slate-700 px-2.5 py-1.5 text-xs text-red-200 hover:border-red-400/60 shrink-0" @click="removeQuickGroupOption(group, optIdx)">
                             {{ t("stepDishes.remove") }}
                           </button>
@@ -1448,11 +1469,15 @@
                         <div class="flex flex-wrap gap-2">
                           <input v-model.trim="opt.sku" type="text" maxlength="64" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
                           <input v-model.trim="opt.barcode" type="text" maxlength="64" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
-                          <input v-model.number="opt.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
-                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                          <input v-model.number="opt.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" :aria-invalid="rowError(quickDish, groupOptionFieldKey(group, opt, 'stock_qty')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, groupOptionFieldKey(group, opt, 'stock_qty')) ? `step-dishes-quick-group-opt-stock-error-${opt.local_id}` : undefined" @input="clearRowError(quickDish.local_id, groupOptionFieldKey(group, opt, 'stock_qty'))" />
+                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" :aria-invalid="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_absolute')) ? 'true' : undefined" :aria-describedby="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_absolute')) ? `step-dishes-quick-group-opt-absolute-error-${opt.local_id}` : undefined" @input="clearRowError(quickDish.local_id, groupOptionFieldKey(group, opt, 'price_absolute'))" />
                           <input v-model.trim="opt.brand" type="text" maxlength="80" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
                           <input v-model.trim="opt.unit_label" type="text" maxlength="40" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                         </div>
+                        <p v-if="rowError(quickDish, groupOptionFieldKey(group, opt, 'name'))" :id="`step-dishes-quick-group-opt-name-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, groupOptionFieldKey(group, opt, "name")) }}</p>
+                        <p v-if="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_delta'))" :id="`step-dishes-quick-group-opt-price-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, groupOptionFieldKey(group, opt, "price_delta")) }}</p>
+                        <p v-if="rowError(quickDish, groupOptionFieldKey(group, opt, 'price_absolute'))" :id="`step-dishes-quick-group-opt-absolute-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, groupOptionFieldKey(group, opt, "price_absolute")) }}</p>
+                        <p v-if="rowError(quickDish, groupOptionFieldKey(group, opt, 'stock_qty'))" :id="`step-dishes-quick-group-opt-stock-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, groupOptionFieldKey(group, opt, "stock_qty")) }}</p>
                       </div>
                     </div>
                     <button type="button" class="rounded-full border border-slate-700/60 px-3 py-1 text-xs text-slate-400 hover:text-slate-200 hover:border-slate-600" @click="addQuickGroupOption(group)">
@@ -2451,8 +2476,30 @@ const clearRowErrorsWithPrefix = (localId, prefix) => {
 // required group whose every combination carries its own stock/SKU/
 // price; re-generating only appends combinations not already there.
 const matrixForm = reactive({ sizes: "", colors: "", skuPrefix: "", stockQty: "", priceAbsolute: "" });
+// Heavy37 A: matrix errors name their field (was toast-only for empty
+// axes; negative stock/price silently clamped to 0 = sold out / free).
+const matrixErrors = reactive({ sizes: "", colors: "", stockQty: "", priceAbsolute: "" });
 
 const generateVariantMatrix = (dish) => {
+  matrixErrors.sizes = "";
+  matrixErrors.colors = "";
+  matrixErrors.stockQty = "";
+  matrixErrors.priceAbsolute = "";
+  if (!String(matrixForm.sizes || "").trim() && !String(matrixForm.colors || "").trim()) {
+    matrixErrors.sizes = t("stepDishes.variantMatrixEmpty");
+    matrixErrors.colors = t("stepDishes.variantMatrixEmpty");
+    return;
+  }
+  if (matrixForm.stockQty !== "" && matrixForm.stockQty != null
+      && (!Number.isInteger(Number(matrixForm.stockQty)) || Number(matrixForm.stockQty) < 0)) {
+    matrixErrors.stockQty = t("stepDishes.variantStockInvalid");
+    return;
+  }
+  if (matrixForm.priceAbsolute !== "" && matrixForm.priceAbsolute != null
+      && Number(matrixForm.priceAbsolute) < 0) {
+    matrixErrors.priceAbsolute = t("stepDishes.extraPriceMin");
+    return;
+  }
   if (!Array.isArray(dish.option_groups)) dish.option_groups = [];
   const groupName = t("stepDishes.variantMatrixGroupName");
   let group = dish.option_groups.find(
@@ -3185,6 +3232,7 @@ const openQuickDishModal = (categoryId = activeCategoryId.value) => {
   resetQuickDish(categoryId);
   quickDishErrors.category = "";
   quickDishErrors.name = "";
+  delete rowErrors[quickDish.local_id];
   quickDishModalOpen.value = true;
   nextTick(() => quickDishNameInputRef.value?.focus());
 };
@@ -3225,6 +3273,16 @@ const quickAddDish = async () => {
   if (name.length < 2) {
     quickDishErrors.name = t("stepDishes.nameMin");
     nextTick(() => quickDishNameInputRef.value?.focus());
+    return;
+  }
+  // Heavy37 A: quick-add bypassed validateDishClient entirely --
+  // negative price/delta/stock, unnamed/duplicate variants and
+  // unnamed groups (silently dropped below) reached persist/close.
+  // Row errors key on quickDish.local_id and render in this modal.
+  if (!validateDishClient(quickDish)) {
+    nextTick(() => {
+      quickDishDialogRef.value?.querySelector('[aria-invalid="true"]')?.focus();
+    });
     return;
   }
   const row = normalize({

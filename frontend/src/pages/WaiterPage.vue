@@ -594,13 +594,14 @@
       <div
         v-if="ratingOrder"
         class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
-        @click.self="ratingOrder = null"
+        @click.self="requestCloseCustomerRating"
       >
         <div
           ref="ratingDialogRef"
           class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
+          :aria-busy="submittingCustRating"
           :aria-label="t('ownerOrders.customerRatingTitle')"
         >
           <!-- Inner form body extracted (RISK FE-2); the shell + focus trap stay here. -->
@@ -609,7 +610,7 @@
             v-model:note="custRatingNote"
             :order="ratingOrder"
             :busy="submittingCustRating"
-            @close="ratingOrder = null"
+            @close="requestCloseCustomerRating"
             @submit="submitCustomerRating"
           />
         </div>
@@ -2273,7 +2274,7 @@ useFocusTrap(billDialogRef, billOrder, { onEscape: () => { billOrder.value = nul
 const ratingOrder = ref(null);
 const ratingDialogRef = ref(null);
 
-useFocusTrap(ratingDialogRef, ratingOrder, { onEscape: () => { ratingOrder.value = null; } });
+useFocusTrap(ratingDialogRef, ratingOrder, { onEscape: () => requestCloseCustomerRating() });
 
 // ── Settle chooser dialog focus trap ───────────────────────────────────────────
 const settleDialogRef = ref(null);
@@ -2610,7 +2611,11 @@ const custRatingScore = ref(0);
 const custRatingNote = ref("");
 const submittingCustRating = ref(false);
 
+// Heavy37 A: backdrop/Escape/cancel while the rating POST is in
+// flight closed the modal; failure then landed with no retry surface.
+const requestCloseCustomerRating = () => { if (!submittingCustRating.value) ratingOrder.value = null; };
 const openCustomerRating = (order) => {
+  if (submittingCustRating.value) return;
   ratingOrder.value = order;
   custRatingScore.value = order.my_customer_rating?.score ?? 0;
   custRatingNote.value = order.my_customer_rating?.note ?? "";
