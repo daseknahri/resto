@@ -6906,14 +6906,14 @@ class MarketplaceMenuView(APIView):
                                             else str(opt.price_delta)),
                                         "price_absolute": (
                                             None if _mkt_hidden
-                                            or opt.price_absolute is None
+                                            or getattr(opt, "price_absolute", None) is None
                                             else str(opt.price_absolute)),
-                                        "sku": opt.sku or "",
-                                        "barcode": opt.barcode or "",
-                                        "brand": opt.brand or "",
-                                        "unit_label": opt.unit_label or "",
-                                        "stock_qty": opt.stock_qty,
-                                        "image_url": opt.image_url or "",
+                                        "sku": getattr(opt, "sku", "") or "",
+                                        "barcode": getattr(opt, "barcode", "") or "",
+                                        "brand": getattr(opt, "brand", "") or "",
+                                        "unit_label": getattr(opt, "unit_label", "") or "",
+                                        "stock_qty": getattr(opt, "stock_qty", None),
+                                        "image_url": getattr(opt, "image_url", "") or "",
                                         "is_available": opt.is_available,
                                     }
                                     for opt in og.options.all()
@@ -6934,31 +6934,31 @@ class MarketplaceMenuView(APIView):
                             "happy_hour": (
                                 None if _mkt_hidden
                                 else _mkt_hh_payload(_mkt_rule)),
-                            "selling_mode": dish.selling_mode or "piece",
+                            "selling_mode": getattr(dish, "selling_mode", None) or "piece",
                             "price_visibility": (
-                                dish.price_visibility or "public"),
+                                getattr(dish, "price_visibility", None) or "public"),
                             "gallery_urls": (
-                                dish.gallery_urls
-                                if isinstance(dish.gallery_urls, list)
+                                getattr(dish, "gallery_urls", None)
+                                if isinstance(getattr(dish, "gallery_urls", None), list)
                                 else []),
                             "unit_step": (
                                 str(dish.unit_step)
-                                if dish.unit_step is not None else None),
+                                if getattr(dish, "unit_step", None) is not None else None),
                             "min_qty": (
                                 str(dish.min_qty)
-                                if dish.min_qty is not None else None),
+                                if getattr(dish, "min_qty", None) is not None else None),
                             "weight_tolerance_pct": (
                                 str(dish.weight_tolerance_pct)
-                                if dish.weight_tolerance_pct is not None
+                                if getattr(dish, "weight_tolerance_pct", None) is not None
                                 else None),
-                            "pack_min_qty": dish.pack_min_qty,
-                            "pack_step_qty": dish.pack_step_qty,
+                            "pack_min_qty": getattr(dish, "pack_min_qty", None),
+                            "pack_step_qty": getattr(dish, "pack_step_qty", None),
                             "stock_on_confirmation": bool(
-                                dish.stock_on_confirmation),
-                            "stock_qty": dish.stock_qty,
+                                getattr(dish, "stock_on_confirmation", False)),
+                            "stock_qty": getattr(dish, "stock_qty", None),
                             "attributes": (
-                                dish.attributes
-                                if isinstance(dish.attributes, dict)
+                                getattr(dish, "attributes", None)
+                                if isinstance(getattr(dish, "attributes", None), dict)
                                 else {}),
                             "currency": dish.currency or "USD",
                             "image_url": dish.image_url or "",
