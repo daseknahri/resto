@@ -106,3 +106,26 @@ export const bustCache = (name) => {
     // ignore
   }
 }
+
+/**
+ * Heavy30-D: purge every private (owner.*) cache entry across all
+ * hosts/locales. Owner payloads carry guest phone/email
+ * (reservations), staff contacts, customer ratings, table QR links
+ * and revenue -- they must not survive sign-out on a shared device.
+ * Public entries (meta, menu.categories) are kept so the storefront
+ * still renders instantly for the next visitor.
+ */
+export const clearPrivateCaches = () => {
+  try {
+    const doomed = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (!key || !key.startsWith(`${PREFIX}:`)) continue
+      const name = key.split(":").slice(3).join(":")
+      if (name.startsWith("owner.")) doomed.push(key)
+    }
+    doomed.forEach((key) => localStorage.removeItem(key))
+  } catch {
+    // ignore
+  }
+}

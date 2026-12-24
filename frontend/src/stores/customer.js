@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import api from "../lib/api";
+import { clearTrackingTokens } from "../lib/trackingToken";
 
 export const useCustomerStore = defineStore("customer", {
   state: () => ({
@@ -61,6 +62,8 @@ export const useCustomerStore = defineStore("customer", {
       } catch {
         // ignore
       }
+      // Heavy30-D: drop guest tracking bearer tokens on logout.
+      clearTrackingTokens();
       this.customer = null;
     },
   },

@@ -1,4 +1,5 @@
 import os
+import re
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -29,10 +30,46 @@ _SENSITIVE_KEYS = frozenset({
 })
 
 
+# Heavy30-D: exact-key matching leaked customer_phone / otp_code /
+# reset_token / x-csrf-token / password_confirmation. Match sensitive
+# fragments anywhere in the key name (separators normalized).
+_SENSITIVE_KEY_FRAGMENTS = (
+    "password", "passwd", "secret", "token", "otp", "pin", "phone",
+    "email", "credential", "signature", "authorization", "cookie",
+    "api_key", "apikey", "session", "backup_code", "totp",
+)
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"\+?\d[\d\s\-]{7,}\d")
+
+
+def _is_sensitive_key(key) -> bool:
+    if not isinstance(key, str):
+        return False
+    lowered = key.lower().replace("-", "_")
+    if lowered in _SENSITIVE_KEYS:
+        return True
+    return any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
+
+
+def _scrub_text(value: str) -> str:
+    """Scrub email / phone shapes from free-text (exception messages,
+    breadcrumb messages) -- key-based scrubbing never sees these."""
+    from config.logging_utils import mask_email
+
+    value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)
+
+    def _phone_repl(match):
+        digits = re.sub(r"\D", "", match.group(0))
+        # 9+ digits = phone-shaped; shorter runs are ids/amounts/dates.
+        return "***" if len(digits) >= 9 else match.group(0)
+
+    return _PHONE_RE.sub(_phone_repl, value)
+
+
 def _scrub_value(key, value):
     from config.logging_utils import redact_url
 
-    if isinstance(key, str) and key.lower() in _SENSITIVE_KEYS:
+    if _is_sensitive_key(key):
         return "***"
     if isinstance(value, dict):
         return {k: _scrub_value(k, v) for k, v in value.items()}
@@ -44,6 +81,8 @@ def _scrub_value(key, value):
             from config.logging_utils import redact_query_string
             return redact_query_string(value)
         return redact_url(value)
+    if isinstance(value, str):
+        return _scrub_text(value)
     return value
 
 

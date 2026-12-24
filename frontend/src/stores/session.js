@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { translate } from "../i18n/translate";
+import { clearPrivateCaches } from "../lib/staleCache";
 
 const extractErrorMessage = extractApiErrorMessage;  // shared canonical extractor (lib/api)
 
@@ -124,6 +125,9 @@ export const useSessionStore = defineStore("session", {
       } catch {
         // keep local clear even if API fails
       } finally {
+        // Heavy30-D: owner PII in localStorage must not survive
+        // sign-out on a shared device.
+        clearPrivateCaches();
         this.clear();
       }
     },

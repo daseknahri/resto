@@ -14,7 +14,7 @@ import zipfile
 # Sheets when the CSV is opened.  Prefix such values with a single-quote so
 # the spreadsheet treats them as plain text.  The single-quote is transparent
 # in most viewers and does not alter the raw CSV bytes meaningfully.
-_CSV_FORMULA_TRIGGERS = frozenset({"=", "+", "-", "@", "\t", "\r"})
+_CSV_FORMULA_TRIGGERS = frozenset({"=", "+", "-", "@", "\t", "\r", "|", "%"})
 
 
 def _csv_safe(value) -> str:
@@ -25,7 +25,11 @@ def _csv_safe(value) -> str:
     force a text interpretation without cluttering the visible cell content.
     """
     s = str(value) if value is not None else ""
-    if s and s[0] in _CSV_FORMULA_TRIGGERS:
+    # Heavy30-D: spreadsheets trim leading whitespace before deciding a
+    # cell is a formula, so " =2+5" / " @SUM(...)" must be prefixed too
+    # (checking only s[0] let whitespace-padded formulas through).
+    stripped = s.lstrip(" \t\r\n")
+    if stripped and stripped[0] in _CSV_FORMULA_TRIGGERS:
         return "\t" + s
     return s
 
@@ -1647,7 +1651,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         filename = f"{self._safe_filename_token(table.label, fallback='table')}-qr.png"
         response = HttpResponse(png_bytes, content_type="image/png")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        response["Cache-Control"] = "private, max-age=300"
+        response["Cache-Control"] = "private, no-store"
         return response
 
     @action(detail=False, methods=["get"], url_path="qr-export")
@@ -1692,7 +1696,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
-            response["Cache-Control"] = "private, max-age=300"
+            response["Cache-Control"] = "private, no-store"
             return response
 
         csv_buffer = StringIO()
@@ -1716,7 +1720,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         filename = f"{tenant_slug}-qr-export.zip"
         response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        response["Cache-Control"] = "private, max-age=300"
+        response["Cache-Control"] = "private, no-store"
         return response
 
 
@@ -2286,6 +2290,7 @@ class OwnerAnalyticsExportView(APIView):
         filename = f"analytics_{days}d.csv"
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
 
         writer = csv.writer(response)
         writer.writerow(["date", "event_type", "count"])
@@ -16085,6 +16090,7 @@ class OwnerOrderExportView(APIView):
 
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         response["X-Kepoli-Export-Total"] = str(total_count)
         response["X-Kepoli-Export-Truncated"] = "true" if truncated else "false"
         # Prepend the UTF-8 BOM (\xef\xbb\xbf) so Excel on Windows opens the
@@ -16944,6 +16950,7 @@ class OwnerZReportView(APIView):
 
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         response.write("\xef\xbb\xbf")  # UTF-8 BOM for Excel
 
         writer = csv.writer(response)
@@ -16991,7 +16998,7 @@ class OwnerZReportView(APIView):
         # By-staff section
         writer.writerow(["staff", "name", "orders", "collected_cash", "collected_wallet", "collected_card"])
         for row in data["by_staff"]:
-            writer.writerow(["staff", row["name"], row["orders"], row["collected_cash"], row["collected_wallet"], row.get("collected_card", "0.00")])
+            writer.writerow(["staff", _csv_safe(row["name"]), row["orders"], row["collected_cash"], row["collected_wallet"], row.get("collected_card", "0.00")])
         writer.writerow([])
 
         # Voids section
@@ -17004,7 +17011,7 @@ class OwnerZReportView(APIView):
                 item["qty"],
                 item["line_total"],
                 _csv_safe(item["reason"]),
-                item["voided_by"] or "",
+                _csv_safe(item["voided_by"] or ""),
             ])
         writer.writerow([])
 
@@ -17018,7 +17025,7 @@ class OwnerZReportView(APIView):
                 item["qty"],
                 item["line_total"],
                 _csv_safe(item["reason"]),
-                item["comped_by"] or "",
+                _csv_safe(item["comped_by"] or ""),
             ])
 
         return response
@@ -18075,6 +18082,7 @@ class OwnerRatingListView(APIView):
             ])
         response = HttpResponse(output.getvalue(), content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="ratings.csv"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
 
@@ -18473,6 +18481,7 @@ class OwnerInvoiceView(APIView):
         filename = f"invoice-INV-{upgrade_req.id:05d}.pdf"
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
 
@@ -18646,6 +18655,7 @@ class OwnerCommissionStatementView(APIView):
             filename = f"commission-{_slug}-{year}-{month:02d}-provisional.pdf"
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
     def post(self, request, *args, **kwargs):
@@ -18941,6 +18951,7 @@ class OwnerDataExportView(APIView):
             content_type="application/json",
         )
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
 
@@ -19611,6 +19622,7 @@ class OwnerCustomerListView(APIView):
             from django.http import HttpResponse
             response = HttpResponse(buf.getvalue(), content_type="text/csv")
             response["Content-Disposition"] = 'attachment; filename="customers.csv"'
+            response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
             return response
 
         # ── 10b. Pagination (JSON path only; CSV always returns full list) ──────
@@ -24529,6 +24541,7 @@ class OwnerFiscalReceiptPdfView(APIView):
         response["Content-Disposition"] = (
             f'attachment; filename="facture-{receipt.display_number}.pdf"'
         )
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
 

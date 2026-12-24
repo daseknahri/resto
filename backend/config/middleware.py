@@ -22,22 +22,30 @@ def _origin_allowed(origin: str) -> bool:
     if origin in getattr(settings, "CORS_ALLOWED_ORIGINS", []):
         return True
     for pattern in getattr(settings, "CORS_ALLOWED_ORIGIN_REGEXES", []):
-        if re.match(pattern, origin):
+        # Heavy30-D: fullmatch, not match -- an unanchored pattern must
+        # not prefix-match https://a.example.com.evil.com.
+        if re.fullmatch(pattern, origin):
             return True
     return False
 
 
 def _set_cors_headers(response, request):
     origin = request.META.get("HTTP_ORIGIN", "")
+    # Heavy30-D: preflight allowances only for an allowed origin (the
+    # old code reflected Allow-Methods/Allow-Headers to any origin),
+    # and Vary: Origin is appended, never clobbering an existing Vary.
     if _origin_allowed(origin):
         response["Access-Control-Allow-Origin"] = origin
         response["Access-Control-Allow-Credentials"] = "true"
-        response["Vary"] = "Origin"
-    if request.method == "OPTIONS":
-        response["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-        request_headers = request.META.get("HTTP_ACCESS_CONTROL_REQUEST_HEADERS", "")
-        if request_headers:
-            response["Access-Control-Allow-Headers"] = request_headers
+        vary = [v.strip() for v in response.get("Vary", "").split(",") if v.strip()]
+        if "Origin" not in vary:
+            vary.append("Origin")
+        response["Vary"] = ", ".join(vary)
+        if request.method == "OPTIONS":
+            response["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            request_headers = request.META.get("HTTP_ACCESS_CONTROL_REQUEST_HEADERS", "")
+            if request_headers:
+                response["Access-Control-Allow-Headers"] = request_headers
     return response
 
 
