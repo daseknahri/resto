@@ -790,19 +790,46 @@ def _idem_norm_int(value, default=0):
     # Next36 B fresh: int() truncated a float lane (qty 1.9 -> 1,
     # redeem 0.9 -> 0) and bool read as the default, so a replay
     # with a changed garbage lane fingerprinted as the clean order.
-    # Garbage fingerprints as a distinct negative sentinel (option
-    # ids filter >= 0, so it can never join a clean set); integral
+    # Garbage fingerprints as a distinct negative sentinel; integral
     # floats / digit strings keep matching their int spelling.
+    # Heavy30 B: a garbage STRING lane ("1.0", a 5000-digit qty that
+    # trips int conversion) fell back to the clean default and
+    # aliased the clean order -- sentinel it too. Only an absent
+    # lane (None / "") reads as the default.
+    if value is None or value == "":
+        return default
     if isinstance(value, bool) or isinstance(value, (list, tuple, dict)):
         return -1_000_000 - _idem_bad_lane_hash(value)
     if isinstance(value, float):
         if value.is_integer():
             return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
+    if isinstance(value, str) and len(value.strip()) > 18:
+        return -1_000_000 - _idem_bad_lane_hash(value)
     try:
         return int(value)
     except (TypeError, ValueError):
-        return default
+        return -1_000_000 - _idem_bad_lane_hash(value)
+
+
+def _idem_norm_qty_decimal(value) -> str:
+    """Heavy30 B: the weight-kg lane was missing from the checkout
+    fingerprint, so a same-key replay at 2kg returned the 0.5kg
+    order (and its price). Canonicalise like parse_qty_decimal
+    (0..999, gram precision); garbage fingerprints distinctly."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return f"bad:{value!r}"
+    try:
+        amount = Decimal(str(value).strip())
+        if not amount.is_finite() or amount < 0 or amount > 999 \
+                or amount != amount.quantize(Decimal("0.001")):
+            return f"bad:{value!r}"
+    except Exception:
+        return f"bad:{value!r}"
+    return str(amount.normalize()) if amount else "0"
 
 
 def _idem_bad_lane_hash(value) -> int:
@@ -851,7 +878,13 @@ def _idem_norm_coord(value) -> str:
         return str(value or "")
     if not coord.is_finite():
         return str(value or "")
-    return str(coord.quantize(Decimal("0.000001")))
+    try:
+        # Heavy30 B: quantize("1e999") raised InvalidOperation out
+        # of the fingerprint -- a 500 before the serializer could
+        # refuse the coordinate. Fingerprint it distinctly.
+        return str(coord.quantize(Decimal("0.000001")))
+    except Exception:
+        return f"bad:{value!r}"
 
 
 def _idem_norm_token(value) -> str:
@@ -892,22 +925,38 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
     """
     data = data if isinstance(data, dict) else {}
     items = []
-    for entry in data.get("items") or []:
+    _raw_items = data.get("items")
+    if _raw_items is not None and not isinstance(_raw_items, (list, tuple)):
+        # Heavy30 B: items=5 crashed the fingerprint (500) before
+        # the serializer could 400 it. Fingerprint it distinctly.
+        items.append(["bad-items", repr(_raw_items)])
+        _raw_items = []
+    for entry in _raw_items or []:
         if not isinstance(entry, dict):
             items.append([str(entry)])
             continue
-        option_ids = sorted({
-            _idem_norm_int(o, -1) for o in (entry.get("option_ids") or [])
-            if _idem_norm_int(o, -1) >= 0
-        })
+        _raw_options = entry.get("option_ids")
+        if _raw_options is None:
+            option_ids = []
+        elif not isinstance(_raw_options, (list, tuple)):
+            option_ids = [-1_000_000 - _idem_bad_lane_hash(_raw_options)]
+        else:
+            # Heavy30 B: garbage option ids were filtered OUT, so
+            # [3, 1.9] fingerprinted as the clean [3] order.
+            option_ids = sorted({
+                _idem_norm_int(o, -1) for o in _raw_options
+            })
         items.append([
             str(entry.get("slug") or entry.get("dish_slug") or "").strip(),
             _idem_norm_int(entry.get("qty"), 1),
             option_ids,
             _idem_norm_text(entry.get("note")),
             _idem_norm_int(entry.get("seat"), 0),
-            entry.get("course") if isinstance(entry.get("course"), int)
-            and not isinstance(entry.get("course"), bool) else None,
+            # Heavy30 B: bind the weight lane; course respelling
+            # ("2", accepted by the serializer) matches course 2.
+            _idem_norm_qty_decimal(entry.get("qty_decimal")),
+            _idem_norm_int(entry.get("course"), -1)
+            if entry.get("course") is not None else None,
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
     canonical = {
@@ -923,7 +972,15 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_address": _idem_norm_text(data.get("delivery_address")),
         "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
         "payment_method": _idem_norm_text(data.get("payment_method")),
-        "guest_cod": data.get("guest_cod") in (True, "true", "1", 1),
+        # Heavy30 B: lane semantics differ -- direct checkout
+        # honours only boolean True for guest_cod/promo_opt_out,
+        # marketplace honours the string guest spelling and
+        # ignores promo_opt_out. The fingerprint must match the
+        # lane, or a changed payload aliases the first order.
+        "guest_cod": (
+            data.get("guest_cod") in (True, "true", "1", 1)
+            if str(source or "direct") == "marketplace"
+            else data.get("guest_cod") is True),
         # Next15 B: only a real True is wallet-on; "false"/1/list
         # fingerprint as off (and are refused at checkout).
         "use_wallet": data.get("use_wallet") is True,
@@ -946,7 +1003,9 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
         "locale": _idem_norm_text(data.get("locale")),
-        "promo_opt_out": data.get("promo_opt_out") in (True, "true", "1", 1),
+        "promo_opt_out": (
+            False if str(source or "direct") == "marketplace"
+            else data.get("promo_opt_out") is True),
         "fired_course": (
             _idem_norm_int(data.get("fired_course"), 0)
             if data.get("fired_course") is not None else None),

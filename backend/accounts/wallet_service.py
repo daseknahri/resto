@@ -189,6 +189,19 @@ def _money(value) -> Decimal:
     return amount.quantize(_CENT)
 
 
+def _bounded_text(value, max_length):
+    """Heavy30 B: stored reference/note must fit their columns.
+
+    The fingerprint binds the FULL reference, so truncating the
+    stored copy is replay-safe for fingerprinted rows -- while an
+    unbounded copy overflowed varchar(100)/(200) as a 500 (a
+    160-char counter-top-up reference, a long dish name in a void
+    note). Legacy blank-fingerprint rows could never have stored
+    an overlong reference, so no true retry breaks.
+    """
+    return str(value or "")[:max_length]
+
+
 def _coerce_id(value, what):
     """R13-G4 (L-3): coerce a caller-supplied id to int at the service entry.
 
@@ -460,9 +473,9 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
         balance_after=new_balance,
         idempotency_key=idempotency_key or None,
         idempotency_fingerprint=_fp if idempotency_key else "",
-        reference=reference or "",
+        reference=_bounded_text(reference, 100),
         tenant_id=tenant_id,
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency=currency,
         vertical=vertical,
     )
@@ -565,9 +578,9 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
         balance_after=new_balance,
         idempotency_key=idempotency_key or None,
         idempotency_fingerprint=_fp if idempotency_key else "",
-        reference=reference or "",
+        reference=_bounded_text(reference, 100),
         tenant_id=tenant_id,
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency=currency,
         vertical=vertical,
     )
@@ -647,8 +660,8 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
         actor_user_id=actor_user_id,
         idempotency_key=idempotency_key or None,
         idempotency_fingerprint=_fp if idempotency_key else "",
-        reference=reference or "",
-        note=note or "",
+        reference=_bounded_text(reference, 120),
+        note=_bounded_text(note, 200),
         currency=currency,
     )
 
@@ -775,8 +788,8 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         actor_user_id=actor_user_id,
         idempotency_key=idempotency_key or None,
         idempotency_fingerprint=_fp if idempotency_key else "",
-        reference=reference or "",
-        note=note or "",
+        reference=_bounded_text(reference, 120),
+        note=_bounded_text(note, 200),
         currency=currency,
     )
     wallet_tx = WalletTransaction.objects.create(
@@ -786,9 +799,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
         balance_after=new_wallet,
         idempotency_key=(f"{idempotency_key}:w" if idempotency_key else None),
         idempotency_fingerprint=_fp if idempotency_key else "",
-        reference=reference or "",
+        reference=_bounded_text(reference, 100),
         tenant_id=tenant_id,
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency=currency,
         vertical=vertical,
     )
@@ -919,7 +932,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         idempotency_key=idempotency_key or None,
         idempotency_fingerprint=_fp if idempotency_key else "",
         reference=f"to:{recipient_id}",
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency=currency,
     )
     in_tx = WalletTransaction.objects.create(
@@ -931,7 +944,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
         idempotency_key=(f"{idempotency_key}:in" if idempotency_key else None),
         idempotency_fingerprint=_fp if idempotency_key else "",
         reference=f"from:{sender_id}",
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency=currency,
     )
     return out_tx, in_tx
@@ -1460,8 +1473,8 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         actor_user_id=platform_actor_user_id,
         idempotency_key=idempotency_key,
         idempotency_fingerprint=_fp,
-        reference=reference or "",
-        note=note or "",
+        reference=_bounded_text(reference, 120),
+        note=_bounded_text(note, 200),
         currency="MAD",
     )
     wallet_tx = WalletTransaction.objects.create(
@@ -1471,9 +1484,9 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
         balance_after=new_wallet,
         idempotency_key=f"{idempotency_key}:w",
         idempotency_fingerprint=_fp,
-        reference=reference or "",
+        reference=_bounded_text(reference, 100),
         tenant_id=None,
-        note=note or "",
+        note=_bounded_text(note, 200),
         currency="MAD",
     )
     return platform_tx, wallet_tx
@@ -1787,8 +1800,11 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         _assert_replay_payload(
             existing, _fp, "commission settle",
             amount=requested, allow_clamped=True)
+        # Heavy30 B: the stored reference is truncated at 120;
+        # comparing the full reference made an exact long-reference
+        # retry mismatch. The fingerprint binds the full payload.
         if str(existing.reference or "").strip() not in (
-                "", f"settlement:{reference}"):
+                "", f"settlement:{reference}"[:120]):
             raise _idempotency_mismatch("commission settle")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
@@ -1907,7 +1923,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
             existing, _fp, "commission settle reversal",
             amount=amount, allow_clamped=True)
         if str(existing.reference or "").strip() not in (
-                "", f"settlement-rev:{reference}"):
+                "", f"settlement-rev:{reference}"[:120]):
             raise _idempotency_mismatch("commission settle reversal")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
