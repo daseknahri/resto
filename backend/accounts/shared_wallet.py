@@ -24,6 +24,7 @@ from .models import Customer, OwnerSettlementPayout, SharedWalletEntry
 from .wallet_service import (
     WalletError,
     WalletRealMoneyDisabled,
+    _coerce_id,
     credit_wallet,
     debit_wallet,
     wallet_real_money_enabled,
@@ -90,11 +91,18 @@ def _require_enabled():
 
 
 def _require_p2_tenant(tenant_id):
+    # Next56 C fresh: the raw id was looked up directly, so a
+    # Decimal/float truncated onto another tenant and an
+    # Arabic-digit string mapped onto a real one. Strict int4
+    # tenant id (journal tenant column), digit strings
+    # canonicalise; returns the clean id for callers.
+    tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
     from tenancy.menu_only import tenant_product_code
     from tenancy.models import Tenant
     tenant = Tenant.objects.filter(pk=tenant_id).first()
     if tenant is None or tenant_product_code(tenant) == "menu_whatsapp":
         raise WalletError("wallet is not available on the menu+WhatsApp product")
+    return tenant_id
 
 
 def _post(group_key, kind, legs, *, customer_id=None, tenant_id=None,
@@ -127,6 +135,11 @@ def _audit(action, tenant_id, actor_user_id, metadata):
 
 
 def owner_settlement_balance(tenant_id):
+    # Next56 C fresh: ungated reader filtered on the raw tenant
+    # id -- Decimal/float truncated onto another tenant's
+    # settlement balance, bool read as tenant 1, Arabic-digit
+    # string mapped, huge id overflowed. Strict int4 only.
+    tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
     total = SharedWalletEntry.objects.filter(
         tenant_id=tenant_id, account=SharedWalletEntry.Account.OWNER,
     ).aggregate(s=Sum("signed_amount"))["s"]
@@ -137,7 +150,10 @@ def owner_settlement_balance(tenant_id):
 def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
                   idempotency_key, reference="", note=""):
     _require_enabled()
-    _require_p2_tenant(tenant_id)
+    tenant_id = _require_p2_tenant(tenant_id)
+    customer_id = _coerce_id(customer_id, "customer")
+    actor_user_id = _coerce_id(actor_user_id, "actor",
+                               limit=2 ** 31 - 1, optional=True)
     amount = _amount(amount)
     _existing = SharedWalletEntry.objects.filter(
         group_key=idempotency_key,
@@ -179,6 +195,8 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
 def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference=""):
     """Journal legs for a wallet order payment (called by debit hook)."""
     _require_enabled()
+    tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("order payment amount must be positive")
@@ -190,6 +208,8 @@ def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference="
 
 def post_refund(*, tenant_id, customer_id, amount, group_key, reference=""):
     _require_enabled()
+    tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("refund amount must be positive")
@@ -211,7 +231,10 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     an owner can never debit a client wallet at will.
     """
     _require_enabled()
-    _require_p2_tenant(tenant_id)
+    tenant_id = _require_p2_tenant(tenant_id)
+    customer_id = _coerce_id(customer_id, "customer")
+    actor_user_id = _coerce_id(actor_user_id, "actor",
+                               limit=2 ** 31 - 1, optional=True)
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
@@ -273,9 +296,11 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
     # payout + journal (licence gate first, above). The journal
     # group_key is payout:<key> at max_length 160, so the key bound
     # is 153. Refuse before any lookup or mutation.
-    if isinstance(tenant_id, bool) or not isinstance(tenant_id, int) \
-            or tenant_id <= 0:
-        raise WalletError("invalid tenant_id")
+    # Next56 C fresh: no int4 bound, so a huge tenant id reached
+    # the IntegerField journal/payout columns and overflowed.
+    tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
+    actor_user_id = _coerce_id(actor_user_id, "actor",
+                               limit=2 ** 31 - 1, optional=True)
     if not (isinstance(idempotency_key, str)
             and idempotency_key.strip()
             and len(idempotency_key.strip()) <= 153):
