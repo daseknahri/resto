@@ -693,6 +693,8 @@
                         type="time"
                         class="ui-input w-32 border-slate-700"
                         :aria-label="t('stepDishes.availabilityFrom')"
+                        :aria-invalid="rowError(editingDish, 'availability_schedule') ? 'true' : undefined"
+                        :aria-describedby="rowError(editingDish, 'availability_schedule') ? `step-dishes-availability-error-${editingDish.local_id}` : undefined"
                       />
                     </div>
                     <div class="space-y-1">
@@ -702,6 +704,8 @@
                         type="time"
                         class="ui-input w-32 border-slate-700"
                         :aria-label="t('stepDishes.availabilityTo')"
+                        :aria-invalid="rowError(editingDish, 'availability_schedule') ? 'true' : undefined"
+                        :aria-describedby="rowError(editingDish, 'availability_schedule') ? `step-dishes-availability-error-${editingDish.local_id}` : undefined"
                       />
                     </div>
                     <p class="pb-1 text-[10px] text-slate-600">{{ t("stepDishes.availabilityTimeHint") }}</p>
@@ -805,8 +809,8 @@
                     <img v-if="option.image_url" :src="option.image_url" alt="" loading="lazy" decoding="async" class="h-8 w-8 rounded-lg border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
                     <input v-model.trim="option.image_url" type="url" class="ui-input w-40 border-slate-700" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
                   </span>
-                  <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24 border-slate-700" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
-                  <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                  <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24 border-slate-700" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" :aria-invalid="rowError(editingDish, optionFieldKey(option, 'stock_qty')) ? 'true' : undefined" :aria-describedby="rowError(editingDish, optionFieldKey(option, 'stock_qty')) ? `step-dishes-opt-stock-error-${option.local_id}` : undefined" @input="clearRowError(editingDish.local_id, optionFieldKey(option, 'stock_qty'))" />
+                  <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" :aria-invalid="rowError(editingDish, optionFieldKey(option, 'price_absolute')) ? 'true' : undefined" :aria-describedby="rowError(editingDish, optionFieldKey(option, 'price_absolute')) ? `step-dishes-opt-absolute-error-${option.local_id}` : undefined" @input="clearRowError(editingDish.local_id, optionFieldKey(option, 'price_absolute'))" />
                   <input v-model.trim="option.brand" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
                   <input v-model.trim="option.unit_label" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                   <label class="inline-flex items-center gap-2 text-xs text-slate-300">
@@ -821,6 +825,8 @@
                 <p v-if="rowError(editingDish, optionFieldKey(option, 'name'))" :id="`step-dishes-opt-name-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(editingDish, optionFieldKey(option, "name")) }}</p>
                 <p v-if="rowError(editingDish, optionFieldKey(option, 'price_delta'))" :id="`step-dishes-opt-price-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(editingDish, optionFieldKey(option, "price_delta")) }}</p>
                 <p v-if="rowError(editingDish, optionFieldKey(option, 'max_select'))" :id="`step-dishes-opt-maxselect-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(editingDish, optionFieldKey(option, "max_select")) }}</p>
+                <p v-if="rowError(editingDish, optionFieldKey(option, 'price_absolute'))" :id="`step-dishes-opt-absolute-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(editingDish, optionFieldKey(option, "price_absolute")) }}</p>
+                <p v-if="rowError(editingDish, optionFieldKey(option, 'stock_qty'))" :id="`step-dishes-opt-stock-error-${option.local_id}`" class="mt-1 text-xs text-red-300" role="alert">{{ rowError(editingDish, optionFieldKey(option, "stock_qty")) }}</p>
               </div>
             </div>
             <p v-else class="text-xs text-slate-500">{{ t("stepDishes.noVariants") }}</p>
@@ -883,9 +889,12 @@
                           type="text"
                           :value="localizedGroupNameValue(group, dishFieldLocales.groupName)"
                           class="ui-input w-full"
+                          :class="rowError(editingDish, groupFieldKey(group, 'name')) ? 'border-red-400' : ''"
                           :aria-label="t('stepDishes.groupNamePlaceholder')"
                           :placeholder="t('stepDishes.groupNamePlaceholder')"
-                          @input="setLocalizedGroupNameValue(group, dishFieldLocales.groupName, $event.target.value)"
+                          :aria-invalid="rowError(editingDish, groupFieldKey(group, 'name')) ? 'true' : undefined"
+                          :aria-describedby="rowError(editingDish, groupFieldKey(group, 'name')) ? `step-dishes-group-name-error-${group.local_id}` : undefined"
+                          @input="setLocalizedGroupNameValue(group, dishFieldLocales.groupName, $event.target.value); clearRowError(editingDish.local_id, groupFieldKey(group, 'name'))"
                         />
                         <p v-if="rowError(editingDish, groupFieldKey(group, 'name'))" :id="`step-dishes-group-name-error-${group.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupFieldKey(group, "name")) }}</p>
                       </div>
@@ -907,6 +916,9 @@
                             min="1"
                             class="ui-input w-16 border-slate-700 text-xs"
                             :aria-label="t('stepDishes.groupMaxSelect')"
+                            :aria-invalid="rowError(editingDish, groupFieldKey(group, 'max_select')) ? 'true' : undefined"
+                            :aria-describedby="rowError(editingDish, groupFieldKey(group, 'max_select')) ? `step-dishes-group-max-error-${group.local_id}` : undefined"
+                            @input="clearRowError(editingDish.local_id, groupFieldKey(group, 'max_select'))"
                           />
                           <p v-if="rowError(editingDish, groupFieldKey(group, 'max_select'))" :id="`step-dishes-group-max-error-${group.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupFieldKey(group, "max_select")) }}</p>
                         </div>
@@ -952,9 +964,12 @@
                             type="text"
                             :value="localizedGroupOptionNameValue(opt, dishFieldLocales.groupOptionName)"
                             class="ui-input flex-1 min-w-0"
+                            :class="rowError(editingDish, groupOptionFieldKey(group, opt, 'name')) ? 'border-red-400' : ''"
                             :aria-label="t('stepDishes.variantNamePlaceholder')"
                             :placeholder="t('stepDishes.variantNamePlaceholder')"
-                            @input="setLocalizedGroupOptionNameValue(opt, dishFieldLocales.groupOptionName, $event.target.value)"
+                            :aria-invalid="rowError(editingDish, groupOptionFieldKey(group, opt, 'name')) ? 'true' : undefined"
+                            :aria-describedby="rowError(editingDish, groupOptionFieldKey(group, opt, 'name')) ? `step-dishes-group-opt-name-error-${opt.local_id}` : undefined"
+                            @input="setLocalizedGroupOptionNameValue(opt, dishFieldLocales.groupOptionName, $event.target.value); clearRowError(editingDish.local_id, groupOptionFieldKey(group, opt, 'name'))"
                           />
                           <input
                             v-model.number="opt.price_delta"
@@ -964,6 +979,9 @@
                             class="ui-input w-24 shrink-0"
                             :aria-label="t('stepDishes.extraPricePlaceholder')"
                             :placeholder="t('stepDishes.extraPricePlaceholder')"
+                            :aria-invalid="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta')) ? 'true' : undefined"
+                            :aria-describedby="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta')) ? `step-dishes-group-opt-price-error-${opt.local_id}` : undefined"
+                            @input="clearRowError(editingDish.local_id, groupOptionFieldKey(group, opt, 'price_delta'))"
                           />
                           <button type="button" class="rounded border border-slate-700 px-1.5 py-1 text-xs text-slate-400 hover:border-slate-500 disabled:opacity-30 shrink-0" :disabled="!canMoveGroupOptionUp(group, optIdx)" :aria-label="t('common.moveUp')" @click="moveGroupOption(group, optIdx, -1)">↑</button>
                           <button type="button" class="rounded border border-slate-700 px-1.5 py-1 text-xs text-slate-400 hover:border-slate-500 disabled:opacity-30 shrink-0" :disabled="!canMoveGroupOptionDown(group, optIdx)" :aria-label="t('common.moveDown')" @click="moveGroupOption(group, optIdx, 1)">↓</button>
@@ -980,7 +998,7 @@
                           <input v-model.trim="opt.sku" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
                           <input v-model.trim="opt.barcode" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
                           <input v-model.number="opt.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
-                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" :aria-invalid="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_absolute')) ? 'true' : undefined" :aria-describedby="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_absolute')) ? `step-dishes-group-opt-absolute-error-${opt.local_id}` : undefined" @input="clearRowError(editingDish.local_id, groupOptionFieldKey(group, opt, 'price_absolute'))" />
                           <span class="inline-flex items-center gap-1.5">
                             <img v-if="opt.image_url" :src="opt.image_url" alt="" loading="lazy" decoding="async" class="h-8 w-8 rounded-lg border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
                             <input v-model.trim="opt.image_url" type="url" class="ui-input w-40" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
@@ -994,6 +1012,8 @@
                         </div>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'name'))" :id="`step-dishes-group-opt-name-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "name")) }}</p>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta'))" :id="`step-dishes-group-opt-price-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "price_delta")) }}</p>
+                        <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_absolute'))" :id="`step-dishes-group-opt-absolute-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "price_absolute")) }}</p>
+                        <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'stock_qty'))" :id="`step-dishes-group-opt-stock-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "stock_qty")) }}</p>
                       </div>
                     </div>
 

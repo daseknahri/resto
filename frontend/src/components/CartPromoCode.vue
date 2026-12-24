@@ -16,7 +16,7 @@
               : t('ownerPromotions.typeFreeDelivery') }}
         </p>
       </div>
-      <button type="button" class="ui-touch-target shrink-0 px-2 text-[11px] text-slate-400 hover:text-red-300 transition-colors" @click="emit('remove')">
+      <button type="button" class="ui-touch-target shrink-0 px-2 text-[11px] text-slate-400 hover:text-red-300 transition-colors disabled:opacity-50" :disabled="busy" @click="emit('remove')">
         {{ t('cartPage.promoRemove') }}
       </button>
     </div>
@@ -26,6 +26,7 @@
         type="button"
         class="ui-touch-target flex items-center gap-1.5 px-1 text-xs font-medium text-slate-400 hover:text-[var(--color-secondary)] transition-colors"
         :aria-expanded="promoOpen"
+        :disabled="busy"
         @click="emit('toggle-open')"
       >
         <AppIcon name="tag" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -41,6 +42,7 @@
           class="ui-input flex-1 uppercase text-sm"
           :aria-label="t('cartPage.promoCodeLabel')"
           :placeholder="t('cartPage.promoPlaceholder')"
+          :disabled="busy || promoChecking"
           :aria-invalid="promoError ? 'true' : undefined"
           :aria-describedby="promoError ? 'cart-promo-error' : undefined"
           @keyup.enter="emit('apply')"
@@ -48,7 +50,7 @@
         />
         <button
           class="ui-touch-target inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-600 bg-slate-800/60 px-3 text-xs font-semibold text-slate-300 hover:border-indigo-500/60 hover:text-indigo-300 transition-colors disabled:opacity-50"
-          :disabled="promoChecking || !promoCode.trim()"
+          :disabled="busy || promoChecking || !promoCode.trim()"
           :aria-busy="promoChecking"
           @click="emit('apply')"
         >
@@ -86,6 +88,8 @@ defineProps({
   promoCode: { type: String, default: '' },
   /** True while the parent is checking the code against the backend. */
   promoChecking: { type: Boolean, default: false },
+  /** Heavy36 A: an order/handoff is in flight -- promo locked. */
+  busy: { type: Boolean, default: false },
   /** Validation/check error message to show under the input. */
   promoError: { type: String, default: '' },
 });

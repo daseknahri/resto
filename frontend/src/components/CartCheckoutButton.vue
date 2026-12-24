@@ -1,7 +1,7 @@
 <template>
   <button
     class="ui-btn-outline w-full justify-center py-2.5 text-sm font-semibold"
-    :disabled="busy"
+    :disabled="busy || disabled"
     :aria-busy="busy"
     @click="emit('checkout')"
   >
@@ -23,6 +23,8 @@ import AppIcon from './AppIcon.vue';
 defineProps({
   /** Whether the checkout request is in flight (processingCheckout). */
   busy: { type: Boolean, default: false },
+  /** Heavy36 A: parent cross-action gate (place/WhatsApp in flight). */
+  disabled: { type: Boolean, default: false },
   /** The button label (the parent's processingCheckout-aware label, verbatim). */
   label: { type: String, default: '' },
 });

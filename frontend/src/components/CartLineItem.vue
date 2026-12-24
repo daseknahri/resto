@@ -18,11 +18,11 @@
       </div>
       <!-- Stepper pill -->
       <div class="inline-flex shrink-0 items-center rounded-full border border-slate-700/60 bg-slate-900/60">
-        <QtyStepperButton :aria-label="t('cartPage.decreaseQuantity')" @click="emit('decrement')">
+        <QtyStepperButton :aria-label="t('cartPage.decreaseQuantity')" :disabled="busy" @click="emit('decrement')">
           <span class="text-base leading-none" aria-hidden="true">−</span>
         </QtyStepperButton>
         <span class="min-w-7 px-1 text-center text-sm font-bold text-slate-100 select-none tabular-nums" aria-live="polite">{{ item.qty_decimal != null ? `${formatWeightQty(item.qty_decimal)} kg` : item.qty }}</span>
-        <QtyStepperButton :aria-label="t('cartPage.increaseQuantity')" @click="emit('increment')">
+        <QtyStepperButton :aria-label="t('cartPage.increaseQuantity')" :disabled="busy" @click="emit('increment')">
           <span class="text-base leading-none" aria-hidden="true">+</span>
         </QtyStepperButton>
       </div>
@@ -34,11 +34,13 @@
             v-if="editable"
             class="ui-tap-expand px-2 py-1 text-[11px] text-slate-500 hover:text-[var(--color-secondary)] transition-colors focus-visible:text-[var(--color-secondary)] focus:outline-none rounded-md"
             :aria-label="`${t('cartPage.editItem')} ${item.name}`"
+            :disabled="busy"
             @click="emit('edit')"
           >{{ t('cartPage.editItem') }}</button>
           <button
             class="ui-tap-expand px-2 py-1 text-[11px] text-slate-500 hover:text-red-400 transition-colors focus-visible:text-red-400 focus:outline-none rounded-md"
             :aria-label="`${t('cartPage.remove')} ${item.name}`"
+            :disabled="busy"
             @click="emit('remove')"
           >{{ t('cartPage.remove') }}</button>
         </div>
@@ -70,6 +72,8 @@ defineProps({
   index: { type: Number, default: 0 },
   /** Whether this line can be edited (isLineEditable(item)). */
   editable: { type: Boolean, default: false },
+  /** Heavy36 A: an order/handoff is in flight -- line mutations locked. */
+  busy: { type: Boolean, default: false },
   /** Currency formatter (amount) => string, owned by the parent. */
   formatPrice: { type: Function, required: true },
 });
