@@ -6,6 +6,7 @@
       class="fixed inset-0 z-[3000] flex flex-col bg-slate-950/98 backdrop-blur"
       role="dialog"
       aria-modal="true"
+      :aria-busy="submitting"
       aria-labelledby="waiter-new-order-title"
     >
       <!-- Header bar -->
@@ -19,6 +20,7 @@
         <button
           class="ui-press ui-touch-target flex items-center justify-center rounded-full p-1.5 text-slate-400 transition-colors hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/60"
           :aria-label="t('common.close')"
+          :disabled="submitting"
           @click="requestClose"
         >
           <AppIcon name="close" class="h-4 w-4" aria-hidden="true" />
@@ -53,9 +55,12 @@
                 <div class="flex items-center gap-2">
                   <AppIcon name="table" class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                   <select
+                    ref="tableSelectRef"
                     v-model="tableSlug"
                     class="ui-input flex-1 text-sm"
                     :aria-label="t('waiterPage.newOrderTableSelect')"
+                    :aria-invalid="submitErrorField === 'table' ? 'true' : undefined"
+                    :aria-describedby="submitErrorField === 'table' ? 'waiter-new-order-error' : undefined"
                     @change="onTableSelect"
                   >
                     <option value="">{{ t('waiterPage.newOrderTableSelect') }}</option>
@@ -70,11 +75,14 @@
                 <!-- Custom label escape-hatch: revealed when "__custom__" is selected -->
                 <div v-if="tableSlug === '__custom__'" class="flex items-center gap-2 ps-5">
                   <input
+                    ref="tableLabelRef"
                     v-model.trim="tableLabel"
                     type="text"
                     maxlength="40"
                     class="ui-input flex-1 text-sm"
                     :aria-label="t('waiterPage.newOrderTableCustomLabel')"
+                    :aria-invalid="submitErrorField === 'table' ? 'true' : undefined"
+                    :aria-describedby="submitErrorField === 'table' ? 'waiter-new-order-error' : undefined"
                     :placeholder="t('waiterPage.newOrderTablePlaceholder')"
                     autofocus
                   />
@@ -341,7 +349,7 @@
               <span class="text-slate-400">{{ t('waiterPage.newOrderTotal') }}</span>
               <span class="tabular-nums text-[var(--color-secondary)]">{{ fmtPrice(cartTotal) }}</span>
             </div>
-            <div v-if="submitError" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
+            <div v-if="submitError" id="waiter-new-order-error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
               <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
               <p class="flex-1 text-sm text-red-300">{{ submitError }}</p>
             </div>
@@ -558,6 +566,9 @@ const loadingDishes = ref(false);
 const searchLoading = ref(false);
 const submitting = ref(false);
 const submitError = ref('');
+const submitErrorField = ref(''); // Heavy33-A: field submitError names ('table'|'')
+const tableSelectRef = ref(null);
+const tableLabelRef = ref(null);
 
 // ── Dish customization (variants + add-ons) ──────────────────────────────────
 const customizingDish = ref(null);   // dish being customized, or null
@@ -925,6 +936,7 @@ const removeItem = (key) => {
 // Close guard: a non-empty cart means unsaved items/seats/courses/notes would be
 // lost, so confirm before discarding. An empty cart closes immediately.
 const requestClose = async () => {
+  if (submitting.value) return;
   if (cartItems.value.length) {
     const ok = await confirm({
       title: t('waiterPage.discardOrderConfirmTitle'),
@@ -984,7 +996,9 @@ const _appendErrorMsg = (err) => {
 };
 
 const submit = async () => {
+  if (submitting.value) return;
   submitError.value = '';
+  submitErrorField.value = '';
   if (!cartItems.value.length) {
     submitError.value = t('waiterPage.newOrderNoItems');
     return;
@@ -1036,6 +1050,8 @@ const submit = async () => {
                      (tableSlug.value === '__custom__' && tableLabel.value.trim());
     if (!hasTable) {
       submitError.value = t('waiterPage.newOrderNoTable');
+      submitErrorField.value = 'table';
+      (tableSlug.value === '__custom__' ? tableLabelRef.value : tableSelectRef.value)?.focus();
       return;
     }
   }

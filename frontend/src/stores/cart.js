@@ -305,8 +305,10 @@ export const useCartStore = defineStore("cart", {
       this.canWhatsapp = value;
     },
     persist() {
-      localStorage.setItem(cartStorageKey(), JSON.stringify(this.items));
+      // Heavy33-A: storage can throw (quota/private mode) — the cart must
+      // keep working in-memory instead of breaking add/remove.
       this.cartSavedAt = this.items.length ? Date.now() : null;
+      try { localStorage.setItem(cartStorageKey(), JSON.stringify(this.items)); } catch { /* best-effort */ }
       writeStoredTimestamp(cartSavedAtStorageKey, this.cartSavedAt);
     },
     dismissExpiryNotice() {
@@ -339,12 +341,12 @@ export const useCartStore = defineStore("cart", {
     persistTableLabel() {
       const normalized = sanitizeTableLabel(this.tableLabel);
       this.tableLabel = normalized;
-      localStorage.setItem(tableLabelStorageKey(), normalized);
+      try { localStorage.setItem(tableLabelStorageKey(), normalized); } catch { /* best-effort */ }
     },
     persistTableSlug() {
       const normalized = sanitizeTableSlug(this.tableSlug);
       this.tableSlug = normalized;
-      localStorage.setItem(tableSlugStorageKey(), normalized);
+      try { localStorage.setItem(tableSlugStorageKey(), normalized); } catch { /* best-effort */ }
     },
     setTableLabel(value) {
       this.tableLabel = sanitizeTableLabel(value);
@@ -429,8 +431,8 @@ export const useCartStore = defineStore("cart", {
     persistCustomer() {
       this.customerName = sanitizeCustomerName(this.customerName);
       this.customerPhone = sanitizeCustomerPhone(this.customerPhone);
-      localStorage.setItem(customerNameStorageKey(), this.customerName);
-      localStorage.setItem(customerPhoneStorageKey(), this.customerPhone);
+      try { localStorage.setItem(customerNameStorageKey(), this.customerName); } catch { /* best-effort */ }
+      try { localStorage.setItem(customerPhoneStorageKey(), this.customerPhone); } catch { /* best-effort */ }
     },
     setCustomerName(value) {
       this.customerName = sanitizeCustomerName(value);

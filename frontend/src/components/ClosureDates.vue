@@ -15,7 +15,9 @@
             class="ui-input"
             required
             aria-required="true"
+            :aria-invalid="addError ? 'true' : undefined"
             :aria-describedby="addError ? 'closure-add-error' : undefined"
+            :disabled="saving"
           />
         </div>
         <div class="min-w-0 flex-1 space-y-1">
@@ -27,6 +29,7 @@
             maxlength="100"
             :placeholder="t('closureDates.labelPlaceholder')"
             class="ui-input"
+            :disabled="saving"
             @keyup.enter="addDate"
           />
         </div>

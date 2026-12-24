@@ -985,9 +985,12 @@
                   class="ui-input text-center text-lg tracking-[0.35em] font-bold tabular-nums"
                   :placeholder="t('driverRides.enterCode')"
                   :aria-label="t('driverRides.enterCode')"
+                  :aria-invalid="packageCodeError ? 'true' : undefined"
+                  :aria-describedby="packageCodeError ? 'driver-package-code-error' : undefined"
+                  :disabled="busy"
                   @keydown.enter="submitPackageCode(activeRide.id)"
                 />
-                <div v-if="packageCodeError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+                <div v-if="packageCodeError" id="driver-package-code-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
                   <p class="text-sm text-red-300">{{ packageCodeError }}</p>
                 </div>
                 <button
@@ -1251,6 +1254,7 @@
   <DriverDeliveryCodeModal
     v-model:code-input="codeInput"
     v-model:code-error="codeError"
+    v-model:code-error-field="codeErrorField"
     v-model:proof-photo-file="proofPhotoFile"
     v-model:cash-collected="cashCollectedInput"
     v-model:cash-state="cashStateInput"
@@ -1837,6 +1841,7 @@ const fetchEarnings = async () => {
 const codeModalOpen = ref(false);
 const codeInput = ref('');
 const codeError = ref('');
+const codeErrorField = ref(''); // Heavy33-A: field codeError names
 const codeSubmitting = ref(false);
 // The delivery-code modal UI (dialog + focus trap + proof-photo lifecycle) lives in
 // DriverDeliveryCodeModal; the parent keeps the code / error / selected-file state
@@ -1845,7 +1850,8 @@ const proofPhotoFile = ref(null);   // File object selected by the camera (set b
 const cashCollectedInput = ref(''); // R6-10: cash actually collected on handover (prefilled with the order total)
 let _codeReturnFocus = null;
 
-const closeCodeModal = () => {
+const closeCodeModal = (force = false) => {
+  if (codeSubmitting.value && !force) return;
   codeModalOpen.value = false;
   _codeReturnFocus?.focus();
   _codeReturnFocus = null;
@@ -1867,7 +1873,7 @@ const _syncOnlineAfterTerminal = async () => {
 };
 
 const _afterDelivered = async (data, job) => {
-  closeCodeModal();
+  closeCodeModal(true);
   if (data.is_terminal) {
     if ((job?.collect_cash || jobAmountDue(job) > 0) && cashStateInput.value !== 'refused') {
       // Show what the driver actually collected, not the amount due — a
@@ -1899,6 +1905,7 @@ const submitDeliveryCode = async () => {
   // Must have either a code or a proof photo.
   if (!code && !proofPhotoFile.value) {
     codeError.value = t('driver.enterDeliveryCode');
+    codeErrorField.value = 'code';
     return;
   }
   const job = activeJob.value;
@@ -1918,6 +1925,7 @@ const submitDeliveryCode = async () => {
   if (_isCod && cashStateInput.value !== 'full'
       && cashShortReasonInput.value.trim().length < 3) {
     codeError.value = t('driver.cashShortReasonRequired');
+    codeErrorField.value = 'cashShortReason';
     return;
   }
   if (_isCod && cashStateInput.value === 'partial' && !_cash) {
@@ -1925,9 +1933,11 @@ const submitDeliveryCode = async () => {
     // wedged the modal (submit disabled + early-return) even after
     // close/reopen, so a COD delivery could never be closed.
     codeError.value = t('driver.cashPartialAmountRequired');
+    codeErrorField.value = 'cashCollected';
     return;
   }
   codeError.value = '';
+  codeErrorField.value = '';
   codeSubmitting.value = true;
   try {
     // Through the offline queue: a dead-zone close (code + cash, or proof
@@ -1957,7 +1967,7 @@ const submitDeliveryCode = async () => {
       if (_isCod && Number(_cash) > 0) lastCollectedCash.value = _cash;
       proofPhotoFile.value = null;
       codeInput.value = '';
-      closeCodeModal();
+      closeCodeModal(true);
       activeJob.value = null;
       toast.show(t('driver.queuedToast'), 'info', 4000);
     } else {
@@ -1967,10 +1977,12 @@ const submitDeliveryCode = async () => {
     const errCode = err?.response?.data?.code;
     if (err?.code === 'photo_too_large') {
       codeError.value = t('driver.photoTooLarge');
+      codeErrorField.value = 'proofPhoto';
     } else {
       codeError.value = errCode === 'bad_delivery_code'
         ? t('driver.badDeliveryCode')
         : extractApiErrorMessage(err, t('driver.errorGeneric'));
+      codeErrorField.value = errCode === 'bad_delivery_code' ? 'code' : '';
     }
   } finally {
     codeSubmitting.value = false;
@@ -2648,6 +2660,7 @@ const advance = async (toStatus, extra = {}) => {
     _codeReturnFocus = document.activeElement;
     codeInput.value = '';
     codeError.value = '';
+    codeErrorField.value = '';
     // Prefill with the explicit amount due; state starts at "full" and the
     // driver switches to partial/refused when reality differs.
     cashCollectedInput.value = activeAmountDue.value > 0 ? String(activeAmountDue.value) : '';

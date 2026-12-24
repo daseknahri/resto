@@ -538,6 +538,8 @@
                   class="ui-input flex-1 text-xs uppercase tracking-widest"
                   :placeholder="t('customerAccount.referralEnterPlaceholder')"
                   :aria-label="t('customerAccount.referralEnterTitle')"
+                  :aria-invalid="linkReferralError ? 'true' : undefined"
+                  :aria-describedby="linkReferralError ? 'customer-account-referral-error' : undefined"
                   :disabled="linkingReferral"
                   @keyup.enter="linkReferralCodeSubmit"
                 />
@@ -548,7 +550,7 @@
                   @click="linkReferralCodeSubmit"
                 >{{ linkingReferral ? t('common.loading') : t('customerAccount.referralEnterSubmit') }}</button>
               </div>
-              <p v-if="linkReferralError" class="text-[11px] text-red-300">{{ linkReferralError }}</p>
+              <p v-if="linkReferralError" id="customer-account-referral-error" class="text-[11px] text-red-300" role="alert">{{ linkReferralError }}</p>
               <p v-if="linkReferralSuccess" class="text-[11px] text-emerald-300">{{ linkReferralSuccess }}</p>
             </div>
           </div>
@@ -825,6 +827,8 @@
                 class="ui-input flex-1 text-sm uppercase tracking-wider"
                 :placeholder="t('customerAccount.voucherPlaceholder')"
                 :aria-label="t('customerAccount.voucherTitle')"
+                :aria-invalid="voucherError ? 'true' : undefined"
+                :aria-describedby="voucherError ? 'customer-account-voucher-error' : undefined"
                 :disabled="voucherLoading"
                 @keyup.enter="redeemVoucher"
               />
@@ -838,7 +842,7 @@
                 {{ voucherLoading ? t('common.loading') : t('customerAccount.voucherRedeem') }}
               </button>
             </div>
-            <div v-if="voucherError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+            <div v-if="voucherError" id="customer-account-voucher-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
               <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
               <p class="flex-1 text-sm text-red-300">{{ voucherError }}</p>
             </div>
@@ -1155,6 +1159,8 @@
                       :max="loyaltyPoints"
                       :step="loyaltyConfig.redeem_threshold"
                       :aria-label="t('customerAccount.loyaltyRedeemLabel')"
+                      :aria-invalid="redeemError ? 'true' : undefined"
+                      :aria-describedby="redeemError ? 'customer-account-redeem-error' : undefined"
                       :disabled="redeeming"
                       class="ui-input w-24 text-sm"
                     />
@@ -1169,7 +1175,7 @@
                     {{ redeeming ? t('customerAccount.loyaltyRedeeming') : t('customerAccount.loyaltyRedeem') }}
                   </button>
                 </div>
-                <div v-if="redeemError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+                <div v-if="redeemError" id="customer-account-redeem-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
                   <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
                   <p class="flex-1 text-sm text-red-300">{{ redeemError }}</p>
                 </div>
