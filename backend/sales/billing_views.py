@@ -357,9 +357,13 @@ class PublicSignupView(APIView):
         _raw_business_type = _txt("business_type").strip().lower()
         business_type = _raw_business_type or "restaurant"
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
-            errors["business_type"] = (
+            # Unknown type must never silently provision a restaurant
+            # capability set (heavy29-C / next37-A union): missing/blank
+            # defaults above, supplied unknown is a field error.
+            errors.setdefault(
+                "business_type",
                 "Choose a business type: restaurant, cafe, bakery, grocery, "
-                "retail, pharmacy or other."
+                "retail, pharmacy or other.",
             )
             business_type = "restaurant"
 

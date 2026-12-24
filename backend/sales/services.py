@@ -266,6 +266,11 @@ def _is_local_suffix(value: str) -> bool:
 
 
 def normalize_domain_suffix(domain_suffix: str | None) -> str:
+    # Next37 A carried: a non-string suffix (list/int from the admin
+    # provision door) crashed on .strip() -- a 500 instead of the
+    # clean ValueError the door turns into a 400.
+    if domain_suffix is not None and not isinstance(domain_suffix, str):
+        raise ValueError("domain_suffix must be text.")
     fallback = _default_domain_suffix()
     raw = (domain_suffix or "").strip().lower().lstrip(".")
     if ":" in raw:
@@ -354,6 +359,9 @@ def _availability(slug: str, domain_suffix: str) -> dict:
 
 
 def preview_lead_provision(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> dict:
+    # Next37 A carried: same crash family for requested_slug.
+    if requested_slug is not None and not isinstance(requested_slug, str):
+        raise ValueError("requested_slug must be text.")
     normalized_suffix = normalize_domain_suffix(domain_suffix)
     base_slug = slugify(requested_slug or "")[:SLUG_MAX_LENGTH] if requested_slug else _base_slug_for_lead(lead)
     if not base_slug:
@@ -490,6 +498,12 @@ def _drop_schema_created_by_attempt(schema_name: str) -> bool:
 
 def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> ProvisionResult:
     """Provision tenant, domain, owner, subscription for a lead."""
+    # Next37 A carried: refuse non-string slug/suffix before the
+    # log line below dereferences them (500 at the admin door).
+    if requested_slug is not None and not isinstance(requested_slug, str):
+        raise ValueError("requested_slug must be text.")
+    if domain_suffix is not None and not isinstance(domain_suffix, str):
+        raise ValueError("domain_suffix must be text.")
     User = get_user_model()
     _log_provisioning_event(
         "lead_provision_start",
