@@ -382,6 +382,8 @@
             min="0"
             class="ui-input w-40"
             :placeholder="t('adminWallet.thresholdPlaceholder')"
+            :aria-invalid="settingsError ? 'true' : undefined"
+            :aria-describedby="settingsError ? 'admin-wallet-threshold-error' : undefined"
           />
         </div>
         <button
@@ -399,7 +401,7 @@
           @click="fetchSettings"
         >{{ t('common.retry') }}</button>
       </div>
-      <div v-if="settingsError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <div v-if="settingsError" id="admin-wallet-threshold-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ settingsError }}</p>
       </div>
@@ -411,7 +413,7 @@
         <div
           v-if="bonusTarget"
           class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-          @click.self="bonusTarget = null"
+          @click.self="closeBonus"
         >
           <div
             ref="bonusDialogRef"
@@ -436,6 +438,8 @@
                 min="0.01"
                 class="ui-input"
                 :placeholder="t('adminWallet.bonusAmountPlaceholder')"
+                :aria-invalid="bonusErrorField === 'amount' ? 'true' : undefined"
+                :aria-describedby="bonusErrorField === 'amount' ? 'admin-wallet-bonus-error' : undefined"
               />
             </div>
             <div class="space-y-1">
@@ -449,7 +453,7 @@
                 :placeholder="t('adminWallet.bonusNotePlaceholder')"
               />
             </div>
-            <div v-if="bonusError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+            <div v-if="bonusError" id="admin-wallet-bonus-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
               <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
               <p class="flex-1 text-sm text-red-300">{{ bonusError }}</p>
             </div>
@@ -460,8 +464,9 @@
                 @click="issueBonus"
               >{{ bonusSaving ? t('adminWallet.bonusSaving') : t('adminWallet.bonusIssue') }}</button>
               <button
-                class="ui-btn-outline ui-press px-4"
-                @click="bonusTarget = null"
+                class="ui-btn-outline ui-press px-4 disabled:opacity-50"
+                :disabled="bonusSaving"
+                @click="closeBonus"
               >{{ t('adminWallet.cancel') }}</button>
             </div>
           </div>
@@ -669,11 +674,16 @@ const fundFloat = async () => {
 // Bonus modal
 const bonusTarget = ref(null);
 const bonusDialogRef = ref(null);
-useFocusTrap(bonusDialogRef, bonusTarget, { onEscape: () => { bonusTarget.value = null; } });
+useFocusTrap(bonusDialogRef, bonusTarget, { onEscape: () => closeBonus() });
 const bonusAmount = ref('');
 const bonusNote = ref('');
 const bonusError = ref('');
+const bonusErrorField = ref(''); // heavy31-A: field the error belongs to
 const bonusSaving = ref(false);
+// Heavy31-A: close-while-saving guard on every path (Escape/backdrop/
+// cancel). Closing during the confirm let issueBonus continue against
+// a null target (crash) or a reopened dialog for another customer.
+const closeBonus = () => { if (bonusSaving.value) return; bonusTarget.value = null; };
 let bonusKey = null; // idempotency key, stable across retries of the same bonus
 
 let searchTimer = null;
@@ -778,29 +788,33 @@ const changePage = (p) => {
 };
 
 const openBonus = (c) => {
+  if (bonusSaving.value) return;
   bonusTarget.value = c;
   bonusAmount.value = '';
   bonusNote.value = '';
   bonusError.value = '';
+  bonusErrorField.value = '';
   bonusKey = null; // fresh idempotency key per bonus
 };
 
 const issueBonus = async () => {
   if (bonusSaving.value) return; // double-tap guard
   bonusError.value = '';
+  bonusErrorField.value = '';
   const amount = parseFloat(bonusAmount.value);
   if (!amount || amount <= 0) {
+    bonusErrorField.value = 'amount';
     bonusError.value = t('adminWallet.bonusAmountRequired');
     return;
   }
+  bonusSaving.value = true;
   const okBonus = await confirm({
     title: t('adminWallet.bonusConfirmTitle'),
     body: t('adminWallet.bonusConfirmBody', { amount: fmtBalance(amount), name: bonusTarget.value?.name || t('adminWallet.thisCustomer') }),
     confirmLabel: t('adminWallet.bonusConfirmCta'),
     danger: true,
   });
-  if (!okBonus) return;
-  bonusSaving.value = true;
+  if (!okBonus) { bonusSaving.value = false; return; }
   bonusKey = boundIdempotencyKey(bonusKey, [
     bonusTarget.value.id, amount.toFixed(2), bonusNote.value.trim(),
   ]);
@@ -813,10 +827,12 @@ const issueBonus = async () => {
     });
     bonusKey = null; // confirmed — next bonus gets a fresh key
     toast.show(t('adminWallet.bonusSuccess'));
-    bonusTarget.value = null;
+    bonusSaving.value = false;
+    closeBonus();
     fetch();
   } catch (err) {
     const detail = err?.response?.data?.detail || '';
+    bonusErrorField.value = '';
     bonusError.value = detail || t('adminWallet.bonusFailed');
   } finally {
     bonusSaving.value = false;

@@ -81,7 +81,6 @@
         role="group"
         :aria-label="t('revenueChart.title')"
         @mouseleave="tooltip = null"
-        @keydown.esc="tooltip = null"
       >
         <title>{{ t('revenueChart.title') }}</title>
         <!-- Y-axis guide lines -->
@@ -112,7 +111,6 @@
             @mouseenter="onBarHover(day, barX(i), barY(day.revenue))"
             @keydown.enter="onBarHover(day, barX(i), barY(day.revenue))"
             @keydown.space.prevent="onBarHover(day, barX(i), barY(day.revenue))"
-            @keydown.esc="tooltip = null"
             @blur="tooltip = null"
           />
           <!-- Bar fill -->
@@ -211,6 +209,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useEscapeDismiss } from '../composables/useFocusTrap';
 import api from '../lib/api';
 
 const { t, formatCurrency, currentLocale } = useI18n();
@@ -236,6 +235,10 @@ const currency = ref('MAD');
 const loading = ref(false);
 const error = ref(false);
 const tooltip = ref(null);
+// Heavy31-A: tooltip Escape was svg/rect-subtree only — dead with
+// focus on the period/refresh controls. Non-modal stack layer, so a
+// modal above the chart still answers Escape first.
+useEscapeDismiss(() => !!tooltip.value, () => { tooltip.value = null; });
 
 // ── SVG layout constants ──────────────────────────────────────────────────────
 const SVG_W = 360;

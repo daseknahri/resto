@@ -1589,6 +1589,7 @@ const openEmailInput = () => {
   showEmailInput.value = true;
 };
 const cancelEmailInput = () => {
+  if (savingEmail.value) return;
   showEmailInput.value = false;
   emailError.value = '';
 };

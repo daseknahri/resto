@@ -298,6 +298,7 @@
           <template v-if="availableAllergens.length">
             <span class="mx-1 w-px shrink-0 self-stretch bg-slate-700/50" aria-hidden="true" />
             <button
+              ref="allergenSheetTriggerEl"
               type="button"
               :aria-pressed="allergenSheetOpen || selectedAllergenFilter.length > 0"
               :aria-expanded="allergenSheetOpen"
@@ -323,7 +324,6 @@
             v-if="catSheetOpen"
             ref="catSheetEl"
             class="absolute left-0 right-0 top-full z-30 border-b border-slate-800/60 bg-slate-950/98 px-4 py-4 backdrop-blur-xl"
-            @keydown.escape="catSheetOpen = false; $nextTick(() => catSheetTriggerEl?.focus())"
           >
             <div class="flex flex-wrap gap-2">
               <button
@@ -352,6 +352,7 @@
         <Transition name="cat-sheet">
           <div
             v-if="allergenSheetOpen && availableAllergens.length"
+            ref="allergenSheetEl"
             class="absolute left-0 right-0 top-full z-30 border-b border-slate-800/60 bg-slate-950/98 px-4 py-3 backdrop-blur-xl"
             role="group"
             :aria-label="t('menu.allergenFilter')"
@@ -632,6 +633,7 @@ import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
 import { showsAllergens } from '../lib/verticals'
 import { useReorder } from '../composables/useReorder'
+import { useEscapeDismiss } from '../composables/useFocusTrap'
 import { withImageFallback } from '../lib/images'
 import { trackEvent } from '../lib/analytics'
 import { getNextOpenInfo, getTodayClosingTime, isCurrentlyOpenBySchedule, isRestaurantOpenNow } from '../lib/businessHours'
@@ -760,10 +762,29 @@ const catSheetTriggerEl = ref(null)
 
 // ── Allergen filter sheet (collapsed into "Filter" pill in the category row) ──
 const allergenSheetOpen = ref(false)
+const allergenSheetEl = ref(null)
+const allergenSheetTriggerEl = ref(null)
 
 watch(catSheetOpen, (open) => {
   if (open) nextTick(() => catSheetEl.value?.querySelector('button')?.focus())
 })
+// Heavy31-A: allergen sheet had no Escape and no focus move at all;
+// category sheet Escape was subtree-only. Both are non-modal layers
+// on the shared stack (most recently opened closes first), focus
+// returns to the pill that opened them.
+watch(allergenSheetOpen, (open) => {
+  if (open) nextTick(() => allergenSheetEl.value?.querySelector('button')?.focus())
+})
+const closeCatSheet = () => {
+  catSheetOpen.value = false
+  nextTick(() => catSheetTriggerEl.value?.focus())
+}
+const closeAllergenSheet = () => {
+  allergenSheetOpen.value = false
+  nextTick(() => allergenSheetTriggerEl.value?.focus())
+}
+useEscapeDismiss(catSheetOpen, closeCatSheet)
+useEscapeDismiss(allergenSheetOpen, closeAllergenSheet)
 
 // ── Tenant / profile data ────────────────────────────────────────────────────
 const meta             = computed(() => tenant.resolvedMeta || null)

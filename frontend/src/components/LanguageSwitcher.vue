@@ -67,6 +67,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "../composables/useI18n";
+import { useEscapeDismiss } from "../composables/useFocusTrap";
 
 const props = defineProps({
   compact: {
@@ -117,13 +118,17 @@ const toggle = () => {
   }
 };
 
+// Heavy31-A: Escape was root-subtree only, dead once focus tabbed
+// out of the open dropdown; shared non-modal stack layer instead.
+const closeMenu = () => {
+  open.value = false;
+  nextTick(() => triggerRef.value?.focus());
+};
+useEscapeDismiss(open, closeMenu);
+
 const onKeydown = (e) => {
   if (!open.value) return;
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    open.value = false;
-    nextTick(() => triggerRef.value?.focus());
-  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const focused = document.activeElement;
     const opts = optionRefs.value.filter(Boolean);

@@ -187,7 +187,6 @@
                   :aria-label="t('stepDishes.pricePlaceholder')"
                   @blur="commitInlinePrice(dish)"
                   @keydown.enter.prevent="commitInlinePrice(dish)"
-                  @keydown.escape.prevent="inlinePriceEditId = null"
                   @click.stop
                 />
                 <span v-if="Array.isArray(dish.options) && dish.options.length">· {{ dish.options.length }} {{ t("stepDishes.variantsTitle") }}</span>
@@ -1635,7 +1634,7 @@ import AppIcon from "../components/AppIcon.vue";
 import { categoryApi, dishApi, dishOptionApi, optionGroupApi, uploadApi } from "../lib/onboardingApi";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { useI18n } from "../composables/useI18n";
-import { useFocusTrap } from "../composables/useFocusTrap";
+import { useEscapeDismiss, useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
@@ -1769,6 +1768,11 @@ const startInlinePriceEdit = async (dish) => {
 // A3-15: an invalid / negative inline price is no longer silently reverted —
 // the old price is kept AND the priceMin error is shown (row error in the
 // list + toast), so the owner knows the value was rejected.
+// Heavy31-A: inline-price Escape was input-subtree only; shared
+// non-modal layer (a dish-editor modal above still answers first).
+// Blur-commit guard in commitInlinePrice makes the unmount blur a no-op.
+useEscapeDismiss(() => inlinePriceEditId.value !== null, () => { inlinePriceEditId.value = null; });
+
 const commitInlinePrice = (dish) => {
   if (inlinePriceEditId.value !== dish.local_id) return;
   const val = parseFloat(inlinePriceValue.value);

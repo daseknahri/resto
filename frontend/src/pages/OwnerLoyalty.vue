@@ -165,6 +165,8 @@
                 min="1"
                 step="1"
                 class="ui-input w-32 tabular-nums"
+                :aria-invalid="saveErrorField === 'points_per_unit' ? 'true' : undefined"
+                :aria-describedby="saveErrorField === 'points_per_unit' ? 'owner-loyalty-save-error' : undefined"
               />
               <span class="text-xs text-slate-400">{{ t('ownerLoyalty.pointsPerUnitSuffix') }}</span>
             </div>
@@ -184,6 +186,8 @@
                 min="1"
                 step="1"
                 class="ui-input w-32 tabular-nums"
+                :aria-invalid="saveErrorField === 'redeem_threshold' ? 'true' : undefined"
+                :aria-describedby="saveErrorField === 'redeem_threshold' ? 'owner-loyalty-save-error' : undefined"
               />
               <span class="text-xs text-slate-400">{{ t('ownerLoyalty.redeemThresholdSuffix') }}</span>
             </div>
@@ -203,6 +207,8 @@
                 min="0.0001"
                 step="0.001"
                 class="ui-input w-32 tabular-nums"
+                :aria-invalid="saveErrorField === 'points_value' ? 'true' : undefined"
+                :aria-describedby="saveErrorField === 'points_value' ? 'owner-loyalty-save-error' : undefined"
               />
               <span class="text-xs text-slate-400">{{ t('ownerLoyalty.pointsValueSuffix') }}</span>
             </div>
@@ -252,6 +258,8 @@
                   min="1"
                   step="1"
                   class="ui-input w-full tabular-nums"
+                  :aria-invalid="saveErrorField === 'tier_threshold' ? 'true' : undefined"
+                  :aria-describedby="saveErrorField === 'tier_threshold' ? 'owner-loyalty-save-error' : undefined"
                 />
               </div>
 
@@ -267,6 +275,8 @@
                   min="1"
                   step="1"
                   class="ui-input w-full tabular-nums"
+                  :aria-invalid="saveErrorField === 'tier_threshold' ? 'true' : undefined"
+                  :aria-describedby="saveErrorField === 'tier_threshold' ? 'owner-loyalty-save-error' : undefined"
                 />
               </div>
 
@@ -283,6 +293,8 @@
                     min="1"
                     step="0.01"
                     class="ui-input w-24 tabular-nums"
+                    :aria-invalid="saveErrorField === 'tier_multiplier' ? 'true' : undefined"
+                    :aria-describedby="saveErrorField === 'tier_multiplier' ? 'owner-loyalty-save-error' : undefined"
                   />
                   <span class="text-xs text-slate-400">{{ t('ownerLoyalty.tierMultiplierSuffix') }}</span>
                 </div>
@@ -301,6 +313,8 @@
                     min="1"
                     step="0.01"
                     class="ui-input w-24 tabular-nums"
+                    :aria-invalid="saveErrorField === 'tier_multiplier' ? 'true' : undefined"
+                    :aria-describedby="saveErrorField === 'tier_multiplier' ? 'owner-loyalty-save-error' : undefined"
                   />
                   <span class="text-xs text-slate-400">{{ t('ownerLoyalty.tierMultiplierSuffix') }}</span>
                 </div>
@@ -331,6 +345,8 @@
                 min="0"
                 step="1"
                 class="ui-input w-full tabular-nums"
+                :aria-invalid="saveErrorField === 'first_order_bonus' ? 'true' : undefined"
+                :aria-describedby="saveErrorField === 'first_order_bonus' ? 'owner-loyalty-save-error' : undefined"
               />
               <p class="text-[11px] leading-relaxed text-slate-500">{{ t('ownerLoyalty.firstOrderBonusHint') }}</p>
             </div>
@@ -347,6 +363,8 @@
                 min="0"
                 step="1"
                 class="ui-input w-full tabular-nums"
+                :aria-invalid="saveErrorField === 'birthday_bonus' ? 'true' : undefined"
+                :aria-describedby="saveErrorField === 'birthday_bonus' ? 'owner-loyalty-save-error' : undefined"
               />
               <p class="text-[11px] leading-relaxed text-slate-500">{{ t('ownerLoyalty.birthdayBonusHint') }}</p>
             </div>
@@ -366,6 +384,7 @@
 
         <div
           v-if="saveError"
+          id="owner-loyalty-save-error"
           class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5"
           role="alert"
         >
@@ -393,7 +412,7 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
@@ -410,6 +429,7 @@ const updating = ref(false);
 const fetchError = ref(false);
 const saving = ref(false);
 const saveError = ref('');
+const saveErrorField = ref(''); // heavy31-A: field the error belongs to
 const stats = ref(null);
 
 const form = reactive({
@@ -475,30 +495,49 @@ const fetchConfig = async () => {
   }
 };
 
+// Heavy31-A: validation errors were banner-only at the page bottom;
+// name the field (aria-invalid/describedby) and focus it.
+const SAVE_ERROR_FIELD_IDS = {
+  points_per_unit: 'loyalty-points-per-unit',
+  redeem_threshold: 'loyalty-redeem-threshold',
+  points_value: 'loyalty-points-value',
+  tier_threshold: 'loyalty-silver-thr',
+  tier_multiplier: 'loyalty-silver-mul',
+  first_order_bonus: 'loyalty-first-order-bonus',
+  birthday_bonus: 'loyalty-birthday-bonus',
+};
+const failSave = (field, message) => {
+  saveErrorField.value = field;
+  saveError.value = message;
+  const id = SAVE_ERROR_FIELD_IDS[field];
+  if (id) nextTick(() => document.getElementById(id)?.focus());
+};
+
 const save = async () => {
   saveError.value = '';
+  saveErrorField.value = '';
   // Client-side guard: prevent sending zeroes the backend would reject
   if (form.enabled) {
     const ppu = Number(form.points_per_unit);
     const thr = Number(form.redeem_threshold);
     const val = Number(form.points_value);
-    if (!ppu || ppu < 1) { saveError.value = t('ownerLoyalty.validationPPU'); return; }
-    if (!thr || thr < 1) { saveError.value = t('ownerLoyalty.validationThreshold'); return; }
-    if (!val || val <= 0) { saveError.value = t('ownerLoyalty.validationValue'); return; }
+    if (!ppu || ppu < 1) { failSave('points_per_unit', t('ownerLoyalty.validationPPU')); return; }
+    if (!thr || thr < 1) { failSave('redeem_threshold', t('ownerLoyalty.validationThreshold')); return; }
+    if (!val || val <= 0) { failSave('points_value', t('ownerLoyalty.validationValue')); return; }
   }
   if (form.tier_enabled) {
     const silverThr = Number(form.tier_silver_threshold);
     const goldThr = Number(form.tier_gold_threshold);
     const silverMul = Number(form.tier_silver_multiplier);
     const goldMul = Number(form.tier_gold_multiplier);
-    if (!(goldThr > silverThr)) { saveError.value = t('ownerLoyalty.validationTierThreshold'); return; }
-    if (!(silverMul >= 1) || !(goldMul >= 1)) { saveError.value = t('ownerLoyalty.validationTierMultiplier'); return; }
+    if (!(goldThr > silverThr)) { failSave('tier_threshold', t('ownerLoyalty.validationTierThreshold')); return; }
+    if (!(silverMul >= 1) || !(goldMul >= 1)) { failSave('tier_multiplier', t('ownerLoyalty.validationTierMultiplier')); return; }
   }
   // Bonus points must never be negative: the template min="0" is advisory
   // only (typed negatives still bind via v-model.number), so guard at save
   // time. !(n >= 0) also rejects NaN. Zero stays valid (bonus disabled).
-  if (!(Number(form.first_order_bonus_points) >= 0)) { saveError.value = t('ownerLoyalty.validationFirstOrderBonus'); return; }
-  if (!(Number(form.birthday_bonus_points) >= 0)) { saveError.value = t('ownerLoyalty.validationBirthdayBonus'); return; }
+  if (!(Number(form.first_order_bonus_points) >= 0)) { failSave('first_order_bonus', t('ownerLoyalty.validationFirstOrderBonus')); return; }
+  if (!(Number(form.birthday_bonus_points) >= 0)) { failSave('birthday_bonus', t('ownerLoyalty.validationBirthdayBonus')); return; }
   saving.value = true;
   try {
     const res = await api.patch('/owner/loyalty/', {

@@ -23,7 +23,15 @@
           <!-- Name -->
           <div class="space-y-1.5">
             <label for="hh-name" class="block text-xs font-semibold text-slate-300">{{ t('happyHour.nameLabel') }}</label>
-            <input id="hh-name" v-model="form.name" type="text" :placeholder="t('happyHour.namePlaceholder')" class="ui-input w-full" />
+            <input
+              id="hh-name"
+              v-model="form.name"
+              type="text"
+              :placeholder="t('happyHour.namePlaceholder')"
+              class="ui-input w-full"
+              :aria-invalid="errorField === 'name' ? 'true' : undefined"
+              :aria-describedby="errorField === 'name' ? 'owner-hh-form-error' : undefined"
+            />
           </div>
 
           <div class="border-t border-slate-700/40" />
@@ -31,7 +39,17 @@
           <!-- Percent off -->
           <div class="space-y-1.5">
             <label for="hh-pct" class="block text-xs font-semibold text-slate-300">{{ t('happyHour.percentOffLabel') }}</label>
-            <input id="hh-pct" v-model.number="form.percent_off" type="number" min="1" max="90" step="1" class="ui-input w-full" />
+            <input
+              id="hh-pct"
+              v-model.number="form.percent_off"
+              type="number"
+              min="1"
+              max="90"
+              step="1"
+              class="ui-input w-full"
+              :aria-invalid="errorField === 'percent' ? 'true' : undefined"
+              :aria-describedby="errorField === 'percent' ? 'owner-hh-form-error' : undefined"
+            />
             <p class="text-[11px] text-slate-500">{{ t('happyHour.percentOffHint') }}</p>
           </div>
 
@@ -41,9 +59,9 @@
           <div class="space-y-1.5">
             <p id="hh-time-label" class="block text-xs font-semibold text-slate-300">{{ t('ownerPromotions.timeLabel') }}</p>
             <div role="group" aria-labelledby="hh-time-label" class="flex items-center gap-2">
-              <input v-model="form.start_time" type="time" class="ui-input flex-1" :aria-label="t('happyHour.startTimeLabel')" />
+              <input id="hh-start-time" v-model="form.start_time" type="time" class="ui-input flex-1" :aria-label="t('happyHour.startTimeLabel')" :aria-invalid="errorField === 'time' ? 'true' : undefined" :aria-describedby="errorField === 'time' ? 'owner-hh-form-error' : undefined" />
               <span class="text-slate-500 shrink-0" aria-hidden="true">—</span>
-              <input v-model="form.end_time" type="time" class="ui-input flex-1" :aria-label="t('happyHour.endTimeLabel')" />
+              <input id="hh-end-time" v-model="form.end_time" type="time" class="ui-input flex-1" :aria-label="t('happyHour.endTimeLabel')" :aria-invalid="errorField === 'time' ? 'true' : undefined" :aria-describedby="errorField === 'time' ? 'owner-hh-form-error' : undefined" />
             </div>
             <p v-if="form.start_time && form.end_time && form.start_time > form.end_time" class="text-[11px] text-amber-400">{{ t('happyHour.overnightHint') }}</p>
           </div>
@@ -53,7 +71,15 @@
           <!-- Active days (0=Mon…6=Sun) -->
           <div class="space-y-1.5">
             <p id="hh-days-label" class="block text-xs font-semibold text-slate-300">{{ t('happyHour.daysLabel') }}</p>
-            <div role="group" aria-labelledby="hh-days-label" class="flex flex-wrap gap-1.5">
+            <div
+              id="hh-days"
+              role="group"
+              aria-labelledby="hh-days-label"
+              tabindex="-1"
+              class="flex flex-wrap gap-1.5"
+              :aria-invalid="errorField === 'days' ? 'true' : undefined"
+              :aria-describedby="errorField === 'days' ? 'owner-hh-form-error' : undefined"
+            >
               <button
                 v-for="d in dayOptions"
                 :key="d.value"
@@ -140,7 +166,7 @@
 // extracted modals. `dayOptions` (the i18n-labelled weekday list, also used by
 // the parent's rule cards) and `categories` are passed down as props so they
 // stay single-sourced in the parent.
-import { ref } from 'vue';
+import { nextTick, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
 
@@ -155,6 +181,9 @@ const props = defineProps({
   isEdit: { type: Boolean, default: false },
   /** Validation / save error message from the parent, or empty. */
   error: { type: String, default: '' },
+  /** Heavy31-A: field the validation error belongs to ('' = banner-only,
+   *  e.g. a server error). Drives aria-invalid/describedby + focus. */
+  errorField: { type: String, default: '' },
   /** True while the parent's save request is in flight. */
   submitting: { type: Boolean, default: false },
   /** Weekday option list ({ value, label }) — the parent's HH_DAYS. */
@@ -183,4 +212,17 @@ const toggleCategory = (id) => {
 // (was backdrop @keydown.esc + wrap-at-ends Tab, no focus return).
 const dialogRef = ref(null);
 useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+
+// Heavy31-A: move focus to the first invalid field/group — the banner
+// sits under the submit button, far from the field in this drawer.
+const ERROR_FIELD_IDS = {
+  name: 'hh-name',
+  percent: 'hh-pct',
+  time: 'hh-start-time',
+  days: 'hh-days',
+};
+watch(() => props.errorField, (field) => {
+  const id = ERROR_FIELD_IDS[field];
+  if (id) nextTick(() => document.getElementById(id)?.focus());
+});
 </script>

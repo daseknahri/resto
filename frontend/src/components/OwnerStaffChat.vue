@@ -26,7 +26,6 @@
         role="dialog"
         aria-modal="false"
         aria-labelledby="staff-chat-title"
-        @keydown.esc="close"
       >
         <!-- Panel header -->
         <div class="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
@@ -111,6 +110,7 @@ import { useI18n } from "../composables/useI18n";
 import { useStaffChat } from "../composables/useStaffChat";
 import { useToastStore } from "../stores/toast";
 import { useToastClearance } from "../composables/useToastClearance";
+import { useEscapeDismiss } from "../composables/useFocusTrap";
 
 const { t, currentLocale } = useI18n();
 const toast = useToastStore();
@@ -124,6 +124,11 @@ const toggleBtnEl = ref(null);
 useToastClearance(toggleBtnEl);
 
 const toggle = () => (isOpen.value ? close() : open());
+
+// Heavy31-A: non-modal panel — Escape was subtree-only, dead once focus
+// tabbed out to the page. Shared stack layer; focus return stays in
+// the isOpen watch below.
+useEscapeDismiss(isOpen, close);
 
 const scrollToBottom = () => {
   nextTick(() => {

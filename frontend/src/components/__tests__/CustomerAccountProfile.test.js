@@ -143,7 +143,9 @@ describe("CustomerAccountProfile", () => {
     await input.trigger("keydown.enter");
     expect(w.emitted("save-email")).toBeTruthy();
 
-    await input.trigger("keydown.escape");
+    // Heavy31-A: Escape is a document-level stack layer now, not an
+    // input-subtree handler.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(w.emitted("cancel-email-input")).toBeTruthy();
   });
 

@@ -48,6 +48,44 @@ const visibleFocusable = (container) =>
 // topmost (most recently activated) trap now handles Tab/Escape.
 const trapStack = [];
 
+/**
+ * Heavy31-A: Escape-only layer for NON-modal surfaces (chat panel,
+ * sheets, menus, tooltip, inline editors). Shares the trap stack, so
+ * only the topmost layer answers Escape — a modal above the surface
+ * wins, and the surface never double-closes under it (the old
+ * subtree @keydown.esc was dead with focus outside, and document
+ * handlers fired under modals). No Tab trap, no focus management:
+ * callers keep their own focus-in/return behaviour.
+ */
+export function useEscapeDismiss(openSignal, onEscape) {
+  let active = false;
+  const entry = {};
+  const handler = (e) => {
+    if (trapStack[trapStack.length - 1] !== entry) return;
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    onEscape();
+  };
+  const leaveStack = () => {
+    const i = trapStack.indexOf(entry);
+    if (i >= 0) trapStack.splice(i, 1);
+  };
+  const activate = () => {
+    if (active) return;
+    active = true;
+    trapStack.push(entry);
+    document.addEventListener('keydown', handler);
+  };
+  const deactivate = () => {
+    if (!active) return;
+    active = false;
+    leaveStack();
+    document.removeEventListener('keydown', handler);
+  };
+  watch(openSignal, (open) => (open ? activate() : deactivate()), { immediate: true });
+  onBeforeUnmount(deactivate);
+}
+
 export function useFocusTrap(dialogRef, openSignal, options = {}) {
   const { onEscape = null, initialFocus = null } = options;
   let returnFocus = null;

@@ -333,12 +333,12 @@
               class="ui-input w-full resize-none text-[11px]"
               :placeholder="t('ownerCustomers.notesPlaceholder')"
               :aria-label="t('ownerCustomers.notesPlaceholder')"
-              @keydown.esc="cancelNotesEdit"
             />
             <div class="flex items-center justify-end gap-2">
               <button
                 type="button"
-                class="px-2.5 py-1 text-[10px] font-medium text-slate-500 hover:text-slate-300 transition-colors"
+                class="px-2.5 py-1 text-[10px] font-medium text-slate-500 hover:text-slate-300 transition-colors disabled:opacity-50"
+                :disabled="notesSaving"
                 @click="cancelNotesEdit"
               >{{ t("common.cancel") }}</button>
               <button
@@ -374,7 +374,7 @@
         <div ref="grantDialogRef" class="ui-panel-soft w-full max-w-xs space-y-4 p-5" role="dialog" aria-modal="true" :aria-labelledby="`grant-modal-title-${grantModal.customerId}`">
           <div class="flex items-center justify-between">
             <h2 :id="`grant-modal-title-${grantModal.customerId}`" class="text-sm font-bold text-white">{{ t("ownerCustomers.grantPointsTitle") }}</h2>
-            <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" @click="closeGrantModal">
+            <button type="button" class="ui-icon-btn disabled:opacity-50" :aria-label="t('common.close')" :disabled="grantModal.loading" @click="closeGrantModal">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="h-4 w-4" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
             </button>
           </div>
@@ -388,6 +388,8 @@
                 type="number"
                 step="1"
                 class="ui-input w-full"
+                :aria-invalid="grantModal.errorField === 'delta' ? 'true' : undefined"
+                :aria-describedby="grantModal.errorField === 'delta' ? `grant-points-error-${grantModal.customerId}` : undefined"
               />
             </div>
             <div class="space-y-1">
@@ -399,10 +401,10 @@
                 class="ui-input w-full"
               />
             </div>
-            <div v-if="grantModal.error" class="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">{{ grantModal.error }}</div>
+            <div v-if="grantModal.error" :id="`grant-points-error-${grantModal.customerId}`" class="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">{{ grantModal.error }}</div>
           </div>
           <div class="flex gap-2">
-            <button type="button" class="ui-touch-target flex-1 rounded-xl border border-slate-700/60 px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors" @click="closeGrantModal">{{ t("common.cancel") }}</button>
+            <button type="button" class="ui-touch-target flex-1 rounded-xl border border-slate-700/60 px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-50" :disabled="grantModal.loading" @click="closeGrantModal">{{ t("common.cancel") }}</button>
             <button
               type="button"
               class="ui-touch-target flex-1 ui-btn-primary justify-center text-xs disabled:opacity-50"
@@ -451,7 +453,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
-import { useFocusTrap } from "../composables/useFocusTrap";
+import { useEscapeDismiss, useFocusTrap } from "../composables/useFocusTrap";
 import { useI18n } from "../composables/useI18n";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
@@ -676,13 +678,19 @@ const notesDraft = ref("");
 const notesSaving = ref(false);
 
 const startEditingNotes = (c) => {
+  if (notesSaving.value) return;
   notesEditingId.value = c.id;
   notesDraft.value = c.owner_notes || "";
 };
-const cancelNotesEdit = () => {
+// Heavy31-A: cancel/start while a save is in flight leaked into the
+// next editor (the resolving save closed it and cleared its draft).
+const cancelNotesEdit = (force = false) => {
+  if (notesSaving.value && !force) return;
   notesEditingId.value = null;
   notesDraft.value = "";
 };
+// Escape was textarea-subtree only — dead from the Save/Cancel buttons.
+useEscapeDismiss(() => !!notesEditingId.value, () => cancelNotesEdit());
 const saveNotes = async (c) => {
   if (notesSaving.value) return;
   if (!c.customer_id) { cancelNotesEdit(); return; }
@@ -693,7 +701,7 @@ const saveNotes = async (c) => {
     const idx = customers.value.findIndex((x) => x.id === c.id);
     if (idx >= 0) customers.value[idx] = { ...customers.value[idx], owner_notes: res.data.notes };
     toast.show(t("ownerCustomers.notesSaved"), "success");
-    cancelNotesEdit();
+    cancelNotesEdit(true);
   } catch {
     toast.show(t("ownerCustomers.notesError"), "error");
   } finally {
@@ -711,6 +719,7 @@ const grantModal = reactive({
   reason: "",
   loading: false,
   error: "",
+  errorField: "",
 });
 
 // Focus moves into the dialog on open, Tab stays inside, focus returns
@@ -727,8 +736,13 @@ const openGrantPoints = (c) => {
   grantModal.reason = "";
   grantModal.loading = false;
   grantModal.error = "";
+  grantModal.errorField = "";
 };
+// Heavy31-A: close-while-loading guard (Escape/backdrop/X/cancel).
+// Closing during the deduct confirm or the POST let the grant land
+// on a reopened dialog for another customer.
 const closeGrantModal = () => {
+  if (grantModal.loading) return;
   grantModal.open = false;
 };
 const submitGrantPoints = async () => {
@@ -739,25 +753,29 @@ const submitGrantPoints = async () => {
   // it needs an explicit confirm naming the customer and the amount.
   const raw = String(grantModal.delta ?? "").trim();
   if (!/^-?\d+$/.test(raw)) {
+    grantModal.errorField = "delta";
     grantModal.error = t("ownerCustomers.grantPointsInvalid");
     return;
   }
   const delta = Number(raw);
   if (delta === 0) {
+    grantModal.errorField = "delta";
     grantModal.error = t("ownerCustomers.grantPointsZero");
     return;
   }
   if (delta < 0) {
+    grantModal.loading = true;
     const ok = await confirm({
       title: t("ownerCustomers.grantPointsConfirmDeductTitle"),
       body: t("ownerCustomers.grantPointsConfirmDeductBody", { name: grantModal.customerName, points: Math.abs(delta) }),
       confirmLabel: t("ownerCustomers.grantPointsConfirmDeduct"),
       danger: true,
     });
-    if (!ok) return;
+    if (!ok) { grantModal.loading = false; return; }
   }
   grantModal.loading = true;
   grantModal.error = "";
+  grantModal.errorField = "";
   grantKey = boundIdempotencyKey(grantKey, [
     grantModal.customerId, delta, grantModal.reason.trim(),
   ]);
@@ -772,8 +790,10 @@ const submitGrantPoints = async () => {
     const idx = customers.value.findIndex((x) => x.customer_id === grantModal.customerId);
     if (idx >= 0) customers.value[idx] = { ...customers.value[idx], loyalty_points: res.data.loyalty_points };
     toast.show(t("ownerCustomers.grantPointsSuccess"), "success");
+    grantModal.loading = false;
     closeGrantModal();
   } catch {
+    grantModal.errorField = "";
     grantModal.error = t("ownerCustomers.grantPointsError");
     grantModal.loading = false;
   }

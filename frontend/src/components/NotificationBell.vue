@@ -54,7 +54,6 @@ const inboxEl = ref(null);
 let pollTimer = null;
 let _bellTrigger = null; // button that opened the dropdown — focus is restored on close
 
-useFocusTrap(inboxEl, open);
 
 const POLL_MS = 60000; // poll the cheap count-only endpoint every 60s while signed in
 
@@ -90,12 +89,13 @@ const close = () => {
   _bellTrigger = null;
 };
 
+// Heavy31-A: Escape moves into the trap stack — the old document
+// keydown closed the inbox even when a modal above it answered the
+// same Escape (double-close), and stole focus back when closed.
+useFocusTrap(inboxEl, open, { onEscape: () => close() });
+
 const onDocClick = (e) => {
   if (open.value && rootEl.value && !rootEl.value.contains(e.target)) close();
-};
-
-const onKeydown = (e) => {
-  if (e.key === "Escape") close();
 };
 
 const startPolling = () => {
@@ -128,13 +128,11 @@ watch(
 onMounted(() => {
   startPolling();
   document.addEventListener("click", onDocClick);
-  document.addEventListener("keydown", onKeydown);
 });
 
 onBeforeUnmount(() => {
   stopPolling();
   document.removeEventListener("click", onDocClick);
-  document.removeEventListener("keydown", onKeydown);
 });
 
 defineExpose({ unreadCount, open });

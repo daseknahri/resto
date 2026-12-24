@@ -181,6 +181,7 @@
       :open="hhDrawerOpen"
       :is-edit="!!hhEditing"
       :error="hhDrawerError"
+      :error-field="hhDrawerErrorField"
       :submitting="hhSubmitting"
       :day-options="HH_DAYS"
       :categories="hhCategories"
@@ -194,6 +195,7 @@
       :open="drawerOpen"
       :is-edit="!!editingPromo"
       :error="drawerError"
+      :error-field="drawerErrorField"
       :submitting="submitting"
       :promo-types="promoTypes"
       :day-options="DAYS"
@@ -253,6 +255,7 @@ const submitting = ref(false);
 const deletingId = ref(null);
 const togglingId = ref(null);
 const drawerError = ref('');
+const drawerErrorField = ref(''); // heavy31-A: field the error belongs to
 const { confirm } = useConfirmModal();
 
 const form = reactive({
@@ -389,7 +392,9 @@ const fetchPromotions = async () => {
 
 const submitForm = async () => {
   drawerError.value = '';
+  drawerErrorField.value = '';
   if (!form.name.trim()) {
+    drawerErrorField.value = 'name';
     drawerError.value = t('ownerPromotions.nameRequired');
     return;
   }
@@ -397,21 +402,25 @@ const submitForm = async () => {
   if (form.promo_type !== 'free_delivery') {
     const dv = parseFloat(form.discount_value);
     if (!(dv > 0)) {
+      drawerErrorField.value = 'discount';
       drawerError.value = t('ownerPromotions.discountRequired');
       return;
     }
     if (form.promo_type === 'percentage' && dv > 100) {
+      drawerErrorField.value = 'discount';
       drawerError.value = t('ownerPromotions.discountMaxPercent');
       return;
     }
   }
   // Time window: both start and end must be provided together
   if ((form.time_start && !form.time_end) || (!form.time_start && form.time_end)) {
+    drawerErrorField.value = 'time';
     drawerError.value = t('ownerPromotions.timeRangeIncomplete');
     return;
   }
   // Date range: end must not be before start
   if (form.active_from && form.active_until && form.active_until < form.active_from) {
+    drawerErrorField.value = 'date';
     drawerError.value = t('ownerPromotions.dateRangeInvalid');
     return;
   }
@@ -419,6 +428,7 @@ const submitForm = async () => {
   if (form.max_uses !== '' && form.max_uses !== null) {
     const mu = parseInt(form.max_uses);
     if (Number.isNaN(mu) || mu < 1) {
+      drawerErrorField.value = 'maxUses';
       drawerError.value = t('ownerPromotions.maxUsesInvalid');
       return;
     }
@@ -655,6 +665,7 @@ const hhEditing = ref(null);
 const hhSubmitting = ref(false);
 const hhDeletingId = ref(null);
 const hhDrawerError = ref('');
+const hhDrawerErrorField = ref(''); // heavy31-A: field the error belongs to
 const hhCategories = ref([]);
 const hhCategoriesError = ref(false);
 
@@ -738,16 +749,20 @@ const fetchHHCategories = async () => {
 
 const submitHHForm = async () => {
   hhDrawerError.value = '';
+  hhDrawerErrorField.value = '';
   if (!hhForm.name.trim()) {
+    hhDrawerErrorField.value = 'name';
     hhDrawerError.value = t('happyHour.nameRequired');
     return;
   }
   const pct = Number(hhForm.percent_off);
   if (!Number.isInteger(pct) || pct < 1 || pct > 90) {
+    hhDrawerErrorField.value = 'percent';
     hhDrawerError.value = t('happyHour.percentRequired');
     return;
   }
   if (!hhForm.start_time || !hhForm.end_time) {
+    hhDrawerErrorField.value = 'time';
     hhDrawerError.value = t('happyHour.timeRequired');
     return;
   }
@@ -755,11 +770,13 @@ const submitHHForm = async () => {
   // 24h? — so it is rejected, mirroring OwnerProfile's business-hours editor.
   // end < start is NOT invalid: it is an overnight window (see isOvernightRule).
   if (hhForm.start_time === hhForm.end_time) {
+    hhDrawerErrorField.value = 'time';
     hhDrawerError.value = t('happyHour.timeWindowInvalid');
     return;
   }
   // The server rejects an empty day list (a rule with no days never applies).
   if (!hhForm.days.length) {
+    hhDrawerErrorField.value = 'days';
     hhDrawerError.value = t('happyHour.daysRequired');
     return;
   }

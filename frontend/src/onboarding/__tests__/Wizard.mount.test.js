@@ -429,7 +429,7 @@ vi.mock("../../lib/menuVisibility", () => ({
   countCustomerVisible: () => ({ categories: 2, dishes: 5 }),
 }));
 vi.mock("../../lib/analytics", () => ({ trackEvent: vi.fn() }));
-vi.mock("../../composables/useFocusTrap", () => ({ useFocusTrap: vi.fn() }));
+vi.mock("../../composables/useFocusTrap", () => ({ useFocusTrap: vi.fn(), useEscapeDismiss: vi.fn() }));
 vi.mock("../../i18n/config", () => ({
   DEFAULT_LOCALE: "en",
   LOCALE_OPTIONS: [

@@ -34,6 +34,8 @@
                 type="text"
                 :placeholder="t('ownerPromotions.namePlaceholder')"
                 class="ui-input w-full"
+                :aria-invalid="errorField === 'name' ? 'true' : undefined"
+                :aria-describedby="errorField === 'name' ? 'owner-promo-form-error' : undefined"
               />
             </div>
 
@@ -88,7 +90,16 @@
                 {{ t('ownerPromotions.discountValueLabel') }}
                 <span class="text-slate-500 font-normal ms-1">{{ form.promo_type === 'percentage' ? '%' : '' }}</span>
               </label>
-              <input id="promo-discount-value" v-model="form.discount_value" type="number" min="0" step="0.01" class="ui-input w-full" />
+              <input
+                id="promo-discount-value"
+                v-model="form.discount_value"
+                type="number"
+                min="0"
+                step="0.01"
+                class="ui-input w-full"
+                :aria-invalid="errorField === 'discount' ? 'true' : undefined"
+                :aria-describedby="errorField === 'discount' ? 'owner-promo-form-error' : undefined"
+              />
               <p class="text-[11px] text-slate-500">{{ t('ownerPromotions.discountValueHint') }}</p>
             </div>
 
@@ -132,9 +143,9 @@
             <div class="space-y-1.5">
               <p id="promo-time-label" class="block text-xs font-semibold text-slate-300">{{ t('ownerPromotions.timeLabel') }}</p>
               <div role="group" aria-labelledby="promo-time-label" class="flex items-center gap-2">
-                <input v-model="form.time_start" type="time" class="ui-input flex-1" :aria-label="t('ownerPromotions.timeStart')" />
+                <input id="promo-time-start" v-model="form.time_start" type="time" class="ui-input flex-1" :aria-label="t('ownerPromotions.timeStart')" :aria-invalid="errorField === 'time' ? 'true' : undefined" :aria-describedby="errorField === 'time' ? 'owner-promo-form-error' : undefined" />
                 <span class="text-slate-500 shrink-0" aria-hidden="true">—</span>
-                <input v-model="form.time_end" type="time" class="ui-input flex-1" :aria-label="t('ownerPromotions.timeEnd')" />
+                <input id="promo-time-end" v-model="form.time_end" type="time" class="ui-input flex-1" :aria-label="t('ownerPromotions.timeEnd')" :aria-invalid="errorField === 'time' ? 'true' : undefined" :aria-describedby="errorField === 'time' ? 'owner-promo-form-error' : undefined" />
               </div>
             </div>
 
@@ -142,9 +153,9 @@
             <div class="space-y-1.5">
               <p id="promo-daterange-label" class="block text-xs font-semibold text-slate-300">{{ t('ownerPromotions.dateRangeLabel') }}</p>
               <div role="group" aria-labelledby="promo-daterange-label" class="flex items-center gap-2">
-                <input v-model="form.active_from" type="date" class="ui-input flex-1" :aria-label="t('ownerPromotions.dateFrom')" />
+                <input id="promo-date-from" v-model="form.active_from" type="date" class="ui-input flex-1" :aria-label="t('ownerPromotions.dateFrom')" :aria-invalid="errorField === 'date' ? 'true' : undefined" :aria-describedby="errorField === 'date' ? 'owner-promo-form-error' : undefined" />
                 <span class="text-slate-500 shrink-0" aria-hidden="true">—</span>
-                <input v-model="form.active_until" type="date" class="ui-input flex-1" :aria-label="t('ownerPromotions.dateUntil')" :min="form.active_from || undefined" />
+                <input id="promo-date-until" v-model="form.active_until" type="date" class="ui-input flex-1" :aria-label="t('ownerPromotions.dateUntil')" :min="form.active_from || undefined" :aria-invalid="errorField === 'date' ? 'true' : undefined" :aria-describedby="errorField === 'date' ? 'owner-promo-form-error' : undefined" />
               </div>
             </div>
           </div>
@@ -156,7 +167,17 @@
             <!-- Max uses -->
             <div class="space-y-1.5">
               <label for="promo-max-uses" class="block text-xs font-semibold text-slate-300">{{ t('ownerPromotions.maxUsesLabel') }}</label>
-              <input id="promo-max-uses" v-model="form.max_uses" type="number" min="1" step="1" class="ui-input w-full" placeholder="∞" />
+              <input
+                id="promo-max-uses"
+                v-model="form.max_uses"
+                type="number"
+                min="1"
+                step="1"
+                class="ui-input w-full"
+                placeholder="∞"
+                :aria-invalid="errorField === 'maxUses' ? 'true' : undefined"
+                :aria-describedby="errorField === 'maxUses' ? 'owner-promo-form-error' : undefined"
+              />
               <p class="text-[11px] text-slate-500">{{ t('ownerPromotions.maxUsesHint') }}</p>
             </div>
 
@@ -208,7 +229,7 @@
 // form-derived computed) and `toggleDay` (mutates form.days) live here; the a11y
 // focus-trap moved in self-contained. `promoTypes` and `dayOptions` are passed
 // as props so they stay single-sourced in the parent.
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
 
@@ -223,6 +244,9 @@ const props = defineProps({
   isEdit: { type: Boolean, default: false },
   /** Validation / save error message from the parent, or empty. */
   error: { type: String, default: '' },
+  /** Heavy31-A: field the validation error belongs to ('' = banner-only,
+   *  e.g. a server error). Drives aria-invalid/describedby + focus. */
+  errorField: { type: String, default: '' },
   /** True while the parent's save request is in flight. */
   submitting: { type: Boolean, default: false },
   /** Promo-type option list ({ value, label }) — the parent's promoTypes. */
@@ -256,4 +280,18 @@ const toggleDay = (key) => {
 // (was backdrop @keydown.esc + wrap-at-ends Tab, no focus return).
 const dialogRef = ref(null);
 useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+
+// Heavy31-A: move focus to the first invalid field — the banner sits
+// under the submit button, far from the field in this scroll drawer.
+const ERROR_FIELD_IDS = {
+  name: 'promo-name',
+  discount: 'promo-discount-value',
+  time: 'promo-time-start',
+  date: 'promo-date-from',
+  maxUses: 'promo-max-uses',
+};
+watch(() => props.errorField, (field) => {
+  const id = ERROR_FIELD_IDS[field];
+  if (id) nextTick(() => document.getElementById(id)?.focus());
+});
 </script>

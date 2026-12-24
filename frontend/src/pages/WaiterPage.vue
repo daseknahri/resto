@@ -785,12 +785,13 @@
           ref="transferDialogRef"
           role="dialog"
           aria-modal="true"
+          :aria-busy="transferBusy"
           :aria-label="t('waiterPage.transferTitle')"
           class="w-full max-w-md rounded-2xl bg-slate-900 shadow-2xl overflow-hidden"
         >
           <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-slate-800">
             <h2 class="text-sm font-bold text-white">{{ t('waiterPage.transferTitle') }}</h2>
-            <button class="text-slate-400 hover:text-slate-200 transition-colors focus-visible:outline-none" :aria-label="t('common.close')" @click="closeTransfer">✕</button>
+            <button class="text-slate-400 hover:text-slate-200 transition-colors focus-visible:outline-none disabled:opacity-50" :aria-label="t('common.close')" :disabled="transferBusy" @click="closeTransfer">✕</button>
           </div>
           <div class="px-4 py-3 space-y-3 max-h-[60dvh] overflow-y-auto">
             <p class="text-[11px] text-slate-400 uppercase tracking-wide font-semibold">{{ t('waiterPage.transferSelectItems') }}</p>
@@ -821,11 +822,12 @@
                 <option v-for="opt in transferDestOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
               </select>
             </div>
-            <p v-if="transferError" class="text-xs text-rose-400">{{ transferError }}</p>
+            <p v-if="transferError" class="text-xs text-rose-400" role="alert">{{ transferError }}</p>
           </div>
           <div class="flex gap-2 px-4 pt-2 pb-4">
             <button
-              class="flex-1 rounded-xl border border-slate-700 py-2.5 text-sm text-slate-300 transition-colors hover:border-slate-500 focus-visible:outline-none"
+              class="flex-1 rounded-xl border border-slate-700 py-2.5 text-sm text-slate-300 transition-colors hover:border-slate-500 focus-visible:outline-none disabled:opacity-50"
+              :disabled="transferBusy"
               @click="closeTransfer"
             >{{ t('waiterPage.billClose') }}</button>
             <button
@@ -856,12 +858,13 @@
           ref="mergeDialogRef"
           role="dialog"
           aria-modal="true"
+          :aria-busy="mergeBusy"
           :aria-label="t('waiterPage.mergeTitle')"
           class="w-full max-w-sm rounded-2xl bg-slate-900 shadow-2xl overflow-hidden"
         >
           <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-slate-800">
             <h2 class="text-sm font-bold text-white">{{ t('waiterPage.mergeTitle') }}</h2>
-            <button class="text-slate-400 hover:text-slate-200 transition-colors focus-visible:outline-none" :aria-label="t('common.close')" @click="closeMerge">✕</button>
+            <button class="text-slate-400 hover:text-slate-200 transition-colors focus-visible:outline-none disabled:opacity-50" :aria-label="t('common.close')" :disabled="mergeBusy" @click="closeMerge">✕</button>
           </div>
           <div class="px-4 py-4 space-y-3">
             <div class="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-slate-400">
@@ -878,11 +881,12 @@
                 <option v-for="opt in mergeSrcOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
               </select>
             </div>
-            <p v-if="mergeError" class="text-xs text-rose-400">{{ mergeError }}</p>
+            <p v-if="mergeError" class="text-xs text-rose-400" role="alert">{{ mergeError }}</p>
           </div>
           <div class="flex gap-2 px-4 pt-0 pb-4">
             <button
-              class="flex-1 rounded-xl border border-slate-700 py-2.5 text-sm text-slate-300 transition-colors hover:border-slate-500 focus-visible:outline-none"
+              class="flex-1 rounded-xl border border-slate-700 py-2.5 text-sm text-slate-300 transition-colors hover:border-slate-500 focus-visible:outline-none disabled:opacity-50"
+              :disabled="mergeBusy"
               @click="closeMerge"
             >{{ t('waiterPage.billClose') }}</button>
             <button
@@ -1881,6 +1885,7 @@ const transferBusy = ref(false);
 const transferError = ref('');
 
 const openTransfer = (order) => {
+  if (transferBusy.value) return;
   transferSrcOrder.value = order;
   transferSelectedIds.value = new Set();
   transferDestId.value = '';
@@ -1888,7 +1893,12 @@ const openTransfer = (order) => {
   transferModal.value = true;
 };
 
-const closeTransfer = () => { transferModal.value = false; transferSrcOrder.value = null; };
+// Heavy31-A: close-while-busy guard on EVERY path (Escape/backdrop/X/
+// cancel all land here; settle sheet is the precedent). Closing during
+// the POST nulled the source, hid the error in a closed sheet, and a
+// reopened sheet inherited busy/error then got closed by the first
+// POST. Submit success forces its own close.
+const closeTransfer = (force = false) => { if (transferBusy.value && !force) return; transferModal.value = false; transferSrcOrder.value = null; };
 
 const toggleTransferItem = (itemId) => {
   const s = new Set(transferSelectedIds.value);
@@ -1912,6 +1922,7 @@ const transferDestOptions = computed(() => {
 });
 
 const submitTransfer = async () => {
+  if (transferBusy.value) return;
   if (!transferSelectedIds.value.size) { transferError.value = t('waiterPage.transferNoItems'); return; }
   if (!transferDestId.value) { transferError.value = t('waiterPage.transferNoDest'); return; }
   transferBusy.value = true;
@@ -1921,7 +1932,7 @@ const submitTransfer = async () => {
       item_ids: [...transferSelectedIds.value],
       dest_order_id: Number(transferDestId.value),
     });
-    closeTransfer();
+    closeTransfer(true);
     toast.show(t('waiterPage.transferSuccess'), 'success', 2500);
     waiter.fetchOrders({ silent: true });
   } catch (e) {
@@ -1943,13 +1954,15 @@ const mergeBusy = ref(false);
 const mergeError = ref('');
 
 const openMerge = (order) => {
+  if (mergeBusy.value) return;
   mergeDestOrder.value = order;
   mergeSrcId.value = '';
   mergeError.value = '';
   mergeModal.value = true;
 };
 
-const closeMerge = () => { mergeModal.value = false; mergeDestOrder.value = null; };
+// Heavy31-A: same close-while-busy guard as transfer (all paths).
+const closeMerge = (force = false) => { if (mergeBusy.value && !force) return; mergeModal.value = false; mergeDestOrder.value = null; };
 
 // All active table orders except the destination — candidates to merge IN.
 // Paid or partially-paid sources are ineligible: the backend rejects a paid
@@ -1969,6 +1982,7 @@ const mergeSrcOptions = computed(() => {
 });
 
 const submitMerge = async () => {
+  if (mergeBusy.value) return;
   if (!mergeSrcId.value) { mergeError.value = t('waiterPage.transferNoDest'); return; }
   if (Number(mergeSrcId.value) === mergeDestOrder.value?.id) { mergeError.value = t('waiterPage.mergeSameOrder'); return; }
   mergeBusy.value = true;
@@ -1977,7 +1991,7 @@ const submitMerge = async () => {
     await api.post(`/staff/orders/${mergeDestOrder.value.id}/merge/`, {
       src_order_id: Number(mergeSrcId.value),
     });
-    closeMerge();
+    closeMerge(true);
     toast.show(t('waiterPage.mergeSuccess'), 'success', 2500);
     waiter.fetchOrders({ silent: true });
   } catch (e) {

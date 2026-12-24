@@ -67,6 +67,7 @@ vi.mock("../../composables/useTranslate", () => ({
 // modal open/close paths hermetic.
 vi.mock("../../composables/useFocusTrap", () => ({
   useFocusTrap: vi.fn(),
+  useEscapeDismiss: vi.fn(),
 }));
 
 // StepDishes imports { useRoute } from vue-router; syncActiveCategory reads

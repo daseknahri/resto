@@ -121,7 +121,9 @@ describe("heavy27a dialog adoption", () => {
   it("staff chat is a non-modal panel with Escape, not a fake modal", () => {
     const src = read("components/OwnerStaffChat.vue");
     expect(src).not.toContain('aria-modal="true"');
-    expect(src).toContain("@keydown.esc");
+    // Heavy31-A: Escape moved from the panel subtree to the shared
+    // stack-aware useEscapeDismiss layer (dead with focus outside).
+    expect(src).toContain("useEscapeDismiss(isOpen, close)");
   });
 
   it("notification inbox has no nested dialog and fits 320px", () => {

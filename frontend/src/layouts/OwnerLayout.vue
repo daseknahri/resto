@@ -183,7 +183,7 @@
                   {{ pushSubscribed ? '🔔' : '🔕' }}
                 </span>
               </button>
-              <div v-if="!session.isTenantStaff" ref="settingsMenuRef" class="relative" @keydown.escape.stop="closeSettingsMenuByKey" @keydown="navigateSettingsMenu">
+              <div v-if="!session.isTenantStaff" ref="settingsMenuRef" class="relative" @keydown="navigateSettingsMenu">
                 <button
                   ref="settingsTriggerRef"
                   class="owner-settings-trigger ui-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
@@ -466,6 +466,7 @@ import { useOwnerTheme } from "../composables/useOwnerTheme";
 import { useOwnerRealtime } from "../composables/useOwnerRealtime";
 import { useWaiterCalls } from "../composables/useWaiterCalls";
 import { useStaffChat } from "../composables/useStaffChat";
+import { useEscapeDismiss } from "../composables/useFocusTrap";
 import { useInstallPrompt } from "../composables/useInstallPrompt";
 import { usePushNotifications } from "../composables/usePushNotifications";
 import { useOrderStore } from "../stores/order";
@@ -546,11 +547,14 @@ const closeSettingsMenu = () => {
   settingsOpen.value = false;
 };
 
-// Called via Escape key — close and return focus to trigger button
+// Called via Escape key — close and return focus to trigger button.
+// Heavy31-A: Escape was bound on the menu subtree, dead once focus
+// tabbed out of the open menu; shared non-modal stack layer instead.
 const closeSettingsMenuByKey = () => {
   settingsOpen.value = false;
   settingsTriggerRef.value?.focus();
 };
+useEscapeDismiss(settingsOpen, closeSettingsMenuByKey);
 
 const toggleSettingsMenu = () => {
   settingsOpen.value = !settingsOpen.value;

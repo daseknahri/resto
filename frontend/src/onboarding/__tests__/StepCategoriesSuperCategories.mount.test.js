@@ -72,6 +72,7 @@ vi.mock("../../composables/useVocabulary", async () => {
 // Focus trap is setup-only; a no-op keeps the modal open/close paths hermetic.
 vi.mock("../../composables/useFocusTrap", () => ({
   useFocusTrap: vi.fn(),
+  useEscapeDismiss: vi.fn(),
 }));
 
 // Router: hoisted call logs. drillIn / goToDishes / goToSuperCategories push or

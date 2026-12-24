@@ -112,13 +112,12 @@
               :aria-describedby="emailError ? 'customer-account-email-error' : undefined"
               :disabled="savingEmail"
               @keydown.enter.prevent="emit('save-email')"
-              @keydown.escape.prevent="emit('cancel-email-input')"
             />
             <button class="ui-btn-primary inline-flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-xs" :disabled="savingEmail || !editableEmail" :aria-busy="savingEmail" @click="emit('save-email')">
               <svg v-if="savingEmail" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
               {{ savingEmail ? t('customerAccount.saving') : t('common.save') }}
             </button>
-            <button class="text-xs text-slate-500 transition hover:text-slate-300" @click="emit('cancel-email-input')">{{ t('common.cancel') }}</button>
+            <button class="text-xs text-slate-500 transition hover:text-slate-300 disabled:opacity-50" :disabled="savingEmail" @click="emit('cancel-email-input')">{{ t('common.cancel') }}</button>
           </template>
         </div>
         <p v-if="emailError" id="customer-account-email-error" role="alert" class="mt-1 text-xs text-red-300">{{ emailError }}</p>
@@ -563,6 +562,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
+import { useEscapeDismiss } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
@@ -691,6 +691,11 @@ const nonDriverVerticals = computed(() => props.enabledVerticals.filter((v) => v
 // Auto-focus the email input when it appears — mirrors the previous
 // nextTick(() => emailInputRef.value?.focus()) in the parent's openEmailInput().
 const emailInputRef = ref(null);
+// Heavy31-A: email Escape was input-subtree only (dead from Save/
+// Cancel) and cancel during the save POST closed a reopened editor.
+useEscapeDismiss(() => props.showEmailInput, () => {
+  if (!props.savingEmail) emit('cancel-email-input');
+});
 watch(
   () => props.showEmailInput,
   (shown) => {
