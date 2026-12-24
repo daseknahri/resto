@@ -807,7 +807,7 @@
                  child; placeInAppOrder + the disabled condition + the label expression
                  all stay here in the parent, passed in verbatim. -->
             <CartPlaceOrderButton
-              v-if="!isBrowseOnlyPlan && !isMenuOnlyMode"
+              v-if="!isBrowseOnlyPlan && !isMenuOnlyMode && !hasQuoteLines"
               :busy="placingOrder"
               :disabled="placingOrder || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
               :label="placingOrder ? t('cartPage_order.placing') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder')))))))"
@@ -832,7 +832,7 @@
             />
             <!-- Proceed-to-checkout (PSP) CTA (RISK FE-2) — dumb button; startCheckout + state stay here. -->
             <CartCheckoutButton
-              v-if="cart.canCheckout"
+              v-if="cart.canCheckout && !hasQuoteLines"
               :busy="processingCheckout"
               :label="processingCheckout ? t('cartPage.preparingCheckout') : t('cartPage.proceedCheckout')"
               @checkout="startCheckout"
@@ -1028,6 +1028,7 @@ import { isRestaurantOpenNow, classifyClosedOrderState } from '../lib/businessHo
 import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../lib/promoPreview';
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
+import { isQuoteLine } from '../lib/shopCatalog';
 
 const router = useRouter();
 const cart = useCartStore();
@@ -1402,9 +1403,17 @@ const deliveryIsFree = computed(() => {
 
 // Delivery fee preview (0 = free / out of range). Distance pricing when configured,
 // else the flat fee.
+// Heavy35 C Magic R1: quote-request lines are priced by the owner
+// in the WhatsApp chat -- direct checkout/place-order must not take
+// them, and a quote-only cart has no delivery fee/minimum to quote
+// (backend handoff mirrors this: priced_lines only).
+const hasQuoteLines = computed(() => cart.items.some((i) => isQuoteLine(i)));
+const hasPricedLines = computed(() => cart.items.some((i) => !isQuoteLine(i)));
+
 const deliveryFeeAmount = computed(() => {
   const p = deliveryPricing.value;
   const subtotal = Number(cart.total) || 0;
+  if (!hasPricedLines.value) return 0;
   if (deliveryOutOfRange.value) return 0;
   if (p.freeOver > 0 && subtotal >= p.freeOver) return 0;
   if (deliveryFeeIsDistance.value) {
@@ -1440,7 +1449,7 @@ const deliveryMinOrder = computed(() => {
 // must not disable the Place Order CTA for those fulfillment types. Mirrors
 // validateForm() and MarketplaceMenuPage.vue, which both gate on delivery only.
 const deliveryMinGap = computed(() =>
-  fulfillmentType.value === 'delivery'
+  fulfillmentType.value === 'delivery' && hasPricedLines.value
     ? Math.max(0, deliveryMinOrder.value - (Number(cart.total) || 0))
     : 0,
 );
@@ -2600,7 +2609,7 @@ const startCheckout = async () => {
   handoffError.value = '';
   unavailableSlugs.value = [];
   fieldErrors.value = {};
-  if (!cart.canCheckout) return;
+  if (!cart.canCheckout || hasQuoteLines.value) return;
   if (!cart.items.length) {
     toast.show(t('cartPage.cartEmpty'), 'error');
     return;
@@ -2693,7 +2702,7 @@ const placeInAppOrder = async () => {
   checkoutError.value = '';
   unavailableSlugs.value = [];
   fieldErrors.value = {};
-  if (isBrowseOnlyPlan.value || isMenuOnlyMode.value) return;
+  if (isBrowseOnlyPlan.value || isMenuOnlyMode.value || hasQuoteLines.value) return;
   if (!cart.items.length) {
     toast.show(t('cartPage.cartEmpty'), 'error');
     return;

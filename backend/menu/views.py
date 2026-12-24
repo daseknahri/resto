@@ -2931,6 +2931,20 @@ class OrderHandoffView(APIView):
         )
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+        # Heavy35 C Magic R1: a shop tenant (tables/dine-in capability
+        # off) must not take a table context through the WhatsApp
+        # handoff -- PlaceOrder refuses it, but the handoff printed
+        # "Table: X" and skipped fulfillment/name validation via the
+        # serializer's table early-return.
+        if (payload.get("table_slug") or payload.get("table_label")
+                or payload.get("fulfillment_type") == "table"):
+            _caps = getattr(profile, "capabilities", None) or {}
+            if not _caps.get("dine_in", True):
+                return Response(
+                    {"detail": "Dine-in ordering is not available for this business.",
+                     "code": "dine_in_unavailable"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         # Validate the requested slot exactly like place-order (lead time,
         # horizon, business hours, closure dates) — an unvalidated past or
         # absurd time used to print straight into the WhatsApp message.
@@ -3068,6 +3082,24 @@ class OrderHandoffView(APIView):
                     for _slug in sorted(_need_slugs):
                         if _slug not in _blocked:
                             _blocked.append(_slug)
+            # Heavy35 C Magic R1: variant (option) stock quantity.
+            # Dish stock was checked above, but a variant with stock 2
+            # could be quoted at qty 5 -- checkout's deplete_stock
+            # refuses it, so the WhatsApp promise must too. Aggregate
+            # per option across lines (same variant twice counts twice).
+            _opt_need = {}
+            for _item in requested_items:
+                for _oid in dict.fromkeys(
+                        int(o) for o in _item.get("option_ids", [])):
+                    _opt_need[_oid] = _opt_need.get(_oid, 0) + int(_item["qty"])
+            for _oid, _oqty in _opt_need.items():
+                _opt = options_by_id.get(_oid)
+                _ostock = getattr(_opt, "stock_qty", None)
+                if (_ostock is not None and not isinstance(_ostock, bool)
+                        and _oqty > _ostock):
+                    _oslug = getattr(getattr(_opt, "dish", None), "slug", None)
+                    if _oslug and _oslug not in _blocked:
+                        _blocked.append(_oslug)
             if _blocked:
                 return Response(
                     {
@@ -3146,6 +3178,25 @@ class OrderHandoffView(APIView):
             )
             if line_err:
                 return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
+            # Heavy35 C Magic R1: pack minimum/step on the WhatsApp
+            # path too -- direct checkout refuses below-pack/off-step
+            # via validate_pack_qty, but the handoff quoted them (the
+            # DEMO hygiene catalogue is pack 12/10/8/20 on-request, so
+            # a qty-1 quote request reached the owner). Weight lines
+            # keep their kg validation below, mirroring price_shop_line.
+            from menu.shop_pricing import (
+                is_weight_mode as _is_weight_mode,
+                validate_pack_qty as _validate_pack_qty,
+            )
+            if not _is_weight_mode(dish):
+                try:
+                    _validate_pack_qty(dish, qty)
+                except ValueError as _pack_err:
+                    return Response(
+                        {"detail": str(_pack_err),
+                         "code": "invalid_pack_qty",
+                         "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
 
             # Heavy24 A: quote/service = structured request line, no price
             # and no contribution to the quoted total. Weight = estimated

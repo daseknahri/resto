@@ -160,10 +160,10 @@
         </div>
         <button
           class="ui-btn-primary flex-1 justify-center py-2.5 text-sm font-semibold disabled:opacity-50"
-          :disabled="hasRequiredMissing || hasDeadRequiredGroup || isQuoteDish"
+          :disabled="hasRequiredMissing || hasDeadRequiredGroup"
           @click="add"
         >
-          {{ isQuoteDish ? t('menu.quoteRequest') : isEditMode ? t('dishPage.saveChanges') : t('dishPage.addToCart') }} · {{ formatPrice(totalWithOptions) }}
+          {{ isQuoteDish ? t('menu.quoteRequest') : isEditMode ? t('dishPage.saveChanges') : t('dishPage.addToCart') }}<template v-if="!isQuoteDish"> · {{ formatPrice(totalWithOptions) }}</template>
         </button>
       </div>
     </div>
@@ -181,7 +181,7 @@ import { useToastStore } from '../stores/toast';
 import {
   firstAvailableOption, formatWeightQty, isPriceOnRequest, isQuoteMode,
   isWeightMode, nextWeightQty, optionDisplayPrice, packLineFields,
-  packMinOf, packStepOf, snapPackQty, snapWeightQty, variantAvailable,
+  packMinOf, packStepOf, quoteLineFields, snapPackQty, snapWeightQty, variantAvailable,
   variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 
@@ -371,7 +371,8 @@ const isQuoteDish = computed(() => isQuoteMode(props.dish) || isPriceOnRequest(p
 
 const add = () => {
   // Heavy28 C: quote/service is request-only — never cart-priced here.
-  if (isQuoteDish.value) { toast.show(t('menu.quoteRequest'), 'info'); return; }
+  // Heavy35 C Magic R1: quote/on-request adds as a request line
+  // (price 0 via quoteLineFields) for the WhatsApp handoff.
   if (hasDeadRequiredGroup.value) { toast.show(t('menu.soldOut'), 'error'); return; }
   if (hasRequiredMissing.value) { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
   const optionSig = allSelectedOptionIdsSorted.value.join(',');
@@ -392,6 +393,7 @@ const add = () => {
       pack_min_qty: packMinOf(props.dish),
       pack_step_qty: packStepOf(props.dish),
     } : {}),
+    ...(quoteLineFields(props.dish) || {}),
     ...(isWeightDish.value ? {
       selling_mode: 'weight',
       qty_decimal: weightQty.value,
