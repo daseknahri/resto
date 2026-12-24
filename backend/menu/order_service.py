@@ -885,6 +885,24 @@ def _idem_norm_coord(value) -> str:
         return f"bad:{_idem_bad_repr(value)}"
 
 
+def _idem_mkt_coord(value, lo, hi) -> str:
+    # Next51 B fresh: the marketplace lane parses coords through
+    # _parse_coord -- out-of-range / garbage / bool / container /
+    # non-finite absorb to None (no pin stored) -- yet each
+    # spelling fingerprinted distinct, false-mismatching a retry.
+    # Canonicalise exactly that absorb; valid pins keep the norm.
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if parsed != parsed or parsed in (float("inf"), float("-inf")) \
+            or not lo <= parsed <= hi:
+        return ""
+    return _idem_norm_coord(value)
+
+
 def _idem_norm_token(value) -> str:
     """Hash a bearer-ish token before it enters the canonical blob:
     the fingerprint only needs equality, never the raw token."""
@@ -1224,8 +1242,12 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             _idem_mkt_url(data.get("delivery_location_url"))
             if _mkt
             else _idem_norm_url(data.get("delivery_location_url"))),
-        "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
-        "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
+        "delivery_lat": (
+            _idem_mkt_coord(data.get("delivery_lat"), -90, 90)
+            if _mkt else _idem_norm_coord(data.get("delivery_lat"))),
+        "delivery_lng": (
+            _idem_mkt_coord(data.get("delivery_lng"), -180, 180)
+            if _mkt else _idem_norm_coord(data.get("delivery_lng"))),
         "locale": _locale,
         "promo_opt_out": False if _mkt
         else _idem_norm_bool(data.get("promo_opt_out")),
