@@ -75,15 +75,18 @@ class Next47BTests(TransactionTestCase):
                 "slug": "tagine", "qty": 1, "note": 123}]}),
             self._fp({**base, "items": [{
                 "slug": "tagine", "qty": 1, "note": "123"}]}))
-        # Qty: int() truncation + 1..99 clamp, exactly the lane.
-        for qty in (0, -5, 1.9, True, "1"):
+        # Qty: 1..99 clamp, exactly the lane. Heavy36 B pin flip:
+        # heavy32-C made execution refuse bool/fractional qty, so
+        # 1.9/True/99.9 fingerprint garbage-distinct, not as the
+        # clamped clean qty (a refused replay returned the order).
+        for qty in (0, -5, "1"):
             with self.subTest(qty=qty):
                 self.assertEqual(
                     self._fp({**base, "items": [{
                         "slug": "tagine", "qty": qty}]}), clean)
         qty99 = self._fp({**base, "items": [{
             "slug": "tagine", "qty": 99}]})
-        for qty in (100, 1000, 99.9):
+        for qty in (100, 1000):
             with self.subTest(qty=qty):
                 self.assertEqual(
                     self._fp({**base, "items": [{

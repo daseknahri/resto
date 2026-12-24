@@ -516,7 +516,10 @@ def _settings_shop_dish_values(raw_dish, where):
         value = raw_dish.get(field)
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        # Heavy36 B: unicode/underscore digit spellings refuse.
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)) or (
+                isinstance(value, str)
+                and (not value.isascii() or "_" in value)):
             raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
@@ -813,8 +816,11 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if field not in row:
             return
         value = row[field]
+        # Heavy36 B: unicode/underscore digit spellings refuse.
         if isinstance(value, bool) or not isinstance(
-                value, (int, float, str)):
+                value, (int, float, str)) or (
+                isinstance(value, str)
+                and (not value.isascii() or "_" in value)):
             raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())

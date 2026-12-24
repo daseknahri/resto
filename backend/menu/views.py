@@ -2474,6 +2474,24 @@ class OrderItemInputSerializer(serializers.Serializer):
 
     def validate_note(self, value):
         return _collapse_message_text(value)
+
+    def to_internal_value(self, data):
+        # Heavy36 B: DRF Integer/Decimal fields parse Arabic-Indic
+        # and fullwidth digits (and "1_0") onto qty/course/option/
+        # kg values never typed in ASCII. Refuse the raw spelling
+        # before conversion erases it; clean digit strings pass.
+        if isinstance(data, dict):
+            _lanes = [data.get("qty"), data.get("course"),
+                      data.get("qty_decimal")]
+            _opts = data.get("option_ids")
+            if isinstance(_opts, (list, tuple)):
+                _lanes.extend(_opts)
+            for _raw in _lanes:
+                if isinstance(_raw, str) and (
+                        not _raw.isascii() or "_" in _raw):
+                    raise serializers.ValidationError(
+                        {"qty": "Quantity must use plain digits."})
+        return super().to_internal_value(data)
     option_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         required=False,
@@ -13036,7 +13054,10 @@ def _strict_promo_decimal(raw):
     owner typed must parse or 400, never silently reprice."""
     from decimal import Decimal as _Dec, InvalidOperation
 
-    if isinstance(raw, bool) or isinstance(raw, (list, dict)):
+    # Heavy36 B: unicode/underscore digit spellings refuse.
+    if isinstance(raw, bool) or isinstance(raw, (list, dict)) or (
+            isinstance(raw, str)
+            and (not raw.isascii() or "_" in raw)):
         return None
     try:
         val = _Dec(str(raw)).quantize(_Dec("0.01"))
@@ -20414,8 +20435,11 @@ class OwnerLoyaltyView(APIView):
             return value if minimum <= value <= 2147483647 else None
 
         def _strict_dec(raw, low, high, quantum):
+            # Heavy36 B: unicode/underscore digit spellings refuse.
             if isinstance(raw, bool) or not isinstance(
-                    raw, (int, float, str)):
+                    raw, (int, float, str)) or (
+                    isinstance(raw, str)
+                    and (not raw.isascii() or "_" in raw)):
                 return None
             try:
                 value = _Dec(str(raw).strip()).quantize(_Dec(quantum))
@@ -24322,8 +24346,12 @@ class DrawerOpenView(APIView):
         try:
             # Next9 B: bool became 1.00 and sub-cent floats rounded
             # silently, skewing the close over/short. Strict 2dp.
+            # Heavy36 B: unicode/underscore spellings refuse.
             if isinstance(opening_float_raw, bool) or not isinstance(
-                    opening_float_raw, (int, float, str)):
+                    opening_float_raw, (int, float, str)) or (
+                    isinstance(opening_float_raw, str)
+                    and (not opening_float_raw.isascii()
+                         or "_" in opening_float_raw)):
                 raise ValueError("bad type")
             opening_float = Decimal(str(opening_float_raw).strip())
             if (not opening_float.is_finite()
@@ -24664,8 +24692,12 @@ class DrawerCloseView(APIView):
             )
         try:
             # Next9 B: strict 2dp money, same as drawer open.
+            # Heavy36 B: unicode/underscore spellings refuse.
             if isinstance(counted_raw, bool) or not isinstance(
-                    counted_raw, (int, float, str)):
+                    counted_raw, (int, float, str)) or (
+                    isinstance(counted_raw, str)
+                    and (not counted_raw.isascii()
+                         or "_" in counted_raw)):
                 raise ValueError("bad type")
             counted_total = Decimal(str(counted_raw).strip())
             if (not counted_total.is_finite()

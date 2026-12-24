@@ -200,7 +200,10 @@ def _strict_money_value(raw):
     bool/list/dict/non-finite/sub-cent/unparseable input."""
     from decimal import Decimal as _Dec, InvalidOperation as _InvOp
 
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+    # Heavy36 B: unicode/underscore digit spellings refuse.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) \
+            or (isinstance(raw, str)
+                and (not raw.isascii() or "_" in raw)):
         return None
     try:
         value = _Dec(str(raw).strip())
@@ -7641,9 +7644,14 @@ class MarketplacePlaceOrderView(APIView):
                     # Heavy32 C: int(2.5)/int(True) truncated a
                     # fractional/bool qty into a sellable one.
                     _raw_qty = it.get("qty", 1)
+                    # Heavy36 B: int() parsed Arabic-Indic/underscore
+                    # qty spellings onto a quantity never typed.
                     if isinstance(_raw_qty, bool) or (
                             isinstance(_raw_qty, float)
-                            and not _raw_qty.is_integer()):
+                            and not _raw_qty.is_integer()) or (
+                            isinstance(_raw_qty, str)
+                            and (not _raw_qty.isascii()
+                                 or "_" in _raw_qty)):
                         return Response({"detail": "Each item quantity must be a whole number.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
                     try:
                         qty = max(1, min(99, int(_raw_qty)))
@@ -17459,6 +17467,16 @@ class AdminCreateDeliveryJobView(APIView):
                 distance = _haversine_km(pickup_lat, pickup_lng, del_lat, del_lng)
                 _explicit_fee = str(zone.compute_fee(distance))
 
+        # Heavy36 B: unicode/underscore fee/payout spellings parse
+        # onto ledger money never typed in ASCII; bool/list too.
+        for _fee_raw in (_explicit_fee, _explicit_payout):
+            if isinstance(_fee_raw, bool) or isinstance(
+                    _fee_raw, (list, tuple, dict)) or (
+                    isinstance(_fee_raw, str)
+                    and (not _fee_raw.isascii() or "_" in _fee_raw)):
+                return Response(
+                    {"detail": "Invalid delivery_fee or driver_payout."},
+                    status=400)
         try:
             delivery_fee = Decimal(str(_explicit_fee or "0"))
             driver_payout = Decimal(str(_explicit_payout or "0"))

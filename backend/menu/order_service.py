@@ -80,6 +80,16 @@ def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, deli
     return pricing["fee"], distance_km, None
 
 
+def _bad_numeric_spelling(raw) -> bool:
+    # Heavy36 B: Decimal()/int()/DRF fields parse Arabic-Indic and
+    # fullwidth digits (and "1_0" underscore spellings) onto amounts
+    # never typed in ASCII -- the money/qty twin of the heavy35-B
+    # id/points refusals. A string lane must be plain ASCII with no
+    # underscore; numeric types are unaffected.
+    return isinstance(raw, str) and (
+        not raw.isascii() or "_" in raw)
+
+
 def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     """Parse + clamp the customer gratuity (RISK STRUCT-1, extracted from PlaceOrderView.post).
 
@@ -94,7 +104,8 @@ def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     list / non-finite is no tip, never an invented amount.
     """
     if isinstance(tip_raw, bool) or not isinstance(
-            tip_raw, (int, float, str, Decimal)):
+            tip_raw, (int, float, str, Decimal)) \
+            or _bad_numeric_spelling(tip_raw):
         return Decimal("0")
     try:
         tip = Decimal(str(tip_raw).strip())
@@ -154,7 +165,8 @@ def strict_tip_amount(raw, food_subtotal):
     """
     if raw is None or raw == "":
         return Decimal("0")
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) \
+            or _bad_numeric_spelling(raw):
         return None
     try:
         tip = Decimal(str(raw).strip())
@@ -908,7 +920,9 @@ def _idem_norm_int(value, default=0):
     if isinstance(value, str):
         _raw = value.strip()
         # Union: next41 15-digit bound (aligns 10**15 int lane).
-        if not re.fullmatch(r"[+-]?\d+", _raw) or len(
+        # Heavy36 B: \d matches Arabic-Indic digits, aliasing a
+        # refused unicode qty/redeem spelling onto the clean order.
+        if not re.fullmatch(r"[+-]?[0-9]+", _raw) or len(
                 _raw.lstrip("+-")) > 15:
             return -1_000_000 - _idem_bad_lane_hash(value)
         return int(_raw)
@@ -931,7 +945,8 @@ def _idem_norm_qty_decimal(value) -> str:
     if value is None or value == "":
         return ""
     if isinstance(value, bool) or not isinstance(
-            value, (int, float, str, Decimal)):
+            value, (int, float, str, Decimal)) \
+            or _bad_numeric_spelling(value):
         return f"bad:{value!r}"
     try:
         amount = Decimal(str(value).strip())
@@ -957,7 +972,7 @@ def _idem_norm_course(value):
         return value if abs(value) <= 10 ** 15 else f"bad:{_idem_bad_repr(value)}"
     if isinstance(value, str):
         _raw = value.strip()
-        if len(_raw) <= 18 and re.fullmatch(r"[+-]?\d+", _raw):
+        if len(_raw) <= 18 and re.fullmatch(r"[+-]?[0-9]+", _raw):
             return int(_raw)
     return f"bad:{_idem_bad_repr(value)}"
 
@@ -981,7 +996,8 @@ def _idem_norm_money(value) -> str:
     if value is None or value == "":
         return "0.00"
     if isinstance(value, bool) or not isinstance(
-            value, (int, float, str, Decimal)):
+            value, (int, float, str, Decimal)) \
+            or _bad_numeric_spelling(value):
         return f"bad:{_idem_bad_repr(value)}"
     try:
         amount = Decimal(str(value).strip())
@@ -1220,7 +1236,14 @@ def _idem_mkt_qty(entry) -> int:
     if "qty" not in entry:
         return 1
     value = entry.get("qty")
-    if isinstance(value, (list, tuple, dict)):
+    # Heavy36 B: heavy32-C made the lane refuse bool / fractional
+    # float qty, and unicode/underscore spellings refuse now -- the
+    # fingerprint still int()ed them onto the clean qty (True/1.9/
+    # Arabic-1 all read as 1), so a refused replay returned the
+    # first order. Sentinel exactly what the lane refuses.
+    if isinstance(value, (list, tuple, dict)) or isinstance(value, bool) \
+            or (isinstance(value, float) and not value.is_integer()) \
+            or _bad_numeric_spelling(value):
         return -1_000_000 - _idem_bad_lane_hash(value)
     try:
         qty = int(value)

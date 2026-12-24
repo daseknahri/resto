@@ -73,7 +73,11 @@ def parse_cent_exact_amount(raw):
     10.00) while the wallet service refuses sub-cent (next33). Bool,
     non-finite and unparseable raise ValueError like the old lanes.
     """
-    if isinstance(raw, bool):
+    # Heavy36 B: unicode/underscore digit spellings parse onto an
+    # amount never typed in ASCII (wallet stays OFF; same shape).
+    if isinstance(raw, bool) or (isinstance(raw, str)
+                                 and (not raw.isascii()
+                                      or "_" in raw)):
         raise ValueError("invalid amount")
     try:
         amount = Decimal(str(raw).strip())
