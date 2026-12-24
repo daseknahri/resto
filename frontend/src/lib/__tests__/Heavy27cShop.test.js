@@ -40,7 +40,9 @@ describe("Heavy27c shop helpers", () => {
     expect(stepLineQty(line, -1)).toBeNull();
     expect(stepLineQty({ qty: 2 }, 1)).toEqual({ qty: 3, qty_decimal: null });
     expect(stepLineQty({ qty: 1 }, -1)).toBeNull();
-    expect(stepLineQty({ qty: 99 }, 1)).toEqual({ qty: 99, qty_decimal: null });
+    // Heavy29 C: piece cap raised 99 -> 999 for pack quantities.
+    expect(stepLineQty({ qty: 99 }, 1)).toEqual({ qty: 100, qty_decimal: null });
+    expect(stepLineQty({ qty: 999 }, 1)).toEqual({ qty: 999, qty_decimal: null });
   });
 
   it("lineQtyAmount prefers kg over piece count", () => {

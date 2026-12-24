@@ -28,7 +28,8 @@ describe("Heavy24c shop", () => {
     const src = read("../../components/DishCard.vue");
     // perKg/quote/photos appear in all three layouts, not row only.
     expect(src.split("menu.perKg").length - 1).toBeGreaterThanOrEqual(3);
-    expect(src.split("menu.quoteRequest").length - 1).toBeGreaterThanOrEqual(3);
+    // Heavy29 C: quote/on-request badge renamed priceOnRequest.
+    expect(src.split("menu.priceOnRequest").length - 1).toBeGreaterThanOrEqual(3);
     expect(src.split("menu.photos").length - 1).toBeGreaterThanOrEqual(3);
   });
 
