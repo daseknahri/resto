@@ -1188,12 +1188,21 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             "" if _mkt and not data.get("scheduled_for")
             else _idem_norm_schedule(data.get("scheduled_for"))),
         "payment_method": _lane_text("payment_method", 30),
+        # Next50 B carried: marketplace guest_cod intent needs a
+        # guest -- signed-in it is ignored by the lane yet
+        # fingerprinted, false-mismatching a respelled retry.
         "guest_cod": (
-            _idem_mkt_guest_cod(data.get("guest_cod")) if _mkt
+            False if _mkt and customer_id
+            else _idem_mkt_guest_cod(data.get("guest_cod")) if _mkt
             else _idem_norm_bool(data.get("guest_cod"))),
         # Next15 B: only a real True is wallet-on; "false"/1/list
         # fingerprint as off (and are refused at checkout).
-        "use_wallet": data.get("use_wallet") is True,
+        # Next50 B carried: a guest's marketplace use_wallet is
+        # ignored (``is True and linked is not None``) yet True
+        # fingerprinted distinct from off.
+        "use_wallet": (
+            False if _mkt and not customer_id
+            else data.get("use_wallet") is True),
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         # Next37 B carried: numeric promo fingerprinted as digit code.
         "promo_code": "" if _mkt
