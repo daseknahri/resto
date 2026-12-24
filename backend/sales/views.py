@@ -2263,7 +2263,12 @@ class LeadProvisionPreviewView(APIView):
         lead = get_object_or_404(Lead, pk=lead_id)
         domain_suffix = request.query_params.get("domain_suffix", "localhost")
         requested_slug = request.query_params.get("requested_slug")
-        return Response(preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug))
+        try:
+            return Response(preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug))
+        except ValueError as exc:
+            # Next50 A: overlong requested_slug is a clean 400,
+            # not a 500 from the preview service.
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class LeadResendActivationView(APIView):

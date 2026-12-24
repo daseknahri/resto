@@ -353,10 +353,21 @@ def _availability(slug: str, domain_suffix: str) -> dict:
     }
 
 
-def preview_lead_provision(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> dict:
+def _strict_requested_slug(requested_slug) -> None:
     # Next37 A carried: same crash family for requested_slug.
     if requested_slug is not None and not isinstance(requested_slug, str):
         raise ValueError("requested_slug must be text.")
+    if requested_slug and len(slugify(requested_slug)) > SLUG_MAX_LENGTH:
+        # Next50 A carried: an explicit requested slug over the
+        # 50-char column bound was silently truncated in preview/
+        # provision, resolving to a different address than asked
+        # for. Derived slugs (lead identity) still truncate.
+        raise ValueError(
+            f"requested_slug is too long ({SLUG_MAX_LENGTH} characters max).")
+
+
+def preview_lead_provision(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> dict:
+    _strict_requested_slug(requested_slug)
     normalized_suffix = normalize_domain_suffix(domain_suffix)
     base_slug = slugify(requested_slug or "")[:SLUG_MAX_LENGTH] if requested_slug else _base_slug_for_lead(lead)
     if not base_slug:
@@ -495,8 +506,9 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
     """Provision tenant, domain, owner, subscription for a lead."""
     # Next37 A carried: refuse non-string slug/suffix before the
     # log line below dereferences them (500 at the admin door).
-    if requested_slug is not None and not isinstance(requested_slug, str):
-        raise ValueError("requested_slug must be text.")
+    # Next50 A: overlong explicit slug refuses here too, before
+    # any lead lock or tenant work.
+    _strict_requested_slug(requested_slug)
     if domain_suffix is not None and not isinstance(domain_suffix, str):
         raise ValueError("domain_suffix must be text.")
     User = get_user_model()
