@@ -12893,6 +12893,19 @@ class DriverJobStatusUpdateView(APIView):
 
         _raw_status = request.data.get("status", "")
         new_status = _raw_status.strip() if isinstance(_raw_status, str) else ""
+        # Next37 C carried+fresh: failure_note / return_reason (and
+        # its reason alias) stored str() reprs ("['x']") as the
+        # audited note, and a cash_short_reason list repr passed the
+        # >=3-char short-cash gate. Optional text must be text,
+        # refused before the row lock like the other strict lanes.
+        for _text_key in ("failure_note", "return_reason", "reason",
+                          "cash_short_reason"):
+            _text_raw = request.data.get(_text_key)
+            if _text_raw is not None and not isinstance(_text_raw, str):
+                return Response(
+                    {"detail": f"{_text_key} must be a string.",
+                     "code": f"bad_{_text_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         now = _tz.now()
         _proof_photo_url = ""
         _proof_photo_error = None
