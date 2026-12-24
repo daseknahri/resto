@@ -1386,7 +1386,8 @@ class DriverRideStatusView(APIView):
             # instant completion from anywhere is no longer silent.
             if new_status in ("arrived", "completed") and ride.status in (
                     "accepted", "arrived", "in_progress"):
-                from accounts.views import _transition_gps_fix as _tgf
+                from accounts.views import (
+                    _override_text, _transition_gps_fix as _tgf)
                 _rlat, _rlng, _rrej = _tgf(driver, request.data, now)
                 if _rrej is not None:
                     return Response(
@@ -1402,9 +1403,9 @@ class DriverRideStatusView(APIView):
                         new_status)
                 elif valid_coord(_tgt[0], _tgt[1]):
                     _rdist = haversine_km(_rlat, _rlng, _tgt[0], _tgt[1])
-                    _roverride = str(
-                        request.data.get("gps_override_reason")
-                        or request.data.get("override_reason") or "").strip()
+                    _roverride = _override_text(
+                        request.data, "gps_override_reason",
+                        "override_reason")
                     if _rdist > 0.5 and not _roverride:
                         return Response(
                             {"detail": "You don't appear to be at the "
@@ -2429,7 +2430,17 @@ class AdminRideForceResolveView(APIView):
                 {"detail": "action must be 'cancel' or 'complete'.", "code": "bad_action"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        reason = str(request.data.get("reason") or "").strip()[:300]
+        # Next35 C fresh: a list reason str()-coerced to "['x']"
+        # and passed the required-reason gate below.
+        _reason_raw = request.data.get("reason")
+        if _reason_raw is not None and not isinstance(
+                _reason_raw, str):
+            return Response(
+                {"detail": "reason must be a string.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reason = (_reason_raw or "").strip()[:300]
         # Next7-C: a money-affecting override needs a recorded why.
         if len(reason) < 3:
             return Response(
