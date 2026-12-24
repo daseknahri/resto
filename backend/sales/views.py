@@ -535,12 +535,40 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 f"{where}.slug is duplicated in the import payload.")
         used.add(base)
 
+    # Next44 A carried: unknown keys inside category/dish/option/
+    # table rows were silently ignored (a typo'd ``prce`` imported
+    # the dish at the default price after the wipe). Refuse pre-wipe;
+    # the keys an export writes are the known set per row kind.
+    def _unknown_row_keys(row, known, where):
+        unknown = sorted(
+            str(key)[:80] for key in row if key not in known)
+        if unknown:
+            raise ValueError(
+                f"{where} has unknown keys: " + ", ".join(unknown) + ".")
+
+    _category_keys = {
+        "super_category", "name", "name_i18n", "slug", "description",
+        "description_i18n", "image_url", "position", "is_published",
+        "dishes",
+    }
+    _dish_keys = {
+        "name", "name_i18n", "slug", "description",
+        "description_i18n", "price", "currency", "image_url",
+        "position", "is_published", "options",
+    }
+    _option_keys = {
+        "name", "name_i18n", "price_delta", "is_required",
+        "max_select",
+    }
+    _table_keys = {"label", "slug", "position", "is_active"}
+
     _category_slugs_seen: set[str] = set()
     _dish_slugs_seen: set[str] = set()
     for index, raw_category in enumerate(categories_payload or []):
         where = f"categories[{index}]"
         if not isinstance(raw_category, dict):
             raise ValueError(f"{where} must be an object.")
+        _unknown_row_keys(raw_category, _category_keys, where)
         for field in ("name", "slug", "description", "image_url",
                       "super_category"):
             _text(raw_category, field, where)
@@ -569,6 +597,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             dwhere = f"{where}.dishes[{dish_index}]"
             if not isinstance(raw_dish, dict):
                 raise ValueError(f"{dwhere} must be an object.")
+            _unknown_row_keys(raw_dish, _dish_keys, dwhere)
             for field in ("name", "slug", "description", "image_url",
                           "currency"):
                 _text(raw_dish, field, dwhere)
@@ -605,6 +634,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 owhere = f"{dwhere}.options[{option_index}]"
                 if not isinstance(raw_option, dict):
                     raise ValueError(f"{owhere} must be an object.")
+                _unknown_row_keys(raw_option, _option_keys, owhere)
                 _text(raw_option, "name", owhere)
                 _bounded_text(raw_option, "name", owhere, 150, strip=True)
                 _bool(raw_option, "is_required", owhere)
@@ -619,6 +649,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         where = f"table_links[{index}]"
         if not isinstance(raw_table, dict):
             raise ValueError(f"{where} must be an object.")
+        _unknown_row_keys(raw_table, _table_keys, where)
         for field in ("label", "slug"):
             _text(raw_table, field, where)
         _bounded_text(raw_table, "label", where, 40, strip=True)
