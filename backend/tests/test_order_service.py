@@ -131,8 +131,9 @@ class ComputeOrderTipTests(SimpleTestCase):
         self.assertEqual(compute_order_tip("5.00", Decimal("50.00")), Decimal("5.00"))
         self.assertEqual(compute_order_tip(5, Decimal("50.00")), Decimal("5.00"))
 
-    def test_over_precision_is_quantized(self):
-        self.assertEqual(compute_order_tip("5.017", Decimal("50.00")), Decimal("5.02"))
+    def test_over_precision_is_no_tip(self):
+        # Next36 B: sub-cent is no tip, never rounded (strict lane).
+        self.assertEqual(compute_order_tip("5.017", Decimal("50.00")), Decimal("0"))
 
     def test_tip_capped_at_food_subtotal(self):
         # fat-finger guard: tip > subtotal → clamped to subtotal
