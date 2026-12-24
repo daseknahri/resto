@@ -44,7 +44,7 @@ def encrypt_legacy_push_auth(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("menu", "0103_analytics_session_id_hash"),
+        ("menu", "0105_magic_stic_r1_shop"),
     ]
 
     operations = [
