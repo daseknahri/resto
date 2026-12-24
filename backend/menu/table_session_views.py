@@ -17,6 +17,7 @@ from accounts.permissions import customer_or_none
 from . import table_session_service as svc
 from .models import Order, TableLink, TableSession
 from .views import (
+    _bad_text_field,
     _can_edit_tenant_order,
     _can_view_revenue,
     _is_tenant_owner,
@@ -185,6 +186,9 @@ class StaffRoundConfirmView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        _bad = _bad_text_field(request, "reason")
+        if _bad is not None:
+            return _bad
         order = Order.objects.filter(pk=order_id).first()
         denied = _section_denied(request, order.table_slug) if order else None
         if denied:
@@ -224,6 +228,9 @@ class StaffTableSessionActionView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        _bad = _bad_text_field(request, "reason", "note")
+        if _bad is not None:
+            return _bad
         session = _get_session(session_id)
         if session is None:
             return _not_found()
@@ -334,6 +341,11 @@ class StaffTableSessionPayView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        _bad = _bad_text_field(
+            request, "method", "note", "idempotency_key",
+            "split_mode", "split_key")
+        if _bad is not None:
+            return _bad
         session = _get_session(session_id)
         if session is None:
             return _not_found()

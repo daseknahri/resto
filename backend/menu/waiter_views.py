@@ -71,6 +71,14 @@ class WaiterCallCreateView(APIView):
     throttle_classes = [WaiterCallThrottle]
 
     def post(self, request):
+        # Heavy31-D: list table/note str()-coerced into the stored
+        # call note / slug probe. Text lanes refuse bad_<field>.
+        for _field in ("table", "table_slug", "note"):
+            _raw = request.data.get(_field)
+            if _raw is not None and not isinstance(_raw, str):
+                return Response(
+                    {"detail": f"{_field} must be text.",
+                     "code": f"bad_{_field}"}, status=400)
         table_slug = str(request.data.get("table") or request.data.get("table_slug") or "").strip()
         note = str(request.data.get("note") or "").strip()[:200]
         if not table_slug:
