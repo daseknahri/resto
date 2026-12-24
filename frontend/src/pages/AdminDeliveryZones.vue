@@ -213,7 +213,6 @@
           v-if="showForm"
           class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
           @click.self="closeForm"
-          @keydown.esc="closeForm"
         >
           <div
             ref="formDialogRef"
@@ -271,7 +270,7 @@
                     class="ui-input"
                     :placeholder="t('adminZones.centerLatPlaceholder')"
                     :aria-invalid="centerError ? 'true' : undefined"
-                    aria-describedby="admin-zones-center-error"
+                    :aria-describedby="centerError ? 'admin-zones-center-error' : undefined"
                   />
                 </div>
                 <div>
@@ -286,7 +285,7 @@
                     class="ui-input"
                     :placeholder="t('adminZones.centerLngPlaceholder')"
                     :aria-invalid="centerError ? 'true' : undefined"
-                    aria-describedby="admin-zones-center-error"
+                    :aria-describedby="centerError ? 'admin-zones-center-error' : undefined"
                   />
                 </div>
               </div>
@@ -311,7 +310,7 @@
                   class="ui-input"
                   :placeholder="t('adminZones.radiusPlaceholder')"
                   :aria-invalid="radiusError ? 'true' : undefined"
-                  aria-describedby="admin-zones-radius-error"
+                  :aria-describedby="radiusError ? 'admin-zones-radius-error' : undefined"
                 />
                 <p
                   v-if="radiusError"
@@ -371,7 +370,7 @@
                   class="ui-textarea font-mono text-[11px] resize-y"
                   :placeholder="t('adminZones.polygonPlaceholder')"
                   :aria-invalid="polygonError ? 'true' : undefined"
-                  aria-describedby="admin-zones-polygon-error"
+                  :aria-describedby="polygonError ? 'admin-zones-polygon-error' : undefined"
                 />
                 <p
                   v-if="polygonError"
@@ -441,7 +440,7 @@
                   class="ui-textarea font-mono text-[11px] resize-y"
                   :placeholder='`[{"km_up_to":3,"fee":2.5},{"km_up_to":null,"fee":5.0}]`'
                   :aria-invalid="feeTiersError ? 'true' : undefined"
-                  aria-describedby="admin-zones-fee-tiers-error"
+                  :aria-describedby="feeTiersError ? 'admin-zones-fee-tiers-error' : undefined"
                 />
                 <p
                   v-if="feeTiersError"
@@ -493,6 +492,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import api, { extractApiErrorMessage } from '../lib/api';
 import { useToastStore } from '../stores/toast';
 import { addTileLayer } from '../lib/mapTiles';
@@ -506,39 +506,11 @@ const fetchError = ref(false);
 const zones = ref([]);
 const showForm = ref(false);
 const formDialogRef = ref(null);
-const _returnFocus = ref(null);
 
-const FOCUSABLE_DZ = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapFormFocus = (e) => {
-  if (!formDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(formDialogRef.value.querySelectorAll(FOCUSABLE_DZ));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-watch(showForm, async (open) => {
-  if (open) {
-    await nextTick();
-    formDialogRef.value?.querySelector(FOCUSABLE_DZ)?.focus();
-    document.addEventListener('keydown', trapFormFocus);
-  } else {
-    document.removeEventListener('keydown', trapFormFocus);
-    _returnFocus.value?.focus();
-    _returnFocus.value = null;
-  }
-});
-onBeforeUnmount(() => document.removeEventListener('keydown', trapFormFocus));
+// Heavy29-A: shared stack-aware trap; Escape closes only the form
+// layer (a delete Confirm above it no longer closes both).
+useFocusTrap(formDialogRef, showForm, { onEscape: () => closeForm() });
 const editing = ref(null); // zone being edited, or null for create
 const saving = ref(false);
 const { confirm } = useConfirmModal();
@@ -654,7 +626,6 @@ const fetchZones = async () => {
 };
 
 const openCreate = () => {
-  _returnFocus.value = document.activeElement;
   editing.value = null;
   form.value = defaultForm();
   polygonJson.value = '[]';
@@ -667,7 +638,6 @@ const openCreate = () => {
 };
 
 const openEdit = (zone) => {
-  _returnFocus.value = document.activeElement;
   editing.value = zone;
   form.value = {
     name: zone.name,

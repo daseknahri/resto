@@ -430,7 +430,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import api from "../lib/api";
@@ -459,8 +459,8 @@ const quickAddError = ref("");
 const editorOpen = ref(false);
 const editorDialogRef = ref(null);
 const quickDialogRef  = ref(null);
-useFocusTrap(editorDialogRef, editorOpen);
-useFocusTrap(quickDialogRef, quickModalOpen);
+useFocusTrap(editorDialogRef, editorOpen, { onEscape: () => closeEditor() });
+useFocusTrap(quickDialogRef, quickModalOpen, { onEscape: () => closeQuickModal() });
 const editorLocalId = ref("");
 const tenant = useTenantStore();
 const toast = useToastStore();
@@ -930,14 +930,7 @@ const saveAll = async () => {
 // this step's edits before navigating away. Returns saveAll's boolean.
 defineExpose({ saveAll });
 
-const onModalEscape = (e) => {
-  if (e.key !== "Escape") return;
-  if (quickModalOpen.value) closeQuickModal();
-  else if (editorOpen.value) closeEditor();
-};
 onMounted(load);
-onMounted(() => document.addEventListener("keydown", onModalEscape));
-onUnmounted(() => document.removeEventListener("keydown", onModalEscape));
 </script>
 
 

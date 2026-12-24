@@ -1514,9 +1514,8 @@
         aria-modal="true"
         aria-labelledby="csv-import-dialog-title"
         @click.self="csvImportOpen = false"
-        @keydown.esc="csvImportOpen = false"
       >
-        <div class="relative z-10 w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+        <div ref="csvImportDialogRef" class="relative z-10 w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
           <div class="flex items-center justify-between border-b border-slate-800 px-5 py-4">
             <div>
               <h2 id="csv-import-dialog-title" class="text-base font-semibold text-white">{{ t("stepDishes.csvImportTitle") }}</h2>
@@ -1593,7 +1592,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { categoryApi, dishApi, dishOptionApi, optionGroupApi, uploadApi } from "../lib/onboardingApi";
 import api, { extractApiErrorMessage } from "../lib/api";
@@ -1737,8 +1736,8 @@ const commitInlinePrice = (dish) => {
   inlinePriceEditId.value = null;
 };
 
-useFocusTrap(dishEditorDialogRef, dishEditorModalOpen);
-useFocusTrap(quickDishDialogRef, quickDishModalOpen);
+useFocusTrap(dishEditorDialogRef, dishEditorModalOpen, { onEscape: () => closeDishEditor() });
+useFocusTrap(quickDishDialogRef, quickDishModalOpen, { onEscape: () => closeQuickDishModal() });
 const quickDishErrors = reactive({ category: "", name: "" });
 const quickDish = reactive({
   local_id: "quick-dish",
@@ -3364,7 +3363,7 @@ const bulkPriceLoading = ref(false);
 const bulkPriceApplying = ref(false);
 const bulkPriceError = ref("");
 
-useFocusTrap(bulkPriceDialogRef, bulkPriceModalOpen);
+useFocusTrap(bulkPriceDialogRef, bulkPriceModalOpen, { onEscape: () => closeBulkPriceModal() });
 
 const isPercentAction = computed(() =>
   bulkPriceAction.value === "increase_percent" || bulkPriceAction.value === "decrease_percent"
@@ -3433,14 +3432,10 @@ const applyBulkPrice = async () => {
   }
 };
 
-const onModalEscape = (e) => {
-  if (e.key !== "Escape") return;
-  if (bulkPriceModalOpen.value) closeBulkPriceModal();
-  else if (quickDishModalOpen.value) closeQuickDishModal();
-  else if (dishEditorModalOpen.value) closeDishEditor();
-};
 // ── CSV Import ─────────────────────────────────────────────────────────────────
 const csvImportOpen = ref(false);
+const csvImportDialogRef = ref(null);
+useFocusTrap(csvImportDialogRef, csvImportOpen, { onEscape: () => { csvImportOpen.value = false; } });
 const csvFile = ref(null);
 const csvFileInputRef = ref(null);
 const csvImporting = ref(false);
@@ -3507,8 +3502,6 @@ const submitCsvImport = async () => {
 };
 
 onMounted(load);
-onMounted(() => document.addEventListener("keydown", onModalEscape));
-onUnmounted(() => document.removeEventListener("keydown", onModalEscape));
 
 // Run 8 S1 (A3-07): expose the saver so Wizard.saveAndExit can save first.
 defineExpose({ saveAndNext });

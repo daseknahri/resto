@@ -355,9 +355,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 import { formatBusinessHoursRows, formatBusinessHoursSummary, getCurrentDayKey, getTodayClosingTime, getNextOpenInfo, isCurrentlyOpenBySchedule, isRestaurantOpenNow, normalizeBusinessHoursSchedule } from "../lib/businessHours";
 import { trackEvent } from "../lib/analytics";
 import { safeExternalUrl } from "../lib/escape";
@@ -379,38 +380,10 @@ const showLeadModal = ref(false);
 const shareFallbackUrl = ref("");
 const leadDialogRef = ref(null);
 
-const FOCUSABLE_LEAD = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapLeadFocus = (e) => {
-  if (!leadDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(leadDialogRef.value.querySelectorAll(FOCUSABLE_LEAD));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-let _leadReturnFocus = null;
-watch(showLeadModal, async (open) => {
-  if (open) {
-    _leadReturnFocus = document.activeElement;
-    await nextTick();
-    leadDialogRef.value?.querySelector(FOCUSABLE_LEAD)?.focus();
-    document.addEventListener('keydown', trapLeadFocus);
-  } else {
-    document.removeEventListener('keydown', trapLeadFocus);
-    _leadReturnFocus?.focus();
-    _leadReturnFocus = null;
-  }
-});
+// Heavy29-A: shared stack-aware trap; Escape closes only this layer
+// (the old window handler also fired under dialogs above it).
+useFocusTrap(leadDialogRef, showLeadModal, { onEscape: () => closeLeadModal() });
 const showPlatformDemo = computed(() => isPublicDemoHost());
 const demoMenuUrl = computed(() => import.meta.env.VITE_PUBLIC_DEMO_URL || DEMO_MENU_URL);
 
@@ -511,7 +484,6 @@ const openLeadModal = () => {
   showLeadModal.value = true;
 };
 const closeLeadModal = () => { showLeadModal.value = false; };
-const onEscape = (e) => { if (e?.key === "Escape" && showLeadModal.value) closeLeadModal(); };
 const fieldClass = (field) => (errors[field] ? "border-red-400" : "border-slate-700");
 const clearError = (field) => { if (errors[field]) errors[field] = ""; };
 
@@ -572,10 +544,5 @@ onMounted(async () => {
   if (c?.name && !form.name) form.name = c.name;
   if (c?.phone && !form.phone) form.phone = c.phone;
   if (c?.email && !form.email) form.email = c.email;
-  if (typeof window !== "undefined") window.addEventListener("keydown", onEscape);
-});
-onBeforeUnmount(() => {
-  if (typeof window !== "undefined") window.removeEventListener("keydown", onEscape);
-  document.removeEventListener('keydown', trapLeadFocus);
 });
 </script>

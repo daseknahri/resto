@@ -595,7 +595,6 @@
         v-if="ratingOrder"
         class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
         @click.self="ratingOrder = null"
-        @keydown.esc="ratingOrder = null"
       >
         <div
           ref="ratingDialogRef"
@@ -630,7 +629,6 @@
         v-if="settleChooser"
         class="fixed inset-0 z-[2500] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
         @click.self="!settleBusy && (settleChooser = null)"
-        @keydown.esc="!settleBusy && (settleChooser = null)"
       >
         <div
           ref="settleDialogRef"
@@ -680,7 +678,6 @@
         v-if="billOrder"
         class="fixed inset-0 z-[4000] flex items-center justify-center p-4 bg-black/70 no-print"
         @click.self="billOrder = null"
-        @keydown.esc="billOrder = null"
       >
         <div ref="billDialogRef" role="dialog" aria-modal="true" aria-labelledby="waiter-bill-dialog-title" class="bill-sheet w-full max-w-sm rounded-2xl bg-white text-slate-900 shadow-2xl overflow-hidden">
           <!-- Header -->
@@ -1089,7 +1086,7 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "../composables/useI18n";
 import { useInstallPrompt } from "../composables/useInstallPrompt";
 import { useWaiterStore } from "../stores/waiter";
@@ -1120,6 +1117,7 @@ import { loadQRCode } from "../lib/qr";
 import { useNowTicker } from "../composables/useNowTicker";
 import { useWakeLock } from "../composables/useWakeLock";
 import { useConfirmModal } from "../composables/useConfirmModal";
+import { useFocusTrap } from "../composables/useFocusTrap";
 
 const { t, formatDateTime, currentLocale } = useI18n();
 const { canInstall, isStandalone, install } = useInstallPrompt();
@@ -2248,35 +2246,11 @@ const billOrder = ref(null);
 const billDialogRef = ref(null);
 const openBill = (order) => { billOrder.value = order; };
 
-const FOCUSABLE_BILL = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapBillFocus = (e) => {
-  if (!billDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(billDialogRef.value.querySelectorAll(FOCUSABLE_BILL));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-watch(billOrder, async (val) => {
-  if (val) {
-    await nextTick();
-    billDialogRef.value?.querySelector(FOCUSABLE_BILL)?.focus();
-    document.addEventListener('keydown', trapBillFocus);
-  } else {
-    document.removeEventListener('keydown', trapBillFocus);
-  }
-});
-onBeforeUnmount(() => document.removeEventListener('keydown', trapBillFocus));
+// Heavy29-A: shared stack-aware traps for bill/rating/settle; Escape
+// closes only the topmost sheet (settle stays while a payment POST
+// is in flight, as the old backdrop handler required).
+useFocusTrap(billDialogRef, billOrder, { onEscape: () => { billOrder.value = null; } });
 
 // ── Customer rating dialog focus trap ──────────────────────────────────────────
 // Held as the full order object (not just an id) so it survives the order being
@@ -2285,45 +2259,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', trapBillFocus));
 const ratingOrder = ref(null);
 const ratingDialogRef = ref(null);
 
-const trapRatingFocus = (e) => {
-  if (!ratingDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(ratingDialogRef.value.querySelectorAll(FOCUSABLE_BILL));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
-
-watch(ratingOrder, async (val) => {
-  if (val) {
-    await nextTick();
-    ratingDialogRef.value?.querySelector(FOCUSABLE_BILL)?.focus();
-    document.addEventListener('keydown', trapRatingFocus);
-  } else {
-    document.removeEventListener('keydown', trapRatingFocus);
-  }
-});
-onBeforeUnmount(() => document.removeEventListener('keydown', trapRatingFocus));
+useFocusTrap(ratingDialogRef, ratingOrder, { onEscape: () => { ratingOrder.value = null; } });
 
 // ── Settle chooser dialog focus trap ───────────────────────────────────────────
 const settleDialogRef = ref(null);
 
-const trapSettleFocus = (e) => {
-  if (!settleDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(settleDialogRef.value.querySelectorAll(FOCUSABLE_BILL));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
 
 // Track which order the current intent key belongs to, so switching orders gets a fresh key.
 const settleIntentOrderId = ref(null);
@@ -2345,17 +2285,15 @@ watch(settleChooser, async (val) => {
         || `settle-${val.id}-${Date.now()}`;
       settleIntentOrderId.value = val.id;
     }
-    await nextTick();
-    settleDialogRef.value?.querySelector(FOCUSABLE_BILL)?.focus();
-    document.addEventListener('keydown', trapSettleFocus);
   } else {
     splitBySeatMode.value = false;
     splitSectionOpen.value = false;
     seatGroups.value = [];
-    document.removeEventListener('keydown', trapSettleFocus);
   }
 });
-onBeforeUnmount(() => document.removeEventListener('keydown', trapSettleFocus));
+useFocusTrap(settleDialogRef, settleChooser, {
+  onEscape: () => { if (!settleBusy.value) settleChooser.value = null; },
+});
 
 const printBill = () => { window.print(); };
 const billDateTime = (iso) => {

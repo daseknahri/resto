@@ -569,7 +569,6 @@
         aria-modal="true"
         aria-labelledby="marketplace-menu-checkout-dialog-title"
         class="fixed inset-0 z-40 flex flex-col bg-slate-950/95 backdrop-blur-sm overflow-y-auto"
-        @keydown.esc="checkoutOpen = false"
       >
         <div class="mx-auto w-full max-w-md px-4 py-6 space-y-5">
           <!-- Header -->
@@ -894,6 +893,7 @@ import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
 import { useConfirmModal } from '../composables/useConfirmModal';
 import { useToastClearance } from '../composables/useToastClearance';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t, formatCurrency, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
@@ -958,40 +958,23 @@ useToastClearance(checkoutTriggerRef);
 useToastClearance(mktStripRef);
 useToastClearance(mktBackTopRef);
 
-const FOCUSABLE_CO = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
-const trapCheckoutFocus = (e) => {
-  if (!checkoutDialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(checkoutDialogRef.value.querySelectorAll(FOCUSABLE_CO));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
+// Heavy29-A: shared stack-aware trap; Escape closes only the
+// checkout layer (CustomerAuthModal/option sheet above it first).
+useFocusTrap(checkoutDialogRef, checkoutOpen, {
+  onEscape: () => { checkoutOpen.value = false; },
+});
 
 watch(checkoutOpen, async (open) => {
   if (open) {
     if (!cart.value.length) { checkoutOpen.value = false; return; }
-    await nextTick();
-    checkoutDialogRef.value?.querySelector(FOCUSABLE_CO)?.focus();
-    document.addEventListener('keydown', trapCheckoutFocus);
   } else {
-    document.removeEventListener('keydown', trapCheckoutFocus);
     // Restore focus to the trigger element so keyboard users are not stranded on <body>.
     await nextTick();
     checkoutTriggerRef.value?.focus();
   }
 });
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', trapCheckoutFocus);
   if (_catObserver) { _catObserver.disconnect(); _catObserver = null; }
   clearInterval(_hhTick);
   clearTimeout(_mktSearchDebounce);

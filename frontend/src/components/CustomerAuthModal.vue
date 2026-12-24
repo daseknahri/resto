@@ -190,14 +190,9 @@
 
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 import AppIcon from "./AppIcon.vue";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 import { useCustomerStore } from "../stores/customer";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { PLATFORM_NAME } from "../lib/brand";
@@ -230,7 +225,6 @@ const resendSeconds = ref(0);
 const otpInputRef  = ref(null);
 const nameInputRef = ref(null);
 const dialogRef    = ref(null);
-const triggerEl    = ref(null);
 
 // First sign-in welcome (one-time). After the FIRST successful auth we show a
 // brief super-app welcome instead of closing immediately; a localStorage flag
@@ -253,20 +247,10 @@ const dismissWelcome = () => {
   emit("close");
 };
 
-const trapFocus = (e) => {
-  // Escape closes the modal from anywhere on the page (WCAG 2.1 §4.1.3 / ARIA dialog pattern)
-  if (e.key === 'Escape') { e.preventDefault(); emit('close'); return; }
-  if (!dialogRef.value || e.key !== 'Tab') return;
-  const focusable = Array.from(dialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
+// Heavy29-A: shared stack-aware trap (mounted-open modal). Escape
+// closes only this layer; a dialog underneath (Cart map/checkout)
+// no longer closes in the same press.
+useFocusTrap(dialogRef, () => true, { onEscape: () => emit('close') });
 
 // Holds the verified customer while waiting for name setup
 let _pendingCustomer = null;
@@ -434,12 +418,6 @@ const initGoogleOneTap = () => {
 };
 
 onMounted(async () => {
-  // Save the element that triggered the dialog so we can restore focus on close
-  triggerEl.value = document.activeElement;
-  document.addEventListener('keydown', trapFocus);
-  await nextTick();
-  // Move focus into the dialog — first focusable element (phone input or close button)
-  dialogRef.value?.querySelector(FOCUSABLE)?.focus();
 
   if (!googleClientId) return;
   if (!window.google?.accounts?.id) {
@@ -458,10 +436,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', trapFocus);
   clearInterval(resendTimer);
-  // Restore focus to the element that opened this dialog (ARIA dialog pattern)
-  triggerEl.value?.focus();
   try { window.google?.accounts?.id?.cancel(); } catch { /* best-effort: ignore failures */ }
 });
 </script>

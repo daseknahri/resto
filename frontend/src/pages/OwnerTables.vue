@@ -347,7 +347,6 @@
         v-if="setupOpen"
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
         @click.self="closeSetup"
-        @keydown.esc="closeSetup"
       >
         <div ref="setupDialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-tables-setup-dialog-title" class="w-full max-w-5xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-950 p-4 shadow-2xl sm:p-5">
           <!-- Dialog header -->
@@ -520,7 +519,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useFocusTrap } from "../composables/useFocusTrap";
 import AppIcon from "../components/AppIcon.vue";
@@ -552,7 +551,7 @@ const qrDataUrls = ref({});
 const error = ref("");
 const setupOpen = ref(false);
 const setupDialogRef = ref(null);
-useFocusTrap(setupDialogRef, setupOpen);
+useFocusTrap(setupDialogRef, setupOpen, { onEscape: () => closeSetup() });
 const formMode = ref("create");
 const labelInputRef = ref(null);
 const searchQuery = ref("");
@@ -1192,12 +1191,6 @@ const closeSetup = () => {
   // Restore focus to the element that triggered the dialog (keyboard a11y)
   nextTick(() => _setupTriggerEl?.focus());
 };
-
-const onSetupEscape = (e) => {
-  if (e.key === "Escape" && setupOpen.value) closeSetup();
-};
-onMounted(() => document.addEventListener("keydown", onSetupEscape));
-onUnmounted(() => document.removeEventListener("keydown", onSetupEscape));
 
 onMounted(fetchTables);
 </script>

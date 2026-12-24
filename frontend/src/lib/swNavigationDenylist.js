@@ -8,12 +8,12 @@
 // with backend URL prefixes (/api/, /api-auth/, /media/, /static/,
 // /admin/) — see vite.config.js dev proxy for the API prefixes.
 export const NAVIGATION_DENYLIST = [
-  /^\/api\//,
-  /^\/api-auth\//,
-  /^\/media\//,
-  /^\/static\//,
-  /^\/admin\//,
-  /^\/assets\//,
+  // Heavy29-A: (?:/|$) so bare prefixes (/admin, /api) are denied too
+  // without catching SPA routes (/admin-console, /apiary, /media-kit);
+  // /.well-known/ (assetlinks / app-site-association) is server-owned;
+  // extension match is case-insensitive and covers download types.
+  /^\/(?:api|api-auth|media|static|admin|assets)(?:\/|$)/,
+  /^\/\.well-known\//,
   /^\/sw\.js$/,
-  /\.(?:pdf|json|xml|txt|webmanifest|png|jpe?g|gif|svg|ico|webp|avif|css|js|map|woff2?)$/,
+  /\.(?:pdf|json|xml|txt|csv|zip|gz|mp3|mp4|wav|mov|webmanifest|png|jpe?g|gif|svg|ico|webp|avif|css|js|map|woff2?)$/i,
 ];

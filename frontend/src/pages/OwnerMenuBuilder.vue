@@ -87,7 +87,6 @@
           v-if="showImport"
           class="fixed inset-0 z-[2100] flex items-end justify-center bg-black/60 px-4 pb-4 backdrop-blur-sm sm:items-center sm:pb-0"
           @click.self="closeImport"
-          @keydown.esc="closeImport"
         >
           <div
             ref="importDialogRef"
@@ -245,7 +244,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppIcon from "../components/AppIcon.vue";
 import TemplatePickerModal from "../components/TemplatePickerModal.vue";
@@ -254,6 +253,7 @@ import MenuQrCard from "../components/MenuQrCard.vue";
 import MenuOnlyRenewalCard from "../components/MenuOnlyRenewalCard.vue";
 import ProductUpgradeCard from "../components/ProductUpgradeCard.vue";
 import { useI18n } from "../composables/useI18n";
+import { useFocusTrap } from "../composables/useFocusTrap";
 import { useVocabulary } from "../composables/useVocabulary";
 import { useToastStore } from "../stores/toast";
 import { useMenuStore } from "../stores/menu";
@@ -353,25 +353,6 @@ const setTab = (tab) => {
 const importDialogRef  = ref(null);
 const importCloseBtnRef = ref(null);
 
-// Focus trap for the import dialog
-const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
-  'select:not([disabled])', 'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-const trapImportFocus = (e) => {
-  if (!importDialogRef.value) return;
-  const focusable = Array.from(importDialogRef.value.querySelectorAll(FOCUSABLE));
-  if (!focusable.length || e.key !== 'Tab') return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last)  { e.preventDefault(); first.focus(); }
-  }
-};
 
 const showImport = ref(false);
 const fileInputRef = ref(null);
@@ -380,23 +361,12 @@ const importing = ref(false);
 const importError = ref('');
 const importResult = ref(null);
 
-// showImport must be declared above this watch: referencing it earlier hits the
-// temporal dead zone ("Cannot access 'showImport' before initialization") and
-// crashes setup() the moment the page loads.
-let _importReturnFocus = null;
-watch(showImport, async (open) => {
-  if (open) {
-    _importReturnFocus = document.activeElement;
-    await nextTick();
-    importCloseBtnRef.value?.focus();
-    document.addEventListener('keydown', trapImportFocus);
-  } else {
-    document.removeEventListener('keydown', trapImportFocus);
-    _importReturnFocus?.focus();
-    _importReturnFocus = null;
-  }
+// Heavy29-A: shared stack-aware trap (initial focus stays the close
+// button); Escape closes only the import layer.
+useFocusTrap(importDialogRef, showImport, {
+  onEscape: () => closeImport(),
+  initialFocus: importCloseBtnRef,
 });
-onBeforeUnmount(() => document.removeEventListener('keydown', trapImportFocus));
 
 const templateUrl = computed(() => {
   // api.defaults.baseURL is already "/api" — don't prefix with it again.
