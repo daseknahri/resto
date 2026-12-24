@@ -656,6 +656,17 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
     return None
 
 
+def _idem_bad_repr(value) -> str:
+    # Next42 B carried: bad-lane formatting repr()d the garbage, so a
+    # >4300-digit int in a text/money/token/container lane crashed
+    # the fingerprint (computed before the replay try-block, a 500)
+    # exactly like the next41 int lanes. Never repr blindly.
+    try:
+        return repr(value)
+    except Exception:
+        return f"{type(value).__name__}:huge"
+
+
 def _idem_norm_int(value, default=0):
     # Next36 B fresh: int() truncated a float lane (qty 1.9 -> 1,
     # redeem 0.9 -> 0) and bool read as the default, so a replay
@@ -721,15 +732,15 @@ def _idem_norm_money(value) -> str:
         return "0.00"
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         amount = Decimal(str(value).strip())
         if not amount.is_finite() or amount != amount.quantize(
                 Decimal("0.01")):
-            return f"bad:{value!r}"
+            return f"bad:{_idem_bad_repr(value)}"
         return str(amount.quantize(Decimal("0.01")))
     except Exception:
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
 
 
 def _idem_norm_text(value) -> str:
@@ -741,7 +752,7 @@ def _idem_norm_text(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     return re.sub(r"\s+", " ", value).strip().lower()
 
 
@@ -755,8 +766,31 @@ def _idem_norm_slug(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     return value.strip()
+
+
+def _idem_norm_url(value) -> str:
+    # Next42 B fresh: delivery_location_url lower-cased through the
+    # generic text norm while checkout stores it verbatim and URL
+    # paths/queries are case-sensitive -- a case-changed map pin
+    # replayed the first order. Scheme/host respellings still match.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()
+    if not raw:
+        return ""
+    from urllib.parse import urlsplit, urlunsplit
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    if not parts.scheme or not parts.netloc:
+        return raw
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(),
+                       parts.path, parts.query, parts.fragment))
 
 
 def _idem_norm_phone(value) -> str:
@@ -766,7 +800,7 @@ def _idem_norm_phone(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     # Next41 B fresh: letter garbage digit-stripped onto missing
     # ("abc" -> "") or the clean phone ("+212612345678x"), while
     # checkout refuses it -- a same-key replay returned the first
@@ -774,7 +808,7 @@ def _idem_norm_phone(value) -> str:
     if not re.fullmatch(r"[0-9+\-\s()]+", value.strip()) or (
             value.strip().count("+") > 1
             or ("+" in value.strip() and not value.strip().startswith("+"))):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     digits = re.sub(r"\D", "", value)
     return digits[-9:] if len(digits) >= 9 else digits
 
@@ -789,19 +823,19 @@ def _idem_norm_coord(value) -> str:
         return ""
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         coord = Decimal(str(value).strip())
     except Exception:
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     if not coord.is_finite():
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         return str(coord.quantize(Decimal("0.000001")))
     except Exception:
         # Next40 B fresh: a huge-exponent coord ("1e999") is finite
         # but quantize raised InvalidOperation, crashing checkout.
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
 
 
 def _idem_norm_token(value) -> str:
@@ -812,7 +846,7 @@ def _idem_norm_token(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     raw = value.strip()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
@@ -823,7 +857,7 @@ def _idem_norm_schedule(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     raw = value.strip()
     if not raw:
         return ""
@@ -845,7 +879,7 @@ def _idem_norm_bool(value):
         return True
     if value is None or value is False:
         return False
-    return f"bad:{value!r}"
+    return f"bad:{_idem_bad_repr(value)}"
 
 
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
@@ -873,11 +907,11 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
     # entries fingerprint distinctly instead.
     _raw_items = data.get("items")
     if _raw_items is not None and not isinstance(_raw_items, (list, tuple)):
-        items.append([f"bad:{_raw_items!r}"])
+        items.append([f"bad:{_idem_bad_repr(_raw_items)}"])
         _raw_items = []
     for entry in _raw_items or []:
         if not isinstance(entry, dict):
-            items.append([f"bad:{entry!r}"])
+            items.append([f"bad:{_idem_bad_repr(entry)}"])
             continue
         _raw_options = entry.get("option_ids")
         if _raw_options is None:
@@ -892,7 +926,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
                 or _idem_norm_int(o, -1) <= -1_000_000
             })
         else:
-            option_ids = f"bad:{_raw_options!r}"
+            option_ids = f"bad:{_idem_bad_repr(_raw_options)}"
         # Next40 B fresh: a falsy garbage slug (0/False/[]/{}) fell
         # through to dish_slug and collapsed onto the clean entry.
         _slug_raw = entry.get("slug")
@@ -908,8 +942,9 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             # onto missing (None); garbage fingerprints distinctly.
             entry.get("course") if isinstance(entry.get("course"), int)
             and not isinstance(entry.get("course"), bool)
+            and abs(entry.get("course")) <= 10 ** 15
             else (None if entry.get("course") is None
-                  else f"bad:{entry.get('course')!r}"),
+                  else f"bad:{_idem_bad_repr(entry.get('course'))}"),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
     canonical = {
@@ -944,7 +979,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
         "delivery_instructions": _idem_norm_text(
             data.get("delivery_instructions")),
-        "delivery_location_url": _idem_norm_text(
+        "delivery_location_url": _idem_norm_url(
             data.get("delivery_location_url")),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
