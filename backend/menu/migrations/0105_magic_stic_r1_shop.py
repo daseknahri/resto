@@ -4,7 +4,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("menu", "0103_analytics_session_id_hash"),
+        ("menu", "0104_drawersession_open_close_idempotency"),
     ]
 
     operations = [
