@@ -172,21 +172,34 @@ def _currency(value) -> str:
     return code
 
 
-def _coerce_id(value, what):
+_BIGINT_ID_MAX = 2 ** 63 - 1
+_INT_ID_MAX = 2 ** 31 - 1
+
+
+def _coerce_id(value, what, limit=_BIGINT_ID_MAX, optional=False):
     """R13-G4 (L-3): coerce a caller-supplied id to int at the service entry.
 
     A malformed id ("abc") used to surface as a raw ValueError -> 500 from the
     ORM layer. WalletError is the service's contract error (callers map it to
     400), so a bad id is a client error, never a server error.
     """
-    # bool is an int subclass (True -> customer 1) and int(1.9) truncates
-    # silently — neither is a caller-supplied id, both are bad input.
-    if isinstance(value, bool) or isinstance(value, float):
+    # Next50 C carried: int() truncated Decimal ids (42.9 ->
+    # customer 42, moving their money) and accepted negative/
+    # zero/huge/underscore/plus spellings. Positive ints in
+    # column range only (customer bigint, tenant/actor int4);
+    # digit strings canonicalise, blank optional is absent.
+    if value is None or (optional and isinstance(value, str)
+                         and not value.strip()):
+        if optional:
+            return None
         raise WalletError(f"invalid {what} id")
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, str) and len(value.strip()) <= 19 \
+            and value.strip().isascii() and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= limit:
         raise WalletError(f"invalid {what} id")
+    return value
 
 
 def _warn_idempotency_amount_mismatch(existing, requested_amount, what):
@@ -284,6 +297,9 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     earnings — the driver clearly exists and shouldn't lose pay over an unverified phone.
     """
     customer_id = _coerce_id(customer_id, "customer")
+    # Next50 C: tenant_id stored verbatim into an IntegerField.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX,
+                           optional=True)
     currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
@@ -365,6 +381,8 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     one on retry); the stored amount is the positive magnitude actually charged.
     """
     customer_id = _coerce_id(customer_id, "customer")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX,
+                           optional=True)
     currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
@@ -461,7 +479,9 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     """
     from tenancy.models import Tenant
 
-    tenant_id = _coerce_id(tenant_id, "tenant")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    actor_user_id = _coerce_id(actor_user_id, "actor", _INT_ID_MAX,
+                               optional=True)
     currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
@@ -525,7 +545,9 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
     """
     from tenancy.models import Tenant
 
-    tenant_id = _coerce_id(tenant_id, "tenant")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    actor_user_id = _coerce_id(actor_user_id, "actor", _INT_ID_MAX,
+                               optional=True)
     customer_id = _coerce_id(customer_id, "customer")
     currency = _currency(currency)
     amount = _money(amount)
