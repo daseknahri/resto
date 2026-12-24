@@ -369,7 +369,15 @@ class PublicSignupView(APIView):
         password = _txt("password")
         plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
         raw_slug = _txt("slug").strip()
-        requested_slug = slugify(raw_slug)[:50].strip("-")
+        _slugified = slugify(raw_slug)
+        requested_slug = _slugified[:50].strip("-")
+        if len(_slugified) > 50:
+            # Next50 A carried: an explicit slug over 50 chars was
+            # silently truncated (trailing hyphen stripped) and
+            # provisioned at a different address than asked for;
+            # distinct long slugs sharing a prefix collided.
+            errors.setdefault(
+                "slug", "This address is too long (50 characters max).")
         business_type = (_txt("business_type") or "restaurant").strip().lower()
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
             # Next37 A fresh: an unknown type ("pharmacyy") silently
