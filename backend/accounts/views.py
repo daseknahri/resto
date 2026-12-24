@@ -4945,6 +4945,15 @@ class AdminCustomerCreditView(APIView):
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next40 C carried: note/idempotency_key str()-coerced
+        # garbage into the audited credit note / dedup key.
+        for _field in ("note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "Admin adjustment").strip()[:200]
         raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key to prevent collision with server-minted
@@ -11663,6 +11672,18 @@ class DriverJobContactAttemptView(APIView):
         customer = request.user
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Next40 C fresh: channel/target/idempotency_key
+        # str()-coerced garbage (a list repr became the dedup key).
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("channel", "target", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         from accounts.delivery_service import (
             DeliveryActionError,
             log_contact_attempt,
@@ -14122,6 +14143,13 @@ class DeliveryRatingView(APIView):
         if _note_raw is not None and not isinstance(_note_raw, str):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # Next40 C carried: role str()-coerced garbage and fell
+        # through as an unknown role instead of refusing.
+        _role_raw = request.data.get("role")
+        if _role_raw is not None and not isinstance(_role_raw, str):
+            return Response({"detail": "role must be a string.",
+                             "code": "bad_role"},
                             status=status.HTTP_400_BAD_REQUEST)
         slug = (request.query_params.get("restaurant") or "").strip().lower()
         order_number = (order_number or "").strip().upper()
@@ -16770,6 +16798,17 @@ class AdminCreateDeliveryJobView(APIView):
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
         if tenant_id <= 0 or not order_number:
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
+
+        # Next40 C fresh: address lanes str()-coerced garbage --
+        # "['x']" was stored as the address the driver is sent to.
+        for _field in ("pickup_address", "delivery_address",
+                       "dropoff_quarter", "dropoff_landmark",
+                       "dropoff_floor", "dropoff_instructions"):
+            _raw_text = data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"}, status=400)
 
         if DeliveryJob.objects.filter(tenant_id=tenant_id, order_number=order_number).exists():
             return Response({"detail": "A delivery job already exists for this order."}, status=409)
