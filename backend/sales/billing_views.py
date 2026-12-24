@@ -125,8 +125,15 @@ def _verify_captcha(token: str, request) -> bool:
 
 
 def _phone_digits(value: str) -> str:
-    e164 = normalize_e164(value or "", "212")
-    return e164[1:] if e164 else "".join(ch for ch in (value or "") if ch.isdigit())
+    # Heavy36-D: fallback extracted Arabic-Indic/superscript
+    # digits verbatim when normalize_e164 refused them. Judge the
+    # canonical spelling so one number keys one way.
+    from accounts.phone import ascii_phone_digits
+
+    _canon = ascii_phone_digits(value or "")
+    e164 = normalize_e164(value or "", "212") or (
+        normalize_e164(_canon, "212") if _canon else "")
+    return e164[1:] if e164 else _canon
 
 
 def _existing_tenant_for_retry(email: str, password: str):

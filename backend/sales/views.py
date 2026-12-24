@@ -501,11 +501,14 @@ def _settings_shop_dish_values(raw_dish, where):
         value = raw_dish.get(field)
         if value is None:
             return None
+        # Heavy36-D: unbounded digit string crashed int() past the
+        # conversion cap instead of the named refusal.
         if isinstance(value, bool) or not (
                 isinstance(value, int)
                 or (isinstance(value, str)
                     and value.strip().isascii()
-                    and value.strip().isdigit())):
+                    and value.strip().isdigit()
+                    and len(value.strip()) <= 19)):
             raise ValueError(f"{where}.{field} must be an integer.")
         value = int(value)
         if not lo <= value <= hi:
@@ -640,7 +643,8 @@ def _settings_shop_groups(raw_dish, where):
             if isinstance(value, bool) or not (
                     isinstance(value, int)
                     or (isinstance(value, str) and value.strip().isascii()
-                        and value.strip().isdigit())):
+                        and value.strip().isdigit()
+                        and len(value.strip()) <= 19)):
                 raise ValueError(f"{gwhere}.{field} must be an integer.")
             if not 0 <= int(value) <= 2147483647:
                 raise ValueError(f"{gwhere}.{field} is out of range.")
@@ -677,7 +681,8 @@ def _settings_shop_option_values(raw_option, where, group_count):
         if isinstance(stock, bool) or not (
                 isinstance(stock, int)
                 or (isinstance(stock, str) and stock.strip().isascii()
-                    and stock.strip().isdigit())):
+                    and stock.strip().isdigit()
+                    and len(stock.strip()) <= 19)):
             raise ValueError(f"{where}.stock_qty must be an integer.")
         stock = int(stock)
         if not 0 <= stock <= 2147483647:
@@ -802,7 +807,8 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 isinstance(value, int)
                 or (isinstance(value, str)
                     and value.strip().lstrip("-").isascii()
-                    and value.strip().lstrip("-").isdigit())):
+                    and value.strip().lstrip("-").isdigit()
+                    and len(value.strip().lstrip("-")) <= 19)):
             raise ValueError(f"{where}.{field} must be an integer.")
         # Next41 A carried: position/max_select bounds were not
         # swept -- a negative silently clamped at create and a
@@ -1385,7 +1391,10 @@ def _log_reservation_timeline_event(
 # a raw-digits "06…" link is dead on wa.me), but deleting it broke the full BE
 # gate at collection (ImportError), which the targeted S1-I run never saw.
 def _reservation_phone_digits(phone_value: str) -> str:
-    return "".join(ch for ch in str(phone_value or "") if ch.isdigit())
+    # Heavy36-D: canonical decimal digits only (superscript dropped).
+    from accounts.phone import ascii_phone_digits
+
+    return ascii_phone_digits(phone_value or "")
 
 
 def _build_whatsapp_reservation_reminder(*, lead, tenant):

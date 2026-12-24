@@ -1056,11 +1056,15 @@ class TenantMetaSerializer(serializers.Serializer):
             try:
                 from django.conf import settings as _settings
 
-                _digits = "".join(
-                    ch for ch in (
-                        getattr(_settings, "KEPOLI_CASH_WHATSAPP", "") or ""
-                    ) if ch.isdigit()
-                )
+                # Heavy36-D: canonical digits, plausible length
+                # only -- a superscript env value built a dead
+                # wa.me link presented as support.
+                from accounts.phone import ascii_phone_digits
+
+                _digits = ascii_phone_digits(
+                    getattr(_settings, "KEPOLI_CASH_WHATSAPP", "") or "")
+                if not 7 <= len(_digits) <= 15:
+                    _digits = ""
             except Exception:
                 _digits = ""
             out["support_whatsapp_url"] = (

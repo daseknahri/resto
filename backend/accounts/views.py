@@ -1430,8 +1430,11 @@ class CustomerServiceProfilesView(APIView):
                           or not (isinstance(_addr, int)
                                   or (isinstance(_addr, str)
                                       and _addr.strip().isdigit()
-                                      and _addr.strip().isascii()))
-                          or int(_addr) < 1):
+                                      and _addr.strip().isascii()
+                                      # Heavy36-D: >4300-digit id
+                                      # crashed int() below (500).
+                                      and len(_addr.strip()) <= 19))
+                          or not 1 <= int(_addr) <= 9223372036854775807):
                 return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         profile = CustomerServiceProfile.get_or_create_for(customer_id, vertical)
@@ -14730,7 +14733,13 @@ class DeliveryRatingView(APIView):
             score = None
         elif isinstance(_raw_score, int):
             score = _raw_score
-        elif isinstance(_raw_score, str) and _raw_score.strip().isdigit():
+        elif isinstance(_raw_score, str) \
+                and _raw_score.strip().isascii() \
+                and _raw_score.strip().isdigit() \
+                and len(_raw_score.strip()) <= 2:
+            # Heavy36-D: superscript isdigit() crashed int() (500),
+            # Arabic-Indic aliased a score, huge strings hit the
+            # int-conversion cap. ASCII 1-5 only (range below).
             score = int(_raw_score.strip())
         else:
             score = None

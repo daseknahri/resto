@@ -460,7 +460,12 @@ def normalize_phone_ma(raw) -> str:
     text = str(raw or "").strip()
     if not text:
         return ""
-    digits = "".join(ch for ch in text if ch.isdigit())
+    # Heavy36-D: isdigit() kept Arabic-Indic digits verbatim in
+    # the wa.me link (dead) and counted superscript digits as a
+    # real number; canonicalise decimal digits, drop the rest.
+    from .phone import ascii_phone_digits
+
+    digits = ascii_phone_digits(text)
     if not digits:
         return ""
     if text.startswith("+"):
